@@ -1,0 +1,69 @@
+# --- Node.js / npm ---
+node_modules/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# --- SvelteKit ---
+.svelte-kit/
+build/
+.vercel/
+
+# --- Tauri / Rust ---
+src-tauri/target/
+src-tauri/gen/
+**/*.rs.bk
+Cargo.lock
+
+# --- OS Specific ---
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# --- IDE / Editor ---
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+*~
+
+# --- Environment Variables ---
+.env
+.env.local
+.env.production
+.env.development
+
+# --- Build Outputs & Artifacts ---
+dist/
+out/
+*.exe
+*.dll
+*.so
+*.dylib
+*.pdb
+
+# --- Temporary Files ---
+*.tmp
+*.temp
+*.bak
+
+# --- Zip Archives (если это артефакты сборки) ---
+*.zip
+!src-tauri/resources/*.zip # Если внутри resources есть нужные zip, раскомментируйте
+
+# --- Python (если используется для скриптов) ---
+__pycache__/
+*.py[cod]
+*$py.class
+
+# --- Misc ---
+coverage/
+.nyc_output/
+
+# --- SAMP Resources Override ---
+# Сначала игнорируем всё внутри resources (на всякий случай, чтобы перебить глобальные правила)
+!src-tauri/resources/
+!src-tauri/resources/**/*

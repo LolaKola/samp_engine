@@ -1,0 +1,603 @@
+{
+  "version": 1,
+  "name": "main",
+  "globals": [],
+  "eventGraph": {
+    "nodes": [
+      {
+        "id": "evt_0",
+        "kind": "event_init",
+        "title": "OnGameModeInit",
+        "x": 80,
+        "y": 80,
+        "pins": [
+          {
+            "id": "n0_Then",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "evt_1",
+        "kind": "event_exit",
+        "title": "OnGameModeExit",
+        "x": 80,
+        "y": 180,
+        "pins": [
+          {
+            "id": "n1_Then",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "evt_2",
+        "kind": "event_request_class",
+        "title": "OnPlayerRequestClass",
+        "x": 80,
+        "y": 280,
+        "pins": [
+          {
+            "id": "n2_Then",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+          },
+          {
+            "id": "n2_playerid",
+            "name": "playerid",
+            "type": "integer",
+            "direction": "output"
+          },
+          {
+            "id": "n2_classid",
+            "name": "classid",
+            "type": "integer",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "evt_3",
+        "kind": "event_connect",
+        "title": "OnPlayerConnect",
+        "x": 80,
+        "y": 380,
+        "pins": [
+          {
+            "id": "n3_Then",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+          },
+          {
+            "id": "n3_playerid",
+            "name": "playerid",
+            "type": "integer",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "evt_4",
+        "kind": "event_disconnect",
+        "title": "OnPlayerDisconnect",
+        "x": 80,
+        "y": 480,
+        "pins": [
+          {
+            "id": "n4_Then",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+          },
+          {
+            "id": "n4_playerid",
+            "name": "playerid",
+            "type": "integer",
+            "direction": "output"
+          },
+          {
+            "id": "n4_reason",
+            "name": "reason",
+            "type": "integer",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "evt_5",
+        "kind": "event_spawn",
+        "title": "OnPlayerSpawn",
+        "x": 80,
+        "y": 580,
+        "pins": [
+          {
+            "id": "n5_Then",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+          },
+          {
+            "id": "n5_playerid",
+            "name": "playerid",
+            "type": "integer",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "evt_6",
+        "kind": "event_death",
+        "title": "OnPlayerDeath",
+        "x": 80,
+        "y": 680,
+        "pins": [
+          {
+            "id": "n6_Then",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+          },
+          {
+            "id": "n6_playerid",
+            "name": "playerid",
+            "type": "integer",
+            "direction": "output"
+          },
+          {
+            "id": "n6_killerid",
+            "name": "killerid",
+            "type": "integer",
+            "direction": "output"
+          },
+          {
+            "id": "n6_reason",
+            "name": "reason",
+            "type": "integer",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "evt_7",
+        "kind": "event_vehicle_spawn",
+        "title": "OnVehicleSpawn",
+        "x": 80,
+        "y": 780,
+        "pins": [
+          {
+            "id": "n7_Then",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+          },
+          {
+            "id": "n7_vehicleid",
+            "name": "vehicleid",
+            "type": "integer",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "evt_8",
+        "kind": "event_vehicle_death",
+        "title": "OnVehicleDeath",
+        "x": 80,
+        "y": 880,
+        "pins": [
+          {
+            "id": "n8_Then",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+          },
+          {
+            "id": "n8_vehicleid",
+            "name": "vehicleid",
+            "type": "integer",
+            "direction": "output"
+          },
+          {
+            "id": "n8_killerid",
+            "name": "killerid",
+            "type": "integer",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "evt_9",
+        "kind": "event_text",
+        "title": "OnPlayerText",
+        "x": 80,
+        "y": 980,
+        "pins": [
+          {
+            "id": "n9_Then",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+          },
+          {
+            "id": "n9_playerid",
+            "name": "playerid",
+            "type": "integer",
+            "direction": "output"
+          },
+          {
+            "id": "n9_text",
+            "name": "text",
+            "type": "string",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "evt_10",
+        "kind": "event_command",
+        "title": "OnPlayerCommandText",
+        "x": 80,
+        "y": 1080,
+        "pins": [
+          {
+            "id": "n10_Then",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+          },
+          {
+            "id": "n10_playerid",
+            "name": "playerid",
+            "type": "integer",
+            "direction": "output"
+          },
+          {
+            "id": "n10_cmdtext",
+            "name": "cmdtext",
+            "type": "string",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "evt_11",
+        "kind": "event_enter_vehicle",
+        "title": "OnPlayerEnterVehicle",
+        "x": 80,
+        "y": 1180,
+        "pins": [
+          {
+            "id": "n11_Then",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+          },
+          {
+            "id": "n11_playerid",
+            "name": "playerid",
+            "type": "integer",
+            "direction": "output"
+          },
+          {
+            "id": "n11_vehicleid",
+            "name": "vehicleid",
+            "type": "integer",
+            "direction": "output"
+          },
+          {
+            "id": "n11_ispassenger",
+            "name": "ispassenger",
+            "type": "boolean",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "evt_12",
+        "kind": "event_exit_vehicle",
+        "title": "OnPlayerExitVehicle",
+        "x": 80,
+        "y": 1280,
+        "pins": [
+          {
+            "id": "n12_Then",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+          },
+          {
+            "id": "n12_playerid",
+            "name": "playerid",
+            "type": "integer",
+            "direction": "output"
+          },
+          {
+            "id": "n12_vehicleid",
+            "name": "vehicleid",
+            "type": "integer",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "evt_13",
+        "kind": "event_state",
+        "title": "OnPlayerStateChange",
+        "x": 80,
+        "y": 1380,
+        "pins": [
+          {
+            "id": "n13_Then",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+          },
+          {
+            "id": "n13_playerid",
+            "name": "playerid",
+            "type": "integer",
+            "direction": "output"
+          },
+          {
+            "id": "n13_newstate",
+            "name": "newstate",
+            "type": "integer",
+            "direction": "output"
+          },
+          {
+            "id": "n13_oldstate",
+            "name": "oldstate",
+            "type": "integer",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "evt_14",
+        "kind": "event_checkpoint",
+        "title": "OnPlayerEnterCheckpoint",
+        "x": 80,
+        "y": 1480,
+        "pins": [
+          {
+            "id": "n14_Then",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+          },
+          {
+            "id": "n14_playerid",
+            "name": "playerid",
+            "type": "integer",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "evt_15",
+        "kind": "event_leave_cp",
+        "title": "OnPlayerLeaveCheckpoint",
+        "x": 80,
+        "y": 1580,
+        "pins": [
+          {
+            "id": "n15_Then",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+          },
+          {
+            "id": "n15_playerid",
+            "name": "playerid",
+            "type": "integer",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "evt_16",
+        "kind": "event_rcon",
+        "title": "OnRconCommand",
+        "x": 80,
+        "y": 1680,
+        "pins": [
+          {
+            "id": "n16_Then",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+          },
+          {
+            "id": "n16_cmd",
+            "name": "cmd",
+            "type": "string",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "evt_17",
+        "kind": "event_request_spawn",
+        "title": "OnPlayerRequestSpawn",
+        "x": 80,
+        "y": 1780,
+        "pins": [
+          {
+            "id": "n17_Then",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+          },
+          {
+            "id": "n17_playerid",
+            "name": "playerid",
+            "type": "integer",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "evt_18",
+        "kind": "event_key",
+        "title": "OnPlayerKeyStateChange",
+        "x": 80,
+        "y": 1880,
+        "pins": [
+          {
+            "id": "n18_Then",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+          },
+          {
+            "id": "n18_playerid",
+            "name": "playerid",
+            "type": "integer",
+            "direction": "output"
+          },
+          {
+            "id": "n18_newkeys",
+            "name": "newkeys",
+            "type": "integer",
+            "direction": "output"
+          },
+          {
+            "id": "n18_oldkeys",
+            "name": "oldkeys",
+            "type": "integer",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "evt_19",
+        "kind": "event_update",
+        "title": "OnPlayerUpdate",
+        "x": 80,
+        "y": 1980,
+        "pins": [
+          {
+            "id": "n19_Then",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+          },
+          {
+            "id": "n19_playerid",
+            "name": "playerid",
+            "type": "integer",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "evt_20",
+        "kind": "event_dialog",
+        "title": "OnDialogResponse",
+        "x": 80,
+        "y": 2080,
+        "pins": [
+          {
+            "id": "n20_Then",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+          },
+          {
+            "id": "n20_playerid",
+            "name": "playerid",
+            "type": "integer",
+            "direction": "output"
+          },
+          {
+            "id": "n20_dialogid",
+            "name": "dialogid",
+            "type": "integer",
+            "direction": "output"
+          },
+          {
+            "id": "n20_response",
+            "name": "response",
+            "type": "boolean",
+            "direction": "output"
+          },
+          {
+            "id": "n20_listitem",
+            "name": "listitem",
+            "type": "integer",
+            "direction": "output"
+          },
+          {
+            "id": "n20_inputtext",
+            "name": "inputtext",
+            "type": "string",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "evt_21",
+        "kind": "event_click_player",
+        "title": "OnPlayerClickPlayer",
+        "x": 80,
+        "y": 2180,
+        "pins": [
+          {
+            "id": "n21_Then",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+          },
+          {
+            "id": "n21_playerid",
+            "name": "playerid",
+            "type": "integer",
+            "direction": "output"
+          },
+          {
+            "id": "n21_clickedplayerid",
+            "name": "clickedplayerid",
+            "type": "integer",
+            "direction": "output"
+          },
+          {
+            "id": "n21_source",
+            "name": "source",
+            "type": "integer",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {}
+      }
+    ],
+    "connections": []
+  },
+  "functions": []
+}
