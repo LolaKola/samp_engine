@@ -6,6 +6,9 @@ mod gta_assets;
 mod codegen_rs;
 mod dff_parser;
 
+mod vulkan;
+mod commands;
+
 use compile::{compile_pwn, CompileResult};
 use inc_parser::{index_include_dirs, parse_inc_file, IncFileInfo, IncIndex};
 use project::{
@@ -16,6 +19,14 @@ use project::{
 use server_proc::{read_server_log, server_status, start_server, stop_server, ServerStatus};
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
+
+use std::sync::Mutex;
+use crate::vulkan::renderer::VkHandle;
+
+// Пока оставим заглушку для состояния
+pub struct AppState {
+    pub renderer: Mutex<Option<VkHandle>>,
+}
 
 fn resource_root_dir(app: &AppHandle) -> Option<PathBuf> {
     let candidates = [
@@ -236,9 +247,15 @@ fn open_path_native(path: String) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_fs::init())
+
+        .manage(AppState {
+            renderer: Mutex::new(None),
+        })
+
         .invoke_handler(tauri::generate_handler![
             create_new_project,
             open_existing_project,
@@ -262,7 +279,13 @@ pub fn run() {
             load_gta_dff_mesh,
             list_gta_img,
             scan_gta_sa,
+
+            commands::greet,
+            commands::init_vulkan,
+            commands::resize_vulkan,
+            commands::stop_vulkan
         ])
+
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

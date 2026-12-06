@@ -1,20 +1,26 @@
 //! Minimal RenderWare DFF geometry extractor (positions, indices, optional UV).
 use serde::Serialize;
-use std::io::{Cursor, Read};
+use std::io::Read;
 
 const ID_STRUCT: u32 = 0x01;
+#[allow(dead_code)]
 const ID_STRING: u32 = 0x02;
 const ID_EXTENSION: u32 = 0x03;
+#[allow(dead_code)]
 const ID_CAMERA: u32 = 0x05;
+#[allow(dead_code)]
 const ID_TEXTURE: u32 = 0x06;
+#[allow(dead_code)]
 const ID_MATERIAL: u32 = 0x07;
 const ID_MATLIST: u32 = 0x08;
 const ID_ATOMIC: u32 = 0x14;
 const ID_GEOMETRY: u32 = 0x0F;
 const ID_CLUMP: u32 = 0x10;
+#[allow(dead_code)]
 const ID_LIGHT: u32 = 0x12;
 const ID_FRAMELIST: u32 = 0x0E;
 const ID_GEOMETRYLIST: u32 = 0x1A;
+#[allow(dead_code)]
 const ID_BINMESH: u32 = 0x50E;
 
 #[derive(Debug, Clone, Serialize)]
@@ -65,6 +71,7 @@ impl<'a> Reader<'a> {
     fn skip(&mut self, n: usize) {
         self.pos = (self.pos + n).min(self.data.len());
     }
+    #[allow(dead_code)]
     fn slice(&mut self, n: usize) -> Option<&'a [u8]> {
         if self.remaining() < n {
             return None;
