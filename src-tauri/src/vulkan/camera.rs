@@ -1,0 +1,142 @@
+//! Камера-орбита и создание дочернего Win32-окна.
+use ash::vk;
+use anyhow::{Context, Result};
+use cgmath::{EuclideanSpace, InnerSpace, Matrix4, Point3, SquareMatrix, Vector3};
+use std::sync::{Arc, Mutex};
+use windows::core::w;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, SetCapture, SetFocus};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use super::init::{create_surface, init_gpu, Gpu};
+
+// ===== Камера =====
+pub struct Camera {
+    pub yaw: f32, pub pitch: f32, pub dist: f32,
+    pub tx: f32, pub ty: f32, pub tz: f32,
+    drag: bool, last_x: i32, last_y: i32,
+}
+pub type SharedCam = Arc<Mutex<Camera>>;
+
+impl Default for Camera {
+    fn default() -> Self {
+        Self { yaw: -45.0, pitch: 25.0, dist: 8.0, tx: 0.0, ty: 0.0, tz: 0.5, drag: false, last_x: 0, last_y: 0 }
+    }
+}
+
+impl Camera {
+    pub fn eye(&self) -> Vector3<f32> {
+        let (sy, cy) = self.yaw.to_radians().sin_cos();
+        let (sp, cp) = self.pitch.to_radians().sin_cos();
+        Vector3::new(self.tx + self.dist * cp * cy, self.ty + self.dist * cp * sy, self.tz + self.dist * sp)
+    }
+    pub fn pan(&mut self, dx: f32, dy: f32) {
+        let (sy, cy) = self.yaw.to_radians().sin_cos();
+        let (sp, cp) = self.pitch.to_radians().sin_cos();
+        let fwd = Vector3::new(-cp * cy, -cp * sy, -sp);
+        let right = fwd.cross(Vector3::new(0.0, 0.0, 1.0)).normalize();
+        let up = right.cross(fwd);
+        let s = self.dist * 0.0016;
+        self.tx += (-right.x * dx + up.x * dy) * s;
+        self.ty += (-right.y * dx + up.y * dy) * s;
+        self.tz += (-right.z * dx + up.z * dy) * s;
+    }
+}
+
+// ===== Win32 wndproc =====
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if ptr != 0 {
+        let cam = &*(ptr as *const Mutex<Camera>);
+        let mx = (lparam.0 & 0xFFFF) as i16 as i32;
+        let my = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+        match msg {
+            WM_MBUTTONDOWN => {
+                SetCapture(hwnd);
+                let _ = SetFocus(hwnd);
+                if let Ok(mut c) = cam.lock() { c.drag = true; c.last_x = mx; c.last_y = my; }
+                return LRESULT(0);
+            }
+            WM_MBUTTONUP => {
+                let _ = ReleaseCapture();
+                if let Ok(mut c) = cam.lock() { c.drag = false; }
+                return LRESULT(0);
+            }
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN => { let _ = SetFocus(hwnd); }
+            WM_MOUSEMOVE => {
+                if let Ok(mut c) = cam.lock() {
+                    if c.drag {
+                        let dx = (mx - c.last_x) as f32;
+                        let dy = (my - c.last_y) as f32;
+                        c.last_x = mx; c.last_y = my;
+                        let shift = (GetAsyncKeyState(0x10) as u16 & 0x8000) != 0;
+                        if shift { c.pan(dx, dy); } else {
+                            c.yaw -= dx * 0.25;
+                            c.pitch = (c.pitch + dy * 0.25).clamp(-89.0, 89.0);
+                        }
+                    }
+                }
+            }
+            WM_MOUSEWHEEL => {
+                let delta = (wparam.0 >> 16) as i16;
+                if let Ok(mut c) = cam.lock() {
+                    c.dist = (c.dist * if delta > 0 { 0.9 } else { 1.1 }).clamp(1.0, 3000.0);
+                }
+                return LRESULT(0);
+            }
+            WM_NCDESTROY => {
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                drop(Arc::from_raw(ptr as *const Mutex<Camera>));
+            }
+            _ => {}
+        }
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+/// Создать дочернее HWND (только из main/UI потока)
+pub unsafe fn create_child(parent: isize, x: i32, y: i32, w: i32, h: i32) -> Result<(HWND, SharedCam)> {
+    let hinst = GetModuleHandleW(None)?;
+    let class = w!("SampEngineVkViewport");
+    let wc = WNDCLASSW {
+        style: CS_HREDRAW | CS_VREDRAW,
+        lpfnWndProc: Some(wndproc),
+        hInstance: hinst.into(),
+        lpszClassName: class,
+        hCursor: LoadCursorW(None, IDC_ARROW)?,
+        hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH(0 as _),
+        ..Default::default()
+    };
+    let _ = RegisterClassW(&wc);
+    let hwnd = CreateWindowExW(
+        WINDOW_EX_STYLE(0), class, w!("vk"),
+        WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+        x, y, w.max(1), h.max(1),
+        HWND(parent as *mut _), None, hinst, None,
+    )?;
+    let _ = SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    let _ = ShowWindow(hwnd, SW_SHOW);
+    let _ = windows::Win32::Graphics::Gdi::UpdateWindow(hwnd);
+    let cam: SharedCam = Arc::new(Mutex::new(Camera::default()));
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, Arc::into_raw(cam.clone()) as isize);
+    Ok((hwnd, cam))
+}
+
+pub fn client_size(hwnd: HWND) -> (u32, u32) {
+    let mut r = RECT::default();
+    unsafe { let _ = GetClientRect(hwnd, &mut r); }
+    ((r.right - r.left).max(1) as u32, (r.bottom - r.top).max(1) as u32)
+}
+
+/// Перспектива под Vulkan: depth 0..1, Y-flip
+pub fn perspective_vk(fovy: f32, aspect: f32, near: f32, far: f32) -> Matrix4<f32> {
+    let f = 1.0 / (fovy * 0.5).tan();
+    let mut m = Matrix4::<f32>::identity();
+    m.x.x = f / aspect;
+    m.y.y = -f;
+    m.z.z = far / (near - far);
+    m.z.w = -1.0;
+    m.w.z = near * far / (near - far);
+    m.w.w = 0.0;
+    m
+}

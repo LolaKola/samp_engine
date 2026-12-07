@@ -1,9 +1,11 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { goto } from '$app/navigation';
   import { activeModule, editorMode, type EditorMode } from '$lib/stores/app';
   import Minus from '@lucide/svelte/icons/minus';
   import Square from '@lucide/svelte/icons/square';
+  import Copy from '@lucide/svelte/icons/copy';
   import X from '@lucide/svelte/icons/x';
   import FilePlus2 from '@lucide/svelte/icons/file-plus-2';
   import Save from '@lucide/svelte/icons/save';
@@ -19,12 +21,26 @@
   import Code2 from '@lucide/svelte/icons/code-2';
 
   const appWindow = getCurrentWindow();
+
   let openMenu = $state<string | null>(null);
   let module = $state('editor');
   let mode = $state<EditorMode>('code');
+  let maximized = $state(false);
 
   activeModule.subscribe((v) => (module = v));
   editorMode.subscribe((v) => (mode = v));
+
+  // Следим за состоянием окна: иконка "развернуть" ↔ "восстановить"
+  onMount(() => {
+    let un: (() => void) | undefined;
+    (async () => {
+      maximized = await appWindow.isMaximized();
+      un = await appWindow.onResized(async () => {
+        maximized = await appWindow.isMaximized();
+      });
+    })();
+    return () => un?.();
+  });
 
   type MenuItem = {
     label?: string;
@@ -68,9 +84,7 @@
     {
       id: 'view',
       label: 'Вид',
-      items: [
-        { label: 'Настройки', icon: Settings, action: () => activeModule.set('settings') }
-      ]
+      items: [{ label: 'Настройки', icon: Settings, action: () => activeModule.set('settings') }]
     }
   ];
 
@@ -83,6 +97,7 @@
 <svelte:window onkeydown={(e) => { if (e.key === 'Escape') openMenu = null; }} />
 
 <header class="titlebar" data-tauri-drag-region>
+  <!-- Бренд: градиентный логотип со свечением -->
   <div class="brand" data-tauri-drag-region>
     <span class="logo">S</span>
     <span class="name">Samp Engine</span>
@@ -98,7 +113,6 @@
         >
           {menu.label}
         </button>
-
         {#if openMenu === menu.id}
           <div class="dropdown">
             {#each menu.items as item}
@@ -112,7 +126,7 @@
                 >
                   {#if item.icon}<item.icon size={14} strokeWidth={1.75} />{/if}
                   <span class="label">{item.label}</span>
-                  <span class="shortcut">{item.shortcut ?? ''}</span>
+                  {#if item.shortcut}<span class="shortcut">{item.shortcut}</span>{/if}
                 </button>
               {/if}
             {/each}
@@ -122,7 +136,7 @@
     {/each}
   </nav>
 
-  <!-- Квадратная кнопка визуального программирования — рядом с «Вид», только в редакторе -->
+  <!-- Переключатель визуального программирования -->
   {#if module === 'editor'}
     <button
       class="visual-btn"
@@ -140,12 +154,17 @@
 
   <div class="spacer" data-tauri-drag-region></div>
 
+  <!-- Кнопки управления окном -->
   <div class="controls">
     <button onclick={() => appWindow.minimize()} title="Свернуть">
       <Minus size={14} strokeWidth={1.5} />
     </button>
-    <button onclick={() => appWindow.toggleMaximize()} title="Развернуть">
-      <Square size={11} strokeWidth={1.5} />
+    <button onclick={() => appWindow.toggleMaximize()} title={maximized ? 'Восстановить' : 'Развернуть'}>
+      {#if maximized}
+        <Copy size={11} strokeWidth={1.5} />
+      {:else}
+        <Square size={11} strokeWidth={1.5} />
+      {/if}
     </button>
     <button class="close" onclick={() => appWindow.close()} title="Закрыть">
       <X size={14} strokeWidth={1.5} />
@@ -166,64 +185,64 @@
     display: flex;
     align-items: center;
     background: var(--bg-panel);
-    border-bottom: 1px solid var(--border);
+    border-bottom: 1px solid var(--border-soft);
     flex-shrink: 0;
   }
-
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 9px;
-    padding: 0 14px 0 12px;
+  /* Фирменная градиентная линия под тайтлбаром */
+  .titlebar::after {
+    content: '';
+    position: absolute;
+    left: 0; right: 0; bottom: -1px;
+    height: 1px;
+    background: linear-gradient(90deg, transparent, var(--accent-glow), transparent);
+    pointer-events: none;
   }
 
+  .brand { display: flex; align-items: center; gap: 9px; padding: 0 14px 0 12px; }
   .logo {
-    width: 20px;
-    height: 20px;
-    display: grid;
-    place-items: center;
-    background: linear-gradient(135deg, var(--accent), #ff9a4a);
-    color: #0c0e12;
-    font-weight: 800;
-    font-size: 11px;
-    border-radius: 5px;
-    box-shadow: 0 0 12px var(--accent-glow);
+    width: 22px; height: 22px;
+    display: grid; place-items: center;
+    background: var(--gradient-accent);
+    color: #14100c;
+    font-weight: 800; font-size: 12px;
+    border-radius: 6px;
+    box-shadow: 0 2px 12px var(--accent-glow);
   }
-
-  .name {
-    font-size: 12.5px;
-    color: var(--text-dim);
-    letter-spacing: 0.25px;
-    font-weight: 550;
-  }
+  .name { font-size: 12.5px; color: var(--text); letter-spacing: 0.25px; font-weight: 600; }
 
   .menubar { display: flex; height: 100%; }
-
   .menu { position: relative; display: flex; }
-
   .menu > button {
     height: 100%;
     padding: 0 12px;
     font-size: 12.5px;
     color: var(--text-dim);
   }
-  .menu > button:hover,
+  .menu > button:hover { background: var(--bg-elevated); color: var(--text); }
   .menu > button.open {
     background: var(--bg-elevated);
     color: var(--text);
+    box-shadow: inset 0 -2px 0 var(--accent);
   }
 
+  /* Стеклянный дропдаун с анимацией */
   .dropdown {
     position: absolute;
-    top: calc(100% + 2px);
+    top: calc(100% + 4px);
     left: 0;
-    min-width: 248px;
+    min-width: 252px;
     padding: 6px;
-    background: var(--bg-elevated);
-    border: 1px solid var(--border);
+    background: var(--glass);
+    backdrop-filter: blur(16px);
+    border: 1px solid var(--glass-border);
     border-radius: var(--radius);
     box-shadow: var(--shadow);
     z-index: 60;
+    animation: menuIn 0.14s ease;
+  }
+  @keyframes menuIn {
+    from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+    to { opacity: 1; transform: none; }
   }
 
   .item {
@@ -237,55 +256,51 @@
     color: var(--text);
     text-align: left;
   }
-  .item:hover { background: var(--accent); color: #0c0e12; }
-  .item.danger:hover { background: var(--danger); color: #fff; }
+  .item :global(svg) { color: var(--text-dim); transition: color 0.12s ease; }
+  .item:hover { background: var(--accent-soft); }
+  .item:hover :global(svg) { color: var(--accent); }
+  .item.danger:hover { background: rgba(229, 72, 77, 0.12); color: #ffb4b0; }
+  .item.danger:hover :global(svg) { color: var(--danger); }
   .item .label { flex: 1; }
+
+  /* Шорткаты — кейкапы */
   .shortcut {
-    font-size: 11px;
+    font-size: 10px;
     color: var(--text-muted);
     font-variant-numeric: tabular-nums;
+    padding: 2px 6px;
+    border: 1px solid var(--border-soft);
+    border-radius: 4px;
+    background: var(--bg-input);
   }
-  .item:hover .shortcut { color: inherit; opacity: 0.65; }
+  .item:hover .shortcut { border-color: rgba(255, 122, 47, 0.25); color: var(--text-dim); }
 
-  hr {
-    border: none;
-    border-top: 1px solid var(--border);
-    margin: 5px 6px;
-  }
+  hr { border: none; border-top: 1px solid var(--border-soft); margin: 5px 6px; }
 
-  /* Квадратная кнопка визуального режима */
+  /* Кнопка визуального режима: градиент когда активна */
   .visual-btn {
-    width: 28px;
-    height: 28px;
+    width: 28px; height: 28px;
     margin-left: 6px;
-    display: grid;
-    place-items: center;
+    display: grid; place-items: center;
     border-radius: 7px;
     color: var(--text-dim);
     background: var(--bg-elevated);
-    border: 1px solid var(--border);
-    transition: all 0.15s ease;
+    border: 1px solid var(--border-soft);
   }
-  .visual-btn:hover {
-    color: var(--text);
-    border-color: #3a4250;
-    background: var(--bg-hover);
-  }
+  .visual-btn:hover { color: var(--text); border-color: var(--border); background: var(--bg-hover); }
   .visual-btn.active {
-    color: #0c0e12;
-    background: var(--accent);
-    border-color: var(--accent);
-    box-shadow: 0 0 14px var(--accent-glow);
+    color: #14100c;
+    background: var(--gradient-accent);
+    border-color: transparent;
+    box-shadow: 0 2px 14px var(--accent-glow);
   }
 
   .spacer { flex: 1; height: 100%; }
 
   .controls { display: flex; height: 100%; }
   .controls button {
-    width: 46px;
-    height: 100%;
-    display: grid;
-    place-items: center;
+    width: 46px; height: 100%;
+    display: grid; place-items: center;
     color: var(--text-dim);
   }
   .controls button:hover { background: var(--bg-elevated); color: var(--text); }

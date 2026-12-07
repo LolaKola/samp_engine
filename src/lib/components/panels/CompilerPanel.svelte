@@ -3,6 +3,13 @@
   import FolderSearch from '@lucide/svelte/icons/folder-search';
   import Package from '@lucide/svelte/icons/package';
   import Trash2 from '@lucide/svelte/icons/trash-2';
+  import Hammer from '@lucide/svelte/icons/hammer';
+  import TriangleAlert from '@lucide/svelte/icons/triangle-alert';
+  import CircleCheck from '@lucide/svelte/icons/circle-check';
+  import FolderOpen from '@lucide/svelte/icons/folder-open';
+  import FileCode from '@lucide/svelte/icons/file-code';
+  import Braces from '@lucide/svelte/icons/braces';
+  import PanelShell from '$lib/components/PanelShell.svelte';
   import {
     projectInfo,
     includeIndex,
@@ -23,6 +30,7 @@
     if ($projectInfo) refreshIncludes().catch(console.warn);
   });
 
+  // Выбор pawncc.exe вручную
   async function pickPawncc() {
     const f = await open({ multiple: false, title: 'pawncc.exe' });
     if (!f || typeof f !== 'string' || !$projectInfo) return;
@@ -31,6 +39,7 @@
     await saveManifest();
   }
 
+  // Автопоиск pawncc рядом с проектом
   async function autoDetect() {
     const list = await detectPawncc();
     if (list.length && $projectInfo) {
@@ -63,7 +72,7 @@
     compileLog.set('');
   }
 
-  // unique files by name
+  // Уникальные include-файлы (с максимумом natives)
   const uniqueFiles = $derived.by(() => {
     const files = $includeIndex?.files ?? [];
     const map = new Map<string, (typeof files)[0]>();
@@ -77,30 +86,43 @@
   });
 </script>
 
-<div class="panel">
-  <header>
-    <h2>Компилятор Pawn</h2>
-    <p>pawncc из <code>pawno/</code> · includes из <code>pawno/include/</code></p>
-  </header>
+<PanelShell icon={Hammer} title="Компилятор Pawn" subtitle="pawncc из pawno/ · includes из pawno/include/">
+  {#snippet actions()}
+    <button class="btn" onclick={() => refreshIncludes()} disabled={!$projectInfo}>
+      <Package size={15} /> Index
+    </button>
+    <button class="btn primary" onclick={run} disabled={busy || !$projectInfo}>
+      <Play size={15} /> {busy ? 'Сборка…' : 'Собрать'}
+    </button>
+  {/snippet}
 
   {#if !$projectInfo}
-    <div class="warn">Открой проект — компиляция идёт в папку проекта.</div>
+    <div class="warn"><TriangleAlert size={15} /> Открой проект — компиляция идёт в папку проекта.</div>
   {:else}
+    <!-- Карточки статистики -->
     <div class="grid">
-      <div class="card"><span class="label">Проект</span><b>{$projectInfo.manifest.name}</b></div>
-      <div class="card"><span class="label">Скрипт</span><b>{$projectInfo.manifest.main_script}</b></div>
       <div class="card">
-        <span class="label">Natives</span>
+        <div class="c-head"><FolderOpen size={13} /> Проект</div>
+        <b>{$projectInfo.manifest.name}</b>
+      </div>
+      <div class="card">
+        <div class="c-head"><FileCode size={13} /> Скрипт</div>
+        <b>{$projectInfo.manifest.main_script}</b>
+      </div>
+      <div class="card">
+        <div class="c-head"><Braces size={13} /> Natives</div>
         <b>{$includeIndex?.natives.length ?? 0}</b>
-        <small>{uniqueFiles.length} .inc</small>
+        <small>{uniqueFiles.length} .inc файлов</small>
       </div>
     </div>
 
+    <!-- Путь к pawncc -->
     <div class="row">
       <label>
-        pawncc
+        <span>pawncc</span>
         <input
           value={$projectInfo.manifest.settings.pawncc_path}
+          spellcheck="false"
           oninput={(e) => {
             if (!$projectInfo) return;
             $projectInfo.manifest.settings.pawncc_path = e.currentTarget.value;
@@ -111,29 +133,33 @@
       </label>
       <button class="btn" onclick={pickPawncc}><FolderSearch size={15} /> Обзор</button>
       <button class="btn" onclick={autoDetect}>Авто</button>
-      <button class="btn" onclick={() => refreshIncludes()}><Package size={15} /> Index</button>
-      <button class="btn primary" onclick={run} disabled={busy}>
-        <Play size={15} /> {busy ? '…' : 'Собрать'}
-      </button>
     </div>
 
-    {#if err}<div class="warn">{err}</div>{/if}
+    {#if err}<div class="warn"><TriangleAlert size={15} /> {err}</div>{/if}
+
+    <!-- Результат сборки -->
     {#if $lastCompile}
       <div class="result" class:ok={$lastCompile.success}>
-        {$lastCompile.success ? 'OK' : 'FAIL'} · {$lastCompile.exit_code}
-        {#if $lastCompile.output_amx} · {$lastCompile.output_amx}{/if}
+        {#if $lastCompile.success}<CircleCheck size={15} />{:else}<TriangleAlert size={15} />{/if}
+        <b>{$lastCompile.success ? 'Сборка успешна' : 'Ошибка сборки'}</b>
+        <span>код {$lastCompile.exit_code}</span>
+        {#if $lastCompile.output_amx}<code>{$lastCompile.output_amx}</code>{/if}
       </div>
     {/if}
 
-    <div class="log-head">
-      <span>Консоль</span>
-      <button class="btn sm" onclick={clearLog}><Trash2 size={13} /> Очистить</button>
+    <!-- Консоль компиляции -->
+    <div class="console">
+      <div class="console-head">
+        <span>Консоль компиляции</span>
+        <button class="btn sm" onclick={clearLog}><Trash2 size={13} /> Очистить</button>
+      </div>
+      <pre class="log">{$compileLog || 'Лог компиляции…'}</pre>
     </div>
-    <pre class="log">{$compileLog || 'Лог компиляции…'}</pre>
 
+    <!-- Найденные includes -->
     <div class="incs">
-      <div class="log-head">
-        <span>Найденные includes ({uniqueFiles.length})</span>
+      <div class="section-head">
+        <span>Найденные includes <b>{uniqueFiles.length}</b></span>
         <button class="btn sm" onclick={() => refreshIncludes()}><Package size={13} /> Обновить</button>
       </div>
       {#if uniqueFiles.length === 0}
@@ -150,32 +176,101 @@
       {/if}
     </div>
   {/if}
-</div>
+</PanelShell>
 
 <style>
-  .panel { flex: 1; overflow: auto; padding: 18px; display: flex; flex-direction: column; gap: 12px; }
-  h2 { font-size: 16px; font-weight: 650; }
-  header p { font-size: 12px; color: var(--text-muted); }
-  code { color: var(--accent); }
-  .warn { padding: 10px 12px; border-radius: 8px; background: rgba(229,72,77,0.1); color: #ffb4b0; font-size: 13px; }
-  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-  .card { padding: 10px 12px; background: var(--bg-panel); border: 1px solid var(--border); border-radius: 8px; }
-  .label { font-size: 10px; text-transform: uppercase; color: var(--text-muted); }
-  .card b { display: block; font-size: 13px; margin-top: 2px; }
+  .btn {
+    display: flex; align-items: center; gap: 6px;
+    padding: 8px 13px; border-radius: var(--radius);
+    border: 1px solid var(--border); background: var(--bg-elevated);
+    font-size: 12.5px; font-weight: 500;
+  }
+  .btn:hover { background: var(--bg-hover); transform: translateY(-1px); }
+  .btn.primary {
+    background: var(--gradient-accent); border-color: transparent; color: #14100c; font-weight: 600;
+    box-shadow: 0 4px 14px var(--accent-glow);
+  }
+  .btn.primary:hover { filter: brightness(1.08); }
+  .btn:disabled { opacity: 0.45; pointer-events: none; }
+  .btn.sm { padding: 4px 9px; font-size: 11.5px; }
+
+  .warn {
+    display: flex; align-items: center; gap: 9px;
+    padding: 10px 14px; border-radius: var(--radius);
+    background: rgba(229, 72, 77, 0.08); border: 1px solid rgba(229, 72, 77, 0.25);
+    color: #ffb4b0; font-size: 12.5px;
+  }
+  .warn :global(svg) { flex-shrink: 0; }
+
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .card {
+    padding: 12px 14px;
+    background: var(--bg-panel); border: 1px solid var(--border-soft);
+    border-radius: var(--radius-lg);
+    transition: border-color 0.15s ease;
+  }
+  .card:hover { border-color: var(--border); }
+  .c-head {
+    display: flex; align-items: center; gap: 6px;
+    font-size: 10.5px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.5px; color: var(--text-muted); margin-bottom: 5px;
+  }
+  .card b { display: block; font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .card small { font-size: 11px; color: var(--text-muted); }
+
   .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
-  label { flex: 1; min-width: 200px; display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-muted); }
-  input { padding: 8px 10px; }
-  .btn { display: flex; align-items: center; gap: 6px; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-elevated); font-size: 12.5px; color: var(--text); }
-  .btn.sm { padding: 4px 8px; font-size: 11.5px; }
-  .btn.primary { background: var(--accent); border-color: var(--accent); color: #0c0e12; }
-  .result { padding: 8px 12px; border-radius: 8px; font-size: 13px; background: rgba(229,72,77,0.1); color: #ffb4b0; }
-  .result.ok { background: rgba(61,214,140,0.12); color: #3dd68c; }
-  .log-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 600; color: var(--text-dim); }
-  .log { min-height: 120px; max-height: 220px; margin: 0; padding: 12px; background: #0a0c10; border: 1px solid var(--border); border-radius: 8px; font-family: Consolas, monospace; font-size: 12px; color: #b0b6c0; white-space: pre-wrap; overflow: auto; }
-  .inc-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 8px; }
-  .inc { padding: 10px 12px; background: var(--bg-panel); border: 1px solid var(--border); border-radius: 8px; display: flex; flex-direction: column; gap: 2px; }
-  .inc b { font-size: 12.5px; }
-  .inc span { font-size: 11px; color: var(--text-muted); }
-  .empty { font-size: 12.5px; color: var(--text-muted); padding: 8px 0; }
+  label { flex: 1; min-width: 220px; display: flex; flex-direction: column; gap: 5px; }
+  label span { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text-muted); }
+  input { padding: 9px 12px; font-size: 12.5px; }
+
+  .result {
+    display: flex; align-items: center; gap: 9px;
+    padding: 10px 14px; border-radius: var(--radius);
+    background: rgba(229, 72, 77, 0.08); border: 1px solid rgba(229, 72, 77, 0.25);
+    color: #ffb4b0; font-size: 12.5px;
+  }
+  .result.ok { background: rgba(61, 214, 140, 0.08); border-color: rgba(61, 214, 140, 0.25); color: #8dffb0; }
+  .result b { font-weight: 600; }
+  .result span { opacity: 0.75; }
+  .result code {
+    margin-left: auto; font-size: 11px; padding: 2px 8px;
+    background: var(--bg-input); border: 1px solid var(--border-soft); border-radius: 5px;
+    color: var(--text-dim); max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+
+  .console {
+    display: flex; flex-direction: column;
+    background: #0a0c10; border: 1px solid var(--border-soft);
+    border-radius: var(--radius-lg); overflow: hidden;
+  }
+  .console-head {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 12px; font-size: 11px; font-weight: 600;
+    color: var(--text-muted); border-bottom: 1px solid var(--border-soft);
+    background: var(--bg-panel);
+  }
+  .log {
+    min-height: 120px; max-height: 220px; margin: 0; padding: 12px 14px;
+    font-family: Consolas, 'Courier New', monospace; font-size: 12px;
+    color: #b0b6c0; white-space: pre-wrap; overflow: auto; user-select: text;
+  }
+
+  .incs { display: flex; flex-direction: column; gap: 10px; }
+  .section-head {
+    display: flex; align-items: center; justify-content: space-between;
+    font-size: 11px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.5px; color: var(--text-muted);
+  }
+  .section-head b { color: var(--accent); }
+  .inc-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
+  .inc {
+    padding: 10px 13px;
+    background: var(--bg-panel); border: 1px solid var(--border-soft);
+    border-radius: var(--radius); display: flex; flex-direction: column; gap: 3px;
+    transition: border-color 0.14s ease, transform 0.14s ease;
+  }
+  .inc:hover { border-color: rgba(255, 122, 47, 0.35); transform: translateY(-1px); }
+  .inc b { font-size: 12.5px; font-family: Consolas, monospace; }
+  .inc span { font-size: 10.5px; color: var(--text-muted); }
+  .empty { font-size: 12.5px; color: var(--text-muted); padding: 6px 0; }
 </style>

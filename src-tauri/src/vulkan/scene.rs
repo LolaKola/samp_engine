@@ -1,0 +1,140 @@
+//! Сцена: объекты, загрузка DFF, задел под скелет/анимации.
+use ash::vk;
+use anyhow::Result;
+use cgmath::{Matrix4, SquareMatrix, Vector3};
+use super::init::Gpu;
+use super::mesh::{Mesh, Vertex};
+use super::texture;
+use super::texture::Texture;
+use crate::dff_parser;
+use crate::txd_parser;
+
+/// Максимум костей на объект (для uniform buffer скининга)
+pub const MAX_BONES: usize = 64;
+
+/// Кость скелета (Этап 4)
+#[derive(Debug, Clone)]
+pub struct Bone {
+    pub name: String,
+    pub parent: Option<usize>,
+    pub offset: Matrix4<f32>, // локальная матрица кости
+    pub inverse_bind: Matrix4<f32>, // инверсная bind-матрица
+}
+
+/// Скелет (Этап 4)
+#[derive(Debug, Clone, Default)]
+pub struct Skeleton {
+    pub bones: Vec<Bone>,
+    pub pose: Vec<Matrix4<f32>>, // текущая pose матрица каждой кости
+}
+
+impl Skeleton {
+    pub fn new(bones: Vec<Bone>) -> Self {
+        let pose = vec![Matrix4::identity(); bones.len()];
+        Self { bones, pose }
+    }
+    /// Пересчитать world-матрицы костей (для скининга)
+    pub fn update_world(&mut self) {
+        // TODO: рекурсивно пересчитать от root
+    }
+}
+
+/// Объект сцены
+pub struct SceneObject {
+    pub mesh: Mesh,
+    pub tex: Option<Texture>,
+    pub set: vk::DescriptorSet,
+    pub pos: [f32; 3],
+    pub rot: [f32; 3], // euler XYZ (Этап 4)
+    pub scale: f32,
+    pub name: String,
+    pub skeleton: Option<Skeleton>, // Этап 4
+}
+
+impl SceneObject {
+    pub fn world_matrix(&self) -> Matrix4<f32> {
+        Matrix4::from_translation(Vector3::new(self.pos[0], self.pos[1], self.pos[2] + 1.0))
+            * Matrix4::from_angle_z(cgmath::Rad(self.rot[2]))
+            * Matrix4::from_angle_y(cgmath::Rad(self.rot[1]))
+            * Matrix4::from_angle_x(cgmath::Rad(self.rot[0]))
+            * Matrix4::from_scale(self.scale)
+    }
+}
+
+/// Конвертация вершин DFF (GTA Y-up) → Vulkan Z-up + нормализация масштаба
+pub fn convert_dff_vertices(positions: &[f32], uvs: &[f32], nverts: usize) -> Vec<Vertex> {
+    let mut min_x = f32::MAX; let mut max_x = f32::MIN;
+    let mut min_y = f32::MAX; let mut max_y = f32::MIN;
+    let mut min_z = f32::MAX; let mut max_z = f32::MIN;
+    for i in 0..nverts {
+        let x = positions[i * 3]; let y = positions[i * 3 + 1]; let z = positions[i * 3 + 2];
+        if x < min_x { min_x = x; } if x > max_x { max_x = x; }
+        if y < min_y { min_y = y; } if y > max_y { max_y = y; }
+        if z < min_z { min_z = z; } if z > max_z { max_z = z; }
+    }
+    let size_x = (max_x - min_x).max(0.001);
+    let size_y = (max_y - min_y).max(0.001);
+    let size_z = (max_z - min_z).max(0.001);
+    let max_size = size_x.max(size_y).max(size_z);
+    let scale = 2.0 / max_size;
+    let cx = (min_x + max_x) * 0.5;
+    let cy = (min_y + max_y) * 0.5;
+    let cz = (min_z + max_z) * 0.5;
+    let mut verts = Vec::with_capacity(nverts);
+    for i in 0..nverts {
+        let x = (positions[i * 3] - cx) * scale;
+        let y = (positions[i * 3 + 1] - cy) * scale;
+        let z = (positions[i * 3 + 2] - cz) * scale;
+        let uv = if uvs.len() >= (i + 1) * 2 { [uvs[i * 2], uvs[i * 2 + 1]] } else { [0.0, 0.0] };
+        // GTA: X=right, Y=up, Z=forward → Vulkan: X=right, Y=forward, Z=up
+        verts.push(Vertex { position: [x, -z, y], uv });
+    }
+    verts
+}
+
+/// Загрузить DFF-модель из очереди и создать SceneObject
+pub fn load_dff_to_scene(
+    gpu: &Gpu,
+    root: &str,
+    model: &str,
+    pos: [f32; 3],
+    cur_tex: &Texture,
+    set: vk::DescriptorSet,
+    write_tex_set: &dyn Fn(&Gpu, vk::DescriptorSet, &Texture),
+) -> Result<SceneObject> {
+    let dff = dff_parser::load_dff_model(std::path::Path::new(root), model)
+        .map_err(|e| anyhow::anyhow!("{}", e))?;
+    let m = &dff.mesh;
+    let nverts = m.positions.len() / 3;
+    if nverts == 0 || m.indices.is_empty() {
+        anyhow::bail!("пустая геометрия");
+    }
+    let verts = convert_dff_vertices(&m.positions, &m.uvs, nverts);
+    let gm = Mesh::new(gpu, &verts, &m.indices)?;
+
+    // Текстура: ищем в TXD с именем модели
+    let mut tex: Option<Texture> = None;
+    if let Ok(rasters) = txd_parser::load_txd_rasters(root, model) {
+        let want = dff.texture_names.first().cloned();
+        let pick = want.as_ref().and_then(|w| rasters.iter().find(|r| r.name.eq_ignore_ascii_case(w)))
+            .or_else(|| rasters.iter().find(|r| r.width >= 16 && r.height >= 16))
+            .or_else(|| rasters.first());
+        if let Some(p) = pick {
+            tex = texture::create_texture_rgba(gpu, p.width, p.height, &p.rgba).ok();
+            eprintln!("[scene] DFF {}: {} verts, tex={}", model, nverts, p.name);
+        }
+    }
+    if let Some(t) = &tex { write_tex_set(gpu, set, t); }
+    else { write_tex_set(gpu, set, cur_tex); }
+
+    Ok(SceneObject {
+        mesh: gm,
+        tex,
+        set,
+        pos,
+        rot: [0.0, 0.0, 0.0],
+        scale: 1.0,
+        name: model.to_string(),
+        skeleton: None, // Этап 4
+    })
+}

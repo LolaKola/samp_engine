@@ -9,11 +9,11 @@
   import Folder from '@lucide/svelte/icons/folder';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
   import FileCode from '@lucide/svelte/icons/file-code';
-  import File from '@lucide/svelte/icons/file';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import ExternalLink from '@lucide/svelte/icons/external-link';
+  import PanelShell from '$lib/components/PanelShell.svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { onMount } from 'svelte';
 
@@ -49,25 +49,23 @@
   }
 </script>
 
-<div class="panel">
-  <div class="head">
-    <div>
-      <h2>Проект</h2>
-      {#if $projectInfo}
-        <span class="path">{$projectInfo.manifest.name}</span>
-      {:else}
-        <span class="path">Не открыт</span>
-      {/if}
-    </div>
-    <button class="icon" onclick={() => refreshTree()}><RefreshCw size={14} /></button>
-  </div>
+<PanelShell
+  icon={FolderOpen}
+  title="Проект"
+  subtitle={$projectInfo ? $projectInfo.manifest.name : 'Не открыт'}
+>
+  {#snippet actions()}
+    <button class="icon-btn" onclick={() => refreshTree()} title="Обновить дерево">
+      <RefreshCw size={15} />
+    </button>
+  {/snippet}
 
   {#if $appSettings.gta_sa_path}
     <div class="gta">
-      <div class="gta-title">GTA SA</div>
-      <button class="row file" onclick={() => openNative($appSettings.gta_sa_path)}>
+      <div class="gta-head">GTA San Andreas</div>
+      <button class="gta-row" onclick={() => openNative($appSettings.gta_sa_path)}>
         <Folder size={14} class="folder" />
-        <span class="name">{$appSettings.gta_sa_path}</span>
+        <span class="gta-path">{$appSettings.gta_sa_path}</span>
         <ExternalLink size={12} />
       </button>
     </div>
@@ -82,7 +80,7 @@
       {/each}
     </div>
   {/if}
-</div>
+</PanelShell>
 
 {#snippet treeNode(node: TreeNode, depth: number)}
   {#if node.is_dir}
@@ -118,19 +116,52 @@
 {/snippet}
 
 <style>
-  .panel { flex: 1; display: flex; flex-direction: column; min-height: 0; padding: 16px; }
-  .head { display: flex; justify-content: space-between; margin-bottom: 10px; }
-  h2 { font-size: 15px; font-weight: 600; }
-  .path { font-size: 11.5px; color: var(--text-muted); }
-  .icon { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 8px; border: 1px solid var(--border); }
-  .tree { flex: 1; overflow: auto; background: var(--bg-panel); border: 1px solid var(--border); border-radius: 8px; padding: 6px; }
-  .row { display: flex; align-items: center; gap: 7px; width: 100%; padding: 5px 8px; border-radius: 6px; font-size: 12.5px; color: var(--text-dim); text-align: left; }
+  .icon-btn {
+    width: 32px; height: 32px;
+    display: grid; place-items: center;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+    color: var(--text-dim);
+  }
+  .icon-btn:hover { border-color: var(--accent); color: var(--accent); transform: translateY(-1px); }
+
+  .gta {
+    padding: 10px 12px;
+    background: var(--bg-panel); border: 1px solid var(--border-soft);
+    border-radius: var(--radius);
+  }
+  .gta-head {
+    font-size: 10px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.6px; color: var(--text-muted); margin-bottom: 6px;
+  }
+  .gta-row {
+    display: flex; align-items: center; gap: 8px; width: 100%;
+    padding: 6px 8px; border-radius: var(--radius-sm);
+    font-size: 12px; color: var(--text-dim); text-align: left;
+  }
+  .gta-row:hover { background: var(--bg-elevated); color: var(--text); }
+  .gta-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+  .gta-row .ext { opacity: 0.4; }
+
+  .tree {
+    flex: 1; overflow: auto; min-height: 200px;
+    background: var(--bg-panel); border: 1px solid var(--border-soft);
+    border-radius: var(--radius); padding: 6px;
+  }
+  .row {
+    display: flex; align-items: center; gap: 7px; width: 100%;
+    padding: 5px 8px; border-radius: 6px;
+    font-size: 12.5px; color: var(--text-dim); text-align: left;
+  }
   .row:hover { background: var(--bg-elevated); color: var(--text); }
   :global(.folder) { color: #e8c547; }
   .folder-name { color: var(--text); font-weight: 500; }
   .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
   :global(.ext) { opacity: 0.4; }
-  .empty { color: var(--text-muted); padding: 20px; }
-  .gta { margin-bottom: 10px; padding: 8px; background: var(--bg-panel); border: 1px solid var(--border); border-radius: 8px; }
-  .gta-title { font-size: 10px; text-transform: uppercase; color: var(--text-muted); margin-bottom: 4px; }
+
+  .empty {
+    padding: 40px 20px; text-align: center;
+    color: var(--text-muted); font-size: 13px;
+  }
 </style>

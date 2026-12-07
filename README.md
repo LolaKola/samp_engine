@@ -1,6 +1,6 @@
 # 🛠️ Samp Engine
 
-**Samp Engine** — это мощный десктопный инструмент нового поколения для разработки модов и серверов SA-MP (San Andreas Multiplayer). Приложение объединяет в себе профессиональный редактор кода, визуальный граф-скриптинг, 3D-редактор карт и полноценный менеджер сервера в едином современном интерфейсе.
+**Samp Engine** — это мощный десктопный инструмент нового поколения для разработки модов и серверов SA-MP (San Andreas Multiplayer). Приложение объединяет в себе профессиональный редактор кода, визуальный граф-скриптинг, **нативный 3D-редактор карт на Vulkan** и менеджер сервера в едином современном интерфейсе.
 
 Разработан с использованием передовых технологий: **Rust**, **Tauri v2**, **SvelteKit** и **нативного Vulkan-рендерера (ash)**.
 
@@ -14,21 +14,22 @@
 ## ✨ Особенности
 
 ### 🔧 Комплексная среда разработки
-*   **Редактор Pawn:** Встроенная подсветка синтаксиса, интеллектуальное автодополнение и мгновенная компиляция `.pwn` файлов прямо из интерфейса IDE.
+*   **Pawn IDE:** Подсветка синтаксиса, автодополнение, мгновенная компиляция `.pwn`.
 *   **Visual Scripting:** Создание игровой логики через удобную систему нод (Event Graph) без необходимости писать код вручную. Автоматическая генерация чистого и оптимизированного Pawn-кода.
     > ⚠️ *Статус: В активной разработке. Генерация кода может работать некорректно в некоторых сложных сценариях.*
 *   **UI/HUD Designer:** Визуальный конструктор TextDraw'ов и диалоговых окон с предпросмотром изменений в реальном времени. Экспорт готового кода для установки в мод.
 *   **Server Manager:** Полное управление конфигурацией `server.cfg`, запуск и остановка сервера одной кнопкой, мониторинг логов и интерактивная консоль.
 
-### 🗺️ 3D Редактор Карт — нативный Vulkan (WIP)
-*   **Собственный Vulkan-рендерер на Rust (ash 0.38)** — без Three.js, без WebGL. Рендеринг идёт в нативное Win32-окно, встроенное поверх интерфейса.
-*   **Бесконечная сетка как в Blender** — процедурный grid-шейдер с антиалиасингом и затуханием вдаль, оси X (красная) / Y (зелёная), система координат Z-up как в GTA SA.
+### 🗺️ 3D Редактор Карт — Native Vulkan (Alpha)
+*   **Собственный рендерер на ash 0.38**: Swapchain, Render Pass, Descriptor Sets, Push Constants. Рендеринг в нативное Win32-child окно поверх WebView2.
+*   **Blender-style навигация**: Орбитальная камера (СКМ), панорама (Shift+СКМ), зум (колесо). Бесконечная процедурная сетка с осями X/Y.
 *   **Орбитальная камера в стиле Blender:**
     *   🖱️ **СКМ (зажать колесо)** — вращение вокруг цели
     *   ⇧ **Shift + СКМ** — панорамирование
     *   🔄 **Колесо мыши** — приближение / отдаление
-*   Чтение и парсинг форматов `.img`, `.dff` на уровне Rust-бэкенда, список ассетов из IDE-файлов игры.
-*   *Статус: рендерер и навигация работают. Размещение объектов и загрузка DFF-мешей в сцену — в активной разработке.*
+*   **Парсер GTA SA ассетов**: 
+    *   **TXD**: Декодирование DXT1/3/5, RGBA8, BGR565, PAL8. Поиск в loose-файлах и IMG-архивах.
+    *   **DFF**: Загрузка геометрии, UV, нормалей. Автоматическая нормализация масштаба и конвертация координат (GTA Y-up → Vulkan Z-up). Привязка текстур по именам из материалов.
 
 <div align="center">
   <table>
@@ -46,13 +47,13 @@
 ### ⚙️ Технологический стек
 | Технология | Назначение |
 | :--- | :--- |
-| **Rust** | Высокопроизводительный бэкенд, безопасная работа с файловой системой, процессами и парсингом бинарных форматов |
-| **Vulkan (ash 0.38)** | Нативный рендерер 3D-сцены: swapchain, render pass, pipeline, процедурная сетка |
-| **cgmath** | Математика камеры: view/projection матрицы, орбитальная навигация |
-| **windows-rs** | Win32-интеграция: дочернее HWND-окно рендерера поверх WebView, обработка ввода |
-| **Tauri v2** | Легковесный и безопасный фреймворк для создания нативных десктопных приложений |
-| **SvelteKit + Vite** | Современный реактивный фронтенд с молниеносной скоростью сборки |
-| **TypeScript** | Строгая типизация всего проекта для надежности и масштабируемости |
+| **Rust** | Бэкенд, парсеры бинарных форматов (RW DFF/TXD/IMG), безопасность памяти |
+| **Vulkan (ash 0.38)** | Нативный рендерер: Swapchain, Pipelines, Descriptors, Barriers |
+| **cgmath** | Математика камеры, матрицы MVP, кватернионы |
+| **windows-rs** | Win32 API: Child HWND, WndProc, Input handling |
+| **Tauri v2** | Безопасный bridge между Rust и Svelte frontend |
+| **SvelteKit 5** | Reactive UI, `$state`, `$props`, TypeScript |
+| **glslangValidator** | Компиляция GLSL → SPIR-V при сборке |
 
 ---
 
@@ -62,14 +63,16 @@
 
 ---
 
-## 🚀 Roadmap & Будущее
+## 🚀 Roadmap
 
-- [x] **Переход на Vulkan:** ✅ Three.js полностью заменён нативным рендерером на ash. Swapchain, бесконечная сетка, орбитальная камера — работают.
-- [ ] **Загрузка DFF-мешей в Vulkan-сцену:** вершинные буферы, индексация, отрисовка объектов карты.
-- [ ] **Гизмо и редактирование объектов:** перемещение / вращение / удаление прямо во вьюпорте.
-- [ ] **RTX / Ray Tracing:** трассировка лучей для реалистичного освещения и отражений (задел уже есть в отдельном прототипе).
-- [ ] **Аксессуары персонажей:** полноценная система кастомизации скинов, одежды и экипировки в 3D-вьюпорте.
-- [ ] **Расширенный импорт:** поддержка большего количества форматов GTA SA и пользовательских моделей.
+- [x] ✅ **Native Vulkan Renderer**: Swapchain, Grid, Orbit Camera
+- [x] ⚠️ **Texture System**: TXD Parser (DXT/RGBA), Sampler, Descriptor Sets
+- [x] ⚠️ **Model Loading**: DFF Parser, Vertex/Index Buffers, Coordinate Conversion
+- [ ] **Scene Editing**: Gizmos (Move/Rotate/Scale), Selection, Hierarchy
+- [ ] **Skeleton & Animation**: Bone parsing from DFF, Skinning shader, Keyframe interpolation
+- [ ] **Ray Tracing**: RTX reflections/shadows (prototype exists)
+- [ ] **Character Accessories**: Skin customization in 3D viewport
+- [ ] **Expanded Import**: Support for more GTA formats & custom assets
 
 ---
 
@@ -113,23 +116,29 @@
 
 ```text
 samp_engine/
-├── src/                  # Исходный код Svelte/Frontend
-│   ├── lib/components/   # UI компоненты (Панели, Редакторы, Визуализаторы)
-│   ├── lib/stores/       # Состояние приложения (Svelte stores)
-│   ├── routes/           # Маршруты приложения (Workspace, Settings)
-│   └── lib/visual/       # Логика Visual Scripting и Codegen
-├── src-tauri/            # Rust Backend
-│   ├── capabilities/     # Конфигурация прав доступа Tauri v2
-│   ├── resources/        # Встроенные ресурсы (PAWNO SDK, плагины,фильтры)
-│   ├── shaders/          # GLSL-шейдеры (компилируются в SPIR-V при сборке)
+├── src/                      # Svelte Frontend
+│   ├── lib/components/       # UI Panels, Modals, Editors
+│   ├── lib/stores/           # App State (Svelte stores)
+│   ├── routes/               # Pages (Workspace, Settings)
+│   └── lib/visual/           # Visual Scripting Logic
+├── src-tauri/                # Rust Backend
+│   ├── capabilities/         # Tauri v2 Permissions
+│   ├── resources/            # Bundled Assets (PAWNO, Plugins)
+│   ├── shaders/              # GLSL Sources (compiled to SPIR-V)
 │   └── src/
-│       ├── vulkan/       # 🌋 Нативный рендерер
-│       ├── dff_parser.rs # Парсер RenderWare DFF
-│       ├── gta_assets.rs # Сканирование GTA SA, IMG/IDE
-│       └── ...           # Команды Tauri, компиляция, сервер
-├── static/               # Статические ассеты (иконки, фавиконы)
-├── package.json          # Конфигурация зависимостей и скриптов
-└── build.rs              # Компиляция шейдеров через glslangValidator
+│       ├── vulkan/           # 🌋 Renderer Modules
+│       │   ├── camera.rs     # Orbit Cam, Win32 WndProc
+│       │   ├── swapchain.rs  # Swapchain, Depth, Framebuffers
+│       │   ├── scene.rs      # Scene Objects, DFF Loading, Skeleton Prep
+│       │   ├── texture.rs    # Image Upload, Samplers
+│       │   └── renderer.rs   # Main Render Loop
+│       ├── dff_parser.rs     # RenderWare DFF Geometry/Materials
+│       ├── txd_parser.rs     # RenderWare TXD Textures (DXT/RGBA)
+│       ├── gta_assets.rs     # IMG/IDE Scanning
+│       └── commands.rs       # Tauri IPC Handlers
+├── static/                   # Icons, Favicons
+├── package.json              # Node Dependencies
+└── Cargo.toml                # Rust Dependencies
 ```
 
 
@@ -149,3 +158,17 @@ samp_engine/
 Этот проект распространяется под лицензией MIT. См. файл [LICENSE](LICENSE) для подробностей.
 
 > **⚠️ Примечание:** Приложение находится в стадии активной разработки (Alpha/Beta). Некоторые функции (особенно Map Editor, Visual Scripting и Accessories) могут работать нестабильно или быть незавершенными. Бэкапьте свои проекты перед использованием! а лучше вообще не пользоваться данным приложением пока оно не будет работать нормально!!!
+
+
+---
+
+### Как отправить в GitHub
+
+1.  Сохрани обновлённый `README.md`.
+2.  В терминале выполни:
+    ```bash
+    git add .
+    git commit -m "feat: native Vulkan scene — TXD textures, DFF models & modular renderer"
+    git push origin main
+    ```
+3.  В описание коммита (если используешь GUI или `-m` с переносами) вставь текст из раздела **1**.

@@ -7,6 +7,11 @@
   import Box from '@lucide/svelte/icons/box';
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
   import Trash2 from '@lucide/svelte/icons/trash-2';
+  import ImageUp from '@lucide/svelte/icons/image-up';
+  import TexturePickerModal from '$lib/components/TexturePickerModal.svelte';
+
+  let showTexturePicker = $state(false);
+  let pickerTxdName = $state('');
 
   type AssetLists = {
     objects: string[];
@@ -38,6 +43,36 @@
   let nextId = 1;
   let dragOver = $state(false);
   let vkReady = $state(false);
+
+  let txdName = $state('generic');
+
+  // Загрузка текстуры из TXD в Vulkan-рендерер
+async function loadTxd() {
+  const root = $appSettings.gta_sa_path;
+  if (!root) { status = 'Укажи путь GTA SA в Настройках'; return; }
+  pickerTxdName = txdName.trim() || 'generic';
+  // Прячем нативный HWND, чтобы модалка была видна поверх WebView
+  invoke('vk_set_visible', { visible: false }).catch(() => {});
+  showTexturePicker = true;
+}
+
+function handleApplyTexture(rasterName: string) {
+  // Возвращаем нативный вьюпорт на место
+  invoke('vk_set_visible', { visible: true }).catch(() => {});
+
+  showTexturePicker = false;
+  const root = $appSettings.gta_sa_path;
+  if (!root) return;
+  invoke('vk_apply_texture', { 
+    gtaRoot: root, 
+    txd: pickerTxdName,
+    rasterName 
+  }).then(() => {
+    status = `Текстура «${rasterName}» из ${pickerTxdName} применена`;
+  }).catch(e => {
+    status = `Ошибка: ${e}`;
+  });
+}
 
   function parseAssetLabel(label: string) {
     const m = label.match(/^(.*?)\s*\((\d+)\)\s*$/);
@@ -81,17 +116,21 @@
   function place(name?: string, modelId?: number) {
     const n = name ?? placeName;
     const mid = modelId ?? placeModelId;
-    const obj: MapObj = {
-      id: nextId++,
-      name: n,
-      modelId: mid,
-      x: 0,
-      y: 0,
-      z: 0
-    };
+    const obj: MapObj = { id: nextId++, name: n, modelId: mid, x: 0, y: 0, z: 0 };
     objects = [...objects, obj];
     selected = obj.id;
-    status = `Queued ${n} (mesh→Vulkan next)`;
+    // Расставляем объекты по спирали чтобы не слипались
+    const idx = objects.length - 1;
+    const ox = Math.cos(idx * 0.7) * (2 + idx * 0.4);
+    const oy = Math.sin(idx * 0.7) * (2 + idx * 0.4);
+    const root = $appSettings.gta_sa_path;
+    if (root) {
+      invoke('vk_spawn_object', { gtaRoot: root, model: n, x: ox, y: oy, z: 0 })
+        .then(() => { status = `Спавн: ${n}`; })
+        .catch((e) => { status = `Ошибка спавна: ${e}`; });
+    } else {
+      status = `Укажи путь GTA SA в Настройках`;
+    }
   }
 
   const list = $derived.by(() => {
@@ -120,6 +159,11 @@
         status = `init ${rect.w}x${rect.h}…`;
         status = await invoke<string>('init_vulkan', rect);
         vkReady = true;
+
+        // Автозагрузка тестовой текстуры
+        if ($appSettings.gta_sa_path) {
+          invoke('vk_load_texture', { gtaRoot: $appSettings.gta_sa_path, txd: 'generic' }).catch(() => {});
+        }
       } catch (e) {
         status = `Vulkan error: ${e}`;
         vkReady = false;
@@ -147,33 +191,13 @@
 </script>
 
 <div class="map">
+  <!-- Левая панель: только ассеты -->
   <aside class="side">
-    <div class="tools">
-      <button class:active={tool === 'select'} onclick={() => (tool = 'select')} title="Select"
-        ><Move size={14} /></button
-      >
-      <button class:active={tool === 'place'} onclick={() => (tool = 'place')} title="Place"
-        ><Box size={14} /></button
-      >
-      <button
-        onclick={() => panelRect().then((r) => invoke('resize_vulkan', r))}
-        title="Reposition VK"><RotateCcw size={14} /></button
-      >
-      <button
-        onclick={() => {
-          objects = objects.filter((o) => o.id !== selected);
-          selected = null;
-        }}
-        title="Delete"><Trash2 size={14} /></button
-      >
-    </div>
-
     <div class="list-head">
-      <span>{loading ? '…' : status}</span>
+      <span class="side-title">Ассеты GTA SA</span>
       <button class="mini" onclick={loadAssets}>Reload</button>
     </div>
     {#if assetErr}<div class="err">{assetErr}</div>{/if}
-    <div class="badge" class:ok={vkReady}>{vkReady ? 'Vulkan ON' : 'Vulkan OFF'}</div>
 
     <div class="tabs">
       <button class:active={assetTab === 'objects'} onclick={() => (assetTab = 'objects')}>Obj</button>
@@ -213,191 +237,224 @@
             <small>#{o.modelId}</small>
           </button>
         {/each}
+        {#if objects.length === 0}
+          <div class="empty">Двойной клик по ассету →</div>
+        {/if}
       </div>
     </div>
+
+    {#if showTexturePicker}
+      <TexturePickerModal
+        gtaRoot={$appSettings.gta_sa_path}
+        txdName={pickerTxdName}
+        onApply={handleApplyTexture}
+        onClose={() => {
+          showTexturePicker = false;
+          // Закрыли без выбора — тоже возвращаем вьюпорт
+          invoke('vk_set_visible', { visible: true }).catch(() => {});
+        }}
+      />
+    {/if}
   </aside>
 
-  <!-- Host is a layout hole: native VK child HWND paints over this rectangle -->
-  <div
-    class="viewport"
-    class:drag={dragOver}
-    bind:this={host}
-    ondragover={(e) => {
-      e.preventDefault();
-      dragOver = true;
-    }}
-    ondragleave={() => (dragOver = false)}
-    ondrop={(e) => {
-      e.preventDefault();
-      dragOver = false;
-      const raw = e.dataTransfer?.getData('text/plain') || '';
-      if (!raw) return;
-      const p = parseAssetLabel(raw);
-      place(p.name, p.id);
-    }}
-  >
-    {#if !vkReady}
-      <div class="ph">Ожидание Vulkan…</div>
-    {/if}
+  <!-- Правая колонка: тулбар + вьюпорт + статус-бар -->
+  <div class="viewport-col">
+    <!-- Blender-style тулбар НАД вьюпортом (HWND не перекрывает) -->
+    <div class="vk-toolbar">
+      <div class="tool-group">
+        <button class="tbtn" class:active={tool === 'select'} onclick={() => (tool = 'select')} title="Выбор объекта">
+          <Move size={15} />
+        </button>
+        <button class="tbtn" class:active={tool === 'place'} onclick={() => (tool = 'place')} title="Разместить объект">
+          <Box size={15} />
+        </button>
+      </div>
+      <div class="sep"></div>
+      <div class="tool-group">
+        <button class="tbtn" onclick={() => panelRect().then((r) => invoke('resize_vulkan', r))} title="Переподключить вьюпорт">
+          <RotateCcw size={15} />
+        </button>
+        <button
+          class="tbtn danger"
+          onclick={() => {
+            objects = objects.filter((o) => o.id !== selected);
+            selected = null;
+          }}
+          title="Удалить выбранный"
+        >
+          <Trash2 size={15} />
+        </button>
+      </div>
+
+      <div class="sep"></div>
+      <input class="txd-input" bind:value={txdName} placeholder="имя TXD…" spellcheck="false" />
+      <button class="tbtn" onclick={loadTxd} title="Загрузить текстуру из TXD">
+        <ImageUp size={15} />
+      </button>
+
+      <div class="spacer"></div>
+
+      <span class="stat">Объектов: <b>{objects.length}</b></span>
+      <span class="vk-chip" class:ok={vkReady}>
+        <i class="pulse"></i>{vkReady ? 'Vulkan ON' : 'Vulkan OFF'}
+      </span>
+    </div>
+
+    <!-- Host: сюда нативный HWND рисует сцену -->
+    <div
+      class="viewport"
+      class:drag={dragOver}
+      bind:this={host}
+      ondragover={(e) => {
+        e.preventDefault();
+        dragOver = true;
+      }}
+      ondragleave={() => (dragOver = false)}
+      ondrop={(e) => {
+        e.preventDefault();
+        dragOver = false;
+        const raw = e.dataTransfer?.getData('text/plain') || '';
+        if (!raw) return;
+        const p = parseAssetLabel(raw);
+        place(p.name, p.id);
+      }}
+    >
+      {#if !vkReady}
+        <div class="ph">Ожидание Vulkan…</div>
+      {/if}
+    </div>
+
+    <!-- Статус-бар ПОД вьюпортом: подсказки управления -->
+    <div class="vk-statusbar">
+      <span class="hints"><b>СКМ</b> вращение · <b>Shift+СКМ</b> панорама · <b>Колесо</b> зум</span>
+      <span class="status-text">{loading ? '…' : status}</span>
+    </div>
+    
   </div>
+
 </div>
 
 <style>
-  .map {
-    flex: 1;
-    display: flex;
-    min-height: 0;
-  }
+  .map { flex: 1; display: flex; min-height: 0; }
+
+  /* === Левая панель ассетов === */
   .side {
     width: 300px;
-    border-right: 1px solid var(--border);
+    border-right: 1px solid var(--border-soft);
     background: var(--bg-panel);
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-    z-index: 2;
-  }
-  .tools {
-    display: flex;
-    gap: 3px;
-    padding: 8px;
-    border-bottom: 1px solid var(--border);
-  }
-  .tools button {
-    flex: 1;
-    display: grid;
-    place-items: center;
-    padding: 7px;
-    border-radius: 6px;
-    color: var(--text-dim);
-  }
-  .tools button.active {
-    background: var(--accent-soft);
-    color: var(--accent);
+    display: flex; flex-direction: column; min-height: 0;
   }
   .list-head {
-    display: flex;
-    justify-content: space-between;
-    padding: 8px 10px;
-    font-size: 11px;
-    color: var(--text-muted);
-    gap: 6px;
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 10px 12px 8px; gap: 6px;
   }
+  .side-title { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.6px; color: var(--text-muted); }
   .mini {
-    font-size: 11px;
-    padding: 2px 8px;
-    border: 1px solid var(--border);
-    border-radius: 6px;
+    font-size: 11px; padding: 3px 10px;
+    border: 1px solid var(--border); border-radius: 999px; color: var(--text-dim);
   }
-  .badge {
-    margin: 0 10px 8px;
-    padding: 4px 8px;
-    border-radius: 6px;
-    font-size: 11px;
-    background: #3a2020;
-    color: #ffb4b0;
-  }
-  .badge.ok {
-    background: #1a3328;
-    color: #8dffb0;
-  }
-  .tabs {
-    display: flex;
-    gap: 4px;
-    padding: 0 8px 6px;
-  }
+  .mini:hover { border-color: var(--accent); color: var(--accent); }
+
+  .tabs { display: flex; gap: 4px; padding: 0 10px 8px; }
   .tabs button {
-    flex: 1;
-    padding: 4px;
-    font-size: 11px;
-    border-radius: 6px;
-    color: var(--text-dim);
+    flex: 1; padding: 5px; font-size: 11px; font-weight: 600;
+    border-radius: var(--radius-sm); color: var(--text-dim);
   }
-  .tabs button.active {
-    background: var(--accent-soft);
-    color: var(--accent);
-  }
+  .tabs button:hover { background: var(--bg-hover); }
+  .tabs button.active { background: var(--accent-soft); color: var(--accent); }
+
   input {
-    margin: 0 8px 8px;
-    padding: 6px 8px;
-    border-radius: 6px;
-    border: 1px solid var(--border);
-    background: var(--bg-elevated);
-    color: var(--text);
+    margin: 0 10px 8px; padding: 7px 10px;
+    border-radius: var(--radius-sm); border: 1px solid var(--border);
+    background: var(--bg-input); color: var(--text);
   }
-  .list {
-    flex: 1;
-    overflow: auto;
-    min-height: 40px;
-    max-height: 35%;
-  }
+
+  .list { flex: 1; overflow: auto; min-height: 40px; max-height: 42%; }
   .row {
-    display: block;
-    width: 100%;
-    text-align: left;
-    padding: 6px 12px;
-    font-size: 12px;
-    color: var(--text-dim);
-    cursor: grab;
-    user-select: none;
+    display: block; width: 100%; text-align: left; padding: 6px 14px;
+    font-size: 12px; color: var(--text-dim); cursor: grab; user-select: none;
   }
-  .row:hover {
-    background: var(--bg-elevated);
-    color: var(--text);
-  }
-  .placed {
-    border-top: 1px solid var(--border);
-    max-height: 28%;
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-  }
-  .placed-head {
-    padding: 6px 10px;
-    font-size: 11px;
-    color: var(--text-muted);
-    font-weight: 600;
-  }
-  .placed-list {
-    overflow: auto;
-    flex: 1;
-  }
+  .row:hover { background: var(--bg-elevated); color: var(--text); }
+
+  .placed { border-top: 1px solid var(--border-soft); flex: 1; display: flex; flex-direction: column; min-height: 60px; }
+  .placed-head { padding: 8px 12px 6px; font-size: 11px; color: var(--text-muted); font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; }
+  .placed-list { overflow: auto; flex: 1; }
   .prow {
-    display: flex;
-    justify-content: space-between;
-    width: 100%;
-    padding: 5px 12px;
-    font-size: 12px;
-    color: var(--text-dim);
-    text-align: left;
+    display: flex; justify-content: space-between; width: 100%;
+    padding: 6px 14px; font-size: 12px; color: var(--text-dim); text-align: left;
+    border-left: 2px solid transparent;
   }
-  .prow.on,
-  .prow:hover {
-    background: var(--accent-soft);
-    color: var(--text);
+  .prow.on, .prow:hover { background: var(--accent-soft); color: var(--text); }
+  .prow.on { border-left-color: var(--accent); }
+  .prow small { color: var(--text-muted); }
+  .empty { padding: 10px 14px; font-size: 11.5px; color: var(--text-muted); }
+  .err { padding: 4px 12px 8px; font-size: 11px; color: #ffb4b0; }
+
+  /* === Колонка вьюпорта === */
+  .viewport-col { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+
+  /* Тулбар над сценой */
+  .vk-toolbar {
+    height: 42px; flex-shrink: 0;
+    display: flex; align-items: center; gap: 8px; padding: 0 12px;
+    background: var(--bg-panel); border-bottom: 1px solid var(--border-soft);
   }
-  .err {
-    padding: 4px 10px;
-    font-size: 11px;
-    color: #ffb4b0;
+  .tool-group { display: flex; gap: 3px; }
+  .tbtn {
+    width: 30px; height: 30px; display: grid; place-items: center;
+    border-radius: 8px; color: var(--text-dim);
   }
-  .viewport {
-    flex: 1;
-    min-width: 0;
-    position: relative;
-    background: transparent;
+  .tbtn:hover { background: var(--bg-hover); color: var(--text); }
+  .tbtn.active {
+    background: var(--accent-soft); color: var(--accent);
+    box-shadow: inset 0 0 0 1px rgba(255, 122, 47, 0.3);
   }
-  .viewport.drag {
-    outline: 2px dashed var(--accent);
-    outline-offset: -8px;
+  .tbtn.danger:hover { background: rgba(229, 72, 77, 0.12); color: var(--danger); }
+  .sep { width: 1px; height: 18px; background: var(--border); }
+  .spacer { flex: 1; }
+
+  .stat { font-size: 11.5px; color: var(--text-muted); }
+  .txd-input {
+    width: 110px; padding: 5px 9px;
+    font-size: 11.5px; border-radius: 7px;
   }
+  .stat b { color: var(--text-dim); }
+
+  /* Статус-чип Vulkan с пульсацией */
+  .vk-chip {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 4px 11px; border-radius: 999px;
+    font-size: 11px; font-weight: 600;
+    background: rgba(229, 72, 77, 0.1); color: #ffb4b0;
+    border: 1px solid rgba(229, 72, 77, 0.25);
+  }
+  .vk-chip .pulse { width: 7px; height: 7px; border-radius: 50%; background: var(--danger); }
+  .vk-chip.ok {
+    background: rgba(61, 214, 140, 0.08); color: #8dffb0;
+    border: 1px solid rgba(61, 214, 140, 0.25);
+  }
+  .vk-chip.ok .pulse {
+    background: var(--success);
+    box-shadow: 0 0 8px rgba(61, 214, 140, 0.7);
+    animation: pulse 2s ease infinite;
+  }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+
+  /* Вьюпорт */
+  .viewport { flex: 1; min-width: 0; position: relative; background: transparent; }
+  .viewport.drag { outline: 2px dashed var(--accent); outline-offset: -8px; }
   .ph {
-    position: absolute;
-    inset: 0;
-    display: grid;
-    place-items: center;
-    color: var(--text-muted);
-    font-size: 14px;
-    pointer-events: none;
+    position: absolute; inset: 0; display: grid; place-items: center;
+    color: var(--text-muted); font-size: 14px; pointer-events: none;
   }
+
+  /* Статус-бар под сценой */
+  .vk-statusbar {
+    height: 26px; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 12px; font-size: 11px; color: var(--text-muted);
+    background: var(--bg-panel); border-top: 1px solid var(--border-soft);
+  }
+  .hints b { color: var(--text-dim); font-weight: 600; }
+  .status-text { max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>

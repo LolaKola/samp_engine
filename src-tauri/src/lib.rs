@@ -1,10 +1,12 @@
 mod compile;
-mod inc_parser;
 mod project;
 mod server_proc;
 mod gta_assets;
 mod codegen_rs;
+
+mod inc_parser;
 mod dff_parser;
+mod txd_parser;
 
 mod vulkan;
 mod commands;
@@ -283,7 +285,12 @@ pub fn run() {
             commands::greet,
             commands::init_vulkan,
             commands::resize_vulkan,
-            commands::stop_vulkan
+            commands::stop_vulkan,
+            commands::vk_load_texture,
+            commands::vk_spawn_object,
+            commands::vk_set_visible,
+            commands::vk_list_txd_rasters,
+            commands::vk_apply_texture,
         ])
 
         .run(tauri::generate_context!())

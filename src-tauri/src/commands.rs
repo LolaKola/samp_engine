@@ -1,9 +1,39 @@
-use crate::vulkan::renderer::{self, VkHandle};
+use crate::vulkan::renderer::{self};
+use crate::vulkan::camera::SharedCam;
+use crate::vulkan::camera::{create_child};
 use crate::AppState;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::sync::mpsc;
 use std::time::Duration;
 use tauri::{Manager, Window};
+use crate::txd_parser;
+
+#[tauri::command]
+pub fn vk_list_txd_rasters(gta_root: String, txd: String) -> Result<Vec<serde_json::Value>, String> {
+    match txd_parser::load_txd_rasters(&gta_root, &txd) {
+        Ok(rasters) => {
+            Ok(rasters.iter().map(|r| {
+                serde_json::json!({
+                    "name": r.name,
+                    "width": r.width,
+                    "height": r.height
+                })
+            }).collect())
+        }
+        Err(e) => Err(e.to_string())
+    }
+}
+
+#[tauri::command]
+pub fn vk_apply_texture(window: Window, gta_root: String, txd: String, raster_name: String) -> Result<(), String> {
+    let state = window.state::<AppState>();
+    let guard = state.renderer.lock().map_err(|e| e.to_string())?;
+    if let Some(vk) = guard.as_ref() {
+        // Сохраняем имя растра для применения
+        *vk.pending_tex.lock().map_err(|e| e.to_string())? = Some((gta_root, format!("{}:{}", txd, raster_name)));
+    }
+    Ok(())
+}
 
 #[tauri::command]
 pub fn greet(name: &str) -> String {
@@ -28,12 +58,12 @@ pub fn init_vulkan(window: Window, x: i32, y: i32, w: i32, h: i32) -> Result<Str
         _ => return Err("Только Windows".into()),
     };
 
-    let (tx, rx) = mpsc::channel::<Result<(isize, renderer::SharedCam), String>>();
+    let (tx, rx) = mpsc::channel::<Result<(isize, SharedCam), String>>();
     let ww = w.max(1);
     let hh = h.max(1);
     window
         .run_on_main_thread(move || {
-            let res = unsafe { renderer::create_child(parent, x, y, ww, hh) }
+            let res = unsafe { create_child(parent, x, y, ww, hh) }
                 .map(|(h, cam)| (h.0 as isize, cam))
                 .map_err(|e| e.to_string());
             let _ = tx.send(res);
@@ -49,6 +79,39 @@ pub fn init_vulkan(window: Window, x: i32, y: i32, w: i32, h: i32) -> Result<Str
     *state.renderer.lock().map_err(|e| e.to_string())? = Some(handle);
 
     Ok(format!("Vulkan ON · HWND={hwnd:#x} · {ww}x{hh}"))
+}
+
+/// Запрос в рендер-поток: загрузить текстуру из TXD
+#[tauri::command]
+pub fn vk_load_texture(window: Window, gta_root: String, txd: String) -> Result<(), String> {
+    let state = window.state::<AppState>();
+    let guard = state.renderer.lock().map_err(|e| e.to_string())?;
+    if let Some(vk) = guard.as_ref() {
+        *vk.pending_tex.lock().map_err(|e| e.to_string())? = Some((gta_root, txd));
+    }
+    Ok(())
+}
+
+/// Спавн DFF-модели в Vulkan-сцену
+#[tauri::command]
+pub fn vk_spawn_object(window: Window, gta_root: String, model: String, x: f32, y: f32, z: f32) -> Result<(), String> {
+    let state = window.state::<AppState>();
+    let guard = state.renderer.lock().map_err(|e| e.to_string())?;
+    if let Some(vk) = guard.as_ref() {
+        vk.pending_models.lock().map_err(|e| e.to_string())?.push((gta_root, model, [x, y, z]));
+    }
+    Ok(())
+}
+
+/// Скрыть/показать нативный Vulkan-вьюпорт (пока открыта модалка выбора текстуры)
+#[tauri::command]
+pub fn vk_set_visible(window: Window, visible: bool) -> Result<(), String> {
+    let state = window.state::<AppState>();
+    let guard = state.renderer.lock().map_err(|e| e.to_string())?;
+    if let Some(vk) = guard.as_ref() {
+        renderer::set_visible(vk, visible);
+    }
+    Ok(())
 }
 
 #[tauri::command]

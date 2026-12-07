@@ -1,6 +1,5 @@
 //! Minimal RenderWare DFF geometry extractor (positions, indices, optional UV).
 use serde::Serialize;
-use std::io::Read;
 
 const ID_STRUCT: u32 = 0x01;
 #[allow(dead_code)]
@@ -30,6 +29,13 @@ pub struct DffMesh {
     pub normals: Vec<f32>,
     pub uvs: Vec<f32>, // uv uv ...
     pub indices: Vec<u32>,
+}
+
+/// Модель = геометрия + имена текстур из материалов (для поиска в TXD)
+#[derive(Debug, Clone, Serialize)]
+pub struct DffModel {
+    pub mesh: DffMesh,
+    pub texture_names: Vec<String>,
 }
 
 struct Reader<'a> {
@@ -118,7 +124,17 @@ fn parse_geometry_body(data: &[u8]) -> Option<(Vec<f32>, Vec<f32>, Vec<f32>, Vec
     // tex coords sets...
 
     let has_verts = true;
-    let has_normals = (flags & 0x10) != 0;
+    
+    // RW 3.6 (GTA SA) flags:
+    // bit 0: normals present
+    // bit 1: prelit colors present
+    // bit 2: texturing (UVs)
+    // bits 16-23: number of UV sets
+    let has_normals = (flags & 0x01) != 0;
+    let has_prelit = (flags & 0x02) != 0;
+    let has_tex = (flags & 0x04) != 0;
+    let tex_sets = ((flags >> 16) & 0xFF) as usize;
+
     let has_prelit = (flags & 0x08) != 0;
     let tex_sets = ((flags >> 16) & 0xFF) as usize;
     let has_tex = tex_sets > 0 || (flags & 0x04) != 0;
@@ -233,15 +249,73 @@ fn walk(data: &[u8], depth: usize, out: &mut Vec<DffMesh>, name: &str) {
     }
 }
 
-pub fn parse_dff(data: &[u8], name: &str) -> Result<DffMesh, String> {
+/// Рекурсивно собираем имена текстур: чанк 0x06 (Texture) → Extension 0x03 → String 0x02
+fn collect_texture_names(data: &[u8], out: &mut Vec<String>, depth: usize) {
+    if depth > 24 { return; }
+    let mut r = Reader::new(data);
+    while r.remaining() >= 12 {
+        let start = r.pos;
+        let Some((id, size, _ver)) = r.chunk_header() else { break };
+        let plen = size as usize;
+        if r.remaining() < plen { break; }
+        let payload = &r.data[r.pos..r.pos + plen];
+        r.pos += plen;
+        if id == ID_TEXTURE {
+            // Texture STRUCT = 16 байт, затем Extension с именем
+            let mut tr = Reader::new(payload);
+            if tr.remaining() >= 16 { tr.skip(16); }
+            collect_names_from_extension(&mut tr, out, depth + 1);
+        } else if id == ID_MATLIST || id == ID_EXTENSION || id == ID_CLUMP
+            || id == ID_GEOMETRYLIST || id == ID_ATOMIC || id == ID_GEOMETRY {
+            collect_texture_names(payload, out, depth + 1);
+        }
+        if start == r.pos { break; }
+    }
+}
+
+/// В Extension ищем чанки 0x02 (String) — это имена текстур/материалов
+fn collect_names_from_extension(r: &mut Reader, out: &mut Vec<String>, depth: usize) {
+    if depth > 16 { return; }
+    while r.remaining() >= 12 {
+        let start = r.pos;
+        let Some((id, size, _ver)) = r.chunk_header() else { break };
+        let plen = size as usize;
+        if r.remaining() < plen { break; }
+        let payload = &r.data[r.pos..r.pos + plen];
+        r.pos += plen;
+        if id == ID_STRING {
+            // RW string: u32 len + bytes
+            if payload.len() >= 4 {
+                let len = u32::from_le_bytes(payload[0..4].try_into().unwrap()) as usize;
+                if len > 0 && len < 64 && payload.len() >= 4 + len {
+                    let s = String::from_utf8_lossy(&payload[4..4 + len]).trim().to_string();
+                    if !s.is_empty() { out.push(s); }
+                }
+            }
+        } else if id == ID_EXTENSION {
+            let mut sub = Reader::new(payload);
+            collect_names_from_extension(&mut sub, out, depth + 1);
+        }
+        if start == r.pos { break; }
+    }
+}
+
+pub fn parse_dff_model(data: &[u8], name: &str) -> Result<DffModel, String> {
     let mut meshes = vec![];
     walk(data, 0, &mut meshes, name);
-    // pick largest mesh
     meshes.sort_by_key(|m| std::cmp::Reverse(m.indices.len()));
-    meshes
-        .into_iter()
-        .next()
-        .ok_or_else(|| format!("No geometry in DFF: {name}"))
+    let mesh = meshes.into_iter().next().ok_or_else(|| format!("No geometry in DFF: {name}"))?;
+    let mut texture_names = vec![];
+    collect_texture_names(data, &mut texture_names, 0);
+    // дедупликация
+    let mut seen = std::collections::HashSet::new();
+    texture_names.retain(|t| seen.insert(t.to_lowercase()));
+    Ok(DffModel { mesh, texture_names })
+}
+
+/// Старый API для совместимости (используется командой load_gta_dff_mesh)
+pub fn parse_dff(data: &[u8], name: &str) -> Result<DffMesh, String> {
+    Ok(parse_dff_model(data, name)?.mesh)
 }
 
 /// Read DFF bytes from IMG by entry name (e.g. "aircon.dff")
@@ -291,23 +365,16 @@ pub fn extract_from_img(img_path: &std::path::Path, entry_name: &str) -> Result<
     Err(format!("Entry not found in IMG: {entry_name}"))
 }
 
-pub fn load_dff_mesh(
-    gta_root: &std::path::Path,
-    model_name: &str,
-) -> Result<DffMesh, String> {
+/// Загрузка модели (геометрия + имена текстур) из loose-файла или IMG
+pub fn load_dff_model(gta_root: &std::path::Path, model_name: &str) -> Result<DffModel, String> {
     let models = gta_root.join("models");
-    // try loose file first
-    let loose = models.join(format!("{}.dff", model_name.trim_end_matches(".dff")));
+    let clean = model_name.trim_end_matches(".dff").to_string();
+    let loose = models.join(format!("{}.dff", clean));
     if loose.exists() {
         let data = std::fs::read(&loose).map_err(|e| e.to_string())?;
-        return parse_dff(&data, model_name);
+        return parse_dff_model(&data, model_name);
     }
-    // gta3.img / gta_int.img
-    let mut imgs = vec![
-        models.join("gta3.img"),
-        models.join("gta_int.img"),
-        models.join("player.img"),
-    ];
+    let mut imgs = vec![models.join("gta3.img"), models.join("gta_int.img"), models.join("player.img")];
     if let Ok(rd) = std::fs::read_dir(&models) {
         for e in rd.flatten() {
             let p = e.path();
@@ -318,11 +385,9 @@ pub fn load_dff_mesh(
     }
     let mut last_err = String::from("no img");
     for img in imgs {
-        if !img.exists() {
-            continue;
-        }
+        if !img.exists() { continue; }
         match extract_from_img(&img, model_name) {
-            Ok(data) => match parse_dff(&data, model_name) {
+            Ok(data) => match parse_dff_model(&data, model_name) {
                 Ok(m) => return Ok(m),
                 Err(e) => last_err = e,
             },
@@ -330,4 +395,9 @@ pub fn load_dff_mesh(
         }
     }
     Err(last_err)
+}
+
+/// Старая сигнатура — только геометрия
+pub fn load_dff_mesh(gta_root: &std::path::Path, model_name: &str) -> Result<DffMesh, String> {
+    Ok(load_dff_model(gta_root, model_name)?.mesh)
 }

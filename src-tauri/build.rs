@@ -16,6 +16,8 @@ fn main() {
     for (input, output) in [
         ("shaders/shader.vert", "shader_vert.spv"),
         ("shaders/shader.frag", "shader_frag.spv"),
+        ("shaders/grid.vert", "grid_vert.spv"),
+        ("shaders/grid.frag", "grid_frag.spv"),
     ] {
         println!("cargo:rerun-if-changed={}", input);
         let out = out_dir.join(output);

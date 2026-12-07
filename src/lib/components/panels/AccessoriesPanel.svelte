@@ -2,6 +2,10 @@
   import { onDestroy, onMount } from 'svelte';
   import * as THREE from 'three';
   import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+  import Shirt from '@lucide/svelte/icons/shirt';
+  import FileCode2 from '@lucide/svelte/icons/file-code-2';
+  import Eye from '@lucide/svelte/icons/eye';
+  import PanelShell from '$lib/components/PanelShell.svelte';
 
   let host: HTMLDivElement;
   let bone = $state(2);
@@ -16,26 +20,13 @@
     'Left forearm', 'Right forearm', 'Left clavicle', 'Right clavicle', 'Neck', 'Jaw'
   ];
 
-  // rough local attach points on mannequin (Three space, Y up)
+  // Позиции костей на манекене
   const bonePos: Record<number, [number, number, number]> = {
-    1: [0, 1.1, 0],
-    2: [0, 1.55, 0.05],
-    3: [-0.35, 1.35, 0],
-    4: [0.35, 1.35, 0],
-    5: [-0.55, 1.05, 0],
-    6: [0.55, 1.05, 0],
-    7: [-0.15, 0.7, 0],
-    8: [0.15, 0.7, 0],
-    9: [-0.15, 0.15, 0.05],
-    10: [0.15, 0.15, 0.05],
-    11: [0.15, 0.4, 0],
-    12: [-0.15, 0.4, 0],
-    13: [-0.45, 1.2, 0],
-    14: [0.45, 1.2, 0],
-    15: [-0.2, 1.45, 0],
-    16: [0.2, 1.45, 0],
-    17: [0, 1.48, 0.02],
-    18: [0, 1.42, 0.08]
+    1: [0, 1.1, 0], 2: [0, 1.55, 0.05], 3: [-0.35, 1.35, 0], 4: [0.35, 1.35, 0],
+    5: [-0.55, 1.05, 0], 6: [0.55, 1.05, 0], 7: [-0.15, 0.7, 0], 8: [0.15, 0.7, 0],
+    9: [-0.15, 0.15, 0.05], 10: [0.15, 0.15, 0.05], 11: [0.15, 0.4, 0], 12: [-0.15, 0.4, 0],
+    13: [-0.45, 1.2, 0], 14: [0.45, 1.2, 0], 15: [-0.2, 1.45, 0], 16: [0.2, 1.45, 0],
+    17: [0, 1.48, 0.02], 18: [0, 1.42, 0.08]
   };
 
   let renderer: THREE.WebGLRenderer;
@@ -52,18 +43,14 @@
     const pants = new THREE.MeshStandardMaterial({ color: 0x2a2e38, roughness: 0.85 });
 
     const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.22, 0.45, 6, 12), cloth);
-    torso.position.y = 1.15;
-    g.add(torso);
+    torso.position.y = 1.15; g.add(torso);
 
     const head = new THREE.Mesh(new THREE.SphereGeometry(0.16, 16, 12), skin);
-    head.position.y = 1.58;
-    g.add(head);
+    head.position.y = 1.58; g.add(head);
 
     const addLimb = (mat: THREE.Material, y: number, x: number, len: number, r = 0.07) => {
       const m = new THREE.Mesh(new THREE.CapsuleGeometry(r, len, 4, 8), mat);
-      m.position.set(x, y, 0);
-      g.add(m);
-      return m;
+      m.position.set(x, y, 0); g.add(m);
     };
     addLimb(skin, 1.15, -0.32, 0.35);
     addLimb(skin, 1.15, 0.32, 0.35);
@@ -72,7 +59,7 @@
     addLimb(skin, 0.18, -0.12, 0.12, 0.06);
     addLimb(skin, 0.18, 0.12, 0.12, 0.06);
 
-    // markers for bones
+    // Маркеры костей
     for (const [k, pos] of Object.entries(bonePos)) {
       const dot = new THREE.Mesh(
         new THREE.SphereGeometry(0.03, 8, 8),
@@ -167,45 +154,114 @@
   });
 </script>
 
-<div class="panel">
-  <h2>Аксессуары · 3D скин</h2>
+<PanelShell icon={Shirt} title="Аксессуары персонажа" subtitle="Конструктор SetPlayerAttachedObject">
   <div class="grid">
-    <div class="form">
-      <label>Model ID <input type="number" bind:value={model} /></label>
-      <label>Bone
+    <!-- Форма параметров -->
+    <div class="form-card">
+      <div class="card-head"><Shirt size={14} /> Параметры</div>
+      <label class="row">
+        <span>Model ID</span>
+        <input type="number" bind:value={model} />
+      </label>
+      <label class="row">
+        <span>Bone</span>
         <select bind:value={bone}>
           {#each bones as b, i}<option value={i + 1}>{i + 1}. {b}</option>{/each}
         </select>
       </label>
+
+      <div class="section-head">Offset</div>
       <div class="xyz">
-        <label>off X <input type="number" step="0.01" bind:value={ox} /></label>
-        <label>off Y <input type="number" step="0.01" bind:value={oy} /></label>
-        <label>off Z <input type="number" step="0.01" bind:value={oz} /></label>
+        <label>X <input type="number" step="0.01" bind:value={ox} /></label>
+        <label>Y <input type="number" step="0.01" bind:value={oy} /></label>
+        <label>Z <input type="number" step="0.01" bind:value={oz} /></label>
       </div>
+
+      <div class="section-head">Rotation</div>
       <div class="xyz">
-        <label>rot X <input type="number" step="1" bind:value={rx} /></label>
-        <label>rot Y <input type="number" step="1" bind:value={ry} /></label>
-        <label>rot Z <input type="number" step="1" bind:value={rz} /></label>
+        <label>X <input type="number" step="1" bind:value={rx} /></label>
+        <label>Y <input type="number" step="1" bind:value={ry} /></label>
+        <label>Z <input type="number" step="1" bind:value={rz} /></label>
       </div>
+
+      <div class="section-head">Scale</div>
       <div class="xyz">
-        <label>scale X <input type="number" step="0.05" bind:value={sx} /></label>
-        <label>scale Y <input type="number" step="0.05" bind:value={sy} /></label>
-        <label>scale Z <input type="number" step="0.05" bind:value={sz} /></label>
+        <label>X <input type="number" step="0.05" bind:value={sx} /></label>
+        <label>Y <input type="number" step="0.05" bind:value={sy} /></label>
+        <label>Z <input type="number" step="0.05" bind:value={sz} /></label>
       </div>
-      <pre class="code">{code}</pre>
+
+      <div class="code-card">
+        <div class="card-head"><FileCode2 size={14} /> Сгенерированный код</div>
+        <pre class="code">{code}</pre>
+      </div>
     </div>
-    <div class="view" bind:this={host}></div>
+
+    <!-- 3D Preview -->
+    <div class="preview-col">
+      <div class="preview-card">
+        <div class="card-head"><Eye size={14} /> Превью</div>
+        <div class="view" bind:this={host}></div>
+        <div class="hint">СКМ — вращение · Колесо — зум</div>
+      </div>
+    </div>
   </div>
-</div>
+</PanelShell>
 
 <style>
-  .panel { padding: 16px; overflow: auto; flex: 1; display: flex; flex-direction: column; min-height: 0; }
-  h2 { margin-bottom: 12px; font-size: 16px; }
-  .grid { flex: 1; display: grid; grid-template-columns: 280px 1fr; gap: 16px; min-height: 360px; }
-  .form { display: flex; flex-direction: column; gap: 8px; }
-  label { font-size: 12px; color: var(--text-muted); display: flex; flex-direction: column; gap: 4px; }
-  input, select { padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-panel); color: var(--text); }
+  .grid { display: grid; grid-template-columns: 320px 1fr; gap: 14px; min-height: 380px; flex: 1; }
+  .form-card, .preview-card {
+    background: var(--bg-panel); border: 1px solid var(--border-soft);
+    border-radius: var(--radius-lg); padding: 14px 16px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .card-head {
+    display: flex; align-items: center; gap: 7px;
+    font-size: 10.5px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.5px; color: var(--text-muted);
+    padding-bottom: 8px; border-bottom: 1px solid var(--border-soft);
+  }
+  .section-head {
+    font-size: 10px; font-weight: 700; text-transform: uppercase;
+    letter-spacing: 0.6px; color: var(--accent); margin-top: 6px;
+  }
+  .row {
+    display: flex; align-items: center; gap: 10px;
+    font-size: 12px; color: var(--text-muted);
+  }
+  .row > span {
+    min-width: 70px; font-size: 10.5px; font-weight: 700;
+    text-transform: uppercase; letter-spacing: 0.5px;
+  }
+  .row input, .row select { flex: 1; padding: 7px 10px; font-size: 12.5px; }
+
   .xyz { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
-  .view { min-height: 360px; border: 1px solid var(--border); border-radius: 12px; overflow: hidden; background: #12161e; }
-  .code { margin-top: 8px; padding: 10px; background: #0a0c10; border-radius: 8px; font-size: 11px; overflow: auto; }
+  .xyz label {
+    display: flex; flex-direction: column; gap: 3px;
+    font-size: 10px; color: var(--text-muted); font-weight: 600;
+  }
+  .xyz input { padding: 6px 8px; font-size: 12px; text-align: right; }
+
+  .code-card {
+    background: var(--bg); border: 1px solid var(--border-soft);
+    border-radius: var(--radius); padding: 10px 12px; margin-top: 4px;
+  }
+  .code-card .card-head { padding-bottom: 6px; }
+  .code {
+    margin: 0; padding: 4px 0 0;
+    font-family: Consolas, 'Courier New', monospace; font-size: 11.5px;
+    color: #b0b6c0; overflow: auto; white-space: pre-wrap; user-select: text;
+  }
+
+  .preview-col { display: flex; flex-direction: column; min-width: 0; }
+  .preview-card { flex: 1; min-height: 0; }
+  .view { flex: 1; min-height: 300px; overflow: hidden; background: #12161e; border-radius: 12px; }
+  .hint {
+    text-align: center; font-size: 11px; color: var(--text-muted);
+    padding: 6px 0 2px;
+  }
+
+  @media (max-width: 900px) {
+    .grid { grid-template-columns: 1fr; }
+  }
 </style>

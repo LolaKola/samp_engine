@@ -3,6 +3,9 @@
   import Save from '@lucide/svelte/icons/save';
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
   import CircleHelp from '@lucide/svelte/icons/circle-help';
+  import FileCog from '@lucide/svelte/icons/file-cog';
+  import FolderOpen from '@lucide/svelte/icons/folder-open';
+  import PanelShell from '$lib/components/PanelShell.svelte';
   import { projectInfo, joinProjectPath } from '$lib/stores/project';
   import { invoke } from '@tauri-apps/api/core';
 
@@ -39,6 +42,7 @@
     $projectInfo ? joinProjectPath($projectInfo.root, 'server.cfg') : null
   );
 
+  // Парсинг cfg в набор полей формы
   function parseCfg(text: string): Field[] {
     const map = new Map<string, string>();
     for (const line of text.split(/\r?\n/)) {
@@ -59,16 +63,9 @@
         ['lanmode','announce','query'].includes(key) ? 'toggle'
         : ['maxplayers','port','maxnpc','onfoot_rate','incar_rate','weapon_rate','stream_rate'].includes(key) ? 'number'
         : 'text';
-      out.push({
-        key,
-        label: key,
-        value: val,
-        type,
-        tip: TIPS[key] ?? key
-      });
+      out.push({ key, label: key, value: val, type, tip: TIPS[key] ?? key });
       map.delete(key);
     }
-    // unknown keys
     for (const [key, value] of map) {
       out.push({ key, label: key, value, type: 'text', tip: 'Пользовательский параметр' });
     }
@@ -115,39 +112,45 @@
 
   onMount(load);
   $effect(() => {
-    // reload when project changes
     void $projectInfo;
     load();
   });
 </script>
 
-<div class="panel">
-  <header class="head">
-    <div>
-      <h2>server.cfg</h2>
-      <p>{cfgPath ?? 'Проект не открыт'}</p>
+<PanelShell icon={FileCog} title="server.cfg" subtitle="Конфигурация сервера SA-MP">
+  {#snippet actions()}
+    <div class="view-toggle">
+      <button class:active={view === 'form'} onclick={() => { view = 'form'; fields = parseCfg(rawText); }}>Форма</button>
+      <button class:active={view === 'raw'} onclick={() => { view = 'raw'; rawText = toCfgText(fields); }}>Текст</button>
     </div>
-    <div class="actions">
-      <div class="view-toggle">
-        <button class:active={view === 'form'} onclick={() => { view = 'form'; fields = parseCfg(rawText); }}>Форма</button>
-        <button class:active={view === 'raw'} onclick={() => { view = 'raw'; rawText = toCfgText(fields); }}>Текст</button>
-      </div>
-      <button class="btn" onclick={load}><RotateCcw size={14} /> Обновить</button>
-      <button class="btn primary" onclick={save} disabled={!cfgPath}><Save size={14} /> Сохранить</button>
-    </div>
-  </header>
+    <button class="btn" onclick={load}><RotateCcw size={14} /> Обновить</button>
+    <button class="btn primary" onclick={save} disabled={!cfgPath}><Save size={14} /> Сохранить</button>
+  {/snippet}
 
-  {#if msg}<div class="msg" class:dirty>{msg}{dirty ? ' · есть изменения' : ''}</div>{/if}
+  <!-- Путь к файлу -->
+  <div class="path-line">
+    <FolderOpen size={13} />
+    <span>{cfgPath ?? 'Проект не открыт'}</span>
+    {#if dirty}<span class="dirty-chip">есть изменения</span>{/if}
+  </div>
+
+  {#if msg}<div class="msg" class:bad={msg.startsWith('Ошибка')}>{msg}</div>{/if}
 
   {#if !$projectInfo}
-    <div class="empty">Открой проект, чтобы редактировать server.cfg на диске</div>
+    <div class="empty-state">
+      <FolderOpen size={32} />
+      <p>Открой проект, чтобы редактировать server.cfg на диске</p>
+    </div>
   {:else if view === 'form'}
     <div class="fields">
       {#each fields as f}
         <div class="field">
           <div class="meta">
             <label for={f.key}>{f.label}</label>
-            <span class="help" title={f.tip}><CircleHelp size={13} /><span class="tip">{f.tip}</span></span>
+            <span class="help">
+              <CircleHelp size={13} />
+              <span class="tip">{f.tip}</span>
+            </span>
           </div>
           {#if f.type === 'toggle'}
             <button type="button" class="toggle" class:on={f.value === '1'} onclick={() => toggle(f)} id={f.key}>
@@ -156,7 +159,7 @@
           {:else if f.type === 'number'}
             <input id={f.key} type="number" bind:value={f.value} oninput={() => (dirty = true)} />
           {:else}
-            <input id={f.key} type="text" bind:value={f.value} oninput={() => (dirty = true)} />
+            <input id={f.key} type="text" bind:value={f.value} spellcheck="false" oninput={() => (dirty = true)} />
           {/if}
         </div>
       {/each}
@@ -164,34 +167,107 @@
   {:else}
     <textarea bind:value={rawText} oninput={() => (dirty = true)} spellcheck="false"></textarea>
   {/if}
-</div>
+</PanelShell>
 
 <style>
-  .panel { flex: 1; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
-  .head { display: flex; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--border); background: var(--bg-panel); }
-  h2 { font-size: 16px; font-weight: 650; }
-  .head p { font-size: 11.5px; color: var(--text-muted); word-break: break-all; }
-  .actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
-  .view-toggle { display: flex; padding: 3px; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 8px; }
-  .view-toggle button { padding: 5px 10px; border-radius: 6px; font-size: 12px; color: var(--text-dim); }
-  .view-toggle button.active { background: var(--accent); color: #0c0e12; }
-  .btn { display: flex; align-items: center; gap: 6px; padding: 7px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-elevated); font-size: 12.5px; }
-  .btn.primary { background: var(--accent); border-color: var(--accent); color: #0c0e12; }
-  .btn:disabled { opacity: 0.45; }
-  .msg { padding: 8px 18px; font-size: 12.5px; color: #3dd68c; }
-  .fields { flex: 1; overflow: auto; padding: 12px 18px; display: flex; flex-direction: column; gap: 4px; }
-  .field { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px; border-radius: 8px; }
-  .field:hover { background: var(--bg-elevated); }
-  .meta { display: flex; align-items: center; gap: 6px; }
-  label { font-size: 13px; font-weight: 500; }
-  .help { position: relative; color: #5b9cff; display: grid; place-items: center; cursor: help; }
-  .tip { display: none; position: absolute; left: 0; top: 100%; z-index: 5; width: 240px; padding: 8px 10px; background: #1a1e26; border: 1px solid #2e3542; border-radius: 8px; font-size: 12px; color: #c8ced8; }
-  .help:hover .tip { display: block; }
-  input { width: 180px; padding: 6px 8px; text-align: right; }
-  .toggle { width: 40px; height: 22px; border-radius: 11px; background: var(--bg-hover); border: 1px solid var(--border); position: relative; }
-  .toggle.on { background: var(--accent); border-color: var(--accent); }
-  .knob { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform 0.15s; }
+  .btn {
+    display: flex; align-items: center; gap: 6px;
+    padding: 8px 13px; border-radius: var(--radius);
+    border: 1px solid var(--border); background: var(--bg-elevated);
+    font-size: 12.5px; font-weight: 500;
+  }
+  .btn:hover { background: var(--bg-hover); transform: translateY(-1px); }
+  .btn.primary {
+    background: var(--gradient-accent); border-color: transparent; color: #14100c; font-weight: 600;
+    box-shadow: 0 4px 14px var(--accent-glow);
+  }
+  .btn.primary:hover { filter: brightness(1.08); }
+  .btn:disabled { opacity: 0.45; pointer-events: none; }
+
+  /* Переключатель Форма/Текст */
+  .view-toggle {
+    display: flex; padding: 3px;
+    background: var(--bg-input); border: 1px solid var(--border-soft);
+    border-radius: var(--radius);
+  }
+  .view-toggle button { padding: 5px 12px; border-radius: 6px; font-size: 12px; font-weight: 500; color: var(--text-dim); }
+  .view-toggle button.active { background: var(--gradient-accent); color: #14100c; font-weight: 600; }
+
+  .path-line {
+    display: flex; align-items: center; gap: 8px;
+    padding: 8px 12px; font-size: 11.5px; color: var(--text-muted);
+    background: var(--bg-panel); border: 1px solid var(--border-soft);
+    border-radius: var(--radius);
+  }
+  .path-line span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dirty-chip {
+    margin-left: auto; flex-shrink: 0;
+    padding: 2px 9px; border-radius: 999px;
+    font-size: 10.5px; font-weight: 600;
+    color: var(--warning); background: rgba(245, 165, 36, 0.1);
+    border: 1px solid rgba(245, 165, 36, 0.28);
+  }
+
+  .msg { font-size: 12px; color: #8dffb0; padding: 0 2px; }
+  .msg.bad { color: #ffb4b0; }
+
+  .empty-state {
+    flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 12px; color: var(--text-muted);
+  }
+  .empty-state p { font-size: 13px; }
+
+  /* Поля формы */
+  .fields { display: flex; flex-direction: column; gap: 2px; }
+  .field {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 9px 12px; border-radius: var(--radius);
+    border: 1px solid transparent;
+    transition: background 0.12s ease, border-color 0.12s ease;
+  }
+  .field:hover { background: var(--bg-panel); border-color: var(--border-soft); }
+  .meta { display: flex; align-items: center; gap: 7px; }
+  label { font-size: 12.5px; font-weight: 500; font-family: Consolas, monospace; }
+
+  /* Стеклянный тултип */
+  .help { position: relative; color: var(--info); display: grid; place-items: center; cursor: help; }
+  .tip {
+    display: none; position: absolute; left: -8px; top: calc(100% + 6px); z-index: 20;
+    width: 250px; padding: 9px 12px;
+    background: var(--glass); backdrop-filter: blur(14px);
+    border: 1px solid var(--glass-border); border-radius: var(--radius);
+    box-shadow: var(--shadow-sm);
+    font-size: 11.5px; color: var(--text-dim); line-height: 1.45;
+    font-family: 'Segoe UI', system-ui, sans-serif; font-weight: 400;
+  }
+  .help:hover .tip { display: block; animation: tipIn 0.14s ease; }
+  @keyframes tipIn { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: none; } }
+
+  input { width: 200px; padding: 7px 10px; text-align: right; font-size: 12.5px; }
+
+  /* Toggle-switch: градиент во включённом состоянии */
+  .toggle {
+    width: 42px; height: 24px; border-radius: 12px; flex-shrink: 0;
+    background: var(--bg-input); border: 1px solid var(--border);
+    position: relative; transition: background 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+  }
+  .toggle.on {
+    background: var(--gradient-accent); border-color: transparent;
+    box-shadow: 0 2px 10px var(--accent-glow);
+  }
+  .knob {
+    position: absolute; top: 2px; left: 2px;
+    width: 18px; height: 18px; border-radius: 50%;
+    background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+    transition: transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
   .toggle.on .knob { transform: translateX(18px); }
-  textarea { flex: 1; margin: 12px 18px 18px; padding: 14px; font-family: Consolas, monospace; font-size: 13px; resize: none; background: var(--bg-panel); border: 1px solid var(--border); border-radius: 8px; color: var(--text); }
-  .empty { padding: 24px; color: var(--text-muted); }
+
+  textarea {
+    flex: 1; min-height: 200px; padding: 14px;
+    font-family: Consolas, 'Courier New', monospace; font-size: 13px;
+    resize: none; background: #0a0c10;
+    border: 1px solid var(--border-soft); border-radius: var(--radius-lg);
+    color: var(--text); user-select: text;
+  }
 </style>
