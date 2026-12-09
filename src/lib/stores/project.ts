@@ -145,8 +145,10 @@ async function afterOpen(info: ProjectInfo) {
   await refreshTree();
   // load visual graph
   try {
-    const graphPath = joinPath(info.root, info.manifest.visual_graph);
-    const json = await invoke<string>('read_project_file', { path: graphPath });
+    const json = await invoke<string>('read_project_file', {
+      root: info.root,
+      relativePath: info.manifest.visual_graph
+    });
     const data = JSON.parse(json);
     loadProject(data);
   } catch (e) {
@@ -207,11 +209,18 @@ export async function saveProjectFiles() {
   const graphJson = toJSON();
   const code = generatePawnCode();
 
-  const graphPath = joinPath(info.root, info.manifest.visual_graph);
-  const codePath = joinPath(info.root, info.manifest.main_script);
+  await invoke('write_project_file', {
+    root: info.root,
+    relativePath: info.manifest.visual_graph,
+    content: graphJson
+  });
 
-  await invoke('write_project_file', { path: graphPath, content: graphJson });
-  await invoke('write_project_file', { path: codePath, content: code });
+  await invoke('write_project_file', {
+    root: info.root,
+    relativePath: info.manifest.main_script,
+    content: code
+  });
+
   await invoke('log_message', {
     root: info.root,
     file: 'engine.log',

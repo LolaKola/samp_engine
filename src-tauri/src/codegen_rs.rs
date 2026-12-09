@@ -62,19 +62,37 @@ fn event_sig(kind: &str) -> Option<(&'static str, &'static str)> {
         "event_init" => ("public OnGameModeInit()", "    return 1;"),
         "event_exit" => ("public OnGameModeExit()", "    return 1;"),
         "event_connect" => ("public OnPlayerConnect(playerid)", "    return 1;"),
-        "event_disconnect" => ("public OnPlayerDisconnect(playerid, reason)", "    return 1;"),
+        "event_disconnect" => (
+            "public OnPlayerDisconnect(playerid, reason)",
+            "    return 1;",
+        ),
         "event_spawn" => ("public OnPlayerSpawn(playerid)", "    return 1;"),
-        "event_command" => ("public OnPlayerCommandText(playerid, cmdtext[])", "    return 0;"),
+        "event_command" => (
+            "public OnPlayerCommandText(playerid, cmdtext[])",
+            "    return 0;",
+        ),
         "event_dialog" => (
             "public OnDialogResponse(playerid, dialogid, response, listitem, inputtext[])",
             "    return 1;",
         ),
         "event_update" => ("public OnPlayerUpdate(playerid)", "    return 1;"),
-        "event_death" => ("public OnPlayerDeath(playerid, killerid, reason)", "    return 1;"),
+        "event_death" => (
+            "public OnPlayerDeath(playerid, killerid, reason)",
+            "    return 1;",
+        ),
         "event_text" => ("public OnPlayerText(playerid, text[])", "    return 1;"),
-        "event_request_class" => ("public OnPlayerRequestClass(playerid, classid)", "    return 1;"),
-        "event_state" => ("public OnPlayerStateChange(playerid, newstate, oldstate)", "    return 1;"),
-        "event_key" => ("public OnPlayerKeyStateChange(playerid, newkeys, oldkeys)", "    return 1;"),
+        "event_request_class" => (
+            "public OnPlayerRequestClass(playerid, classid)",
+            "    return 1;",
+        ),
+        "event_state" => (
+            "public OnPlayerStateChange(playerid, newstate, oldstate)",
+            "    return 1;",
+        ),
+        "event_key" => (
+            "public OnPlayerKeyStateChange(playerid, newkeys, oldkeys)",
+            "    return 1;",
+        ),
         "event_enter_vehicle" => (
             "public OnPlayerEnterVehicle(playerid, vehicleid, ispassenger)",
             "    return 1;",
@@ -110,10 +128,7 @@ pub fn generate_from_json(json: &str) -> Result<String, String> {
             if outs.is_empty() {
                 out.push_str("    // (empty)\n");
             } else {
-                out.push_str(&format!(
-                    "    // visual: {} connection(s)\n",
-                    outs.len()
-                ));
+                out.push_str(&format!("    // visual: {} connection(s)\n", outs.len()));
             }
             out.push_str(footer);
             out.push_str("\n}\n\n");

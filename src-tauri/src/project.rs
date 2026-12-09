@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 pub const PROJECT_FILE: &str = "samp_engine.project.json";
 
@@ -106,11 +106,71 @@ fn copy_dir_all(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_project_name(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("Имя проекта не может быть пустым".into());
+    }
+
+    if name.trim() != name {
+        return Err("Имя проекта не должно начинаться или заканчиваться пробелом".into());
+    }
+
+    if name == "." || name == ".." {
+        return Err("Недопустимое имя проекта".into());
+    }
+
+    // Запрещаем разделители путей и недопустимые символы Windows.
+    if name.chars().any(|ch| {
+        ch.is_control() || matches!(ch, '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*')
+    }) {
+        return Err("Имя проекта содержит недопустимые символы".into());
+    }
+
+    if name.ends_with('.') {
+        return Err("Имя проекта не может заканчиваться точкой".into());
+    }
+
+    // Windows запрещает такие имена даже с расширениями: CON.txt, NUL.log и т.д.
+    let device_name = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+
+    if matches!(
+        device_name.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    ) {
+        return Err("Это имя зарезервировано системой Windows".into());
+    }
+
+    Ok(())
+}
+
 pub fn create_project(
     parent_dir: &Path,
     name: &str,
     bundled_resources: Option<&Path>,
 ) -> Result<ProjectInfo, String> {
+    validate_project_name(name)?;
+
     let root = parent_dir.join(name);
     if root.exists() {
         return Err(format!("Папка уже существует: {}", root.display()));
@@ -144,11 +204,7 @@ pub fn create_project(
         settings.pawncc_path = "pawno/pawncc.exe".into();
     }
     // Prefer project-local includes
-    settings.include_paths = vec![
-        "pawno/include".into(),
-        "include".into(),
-        "includes".into(),
-    ];
+    settings.include_paths = vec!["pawno/include".into(), "include".into(), "includes".into()];
 
     let manifest = ProjectManifest {
         version: 1,
@@ -185,11 +241,8 @@ pub fn create_project(
             fs::copy(src, &graph_path).map_err(|e| e.to_string())?;
         } else {
             // inline fallback — minimal but non-empty
-            fs::write(
-                &graph_path,
-                include_str!("default_graph.json"),
-            )
-            .map_err(|e| e.to_string())?;
+            fs::write(&graph_path, include_str!("default_graph.json"))
+                .map_err(|e| e.to_string())?;
         }
     }
 
@@ -229,7 +282,10 @@ pub fn open_project(root: &Path) -> Result<ProjectInfo, String> {
         }
     }
     let file = file.ok_or_else(|| {
-        format!("Не найден project.json / {PROJECT_FILE} в {}", root.display())
+        format!(
+            "Не найден project.json / {PROJECT_FILE} в {}",
+            root.display()
+        )
     })?;
     let data = fs::read_to_string(&file).map_err(|e| e.to_string())?;
     let mut manifest: ProjectManifest = serde_json::from_str(&data).map_err(|e| e.to_string())?;
@@ -242,11 +298,8 @@ pub fn open_project(root: &Path) -> Result<ProjectInfo, String> {
         // server binary present
     }
     if manifest.settings.include_paths.is_empty() {
-        manifest.settings.include_paths = vec![
-            "pawno/include".into(),
-            "include".into(),
-            "includes".into(),
-        ];
+        manifest.settings.include_paths =
+            vec!["pawno/include".into(), "include".into(), "includes".into()];
     }
 
     Ok(ProjectInfo {
@@ -284,6 +337,127 @@ pub fn write_text(path: &Path, content: &str) -> Result<(), String> {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     fs::write(path, content).map_err(|e| e.to_string())
+}
+
+/// Проверяет относительный путь и не позволяет выйти за пределы проекта.
+fn resolve_project_path(
+    root: &Path,
+    relative_path: &str,
+    allow_missing_leaf: bool,
+) -> Result<PathBuf, String> {
+    let relative = Path::new(relative_path);
+
+    if relative.as_os_str().is_empty() || relative.is_absolute() {
+        return Err("Путь должен быть относительным к проекту".into());
+    }
+
+    let components: Vec<_> = relative.components().collect();
+
+    if components.is_empty()
+        || components
+            .iter()
+            .any(|component| !matches!(component, Component::Normal(_)))
+    {
+        return Err("Путь содержит недопустимые компоненты".into());
+    }
+
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|e| format!("Не удалось открыть корень проекта: {e}"))?;
+
+    if !canonical_root.is_dir() {
+        return Err("Корень проекта не является папкой".into());
+    }
+
+    let mut current = canonical_root.clone();
+
+    for (index, component) in components.iter().enumerate() {
+        let Component::Normal(part) = component else {
+            return Err("Недопустимый компонент пути".into());
+        };
+
+        current.push(part);
+
+        let is_leaf = index + 1 == components.len();
+
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() {
+                    return Err("Символические ссылки внутри проекта запрещены".into());
+                }
+
+                let resolved = current
+                    .canonicalize()
+                    .map_err(|e| format!("Не удалось проверить путь: {e}"))?;
+
+                if !resolved.starts_with(&canonical_root) {
+                    return Err("Доступ за пределы проекта запрещён".into());
+                }
+
+                if !is_leaf && !resolved.is_dir() {
+                    return Err("Промежуточный элемент пути не является папкой".into());
+                }
+
+                current = resolved;
+            }
+
+            Err(error)
+                if allow_missing_leaf
+                    && is_leaf
+                    && error.kind() == std::io::ErrorKind::NotFound =>
+            {
+                break;
+            }
+
+            Err(error) => {
+                return Err(format!("Не удалось проверить файл проекта: {error}"));
+            }
+        }
+    }
+
+    Ok(current)
+}
+
+pub fn resolve_project_file_path(
+    root: &Path,
+    relative_path: &str,
+    allow_missing_leaf: bool,
+) -> Result<PathBuf, String> {
+    let path = resolve_project_path(root, relative_path, allow_missing_leaf)?;
+
+    if path.exists() && !path.is_file() {
+        return Err("Указанный путь не является файлом".into());
+    }
+
+    Ok(path)
+}
+
+pub fn resolve_project_directory_path(
+    root: &Path,
+    relative_path: &str,
+    allow_missing_leaf: bool,
+) -> Result<PathBuf, String> {
+    let path = resolve_project_path(root, relative_path, allow_missing_leaf)?;
+
+    if path.exists() && !path.is_dir() {
+        return Err("Указанный путь не является папкой".into());
+    }
+
+    Ok(path)
+}
+
+/// Чтение файла относительно корня проекта.
+pub fn read_project_text(root: &Path, relative_path: &str) -> Result<String, String> {
+    let path = resolve_project_file_path(root, relative_path, false)?;
+
+    fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Запись файла относительно корня проекта.
+pub fn write_project_text(root: &Path, relative_path: &str, content: &str) -> Result<(), String> {
+    let path = resolve_project_file_path(root, relative_path, true)?;
+
+    fs::write(&path, content).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 pub fn list_project_tree(root: &Path, max_depth: u32) -> Result<Vec<TreeNode>, String> {
@@ -378,4 +552,69 @@ pub fn find_pawncc_near(root: Option<&Path>) -> Vec<String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_project_name;
+
+    #[test]
+    fn accepts_valid_project_names() {
+        let valid_names = ["My Samp Project", "samp_engine", "project-01", "проект"];
+
+        for name in valid_names {
+            assert!(
+                validate_project_name(name).is_ok(),
+                "Имя должно быть допустимым: {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_project_names() {
+        let invalid_names = [
+            "",
+            " ",
+            ".",
+            "..",
+            "../outside",
+            r"..\outside",
+            r"C:\outside",
+            "/tmp/outside",
+            "bad:name",
+            "CON",
+            "nul.txt",
+            "folder.",
+        ];
+
+        for name in invalid_names {
+            assert!(
+                validate_project_name(name).is_err(),
+                "Имя должно быть отклонено: {name}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod project_path_tests {
+    use super::resolve_project_file_path;
+
+    #[test]
+    fn rejects_parent_directory_traversal() {
+        let root = std::env::current_dir().unwrap();
+
+        assert!(resolve_project_file_path(&root, "../outside.txt", true).is_err());
+
+        assert!(resolve_project_file_path(&root, "folder/../../outside.txt", true).is_err());
+    }
+
+    #[test]
+    fn rejects_absolute_paths() {
+        let root = std::env::current_dir().unwrap();
+
+        let absolute = root.join("outside.txt").to_string_lossy().into_owned();
+
+        assert!(resolve_project_file_path(&root, &absolute, true).is_err());
+    }
 }

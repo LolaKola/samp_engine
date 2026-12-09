@@ -34,7 +34,9 @@ fn find_server_binary(root: &Path) -> Option<PathBuf> {
     if let Ok(rd) = fs::read_dir(root) {
         for e in rd.flatten() {
             let n = e.file_name().to_string_lossy().to_lowercase();
-            if n.contains("samp") && (n.ends_with(".exe") || !n.contains('.')) && n.contains("server")
+            if n.contains("samp")
+                && (n.ends_with(".exe") || !n.contains('.'))
+                && n.contains("server")
             {
                 return Some(e.path());
             }

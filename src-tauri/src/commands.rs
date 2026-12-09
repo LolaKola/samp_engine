@@ -1,36 +1,46 @@
-use crate::vulkan::renderer::{self};
+use crate::txd_parser;
+use crate::vulkan::camera::create_child;
 use crate::vulkan::camera::SharedCam;
-use crate::vulkan::camera::{create_child};
+use crate::vulkan::renderer::{self};
 use crate::AppState;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::sync::mpsc;
 use std::time::Duration;
 use tauri::{Manager, Window};
-use crate::txd_parser;
 
 #[tauri::command]
-pub fn vk_list_txd_rasters(gta_root: String, txd: String) -> Result<Vec<serde_json::Value>, String> {
+pub fn vk_list_txd_rasters(
+    gta_root: String,
+    txd: String,
+) -> Result<Vec<serde_json::Value>, String> {
     match txd_parser::load_txd_rasters(&gta_root, &txd) {
-        Ok(rasters) => {
-            Ok(rasters.iter().map(|r| {
+        Ok(rasters) => Ok(rasters
+            .iter()
+            .map(|r| {
                 serde_json::json!({
                     "name": r.name,
                     "width": r.width,
                     "height": r.height
                 })
-            }).collect())
-        }
-        Err(e) => Err(e.to_string())
+            })
+            .collect()),
+        Err(e) => Err(e.to_string()),
     }
 }
 
 #[tauri::command]
-pub fn vk_apply_texture(window: Window, gta_root: String, txd: String, raster_name: String) -> Result<(), String> {
+pub fn vk_apply_texture(
+    window: Window,
+    gta_root: String,
+    txd: String,
+    raster_name: String,
+) -> Result<(), String> {
     let state = window.state::<AppState>();
     let guard = state.renderer.lock().map_err(|e| e.to_string())?;
     if let Some(vk) = guard.as_ref() {
         // Сохраняем имя растра для применения
-        *vk.pending_tex.lock().map_err(|e| e.to_string())? = Some((gta_root, format!("{}:{}", txd, raster_name)));
+        *vk.pending_tex.lock().map_err(|e| e.to_string())? =
+            Some((gta_root, format!("{}:{}", txd, raster_name)));
     }
     Ok(())
 }
@@ -94,11 +104,21 @@ pub fn vk_load_texture(window: Window, gta_root: String, txd: String) -> Result<
 
 /// Спавн DFF-модели в Vulkan-сцену
 #[tauri::command]
-pub fn vk_spawn_object(window: Window, gta_root: String, model: String, x: f32, y: f32, z: f32) -> Result<(), String> {
+pub fn vk_spawn_object(
+    window: Window,
+    gta_root: String,
+    model: String,
+    x: f32,
+    y: f32,
+    z: f32,
+) -> Result<(), String> {
     let state = window.state::<AppState>();
     let guard = state.renderer.lock().map_err(|e| e.to_string())?;
     if let Some(vk) = guard.as_ref() {
-        vk.pending_models.lock().map_err(|e| e.to_string())?.push((gta_root, model, [x, y, z]));
+        vk.pending_models
+            .lock()
+            .map_err(|e| e.to_string())?
+            .push((gta_root, model, [x, y, z]));
     }
     Ok(())
 }

@@ -497,7 +497,7 @@ export function createEmptyProject(name = 'Untitled'): VisualProject {
     x: 72,
     y: startY + i * gap,
     pins: ev.pins,
-    pinValues: {} as Record<string, PinValue>
+    pinValues: {} as Record<string, string>
   }));
   return {
     version: 1,

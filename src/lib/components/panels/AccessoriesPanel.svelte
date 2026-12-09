@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import * as THREE from 'three';
-  import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+  // import * as THREE from 'three'; ИЗБАВЛЯЕМСЯ ОТ three.js так как у нас Vulkan (ash)!!!
+  // import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'; ИЗБАВЛЯЕМСЯ ОТ three.js так как у нас Vulkan (ash)!!!
   import Shirt from '@lucide/svelte/icons/shirt';
   import FileCode2 from '@lucide/svelte/icons/file-code-2';
   import Eye from '@lucide/svelte/icons/eye';
@@ -29,59 +29,59 @@
     17: [0, 1.48, 0.02], 18: [0, 1.42, 0.08]
   };
 
-  let renderer: THREE.WebGLRenderer;
-  let scene: THREE.Scene;
-  let camera: THREE.PerspectiveCamera;
-  let controls: OrbitControls;
-  let accMesh: THREE.Mesh;
+  // let renderer: THREE.WebGLRenderer;   ИЗБАВЛЯЕМСЯ ОТ three.js так как у нас Vulkan (ash)!!!
+  // let scene: THREE.Scene;              ИЗБАВЛЯЕМСЯ ОТ three.js так как у нас Vulkan (ash)!!!
+  // let camera: THREE.PerspectiveCamera; ИЗБАВЛЯЕМСЯ ОТ three.js так как у нас Vulkan (ash)!!!
+  // let controls: OrbitControls;         ИЗБАВЛЯЕМСЯ ОТ three.js так как у нас Vulkan (ash)!!!
+  // let accMesh: THREE.Mesh;             ИЗБАВЛЯЕМСЯ ОТ three.js так как у нас Vulkan (ash)!!!
   let anim = 0;
 
   function buildMannequin() {
-    const g = new THREE.Group();
-    const skin = new THREE.MeshStandardMaterial({ color: 0xc4a574, roughness: 0.7 });
-    const cloth = new THREE.MeshStandardMaterial({ color: 0x3a5a8c, roughness: 0.8 });
-    const pants = new THREE.MeshStandardMaterial({ color: 0x2a2e38, roughness: 0.85 });
+    // const g = new THREE.Group();                                                         ИЗБАВЛЯЕМСЯ ОТ three.js так как у нас Vulkan (ash)!!!
+    // const skin = new THREE.MeshStandardMaterial({ color: 0xc4a574, roughness: 0.7 });    ИЗБАВЛЯЕМСЯ ОТ three.js так как у нас Vulkan (ash)!!!
+    // const cloth = new THREE.MeshStandardMaterial({ color: 0x3a5a8c, roughness: 0.8 });   ИЗБАВЛЯЕМСЯ ОТ three.js так как у нас Vulkan (ash)!!!
+    // const pants = new THREE.MeshStandardMaterial({ color: 0x2a2e38, roughness: 0.85 });  ИЗБАВЛЯЕМСЯ ОТ three.js так как у нас Vulkan (ash)!!!
 
-    const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.22, 0.45, 6, 12), cloth);
-    torso.position.y = 1.15; g.add(torso);
+    // const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.22, 0.45, 6, 12), cloth);
+    // torso.position.y = 1.15; g.add(torso); ИЗБАВЛЯЕМСЯ ОТ three.js так как у нас Vulkan (ash)!!!
 
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.16, 16, 12), skin);
-    head.position.y = 1.58; g.add(head);
+    // const head = new THREE.Mesh(new THREE.SphereGeometry(0.16, 16, 12), skin); ИЗБАВЛЯЕМСЯ ОТ three.js так как у нас Vulkan (ash)!!!
+    // head.position.y = 1.58; g.add(head); ИЗБАВЛЯЕМСЯ ОТ three.js так как у нас Vulkan (ash)!!!
 
-    const addLimb = (mat: THREE.Material, y: number, x: number, len: number, r = 0.07) => {
-      const m = new THREE.Mesh(new THREE.CapsuleGeometry(r, len, 4, 8), mat);
-      m.position.set(x, y, 0); g.add(m);
-    };
-    addLimb(skin, 1.15, -0.32, 0.35);
-    addLimb(skin, 1.15, 0.32, 0.35);
-    addLimb(pants, 0.55, -0.12, 0.4, 0.09);
-    addLimb(pants, 0.55, 0.12, 0.4, 0.09);
-    addLimb(skin, 0.18, -0.12, 0.12, 0.06);
-    addLimb(skin, 0.18, 0.12, 0.12, 0.06);
+    // const addLimb = (mat: THREE.Material, y: number, x: number, len: number, r = 0.07) => { ИЗБАВЛЯЕМСЯ ОТ three.js так как у нас Vulkan (ash)!!!
+    //   const m = new THREE.Mesh(new THREE.CapsuleGeometry(r, len, 4, 8), mat);
+    //   m.position.set(x, y, 0); g.add(m);
+    // };
+    // addLimb(skin, 1.15, -0.32, 0.35);
+    // addLimb(skin, 1.15, 0.32, 0.35);
+    // addLimb(pants, 0.55, -0.12, 0.4, 0.09);
+    // addLimb(pants, 0.55, 0.12, 0.4, 0.09);
+    // addLimb(skin, 0.18, -0.12, 0.12, 0.06);
+    // addLimb(skin, 0.18, 0.12, 0.12, 0.06);
 
     // Маркеры костей
-    for (const [k, pos] of Object.entries(bonePos)) {
-      const dot = new THREE.Mesh(
-        new THREE.SphereGeometry(0.03, 8, 8),
-        new THREE.MeshBasicMaterial({ color: Number(k) === bone ? 0xff7a2f : 0x5b9cff })
-      );
-      dot.position.set(...pos);
-      dot.name = `bone_${k}`;
-      g.add(dot);
+    for (const [k, pos] of Object.entries(bonePos)) { 
+      // const dot = new THREE.Mesh( // ИЗБАВЛЯЕМСЯ ОТ three.js так как у нас Vulkan (ash)!!!
+      //   new THREE.SphereGeometry(0.03, 8, 8),
+      //   new THREE.MeshBasicMaterial({ color: Number(k) === bone ? 0xff7a2f : 0x5b9cff })
+      // );
+      // dot.position.set(...pos);
+      // dot.name = `bone_${k}`;
+      // g.add(dot);
     }
-    return g;
+    // return g;
   }
 
-  function updateAcc() {
-    if (!accMesh) return;
+  function updateAcc() { // ИЗБАВЛЯЕМСЯ ОТ three.js так как у нас Vulkan (ash)!!!
+    //if (!accMesh) return;
     const base = bonePos[bone] || [0, 1.1, 0];
-    accMesh.position.set(base[0] + ox, base[1] + oz, base[2] + oy);
-    accMesh.rotation.set(
-      THREE.MathUtils.degToRad(rx),
-      THREE.MathUtils.degToRad(rz),
-      THREE.MathUtils.degToRad(ry)
-    );
-    accMesh.scale.set(sx * 0.15, sy * 0.15, sz * 0.15);
+    // accMesh.position.set(base[0] + ox, base[1] + oz, base[2] + oy);
+    // accMesh.rotation.set(
+    //   THREE.MathUtils.degToRad(rx),
+    //   THREE.MathUtils.degToRad(rz),
+    //   THREE.MathUtils.degToRad(ry)
+    //);
+    // accMesh.scale.set(sx * 0.15, sy * 0.15, sz * 0.15);
   }
 
   $effect(() => {
@@ -93,53 +93,53 @@
     `SetPlayerAttachedObject(playerid, 0, ${model}, ${bone}, ${ox}, ${oy}, ${oz}, ${rx}, ${ry}, ${rz}, ${sx}, ${sy}, ${sz});`
   );
 
-  onMount(() => {
-    scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x12161e);
-    camera = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
-    camera.position.set(1.8, 1.6, 2.4);
-    renderer = new THREE.WebGLRenderer({ antialias: true });
-    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-    host.appendChild(renderer.domElement);
-    Object.assign(renderer.domElement.style, { width: '100%', height: '100%', borderRadius: '12px' });
+  onMount(() => { // ИЗБАВЛЯЕМСЯ ОТ three.js так как у нас Vulkan (ash)!!!
+    // scene = new THREE.Scene();
+    // scene.background = new THREE.Color(0x12161e);
+    // camera = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
+    // camera.position.set(1.8, 1.6, 2.4);
+    // renderer = new THREE.WebGLRenderer({ antialias: true });
+    // renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    // host.appendChild(renderer.domElement);
+    // Object.assign(renderer.domElement.style, { width: '100%', height: '100%', borderRadius: '12px' });
 
-    controls = new OrbitControls(camera, renderer.domElement);
-    controls.target.set(0, 1.0, 0);
-    controls.update();
+    // controls = new OrbitControls(camera, renderer.domElement);
+    // controls.target.set(0, 1.0, 0);
+    // controls.update();
 
-    scene.add(new THREE.AmbientLight(0xffffff, 0.55));
-    const d = new THREE.DirectionalLight(0xffffff, 1);
-    d.position.set(3, 5, 2);
-    scene.add(d);
+    // scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+    // const d = new THREE.DirectionalLight(0xffffff, 1);
+    // d.position.set(3, 5, 2);
+    // scene.add(d);
 
-    scene.add(buildMannequin());
-    accMesh = new THREE.Mesh(
-      new THREE.BoxGeometry(1, 1, 1),
-      new THREE.MeshStandardMaterial({ color: 0xff7a2f, emissive: 0x331100 })
-    );
-    scene.add(accMesh);
+    // scene.add(buildMannequin());
+    // accMesh = new THREE.Mesh(
+    //   new THREE.BoxGeometry(1, 1, 1),
+    //   new THREE.MeshStandardMaterial({ color: 0xff7a2f, emissive: 0x331100 })
+    // );
+    // scene.add(accMesh);
     updateAcc();
 
-    const floor = new THREE.Mesh(
-      new THREE.CircleGeometry(1.2, 32),
-      new THREE.MeshStandardMaterial({ color: 0x1a1e26 })
-    );
-    floor.rotation.x = -Math.PI / 2;
-    scene.add(floor);
+    // const floor = new THREE.Mesh(
+    //   // new THREE.CircleGeometry(1.2, 32),
+    //   // new THREE.MeshStandardMaterial({ color: 0x1a1e26 })
+    // );
+    // floor.rotation.x = -Math.PI / 2;
+    // scene.add(floor);
 
     const ro = new ResizeObserver(() => {
       const w = host.clientWidth;
       const h = host.clientHeight;
-      camera.aspect = w / Math.max(1, h);
-      camera.updateProjectionMatrix();
-      renderer.setSize(w, h, false);
+      // camera.aspect = w / Math.max(1, h);
+      // camera.updateProjectionMatrix();
+      // renderer.setSize(w, h, false);
     });
     ro.observe(host);
 
     const tick = () => {
       anim = requestAnimationFrame(tick);
-      controls.update();
-      renderer.render(scene, camera);
+      // controls.update();
+      // renderer.render(scene, camera);
     };
     tick();
 
@@ -148,9 +148,9 @@
 
   onDestroy(() => {
     cancelAnimationFrame(anim);
-    controls?.dispose();
-    renderer?.dispose();
-    renderer?.domElement?.remove();
+    // controls?.dispose();
+    // renderer?.dispose();
+    // renderer?.domElement?.remove();
   });
 </script>
 

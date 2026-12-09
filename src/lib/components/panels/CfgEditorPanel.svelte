@@ -77,9 +77,15 @@
   }
 
   async function load() {
-    if (!cfgPath) return;
     try {
-      const text = await invoke<string>('read_project_file', { path: cfgPath });
+      const info = $projectInfo;
+      if (!info) return;
+
+      const text = await invoke<string>('read_project_file', {
+        root: info.root,
+        relativePath: 'server.cfg'
+      });
+
       rawText = text;
       fields = parseCfg(text);
       dirty = false;
@@ -91,10 +97,18 @@
   }
 
   async function save() {
-    if (!cfgPath) return;
+    const info = $projectInfo;
+    if (!info) return;
+
     const text = view === 'raw' ? rawText : toCfgText(fields);
+
     try {
-      await invoke('write_project_file', { path: cfgPath, content: text });
+      await invoke('write_project_file', {
+        root: info.root,
+        relativePath: 'server.cfg',
+        content: text
+      });
+      
       if (view === 'raw') fields = parseCfg(text);
       else rawText = text;
       dirty = false;

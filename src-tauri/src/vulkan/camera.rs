@@ -1,26 +1,44 @@
 //! Камера-орбита и создание дочернего Win32-окна.
-use ash::vk;
+use super::init::{create_surface, init_gpu, Gpu};
 use anyhow::{Context, Result};
+use ash::vk;
 use cgmath::{EuclideanSpace, InnerSpace, Matrix4, Point3, SquareMatrix, Vector3};
 use std::sync::{Arc, Mutex};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, SetCapture, SetFocus};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, ReleaseCapture, SetCapture, SetFocus,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use super::init::{create_surface, init_gpu, Gpu};
 
 // ===== Камера =====
 pub struct Camera {
-    pub yaw: f32, pub pitch: f32, pub dist: f32,
-    pub tx: f32, pub ty: f32, pub tz: f32,
-    drag: bool, last_x: i32, last_y: i32,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub dist: f32,
+    pub tx: f32,
+    pub ty: f32,
+    pub tz: f32,
+    drag: bool,
+    last_x: i32,
+    last_y: i32,
 }
 pub type SharedCam = Arc<Mutex<Camera>>;
 
 impl Default for Camera {
     fn default() -> Self {
-        Self { yaw: -45.0, pitch: 25.0, dist: 8.0, tx: 0.0, ty: 0.0, tz: 0.5, drag: false, last_x: 0, last_y: 0 }
+        Self {
+            yaw: -45.0,
+            pitch: 25.0,
+            dist: 8.0,
+            tx: 0.0,
+            ty: 0.0,
+            tz: 0.5,
+            drag: false,
+            last_x: 0,
+            last_y: 0,
+        }
     }
 }
 
@@ -28,7 +46,11 @@ impl Camera {
     pub fn eye(&self) -> Vector3<f32> {
         let (sy, cy) = self.yaw.to_radians().sin_cos();
         let (sp, cp) = self.pitch.to_radians().sin_cos();
-        Vector3::new(self.tx + self.dist * cp * cy, self.ty + self.dist * cp * sy, self.tz + self.dist * sp)
+        Vector3::new(
+            self.tx + self.dist * cp * cy,
+            self.ty + self.dist * cp * sy,
+            self.tz + self.dist * sp,
+        )
     }
     pub fn pan(&mut self, dx: f32, dy: f32) {
         let (sy, cy) = self.yaw.to_radians().sin_cos();
@@ -54,23 +76,34 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             WM_MBUTTONDOWN => {
                 SetCapture(hwnd);
                 let _ = SetFocus(hwnd);
-                if let Ok(mut c) = cam.lock() { c.drag = true; c.last_x = mx; c.last_y = my; }
+                if let Ok(mut c) = cam.lock() {
+                    c.drag = true;
+                    c.last_x = mx;
+                    c.last_y = my;
+                }
                 return LRESULT(0);
             }
             WM_MBUTTONUP => {
                 let _ = ReleaseCapture();
-                if let Ok(mut c) = cam.lock() { c.drag = false; }
+                if let Ok(mut c) = cam.lock() {
+                    c.drag = false;
+                }
                 return LRESULT(0);
             }
-            WM_LBUTTONDOWN | WM_RBUTTONDOWN => { let _ = SetFocus(hwnd); }
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
+                let _ = SetFocus(hwnd);
+            }
             WM_MOUSEMOVE => {
                 if let Ok(mut c) = cam.lock() {
                     if c.drag {
                         let dx = (mx - c.last_x) as f32;
                         let dy = (my - c.last_y) as f32;
-                        c.last_x = mx; c.last_y = my;
+                        c.last_x = mx;
+                        c.last_y = my;
                         let shift = (GetAsyncKeyState(0x10) as u16 & 0x8000) != 0;
-                        if shift { c.pan(dx, dy); } else {
+                        if shift {
+                            c.pan(dx, dy);
+                        } else {
                             c.yaw -= dx * 0.25;
                             c.pitch = (c.pitch + dy * 0.25).clamp(-89.0, 89.0);
                         }
@@ -95,7 +128,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 }
 
 /// Создать дочернее HWND (только из main/UI потока)
-pub unsafe fn create_child(parent: isize, x: i32, y: i32, w: i32, h: i32) -> Result<(HWND, SharedCam)> {
+pub unsafe fn create_child(
+    parent: isize,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+) -> Result<(HWND, SharedCam)> {
     let hinst = GetModuleHandleW(None)?;
     let class = w!("SampEngineVkViewport");
     let wc = WNDCLASSW {
@@ -109,12 +148,28 @@ pub unsafe fn create_child(parent: isize, x: i32, y: i32, w: i32, h: i32) -> Res
     };
     let _ = RegisterClassW(&wc);
     let hwnd = CreateWindowExW(
-        WINDOW_EX_STYLE(0), class, w!("vk"),
+        WINDOW_EX_STYLE(0),
+        class,
+        w!("vk"),
         WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
-        x, y, w.max(1), h.max(1),
-        HWND(parent as *mut _), None, hinst, None,
+        x,
+        y,
+        w.max(1),
+        h.max(1),
+        HWND(parent as *mut _),
+        None,
+        hinst,
+        None,
     )?;
-    let _ = SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    let _ = SetWindowPos(
+        hwnd,
+        HWND_TOP,
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+    );
     let _ = ShowWindow(hwnd, SW_SHOW);
     let _ = windows::Win32::Graphics::Gdi::UpdateWindow(hwnd);
     let cam: SharedCam = Arc::new(Mutex::new(Camera::default()));
@@ -124,8 +179,13 @@ pub unsafe fn create_child(parent: isize, x: i32, y: i32, w: i32, h: i32) -> Res
 
 pub fn client_size(hwnd: HWND) -> (u32, u32) {
     let mut r = RECT::default();
-    unsafe { let _ = GetClientRect(hwnd, &mut r); }
-    ((r.right - r.left).max(1) as u32, (r.bottom - r.top).max(1) as u32)
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut r);
+    }
+    (
+        (r.right - r.left).max(1) as u32,
+        (r.bottom - r.top).max(1) as u32,
+    )
 }
 
 /// Перспектива под Vulkan: depth 0..1, Y-flip

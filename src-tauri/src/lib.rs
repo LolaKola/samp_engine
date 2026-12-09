@@ -1,33 +1,69 @@
+mod codegen_rs;
 mod compile;
+mod gta_assets;
 mod project;
 mod server_proc;
-mod gta_assets;
-mod codegen_rs;
 
-mod inc_parser;
 mod dff_parser;
+mod inc_parser;
 mod txd_parser;
 
-mod vulkan;
 mod commands;
+mod vulkan;
 
 use compile::{compile_pwn, CompileResult};
 use inc_parser::{index_include_dirs, parse_inc_file, IncFileInfo, IncIndex};
 use project::{
-    append_log, create_project, find_pawncc_near, list_project_tree, open_project, read_text,
-    resolve_pawncc, save_manifest, write_text, ProjectInfo, ProjectManifest, TreeNode,
-    PROJECT_FILE,
+    append_log, create_project, find_pawncc_near, list_project_tree, open_project,
+    read_project_text, read_text, resolve_pawncc, resolve_project_directory_path,
+    resolve_project_file_path, save_manifest, write_project_text, write_text, ProjectInfo,
+    ProjectManifest, TreeNode, PROJECT_FILE,
 };
 use server_proc::{read_server_log, server_status, start_server, stop_server, ServerStatus};
 use std::path::PathBuf;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, State};
 
-use std::sync::Mutex;
 use crate::vulkan::renderer::VkHandle;
+use std::sync::Mutex;
 
 // Пока оставим заглушку для состояния
 pub struct AppState {
     pub renderer: Mutex<Option<VkHandle>>,
+    pub project_root: Mutex<Option<PathBuf>>,
+}
+
+fn set_active_project_root(state: &AppState, root: &str) -> Result<(), String> {
+    let canonical = PathBuf::from(root)
+        .canonicalize()
+        .map_err(|e| format!("Не удалось определить папку проекта: {e}"))?;
+
+    if !canonical.is_dir() {
+        return Err("Корень проекта не является папкой".into());
+    }
+
+    let mut active = state.project_root.lock().map_err(|e| e.to_string())?;
+
+    *active = Some(canonical);
+
+    Ok(())
+}
+
+fn require_active_project_root(state: &AppState, requested_root: &str) -> Result<PathBuf, String> {
+    let requested = PathBuf::from(requested_root)
+        .canonicalize()
+        .map_err(|e| format!("Некорректный путь проекта: {e}"))?;
+
+    let active = state.project_root.lock().map_err(|e| e.to_string())?;
+
+    let active = active
+        .as_ref()
+        .ok_or_else(|| "Сначала открой проект".to_string())?;
+
+    if requested != *active {
+        return Err("Доступ к другому проекту запрещён".into());
+    }
+
+    Ok(active.clone())
 }
 
 fn resource_root_dir(app: &AppHandle) -> Option<PathBuf> {
@@ -41,7 +77,9 @@ fn resource_root_dir(app: &AppHandle) -> Option<PathBuf> {
 }
 
 fn resource_pawno_dir(app: &AppHandle) -> Option<PathBuf> {
-    resource_root_dir(app).map(|p| p.join("pawno")).filter(|p| p.is_dir())
+    resource_root_dir(app)
+        .map(|p| p.join("pawno"))
+        .filter(|p| p.is_dir())
         .or_else(|| {
             let candidates = [
                 Some(PathBuf::from("resources/pawno")),
@@ -62,32 +100,68 @@ fn create_new_project(
     parent_dir: String,
     name: String,
     app: AppHandle,
+    state: State<'_, AppState>,
 ) -> Result<ProjectInfo, String> {
     let res = resource_root_dir(&app);
-    create_project(
-        PathBuf::from(parent_dir).as_path(),
-        &name,
-        res.as_deref(),
-    )
+    let parent = PathBuf::from(parent_dir);
+
+    let info = create_project(&parent, &name, res.as_deref())?;
+
+    set_active_project_root(state.inner(), &info.root)?;
+
+    Ok(info)
 }
 
 #[tauri::command]
-fn open_existing_project(root: String) -> Result<ProjectInfo, String> {
-    open_project(PathBuf::from(root).as_path())
+fn open_existing_project(root: String, state: State<'_, AppState>) -> Result<ProjectInfo, String> {
+    let info = open_project(PathBuf::from(&root).as_path())?;
+
+    set_active_project_root(state.inner(), &info.root)?;
+
+    Ok(info)
 }
 
 #[tauri::command]
-fn save_project_manifest(root: String, manifest: ProjectManifest) -> Result<(), String> {
-    save_manifest(PathBuf::from(root).as_path(), &manifest)
+fn save_project_manifest(
+    root: String,
+    manifest: ProjectManifest,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let active_root = require_active_project_root(state.inner(), &root)?;
+
+    save_manifest(&active_root, &manifest)
 }
 
 #[tauri::command]
-fn read_project_file(path: String) -> Result<String, String> {
+fn read_project_file(
+    root: String,
+    relative_path: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let active_root = require_active_project_root(state.inner(), &root)?;
+
+    read_project_text(&active_root, &relative_path)
+}
+
+#[tauri::command]
+fn write_project_file(
+    root: String,
+    relative_path: String,
+    content: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let active_root = require_active_project_root(state.inner(), &root)?;
+
+    write_project_text(&active_root, &relative_path, &content)
+}
+
+#[tauri::command]
+fn read_external_file(path: String) -> Result<String, String> {
     read_text(PathBuf::from(path).as_path())
 }
 
 #[tauri::command]
-fn write_project_file(path: String, content: String) -> Result<(), String> {
+fn write_external_file(path: String, content: String) -> Result<(), String> {
     write_text(PathBuf::from(path).as_path(), &content)
 }
 
@@ -123,52 +197,93 @@ fn compile_script(
     include_paths: Vec<String>,
     extra_args: Vec<String>,
     app: AppHandle,
+    state: State<'_, AppState>,
 ) -> Result<CompileResult, String> {
-    let root_pb = PathBuf::from(&root);
-    let source = if PathBuf::from(&source_rel).is_absolute() {
-        PathBuf::from(&source_rel)
-    } else {
-        root_pb.join(&source_rel)
-    };
+    // Проверяем, что запрошен именно открытый проект.
+    let root_pb = require_active_project_root(state.inner(), &root)?;
 
-    let mut incs: Vec<PathBuf> = include_paths
-        .iter()
-        .map(|p| {
-            let pb = PathBuf::from(p);
-            if pb.is_absolute() {
-                pb
-            } else {
-                root_pb.join(pb)
-            }
-        })
-        .collect();
+    // Исходник обязан находиться внутри проекта.
+    let source = resolve_project_file_path(&root_pb, &source_rel, false)?;
 
-    // always prefer project pawno/include
-    let proj_inc = root_pb.join("pawno/include");
-    if proj_inc.is_dir() {
-        incs.insert(0, proj_inc);
+    // Проверяем будущий путь результата компиляции.
+    let output_rel = PathBuf::from(&source_rel).with_extension("amx");
+
+    let output_rel = output_rel
+        .to_str()
+        .ok_or_else(|| "Некорректный путь выходного AMX".to_string())?;
+
+    let _output = resolve_project_file_path(&root_pb, output_rel, true)?;
+
+    // Формируем разрешённые include-каталоги.
+    // Абсолютные пути, ../ и символические ссылки запрещены.
+    let mut incs: Vec<PathBuf> = Vec::new();
+
+    let mut requested_includes = vec!["pawno/include".to_string()];
+
+    requested_includes.extend(include_paths);
+    requested_includes.push("includes".to_string());
+
+    for relative in requested_includes {
+        let path = resolve_project_directory_path(&root_pb, &relative, true)?;
+
+        // Несуществующие конечные каталоги пропускаем.
+        if path.is_dir() && !incs.contains(&path) {
+            incs.push(path);
+        }
     }
+
+    // Подключаем встроенные include приложения.
     if let Some(bundled) = resource_include_dir(&app) {
-        incs.push(bundled);
-    }
-    incs.push(root_pb.join("includes"));
+        let bundled = bundled
+            .canonicalize()
+            .map_err(|e| format!("Ошибка bundled includes: {e}"))?;
 
-    let pawncc = resolve_pawncc(&root_pb, &pawncc_path);
+        if !bundled.is_dir() {
+            return Err("Bundled include path не является папкой".into());
+        }
+
+        if !incs.contains(&bundled) {
+            incs.push(bundled);
+        }
+    }
+
+    // Проверяем путь к компилятору.
+    // Относительный путь должен разрешаться внутри проекта.
+    let requested_pawncc = PathBuf::from(&pawncc_path);
+    let pawncc_candidate = resolve_pawncc(&root_pb, &pawncc_path);
+
+    let pawncc = pawncc_candidate
+        .canonicalize()
+        .map_err(|e| format!("Не удалось найти pawncc: {e}"))?;
+
+    if !requested_pawncc.is_absolute() && !pawncc.starts_with(&root_pb) {
+        return Err("Относительный путь pawncc должен находиться внутри проекта".into());
+    }
+
+    if !pawncc.is_file() {
+        return Err(format!("Файл pawncc не найден: {}", pawncc.display()));
+    }
+
     let result = compile_pwn(&pawncc, &source, &incs, &extra_args)?;
 
+    // Записываем результат в журнал проекта.
     let log_line = format!(
         "compile {} code={} amx={:?}",
         source.display(),
         result.exit_code,
         result.output_amx
     );
+
     let _ = append_log(&root_pb, "compile.log", &log_line);
+
     if !result.stdout.is_empty() {
         let _ = append_log(&root_pb, "compile.log", &result.stdout);
     }
+
     if !result.stderr.is_empty() {
         let _ = append_log(&root_pb, "compile.log", &result.stderr);
     }
+
     Ok(result)
 }
 
@@ -181,7 +296,6 @@ fn detect_pawncc(root: Option<String>) -> Vec<String> {
 fn project_file_name() -> String {
     PROJECT_FILE.into()
 }
-
 
 #[tauri::command]
 fn start_samp_server(root: String) -> Result<ServerStatus, String> {
@@ -208,7 +322,6 @@ fn get_server_log(root: String, max_bytes: Option<usize>) -> Result<String, Stri
     )
 }
 
-
 #[tauri::command]
 fn scan_gta_sa(path: String) -> Result<gta_assets::GtaScan, String> {
     Ok(gta_assets::scan_gta_dir(std::path::Path::new(&path)))
@@ -220,18 +333,24 @@ fn list_gta_img(path: String) -> Result<Vec<gta_assets::ImgEntry>, String> {
 }
 
 #[tauri::command]
-fn gta_asset_lists(gta_root: String, img_path: Option<String>) -> Result<gta_assets::AssetLists, String> {
-    let (_s, _e, lists) = gta_assets::scan_and_list(
-        std::path::Path::new(&gta_root),
-        img_path.as_deref(),
-    )?;
+fn gta_asset_lists(
+    gta_root: String,
+    img_path: Option<String>,
+) -> Result<gta_assets::AssetLists, String> {
+    let (_s, _e, lists) =
+        gta_assets::scan_and_list(std::path::Path::new(&gta_root), img_path.as_deref())?;
     Ok(lists)
 }
 
 #[tauri::command]
 fn load_gta_dff_mesh(gta_root: String, model_name: String) -> Result<dff_parser::DffMesh, String> {
     // strip " (12345)" suffix from IDE labels
-    let clean = model_name.split('(').next().unwrap_or(&model_name).trim().to_string();
+    let clean = model_name
+        .split('(')
+        .next()
+        .unwrap_or(&model_name)
+        .trim()
+        .to_string();
     let clean = clean.trim_end_matches(".dff").to_string();
     dff_parser::load_dff_mesh(std::path::Path::new(&gta_root), &clean)
 }
@@ -249,20 +368,20 @@ fn open_path_native(path: String) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_fs::init())
-
         .manage(AppState {
             renderer: Mutex::new(None),
+            project_root: Mutex::new(None),
         })
-
         .invoke_handler(tauri::generate_handler![
             create_new_project,
             open_existing_project,
             save_project_manifest,
             read_project_file,
+            read_external_file,
+            write_external_file,
             write_project_file,
             project_tree,
             log_message,
@@ -281,7 +400,6 @@ pub fn run() {
             load_gta_dff_mesh,
             list_gta_img,
             scan_gta_sa,
-
             commands::greet,
             commands::init_vulkan,
             commands::resize_vulkan,
@@ -292,7 +410,6 @@ pub fn run() {
             commands::vk_list_txd_rasters,
             commands::vk_apply_texture,
         ])
-
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

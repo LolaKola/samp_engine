@@ -67,7 +67,9 @@ pub fn scan_gta_dir(root: &Path) -> GtaScan {
         if let Ok(rd) = fs::read_dir(&dir) {
             for e in rd.flatten() {
                 let p = e.path();
-                if p.extension().and_then(|x| x.to_str()).map(|x| x.eq_ignore_ascii_case("img"))
+                if p.extension()
+                    .and_then(|x| x.to_str())
+                    .map(|x| x.eq_ignore_ascii_case("img"))
                     == Some(true)
                 {
                     img_files.push(p.display().to_string());
@@ -177,7 +179,9 @@ pub fn parse_all_ide(root: &Path) -> Vec<IdeObject> {
         };
         for e in rd.flatten() {
             let p = e.path();
-            if p.extension().and_then(|x| x.to_str()).map(|x| x.eq_ignore_ascii_case("ide"))
+            if p.extension()
+                .and_then(|x| x.to_str())
+                .map(|x| x.eq_ignore_ascii_case("ide"))
                 == Some(true)
             {
                 if let Ok(mut list) = parse_ide_file(&p) {

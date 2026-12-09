@@ -124,7 +124,7 @@ fn parse_geometry_body(data: &[u8]) -> Option<(Vec<f32>, Vec<f32>, Vec<f32>, Vec
     // tex coords sets...
 
     let has_verts = true;
-    
+
     // RW 3.6 (GTA SA) flags:
     // bit 0: normals present
     // bit 1: prelit colors present
@@ -251,36 +251,57 @@ fn walk(data: &[u8], depth: usize, out: &mut Vec<DffMesh>, name: &str) {
 
 /// Рекурсивно собираем имена текстур: чанк 0x06 (Texture) → Extension 0x03 → String 0x02
 fn collect_texture_names(data: &[u8], out: &mut Vec<String>, depth: usize) {
-    if depth > 24 { return; }
+    if depth > 24 {
+        return;
+    }
     let mut r = Reader::new(data);
     while r.remaining() >= 12 {
         let start = r.pos;
-        let Some((id, size, _ver)) = r.chunk_header() else { break };
+        let Some((id, size, _ver)) = r.chunk_header() else {
+            break;
+        };
         let plen = size as usize;
-        if r.remaining() < plen { break; }
+        if r.remaining() < plen {
+            break;
+        }
         let payload = &r.data[r.pos..r.pos + plen];
         r.pos += plen;
         if id == ID_TEXTURE {
             // Texture STRUCT = 16 байт, затем Extension с именем
             let mut tr = Reader::new(payload);
-            if tr.remaining() >= 16 { tr.skip(16); }
+            if tr.remaining() >= 16 {
+                tr.skip(16);
+            }
             collect_names_from_extension(&mut tr, out, depth + 1);
-        } else if id == ID_MATLIST || id == ID_EXTENSION || id == ID_CLUMP
-            || id == ID_GEOMETRYLIST || id == ID_ATOMIC || id == ID_GEOMETRY {
+        } else if id == ID_MATLIST
+            || id == ID_EXTENSION
+            || id == ID_CLUMP
+            || id == ID_GEOMETRYLIST
+            || id == ID_ATOMIC
+            || id == ID_GEOMETRY
+        {
             collect_texture_names(payload, out, depth + 1);
         }
-        if start == r.pos { break; }
+        if start == r.pos {
+            break;
+        }
     }
 }
 
 /// В Extension ищем чанки 0x02 (String) — это имена текстур/материалов
 fn collect_names_from_extension(r: &mut Reader, out: &mut Vec<String>, depth: usize) {
-    if depth > 16 { return; }
+    if depth > 16 {
+        return;
+    }
     while r.remaining() >= 12 {
         let start = r.pos;
-        let Some((id, size, _ver)) = r.chunk_header() else { break };
+        let Some((id, size, _ver)) = r.chunk_header() else {
+            break;
+        };
         let plen = size as usize;
-        if r.remaining() < plen { break; }
+        if r.remaining() < plen {
+            break;
+        }
         let payload = &r.data[r.pos..r.pos + plen];
         r.pos += plen;
         if id == ID_STRING {
@@ -288,15 +309,21 @@ fn collect_names_from_extension(r: &mut Reader, out: &mut Vec<String>, depth: us
             if payload.len() >= 4 {
                 let len = u32::from_le_bytes(payload[0..4].try_into().unwrap()) as usize;
                 if len > 0 && len < 64 && payload.len() >= 4 + len {
-                    let s = String::from_utf8_lossy(&payload[4..4 + len]).trim().to_string();
-                    if !s.is_empty() { out.push(s); }
+                    let s = String::from_utf8_lossy(&payload[4..4 + len])
+                        .trim()
+                        .to_string();
+                    if !s.is_empty() {
+                        out.push(s);
+                    }
                 }
             }
         } else if id == ID_EXTENSION {
             let mut sub = Reader::new(payload);
             collect_names_from_extension(&mut sub, out, depth + 1);
         }
-        if start == r.pos { break; }
+        if start == r.pos {
+            break;
+        }
     }
 }
 
@@ -304,13 +331,19 @@ pub fn parse_dff_model(data: &[u8], name: &str) -> Result<DffModel, String> {
     let mut meshes = vec![];
     walk(data, 0, &mut meshes, name);
     meshes.sort_by_key(|m| std::cmp::Reverse(m.indices.len()));
-    let mesh = meshes.into_iter().next().ok_or_else(|| format!("No geometry in DFF: {name}"))?;
+    let mesh = meshes
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("No geometry in DFF: {name}"))?;
     let mut texture_names = vec![];
     collect_texture_names(data, &mut texture_names, 0);
     // дедупликация
     let mut seen = std::collections::HashSet::new();
     texture_names.retain(|t| seen.insert(t.to_lowercase()));
-    Ok(DffModel { mesh, texture_names })
+    Ok(DffModel {
+        mesh,
+        texture_names,
+    })
 }
 
 /// Старый API для совместимости (используется командой load_gta_dff_mesh)
@@ -354,7 +387,8 @@ pub fn extract_from_img(img_path: &std::path::Path, entry_name: &str) -> Result<
                 sz = 64 * 2048;
             }
             sz = sz.min(16 * 1024 * 1024);
-            f.seek(SeekFrom::Start(byte_offset)).map_err(|e| e.to_string())?;
+            f.seek(SeekFrom::Start(byte_offset))
+                .map_err(|e| e.to_string())?;
             let mut buf = vec![0u8; sz.min(32 * 1024 * 1024)];
             let n = f.read(&mut buf).map_err(|e| e.to_string())?;
             buf.truncate(n);
@@ -374,18 +408,28 @@ pub fn load_dff_model(gta_root: &std::path::Path, model_name: &str) -> Result<Df
         let data = std::fs::read(&loose).map_err(|e| e.to_string())?;
         return parse_dff_model(&data, model_name);
     }
-    let mut imgs = vec![models.join("gta3.img"), models.join("gta_int.img"), models.join("player.img")];
+    let mut imgs = vec![
+        models.join("gta3.img"),
+        models.join("gta_int.img"),
+        models.join("player.img"),
+    ];
     if let Ok(rd) = std::fs::read_dir(&models) {
         for e in rd.flatten() {
             let p = e.path();
-            if p.extension().and_then(|x| x.to_str()).map(|x| x.eq_ignore_ascii_case("img")) == Some(true) {
+            if p.extension()
+                .and_then(|x| x.to_str())
+                .map(|x| x.eq_ignore_ascii_case("img"))
+                == Some(true)
+            {
                 imgs.push(p);
             }
         }
     }
     let mut last_err = String::from("no img");
     for img in imgs {
-        if !img.exists() { continue; }
+        if !img.exists() {
+            continue;
+        }
         match extract_from_img(&img, model_name) {
             Ok(data) => match parse_dff_model(&data, model_name) {
                 Ok(m) => return Ok(m),

@@ -1,8 +1,11 @@
-use ash::vk;
 use anyhow::Result;
+use ash::vk;
 
 /// Создаёт render pass с color + depth attachments
-pub fn create_render_pass(device: &ash::Device, color_format: vk::Format) -> Result<vk::RenderPass> {
+pub fn create_render_pass(
+    device: &ash::Device,
+    color_format: vk::Format,
+) -> Result<vk::RenderPass> {
     let color_att = vk::AttachmentDescription::default()
         .format(color_format)
         .samples(vk::SampleCountFlags::TYPE_1)
@@ -40,16 +43,27 @@ pub fn create_render_pass(device: &ash::Device, color_format: vk::Format) -> Res
     let dep = vk::SubpassDependency::default()
         .src_subpass(vk::SUBPASS_EXTERNAL)
         .dst_subpass(0)
-        .src_stage_mask(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS)
-        .dst_stage_mask(vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS)
+        .src_stage_mask(
+            vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+                | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS,
+        )
+        .dst_stage_mask(
+            vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT
+                | vk::PipelineStageFlags::EARLY_FRAGMENT_TESTS,
+        )
         .src_access_mask(vk::AccessFlags::empty())
-        .dst_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE);
+        .dst_access_mask(
+            vk::AccessFlags::COLOR_ATTACHMENT_WRITE
+                | vk::AccessFlags::DEPTH_STENCIL_ATTACHMENT_WRITE,
+        );
 
     let atts = [color_att, depth_att];
     let subs = [subpass];
     let deps = [dep];
     let ci = vk::RenderPassCreateInfo::default()
-        .attachments(&atts).subpasses(&subs).dependencies(&deps);
+        .attachments(&atts)
+        .subpasses(&subs)
+        .dependencies(&deps);
     Ok(unsafe { device.create_render_pass(&ci, None)? })
 }
 
@@ -60,11 +74,17 @@ pub fn create_framebuffers(
     depth_view: vk::ImageView,
     extent: vk::Extent2D,
 ) -> Result<Vec<vk::Framebuffer>> {
-    color_views.iter().map(|v| {
-        let atts = [*v, depth_view];
-        let ci = vk::FramebufferCreateInfo::default()
-            .render_pass(rp).attachments(&atts)
-            .width(extent.width).height(extent.height).layers(1);
-        Ok(unsafe { device.create_framebuffer(&ci, None)? })
-    }).collect()
+    color_views
+        .iter()
+        .map(|v| {
+            let atts = [*v, depth_view];
+            let ci = vk::FramebufferCreateInfo::default()
+                .render_pass(rp)
+                .attachments(&atts)
+                .width(extent.width)
+                .height(extent.height)
+                .layers(1);
+            Ok(unsafe { device.create_framebuffer(&ci, None)? })
+        })
+        .collect()
 }

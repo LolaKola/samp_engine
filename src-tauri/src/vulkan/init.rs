@@ -1,5 +1,5 @@
-use ash::{vk, Entry, Instance, Device};
-use anyhow::{Result, Context};
+use anyhow::{Context, Result};
+use ash::{vk, Device, Entry, Instance};
 use std::ffi::{CStr, CString};
 
 pub struct Gpu {
@@ -31,15 +31,22 @@ pub fn init_gpu() -> Result<Gpu> {
     let mut chosen = None;
     for pd in pds {
         let families = unsafe { instance.get_physical_device_queue_family_properties(pd) };
-        if let Some(idx) = families.iter().position(|f| f.queue_flags.contains(vk::QueueFlags::GRAPHICS)) {
+        if let Some(idx) = families
+            .iter()
+            .position(|f| f.queue_flags.contains(vk::QueueFlags::GRAPHICS))
+        {
             let exts = unsafe { instance.enumerate_device_extension_properties(pd)? };
             let has_swapchain = exts.iter().any(|e| unsafe {
                 CStr::from_ptr(e.extension_name.as_ptr()) == ash::khr::swapchain::NAME
             });
-            if has_swapchain { chosen = Some((pd, idx as u32)); break; }
+            if has_swapchain {
+                chosen = Some((pd, idx as u32));
+                break;
+            }
         }
     }
-    let (physical_device, queue_family) = chosen.context("Не найдено GPU с поддержкой Vulkan swapchain")?;
+    let (physical_device, queue_family) =
+        chosen.context("Не найдено GPU с поддержкой Vulkan swapchain")?;
 
     let prio = [1.0f32];
     let qci = [vk::DeviceQueueCreateInfo::default()
@@ -52,7 +59,14 @@ pub fn init_gpu() -> Result<Gpu> {
     let device = unsafe { instance.create_device(physical_device, &dci, None)? };
     let queue = unsafe { device.get_device_queue(queue_family, 0) };
 
-    Ok(Gpu { entry, instance, physical_device, device, queue, queue_family })
+    Ok(Gpu {
+        entry,
+        instance,
+        physical_device,
+        device,
+        queue,
+        queue_family,
+    })
 }
 
 pub fn create_surface(gpu: &Gpu, hwnd: isize) -> Result<vk::SurfaceKHR> {

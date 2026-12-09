@@ -1,13 +1,13 @@
 //! Сцена: объекты, загрузка DFF, задел под скелет/анимации.
-use ash::vk;
-use anyhow::Result;
-use cgmath::{Matrix4, SquareMatrix, Vector3};
 use super::init::Gpu;
 use super::mesh::{Mesh, Vertex};
 use super::texture;
 use super::texture::Texture;
 use crate::dff_parser;
 use crate::txd_parser;
+use anyhow::Result;
+use ash::vk;
+use cgmath::{Matrix4, SquareMatrix, Vector3};
 
 /// Максимум костей на объект (для uniform buffer скининга)
 pub const MAX_BONES: usize = 64;
@@ -17,7 +17,7 @@ pub const MAX_BONES: usize = 64;
 pub struct Bone {
     pub name: String,
     pub parent: Option<usize>,
-    pub offset: Matrix4<f32>, // локальная матрица кости
+    pub offset: Matrix4<f32>,       // локальная матрица кости
     pub inverse_bind: Matrix4<f32>, // инверсная bind-матрица
 }
 
@@ -63,14 +63,34 @@ impl SceneObject {
 
 /// Конвертация вершин DFF (GTA Y-up) → Vulkan Z-up + нормализация масштаба
 pub fn convert_dff_vertices(positions: &[f32], uvs: &[f32], nverts: usize) -> Vec<Vertex> {
-    let mut min_x = f32::MAX; let mut max_x = f32::MIN;
-    let mut min_y = f32::MAX; let mut max_y = f32::MIN;
-    let mut min_z = f32::MAX; let mut max_z = f32::MIN;
+    let mut min_x = f32::MAX;
+    let mut max_x = f32::MIN;
+    let mut min_y = f32::MAX;
+    let mut max_y = f32::MIN;
+    let mut min_z = f32::MAX;
+    let mut max_z = f32::MIN;
     for i in 0..nverts {
-        let x = positions[i * 3]; let y = positions[i * 3 + 1]; let z = positions[i * 3 + 2];
-        if x < min_x { min_x = x; } if x > max_x { max_x = x; }
-        if y < min_y { min_y = y; } if y > max_y { max_y = y; }
-        if z < min_z { min_z = z; } if z > max_z { max_z = z; }
+        let x = positions[i * 3];
+        let y = positions[i * 3 + 1];
+        let z = positions[i * 3 + 2];
+        if x < min_x {
+            min_x = x;
+        }
+        if x > max_x {
+            max_x = x;
+        }
+        if y < min_y {
+            min_y = y;
+        }
+        if y > max_y {
+            max_y = y;
+        }
+        if z < min_z {
+            min_z = z;
+        }
+        if z > max_z {
+            max_z = z;
+        }
     }
     let size_x = (max_x - min_x).max(0.001);
     let size_y = (max_y - min_y).max(0.001);
@@ -85,9 +105,16 @@ pub fn convert_dff_vertices(positions: &[f32], uvs: &[f32], nverts: usize) -> Ve
         let x = (positions[i * 3] - cx) * scale;
         let y = (positions[i * 3 + 1] - cy) * scale;
         let z = (positions[i * 3 + 2] - cz) * scale;
-        let uv = if uvs.len() >= (i + 1) * 2 { [uvs[i * 2], uvs[i * 2 + 1]] } else { [0.0, 0.0] };
+        let uv = if uvs.len() >= (i + 1) * 2 {
+            [uvs[i * 2], uvs[i * 2 + 1]]
+        } else {
+            [0.0, 0.0]
+        };
         // GTA: X=right, Y=up, Z=forward → Vulkan: X=right, Y=forward, Z=up
-        verts.push(Vertex { position: [x, -z, y], uv });
+        verts.push(Vertex {
+            position: [x, -z, y],
+            uv,
+        });
     }
     verts
 }
@@ -116,7 +143,9 @@ pub fn load_dff_to_scene(
     let mut tex: Option<Texture> = None;
     if let Ok(rasters) = txd_parser::load_txd_rasters(root, model) {
         let want = dff.texture_names.first().cloned();
-        let pick = want.as_ref().and_then(|w| rasters.iter().find(|r| r.name.eq_ignore_ascii_case(w)))
+        let pick = want
+            .as_ref()
+            .and_then(|w| rasters.iter().find(|r| r.name.eq_ignore_ascii_case(w)))
             .or_else(|| rasters.iter().find(|r| r.width >= 16 && r.height >= 16))
             .or_else(|| rasters.first());
         if let Some(p) = pick {
@@ -124,8 +153,11 @@ pub fn load_dff_to_scene(
             eprintln!("[scene] DFF {}: {} verts, tex={}", model, nverts, p.name);
         }
     }
-    if let Some(t) = &tex { write_tex_set(gpu, set, t); }
-    else { write_tex_set(gpu, set, cur_tex); }
+    if let Some(t) = &tex {
+        write_tex_set(gpu, set, t);
+    } else {
+        write_tex_set(gpu, set, cur_tex);
+    }
 
     Ok(SceneObject {
         mesh: gm,

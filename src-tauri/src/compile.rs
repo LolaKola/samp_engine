@@ -13,23 +13,60 @@ pub struct CompileResult {
     pub command: String,
 }
 
+fn validate_extra_args(extra_args: &[String]) -> Result<(), String> {
+    for arg in extra_args {
+        if arg.contains('\0') {
+            return Err("Аргумент компилятора содержит недопустимый символ".into());
+        }
+
+        // Include и output контролируются backend.
+        // @response-file также запрещаем, чтобы нельзя было
+        // передать дополнительные параметры через внешний файл.
+        if arg.starts_with("-i")
+            || arg.starts_with("-I")
+            || arg.starts_with("-o")
+            || arg.starts_with('@')
+        {
+            return Err(format!("Аргумент компилятора запрещён: {arg}"));
+        }
+    }
+
+    Ok(())
+}
+
 pub fn compile_pwn(
     pawncc: &Path,
     source: &Path,
     include_dirs: &[PathBuf],
     extra_args: &[String],
 ) -> Result<CompileResult, String> {
-    if !pawncc.exists() {
+    if !pawncc.is_file() {
         return Err(format!(
             "pawncc не найден: {}\nУкажи путь в настройках проекта (pawncc.exe из папки pawno).",
             pawncc.display()
         ));
     }
-    if !source.exists() {
+    if !source.is_file() {
         return Err(format!("Исходник не найден: {}", source.display()));
     }
 
+    for include_dir in include_dirs {
+        if !include_dir.is_dir() {
+            return Err(format!(
+                "Include directory не найден: {}",
+                include_dir.display()
+            ));
+        }
+    }
+
+    validate_extra_args(extra_args)?;
+
+    if source.parent().is_none() {
+        return Err("Не удалось определить папку исходника".into());
+    }
+
     let amx = source.with_extension("amx");
+
     let mut args: Vec<String> = vec![];
     for inc in include_dirs {
         args.push(format!("-i{}", inc.display()));
@@ -75,4 +112,42 @@ pub fn compile_pwn(
         },
         command: cmd_str,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_extra_args;
+
+    #[test]
+    fn allows_normal_pawn_arguments() {
+        let args = vec![
+            "-d3".to_string(),
+            "-;+".to_string(),
+            "-(+".to_string(),
+            "-O2".to_string(),
+        ];
+
+        assert!(validate_extra_args(&args).is_ok());
+    }
+
+    #[test]
+    fn rejects_custom_include_arguments() {
+        let args = vec!["-iC:\\outside\\includes".to_string()];
+
+        assert!(validate_extra_args(&args).is_err());
+    }
+
+    #[test]
+    fn rejects_custom_output_arguments() {
+        let args = vec!["-oC:\\outside\\malicious.amx".to_string()];
+
+        assert!(validate_extra_args(&args).is_err());
+    }
+
+    #[test]
+    fn rejects_response_files() {
+        let args = vec!["@compiler.rsp".to_string()];
+
+        assert!(validate_extra_args(&args).is_err());
+    }
 }

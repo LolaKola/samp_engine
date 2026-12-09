@@ -124,11 +124,7 @@ fn parse_params(raw: &str) -> Vec<NativeParam> {
             } else {
                 "integer".into()
             };
-            let mut name = p
-                .split_whitespace()
-                .last()
-                .unwrap_or("arg")
-                .to_string();
+            let mut name = p.split_whitespace().last().unwrap_or("arg").to_string();
             // strip tag:Name
             if let Some(idx) = name.rfind(':') {
                 name = name[idx + 1..].to_string();
@@ -148,7 +144,12 @@ fn parse_params(raw: &str) -> Vec<NativeParam> {
         .collect()
 }
 
-fn parse_native_line(line: &str, source: &str, line_no: usize, is_forward: bool) -> Option<NativeDecl> {
+fn parse_native_line(
+    line: &str,
+    source: &str,
+    line_no: usize,
+    is_forward: bool,
+) -> Option<NativeDecl> {
     let key = if is_forward { "forward " } else { "native " };
     let rest = line.trim().strip_prefix(key)?.trim();
     let rest = rest.trim_end_matches(';').trim();

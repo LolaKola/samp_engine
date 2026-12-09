@@ -9,7 +9,7 @@
     project,
     currentView
   } from './store';
-  import { includeIndex } from '$lib/stores/project';
+import { includeIndex, type IncIndex } from '$lib/stores/project';
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import Search from '@lucide/svelte/icons/search';
@@ -187,10 +187,14 @@
   <!-- Natives from .inc -->
   {#if $includeIndex}
     {@const uniqueInc = (() => {
-      const m = new Map();
+      const m = new Map<string, IncIndex['files'][number]>();
       for (const f of $includeIndex.files) {
         const k = f.name.toLowerCase();
-        if (!m.has(k) || f.natives.length > m.get(k).natives.length) m.set(k, f);
+        const existing = m.get(k);
+
+        if (!existing || f.natives.length > existing.natives.length) {
+          m.set(k, f);
+        }
       }
       return [...m.values()].sort((a, b) => a.name.localeCompare(b.name));
     })()}

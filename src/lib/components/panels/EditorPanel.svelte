@@ -62,7 +62,7 @@
           filters: [{ name: 'Visual Graph', extensions: ['json'] }]
         });
         if (!path) return;
-        await invoke('write_project_file', { path, content: toJSON() });
+        await invoke('write_external_file', { path, content: toJSON() });
         saveMsg = 'Сохранено';
       }
       setTimeout(() => (saveMsg = ''), 2000);
@@ -93,7 +93,7 @@
         filters: [{ name: 'Visual Graph', extensions: ['json'] }]
       });
       if (!path || typeof path !== 'string') return;
-      const text = await invoke<string>('read_project_file', { path });
+      const text = await invoke<string>('read_external_file', { path });
       const data = JSON.parse(text) as VisualProject;
       if (data.version !== 1) throw new Error('Unsupported version');
       loadProject(data);
