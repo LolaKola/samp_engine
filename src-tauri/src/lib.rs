@@ -29,44 +29,76 @@ use tauri::{AppHandle, Manager, State};
 use crate::vulkan::renderer::VkHandle;
 use std::sync::Mutex;
 
-// Пока оставим заглушку для состояния
 pub struct AppState {
     pub renderer: Mutex<Option<VkHandle>>,
-    pub project_root: Mutex<Option<PathBuf>>,
+    project_root: Mutex<Option<PathBuf>>,
+    project_lifecycle: Mutex<()>,
 }
 
-fn set_active_project_root(state: &AppState, root: &str) -> Result<(), String> {
-    let canonical = PathBuf::from(root)
-        .canonicalize()
-        .map_err(|e| format!("Не удалось определить папку проекта: {e}"))?;
+impl AppState {
+    /// Устанавливает активный проект.
+    /// Сохраняет только канонический путь существующей директории.
+    fn set_active_project_root(&self, root: &str) -> Result<(), String> {
+        let canonical = PathBuf::from(root)
+            .canonicalize()
+            .map_err(|e| format!("Не удалось определить папку проекта: {e}"))?;
 
-    if !canonical.is_dir() {
-        return Err("Корень проекта не является папкой".into());
+        if !canonical.is_dir() {
+            return Err("Корень проекта не является папкой".into());
+        }
+
+        let mut active = self.project_root.lock().map_err(|e| e.to_string())?;
+
+        *active = Some(canonical);
+
+        Ok(())
     }
 
-    let mut active = state.project_root.lock().map_err(|e| e.to_string())?;
+    /// Проверяет, что команда обращается именно к активному проекту.
+    fn require_active_project_root(&self, requested_root: &str) -> Result<PathBuf, String> {
+        let requested = PathBuf::from(requested_root)
+            .canonicalize()
+            .map_err(|e| format!("Некорректный путь проекта: {e}"))?;
 
-    *active = Some(canonical);
+        let active = self.project_root.lock().map_err(|e| e.to_string())?;
+
+        let active = active
+            .as_ref()
+            .ok_or_else(|| "Сначала открой проект".to_string())?;
+
+        if requested != *active {
+            return Err("Доступ к другому проекту запрещён".into());
+        }
+
+        Ok(active.clone())
+    }
+
+    /// Закрывает активный проект.
+    fn clear_active_project_root(&self) -> Result<(), String> {
+        let mut active = self.project_root.lock().map_err(|e| e.to_string())?;
+
+        *active = None;
+
+        Ok(())
+    }
+
+    /// Возвращает корень активного проекта.
+    fn active_project_root(&self) -> Result<Option<PathBuf>, String> {
+        let active = self.project_root.lock().map_err(|e| e.to_string())?;
+
+        Ok(active.clone())
+    }
+}
+
+/// Запрещает переключение проекта при работающем SA-MP сервере.
+fn ensure_server_stopped() -> Result<(), String> {
+    if server_status().running {
+        return Err(
+            "Сначала остановите SA-MP сервер, прежде чем закрывать или переключать проект".into(),
+        );
+    }
 
     Ok(())
-}
-
-fn require_active_project_root(state: &AppState, requested_root: &str) -> Result<PathBuf, String> {
-    let requested = PathBuf::from(requested_root)
-        .canonicalize()
-        .map_err(|e| format!("Некорректный путь проекта: {e}"))?;
-
-    let active = state.project_root.lock().map_err(|e| e.to_string())?;
-
-    let active = active
-        .as_ref()
-        .ok_or_else(|| "Сначала открой проект".to_string())?;
-
-    if requested != *active {
-        return Err("Доступ к другому проекту запрещён".into());
-    }
-
-    Ok(active.clone())
 }
 
 fn resource_root_dir(app: &AppHandle) -> Option<PathBuf> {
@@ -105,23 +137,67 @@ fn create_new_project(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ProjectInfo, String> {
+    let _lifecycle = state
+        .inner()
+        .project_lifecycle
+        .lock()
+        .map_err(|e| e.to_string())?;
+
+    ensure_server_stopped()?;
+
     let res = resource_root_dir(&app);
     let parent = PathBuf::from(parent_dir);
 
     let info = create_project(&parent, &name, res.as_deref())?;
 
-    set_active_project_root(state.inner(), &info.root)?;
+    state.inner().set_active_project_root(&info.root)?;
 
     Ok(info)
 }
 
 #[tauri::command]
 fn open_existing_project(root: String, state: State<'_, AppState>) -> Result<ProjectInfo, String> {
+    let _lifecycle = state
+        .inner()
+        .project_lifecycle
+        .lock()
+        .map_err(|e| e.to_string())?;
+
+    ensure_server_stopped()?;
+
     let info = open_project(PathBuf::from(&root).as_path())?;
 
-    set_active_project_root(state.inner(), &info.root)?;
+    state.inner().set_active_project_root(&info.root)?;
 
     Ok(info)
+}
+
+/// Возвращает путь активного проекта или None, если проект не открыт.
+#[tauri::command]
+fn get_active_project(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let _lifecycle = state
+        .inner()
+        .project_lifecycle
+        .lock()
+        .map_err(|e| e.to_string())?;
+
+    let root = state.inner().active_project_root()?;
+
+    Ok(root.map(|path| path.to_string_lossy().into_owned()))
+}
+
+/// Закрывает активный проект.
+#[tauri::command]
+fn close_active_project(state: State<'_, AppState>) -> Result<(), String> {
+    let _lifecycle = state
+        .inner()
+        .project_lifecycle
+        .lock()
+        .map_err(|e| e.to_string())?;
+
+    ensure_server_stopped()?;
+
+    state.inner().clear_active_project_root()
 }
 
 #[tauri::command]
@@ -130,7 +206,13 @@ fn save_project_manifest(
     manifest: ProjectManifest,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let active_root = require_active_project_root(state.inner(), &root)?;
+    let _lifecycle = state
+        .inner()
+        .project_lifecycle
+        .lock()
+        .map_err(|e| e.to_string())?;
+
+    let active_root = state.inner().require_active_project_root(&root)?;
 
     save_manifest(&active_root, &manifest)
 }
@@ -141,7 +223,13 @@ fn read_project_file(
     relative_path: String,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    let active_root = require_active_project_root(state.inner(), &root)?;
+    let _lifecycle = state
+        .inner()
+        .project_lifecycle
+        .lock()
+        .map_err(|e| e.to_string())?;
+
+    let active_root = state.inner().require_active_project_root(&root)?;
 
     read_project_text(&active_root, &relative_path)
 }
@@ -153,7 +241,13 @@ fn write_project_file(
     content: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let active_root = require_active_project_root(state.inner(), &root)?;
+    let _lifecycle = state
+        .inner()
+        .project_lifecycle
+        .lock()
+        .map_err(|e| e.to_string())?;
+
+    let active_root = state.inner().require_active_project_root(&root)?;
 
     write_project_text(&active_root, &relative_path, &content)
 }
@@ -174,7 +268,13 @@ fn project_tree(
     max_depth: Option<u32>,
     state: State<'_, AppState>,
 ) -> Result<Vec<TreeNode>, String> {
-    let active_root = require_active_project_root(state.inner(), &root)?;
+    let _lifecycle = state
+        .inner()
+        .project_lifecycle
+        .lock()
+        .map_err(|e| e.to_string())?;
+
+    let active_root = state.inner().require_active_project_root(&root)?;
 
     // Не позволяем запросить чрезмерно глубокий обход дерева.
     let max_depth = max_depth.unwrap_or(5).min(10);
@@ -189,7 +289,13 @@ fn log_message(
     message: String,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let active_root = require_active_project_root(state.inner(), &root)?;
+    let _lifecycle = state
+        .inner()
+        .project_lifecycle
+        .lock()
+        .map_err(|e| e.to_string())?;
+
+    let active_root = state.inner().require_active_project_root(&root)?;
 
     append_log(&active_root, &file, &message)
 }
@@ -218,8 +324,14 @@ fn compile_script(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<CompileResult, String> {
+    let _lifecycle = state
+        .inner()
+        .project_lifecycle
+        .lock()
+        .map_err(|e| e.to_string())?;
+
     // Проверяем, что запрошен именно открытый проект.
-    let root_pb = require_active_project_root(state.inner(), &root)?;
+    let root_pb = state.inner().require_active_project_root(&root)?;
 
     // Исходник обязан находиться внутри проекта.
     let source = resolve_project_file_path(&root_pb, &source_rel, false)?;
@@ -318,13 +430,25 @@ fn project_file_name() -> String {
 
 #[tauri::command]
 fn start_samp_server(root: String, state: State<'_, AppState>) -> Result<ServerStatus, String> {
-    let active_root = require_active_project_root(state.inner(), &root)?;
+    let _lifecycle = state
+        .inner()
+        .project_lifecycle
+        .lock()
+        .map_err(|e| e.to_string())?;
+
+    let active_root = state.inner().require_active_project_root(&root)?;
 
     start_server(&active_root)
 }
 
 #[tauri::command]
-fn stop_samp_server() -> Result<ServerStatus, String> {
+fn stop_samp_server(state: State<'_, AppState>) -> Result<ServerStatus, String> {
+    let _lifecycle = state
+        .inner()
+        .project_lifecycle
+        .lock()
+        .map_err(|e| e.to_string())?;
+
     stop_server()
 }
 
@@ -344,7 +468,13 @@ fn get_server_log(
     max_bytes: Option<usize>,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    let active_root = require_active_project_root(state.inner(), &root)?;
+    let _lifecycle = state
+        .inner()
+        .project_lifecycle
+        .lock()
+        .map_err(|e| e.to_string())?;
+
+    let active_root = state.inner().require_active_project_root(&root)?;
 
     read_server_log(&active_root, max_bytes.unwrap_or(64_000))
 }
@@ -401,10 +531,13 @@ pub fn run() {
         .manage(AppState {
             renderer: Mutex::new(None),
             project_root: Mutex::new(None),
+            project_lifecycle: Mutex::new(()),
         })
         .invoke_handler(tauri::generate_handler![
             create_new_project,
             open_existing_project,
+            get_active_project,
+            close_active_project,
             save_project_manifest,
             read_project_file,
             read_external_file,
@@ -440,4 +573,64 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod app_state_tests {
+    use super::AppState;
+    use std::sync::Mutex;
+
+    fn create_state() -> AppState {
+        AppState {
+            renderer: Mutex::new(None),
+            project_root: Mutex::new(None),
+            project_lifecycle: Mutex::new(()),
+        }
+    }
+
+    #[test]
+    fn active_project_is_none_initially() {
+        let state = create_state();
+
+        assert!(state.active_project_root().unwrap().is_none());
+    }
+
+    #[test]
+    fn stores_canonical_active_project_root() {
+        let state = create_state();
+        let root = std::env::current_dir().unwrap();
+
+        state
+            .set_active_project_root(&root.to_string_lossy())
+            .unwrap();
+
+        assert_eq!(
+            state.active_project_root().unwrap(),
+            Some(root.canonicalize().unwrap())
+        );
+    }
+
+    #[test]
+    fn rejects_file_as_project_root() {
+        let state = create_state();
+        let file = std::env::current_exe().unwrap();
+
+        assert!(state
+            .set_active_project_root(&file.to_string_lossy())
+            .is_err());
+    }
+
+    #[test]
+    fn clears_active_project_root() {
+        let state = create_state();
+        let root = std::env::current_dir().unwrap();
+
+        state
+            .set_active_project_root(&root.to_string_lossy())
+            .unwrap();
+
+        state.clear_active_project_root().unwrap();
+
+        assert!(state.active_project_root().unwrap().is_none());
+    }
 }

@@ -140,6 +140,19 @@ export async function openProject(root: string) {
   return info;
 }
 
+/**
+ * Восстанавливает активный проект из состояния Backend.
+ */
+export async function restoreActiveProject() {
+  const root = await invoke<string | null>('get_active_project');
+
+  if (!root) {
+    return null;
+  }
+
+  return openProject(root);
+}
+
 async function afterOpen(info: ProjectInfo) {
   await refreshIncludes();
   await refreshTree();

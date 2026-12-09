@@ -170,8 +170,8 @@ fn decode_texture(
         return Some(dxt5(data, w, h));
     }
     match d3d {
-        20 => Some(bgr888(data, w, h)),   // D3DFMT_R8G8B8
-        25 => Some(bgr1555(data, w, h)),  // D3DFMT_A1R5G5B5
+        20 => Some(bgr888(data, w, h)),  // D3DFMT_R8G8B8
+        25 => Some(bgr1555(data, w, h)), // D3DFMT_A1R5G5B5
         _ => match depth {
             32 => Some(bgra8888(data, w, h)),
             16 => Some(bgr565(data, w, h)),

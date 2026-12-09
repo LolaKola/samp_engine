@@ -1,9 +1,17 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
+  import { restoreActiveProject } from '$lib/stores/project';
   import TitleBar from '$lib/components/TitleBar.svelte';
   import Splash from '$lib/components/Splash.svelte';
 
   let { children } = $props();
   let loading = $state(true);
+
+  onMount(() => {
+    restoreActiveProject().catch((error) => {
+      console.error('Не удалось восстановить активный проект:', error);
+    });
+  });
 </script>
 
 {#if loading}

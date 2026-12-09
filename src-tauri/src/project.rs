@@ -269,49 +269,93 @@ pub fn create_project(
     })
 }
 
-pub fn open_project(root: &Path) -> Result<ProjectInfo, String> {
-    let candidates = [
-        root.join(".samp_engine/project.json"),
-        root.join(PROJECT_FILE),
-    ];
-    let mut file = None;
-    for c in &candidates {
-        if c.exists() {
-            file = Some(c.clone());
-            break;
-        }
+fn canonical_project_root(root: &Path) -> Result<PathBuf, String> {
+    let canonical = root
+        .canonicalize()
+        .map_err(|e| format!("Не удалось определить корень проекта: {e}"))?;
+
+    if !canonical.is_dir() {
+        return Err("Корень проекта не является папкой".into());
     }
-    let file = file.ok_or_else(|| {
-        format!(
-            "Не найден project.json / {PROJECT_FILE} в {}",
-            root.display()
-        )
-    })?;
-    let data = fs::read_to_string(&file).map_err(|e| e.to_string())?;
+
+    Ok(canonical)
+}
+
+fn existing_project_file(root: &Path, relative_path: &str) -> Result<Option<PathBuf>, String> {
+    let candidate = root.join(relative_path);
+
+    match fs::symlink_metadata(&candidate) {
+        Ok(_) => resolve_project_file_path(root, relative_path, false).map(Some),
+
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+
+        Err(error) => Err(format!("Не удалось проверить файл проекта: {error}")),
+    }
+}
+
+pub fn open_project(root: &Path) -> Result<ProjectInfo, String> {
+    let canonical_root = canonical_project_root(root)?;
+
+    let file = match existing_project_file(&canonical_root, ".samp_engine/project.json")? {
+        Some(path) => path,
+        None => existing_project_file(&canonical_root, PROJECT_FILE)?.ok_or_else(|| {
+            format!(
+                "Не найден project.json / {PROJECT_FILE} в {}",
+                canonical_root.display()
+            )
+        })?,
+    };
+
+    let data =
+        fs::read_to_string(&file).map_err(|e| format!("Не удалось прочитать manifest: {e}"))?;
+
     let mut manifest: ProjectManifest = serde_json::from_str(&data).map_err(|e| e.to_string())?;
 
-    let local = root.join("pawno/pawncc.exe");
-    if local.exists() {
+    if existing_project_file(&canonical_root, "pawno/pawncc.exe")?.is_some() {
         manifest.settings.pawncc_path = "pawno/pawncc.exe".into();
     }
-    if root.join("samp-server.exe").exists() || root.join("samp03svr.exe").exists() {
-        // server binary present
-    }
+
     if manifest.settings.include_paths.is_empty() {
         manifest.settings.include_paths =
             vec!["pawno/include".into(), "include".into(), "includes".into()];
     }
 
     Ok(ProjectInfo {
-        root: root.display().to_string(),
+        root: canonical_root.display().to_string(),
         manifest,
     })
 }
 
 pub fn save_manifest(root: &Path, manifest: &ProjectManifest) -> Result<(), String> {
-    fs::create_dir_all(root.join(".samp_engine")).ok();
-    write_json(&root.join(".samp_engine/project.json"), manifest)?;
-    write_json(&root.join(PROJECT_FILE), manifest)
+    let canonical_root = canonical_project_root(root)?;
+
+    let metadata_dir = resolve_project_directory_path(&canonical_root, ".samp_engine", true)?;
+
+    match fs::symlink_metadata(&metadata_dir) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() {
+                return Err("Символическая ссылка .samp_engine запрещена".into());
+            }
+
+            if !metadata.is_dir() {
+                return Err(".samp_engine должна быть папкой".into());
+            }
+        }
+
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(&metadata_dir).map_err(|e| e.to_string())?;
+        }
+
+        Err(error) => return Err(error.to_string()),
+    }
+
+    let internal_manifest =
+        resolve_project_file_path(&canonical_root, ".samp_engine/project.json", true)?;
+
+    let compatibility_manifest = resolve_project_file_path(&canonical_root, PROJECT_FILE, true)?;
+
+    write_json(&internal_manifest, manifest)?;
+    write_json(&compatibility_manifest, manifest)
 }
 
 fn validate_log_file_name(file: &str) -> Result<(), String> {
@@ -764,5 +808,88 @@ mod log_path_tests {
                 "Имя должно быть отклонено: {name}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod manifest_path_tests {
+    use super::{open_project, save_manifest, ProjectManifest, ProjectSettings, PROJECT_FILE};
+    use std::fs;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_project_root() -> PathBuf {
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+
+        let root = std::env::temp_dir().join(format!(
+            "samp_engine_manifest_{}_{}",
+            std::process::id(),
+            timestamp
+        ));
+
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn sample_manifest() -> ProjectManifest {
+        ProjectManifest {
+            version: 1,
+            name: "Manifest Test".into(),
+            created_at: "test".into(),
+            main_script: "gamemodes/main.pwn".into(),
+            visual_graph: "gamemodes/main.graph.json".into(),
+            settings: ProjectSettings::default(),
+        }
+    }
+
+    #[test]
+    fn saves_and_opens_manifest_with_valid_paths() {
+        let root = temp_project_root();
+        let manifest = sample_manifest();
+
+        save_manifest(&root, &manifest).unwrap();
+
+        assert!(root.join(".samp_engine/project.json").is_file());
+        assert!(root.join(PROJECT_FILE).is_file());
+
+        let opened = open_project(&root).unwrap();
+
+        assert_eq!(opened.manifest.name, manifest.name);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_metadata_path_that_is_a_file() {
+        let root = temp_project_root();
+
+        fs::write(root.join(".samp_engine"), "not a directory").unwrap();
+
+        assert!(save_manifest(&root, &sample_manifest()).is_err());
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_manifest_destination_that_is_a_directory() {
+        let root = temp_project_root();
+
+        fs::create_dir_all(root.join(".samp_engine/project.json")).unwrap();
+
+        assert!(save_manifest(&root, &sample_manifest()).is_err());
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_project_without_manifest() {
+        let root = temp_project_root();
+
+        assert!(open_project(&root).is_err());
+
+        fs::remove_dir_all(root).unwrap();
     }
 }
