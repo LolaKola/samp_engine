@@ -131,10 +131,6 @@ fn parse_geometry_body(data: &[u8]) -> Option<(Vec<f32>, Vec<f32>, Vec<f32>, Vec
     // bit 2: texturing (UVs)
     // bits 16-23: number of UV sets
     let has_normals = (flags & 0x01) != 0;
-    let has_prelit = (flags & 0x02) != 0;
-    let has_tex = (flags & 0x04) != 0;
-    let tex_sets = ((flags >> 16) & 0xFF) as usize;
-
     let has_prelit = (flags & 0x08) != 0;
     let tex_sets = ((flags >> 16) & 0xFF) as usize;
     let has_tex = tex_sets > 0 || (flags & 0x04) != 0;
@@ -344,11 +340,6 @@ pub fn parse_dff_model(data: &[u8], name: &str) -> Result<DffModel, String> {
         mesh,
         texture_names,
     })
-}
-
-/// Старый API для совместимости (используется командой load_gta_dff_mesh)
-pub fn parse_dff(data: &[u8], name: &str) -> Result<DffMesh, String> {
-    Ok(parse_dff_model(data, name)?.mesh)
 }
 
 /// Read DFF bytes from IMG by entry name (e.g. "aircon.dff")

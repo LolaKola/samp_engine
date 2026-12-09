@@ -1,8 +1,6 @@
 //! Камера-орбита и создание дочернего Win32-окна.
-use super::init::{create_surface, init_gpu, Gpu};
-use anyhow::{Context, Result};
-use ash::vk;
-use cgmath::{EuclideanSpace, InnerSpace, Matrix4, Point3, SquareMatrix, Vector3};
+use anyhow::Result;
+use cgmath::{InnerSpace, Matrix4, SquareMatrix, Vector3};
 use std::sync::{Arc, Mutex};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};

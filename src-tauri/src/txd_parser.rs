@@ -22,19 +22,6 @@ impl<'a> R<'a> {
     fn left(&self) -> usize {
         self.d.len().saturating_sub(self.p)
     }
-    fn u8(&mut self) -> Option<u8> {
-        let v = *self.d.get(self.p)?;
-        self.p += 1;
-        Some(v)
-    }
-    fn u16(&mut self) -> Option<u16> {
-        if self.left() < 2 {
-            return None;
-        }
-        let v = u16::from_le_bytes(self.d[self.p..self.p + 2].try_into().ok()?);
-        self.p += 2;
-        Some(v)
-    }
     fn u32(&mut self) -> Option<u32> {
         if self.left() < 4 {
             return None;
@@ -42,19 +29,6 @@ impl<'a> R<'a> {
         let v = u32::from_le_bytes(self.d[self.p..self.p + 4].try_into().ok()?);
         self.p += 4;
         Some(v)
-    }
-    fn bytes(&mut self, n: usize) -> Option<&'a [u8]> {
-        if self.left() < n {
-            return None;
-        }
-        let s = &self.d[self.p..self.p + n];
-        self.p += n;
-        Some(s)
-    }
-    fn str32(&mut self) -> Option<String> {
-        let b = self.bytes(32)?;
-        let e = b.iter().position(|&c| c == 0).unwrap_or(32);
-        Some(String::from_utf8_lossy(&b[..e]).into_owned())
     }
     fn chunk(&mut self) -> Option<(u32, u32)> {
         let id = self.u32()?;
@@ -195,12 +169,16 @@ fn decode_texture(
     if d3d == fourcc(b"DXT4") || d3d == fourcc(b"DXT5") {
         return Some(dxt5(data, w, h));
     }
-    match depth {
-        32 => Some(bgra8888(data, w, h)),
-        16 => Some(bgr565(data, w, h)),
-        8 => Some(pal8(palette, data, w, h)),
-        4 => Some(bgr4444(data, w, h)),
-        _ => None,
+    match d3d {
+        20 => Some(bgr888(data, w, h)),   // D3DFMT_R8G8B8
+        25 => Some(bgr1555(data, w, h)),  // D3DFMT_A1R5G5B5
+        _ => match depth {
+            32 => Some(bgra8888(data, w, h)),
+            16 => Some(bgr565(data, w, h)),
+            8 => Some(pal8(palette, data, w, h)),
+            4 => Some(bgr4444(data, w, h)),
+            _ => None,
+        },
     }
 }
 
@@ -221,125 +199,6 @@ fn pal8(pal: &[u8], data: &[u8], w: u32, h: u32) -> Vec<u8> {
         }
     }
     o
-}
-/// Парсинг одного растра TextureNative
-fn parse_one_raster(r: &mut R) -> Option<TxdRaster> {
-    let platform = r.u16()?;
-    if platform != 9 && platform != 4 {
-        return None;
-    }
-    let _filter = r.u16()?;
-    let _wu = r.u8()?;
-    let _wv = r.u8()?;
-    let name = r.str32()?;
-    let _mask = r.str32()?;
-    let format = r.u32()?;
-    let fourcc = if platform == 9 { r.u32()? } else { 0 };
-    let w = r.u16()? as u32;
-    let h = r.u16()? as u32;
-    let bpp = r.u8()?;
-    let _mips = r.u8()?;
-    let _rtype = r.u8()?;
-    let _comp = r.u8()?;
-    if w == 0 || h == 0 || w > 2048 || h > 2048 {
-        return None;
-    }
-    if fourcc == 0 && bpp == 8 {
-        return None;
-    }
-    let msize = r.u32()? as usize;
-    let mdata = r.bytes(msize.min(r.left()))?;
-    let rgba = if fourcc == u32::from_le_bytes(*b"DXT1") {
-        dxt1(mdata, w, h)
-    } else if fourcc == u32::from_le_bytes(*b"DXT3") {
-        dxt3(mdata, w, h)
-    } else if fourcc == u32::from_le_bytes(*b"DXT4") || fourcc == u32::from_le_bytes(*b"DXT5") {
-        dxt5(mdata, w, h)
-    } else {
-        match format & 0x0F {
-            5 => bgra8888(mdata, w, h),
-            6 => bgr888(mdata, w, h),
-            1 => bgr1555(mdata, w, h),
-            2 => bgr565(mdata, w, h),
-            3 => bgr4444(mdata, w, h),
-            _ => return None,
-        }
-    };
-    if rgba.len() != (w * h * 4) as usize {
-        return None;
-    }
-    Some(TxdRaster {
-        name,
-        width: w,
-        height: h,
-        rgba,
-    })
-}
-
-fn peek_chunk(d: &[u8]) -> Option<(u32, u32)> {
-    if d.len() < 12 {
-        return None;
-    }
-    Some((
-        u32::from_le_bytes(d[0..4].try_into().ok()?),
-        u32::from_le_bytes(d[4..8].try_into().ok()?),
-    ))
-}
-
-/// TextureNative (platform 9 = D3D9): заголовок + mip-данные
-fn parse_native(d: &[u8]) -> Option<TxdRaster> {
-    let mut r = R::new(d);
-    let platform = r.u16()?;
-    if platform != 9 && platform != 4 {
-        return None;
-    }
-    let _filter = r.u16()?;
-    let _wu = r.u8()?;
-    let _wv = r.u8()?;
-    let name = r.str32()?;
-    let _mask = r.str32()?;
-    let format = r.u32()?;
-    let fourcc = if platform == 9 { r.u32()? } else { 0 };
-    let w = r.u16()? as u32;
-    let h = r.u16()? as u32;
-    let bpp = r.u8()?;
-    let _mips = r.u8()?;
-    let _rtype = r.u8()?;
-    let _comp = r.u8()?;
-    if w == 0 || h == 0 || w > 2048 || h > 2048 {
-        return None;
-    }
-    if fourcc == 0 && bpp == 8 {
-        return None;
-    } // PAL8 (палитра) пока не поддерживаем
-      // mip 0: u32 размер + данные; размер страхуем остатком чанка
-    let msize = r.u32()? as usize;
-    let mdata = r.bytes(msize.min(r.left()))?;
-    let rgba = if fourcc == u32::from_le_bytes(*b"DXT1") {
-        dxt1(mdata, w, h)
-    } else if fourcc == u32::from_le_bytes(*b"DXT3") {
-        dxt3(mdata, w, h)
-    } else if fourcc == u32::from_le_bytes(*b"DXT4") || fourcc == u32::from_le_bytes(*b"DXT5") {
-        dxt5(mdata, w, h)
-    } else {
-        match format & 0x0F {
-            5 => bgra8888(mdata, w, h),
-            6 => bgr888(mdata, w, h),
-            1 => bgr1555(mdata, w, h),
-            2 => bgr565(mdata, w, h),
-            3 => bgr4444(mdata, w, h),
-            _ => return None,
-        }
-    };
-    if rgba.len() != (w * h * 4) as usize {
-        return None;
-    }
-    Some(TxdRaster {
-        name,
-        width: w,
-        height: h,
-        rgba,
-    })
 }
 
 /// Найти TXD в models/*.img (или loose-файл) и распарсить
@@ -457,7 +316,7 @@ struct ImgEntry {
 }
 
 fn list_img_entries(img: &std::path::Path) -> Result<Vec<ImgEntry>> {
-    use std::io::{Read, Seek, SeekFrom};
+    use std::io::Read;
     let mut f = std::fs::File::open(img)?;
     let mut hdr = [0u8; 8];
     f.read_exact(&mut hdr)?;

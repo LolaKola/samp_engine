@@ -1,11 +1,11 @@
 //! Vulkan viewport: главный цикл рендера.
 use anyhow::{Context, Result};
 use ash::vk;
-use cgmath::{EuclideanSpace, InnerSpace, Matrix4, Point3, SquareMatrix, Vector3};
+use cgmath::{EuclideanSpace, Matrix4, Point3, SquareMatrix, Vector3};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::camera::{self, SharedCam};
@@ -14,9 +14,9 @@ use super::mesh::{self, Mesh};
 use super::pipeline::{create_grid_pipeline, create_mesh_pipeline};
 use super::render_pass::{create_framebuffers, create_render_pass};
 use super::scene::{self, SceneObject};
-use super::swapchain::{self, Depth, SwapState};
+use super::swapchain;
 use super::texture::{self, Texture};
-use crate::dff_parser;
+
 use crate::txd_parser;
 
 const FRAMES: usize = 2;

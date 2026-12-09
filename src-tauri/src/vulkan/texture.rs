@@ -9,7 +9,10 @@ pub struct Texture {
     pub memory: vk::DeviceMemory,
     pub view: vk::ImageView,
     pub sampler: vk::Sampler,
+    #[allow(dead_code)] // Метаданные текстуры для будущего редактора.
     pub width: u32,
+
+    #[allow(dead_code)] // Метаданные текстуры для будущего редактора.
     pub height: u32,
 }
 

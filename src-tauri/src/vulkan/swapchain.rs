@@ -1,8 +1,8 @@
 //! Swapchain, depth buffer, framebuffers.
 use super::init::Gpu;
 use super::mesh;
-use super::render_pass::{create_framebuffers, create_render_pass};
-use anyhow::{Context, Result};
+use super::render_pass::create_framebuffers;
+use anyhow::Result;
 use ash::vk;
 
 pub struct SwapState {

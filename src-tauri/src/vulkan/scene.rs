@@ -10,9 +10,11 @@ use ash::vk;
 use cgmath::{Matrix4, SquareMatrix, Vector3};
 
 /// Максимум костей на объект (для uniform buffer скининга)
+#[allow(dead_code)] // Зарезервировано для системы скелетной анимации.
 pub const MAX_BONES: usize = 64;
 
 /// Кость скелета (Этап 4)
+#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct Bone {
     pub name: String,
@@ -22,12 +24,14 @@ pub struct Bone {
 }
 
 /// Скелет (Этап 4)
+#[allow(dead_code)]
 #[derive(Debug, Clone, Default)]
 pub struct Skeleton {
     pub bones: Vec<Bone>,
     pub pose: Vec<Matrix4<f32>>, // текущая pose матрица каждой кости
 }
 
+#[allow(dead_code)]
 impl Skeleton {
     pub fn new(bones: Vec<Bone>) -> Self {
         let pose = vec![Matrix4::identity(); bones.len()];
@@ -47,8 +51,11 @@ pub struct SceneObject {
     pub pos: [f32; 3],
     pub rot: [f32; 3], // euler XYZ (Этап 4)
     pub scale: f32,
+    #[allow(dead_code)] // Метаданные объекта для будущего редактора сцены.
     pub name: String,
-    pub skeleton: Option<Skeleton>, // Этап 4
+
+    #[allow(dead_code)] // Будет использоваться при реализации скелетной анимации.
+    pub skeleton: Option<Skeleton>,
 }
 
 impl SceneObject {
