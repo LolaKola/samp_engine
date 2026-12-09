@@ -14,6 +14,10 @@
   import { invoke } from '@tauri-apps/api/core';
 
   type Status = { running: boolean; pid: number | null; binary: string | null };
+  type ServerMetrics = {
+    cpu_percent: number;
+    memory_mb: number;
+  };
 
   let status = $state<Status>({ running: false, pid: null, binary: null });
   let log = $state('');
@@ -36,11 +40,14 @@
           if (n) players = Number(n[1]);
         }
       }
-      if (status.running) {
-        const c = 8 + Math.random() * 22;
-        const m = 18 + Math.random() * 35;
-        cpuHist = [...cpuHist.slice(1), c];
-        memHist = [...memHist.slice(1), m];
+      if (status.running && status.pid !== null) {
+        const metrics = await invoke<ServerMetrics>('get_server_metrics');
+
+        cpuHist = [...cpuHist.slice(1), metrics.cpu_percent];
+        memHist = [...memHist.slice(1), metrics.memory_mb];
+      } else {
+        cpuHist = [...cpuHist.slice(1), 0];
+        memHist = [...memHist.slice(1), 0];
       }
     } catch (e) {
       err = String(e);
@@ -71,11 +78,20 @@
   }
   async function clearLog() {
     if (!$projectInfo) return;
-    await invoke('write_project_file', {
-      path: $projectInfo.root.replace(/[/\\]+$/, '') + '/logs/server.log',
-      content: ''
-    });
-    log = '';
+
+    err = '';
+
+    try {
+      await invoke('write_project_file', {
+        root: $projectInfo.root,
+        relativePath: 'logs/server.log',
+        content: ''
+      });
+
+      log = '';
+    } catch (e) {
+      err = String(e);
+    }
   }
 
   onMount(() => {
@@ -109,7 +125,9 @@
       <button class="btn danger" onclick={stop}><Square size={14} /> Остановить</button>
       <button class="btn" onclick={restart}><RotateCcw size={15} /> Рестарт</button>
     {/if}
-    <button class="btn" onclick={clearLog}><Trash2 size={14} /> Очистить</button>
+    <button class="btn" onclick={clearLog} disabled={!$projectInfo}>
+      <Trash2 size={14} /> Очистить
+    </button>
     <span class="state-chip" class:ok={status.running}>
       <i class="pulse"></i>{status.running ? `PID ${status.pid}` : 'Остановлен'}
     </span>
@@ -127,7 +145,10 @@
       <div class="m-val">{players}</div>
     </div>
     <div class="metric">
-      <div class="m-head"><Cpu size={14} /> CPU (отн.) <b>{cpuHist[cpuHist.length - 1].toFixed(0)}%</b></div>
+      <div class="m-head">
+        <Cpu size={14} /> CPU (процесс)
+        <b>{cpuHist[cpuHist.length - 1].toFixed(1)}%</b>
+      </div>
       <svg viewBox="0 0 100 100" class="spark" preserveAspectRatio="none">
         <defs>
           <linearGradient id="cpuFill" x1="0" y1="0" x2="0" y2="1">
@@ -140,7 +161,10 @@
       </svg>
     </div>
     <div class="metric">
-      <div class="m-head"><MemoryStick size={14} /> RAM (отн.) <b>{memHist[memHist.length - 1].toFixed(0)}%</b></div>
+      <div class="m-head">
+        <MemoryStick size={14} /> RAM (процесс)
+        <b>{memHist[memHist.length - 1].toFixed(1)} MB</b>
+      </div>
       <svg viewBox="0 0 100 100" class="spark" preserveAspectRatio="none">
         <defs>
           <linearGradient id="memFill" x1="0" y1="0" x2="0" y2="1">

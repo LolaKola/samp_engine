@@ -314,17 +314,75 @@ pub fn save_manifest(root: &Path, manifest: &ProjectManifest) -> Result<(), Stri
     write_json(&root.join(PROJECT_FILE), manifest)
 }
 
-pub fn append_log(root: &Path, file: &str, line: &str) -> Result<(), String> {
-    let path = root.join("logs").join(file);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).ok();
+fn validate_log_file_name(file: &str) -> Result<(), String> {
+    let Some(stem) = file.strip_suffix(".log") else {
+        return Err("Имя файла журнала должно заканчиваться на .log".into());
+    };
+
+    if stem.is_empty()
+        || stem.len() > 48
+        || !stem
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return Err("Недопустимое имя файла журнала".into());
     }
+
+    Ok(())
+}
+
+pub fn append_log(root: &Path, file: &str, line: &str) -> Result<(), String> {
+    validate_log_file_name(file)?;
+
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|e| format!("Не удалось определить корень проекта: {e}"))?;
+
+    if !canonical_root.is_dir() {
+        return Err("Корень проекта не является папкой".into());
+    }
+
+    let logs_dir = canonical_root.join("logs");
+
+    match fs::symlink_metadata(&logs_dir) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err("Папка logs должна быть обычной папкой проекта".into());
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(&logs_dir).map_err(|e| e.to_string())?;
+        }
+        Err(error) => return Err(error.to_string()),
+    }
+
+    // Повторно проверяем каталог после возможного создания.
+    let logs_metadata = fs::symlink_metadata(&logs_dir).map_err(|e| e.to_string())?;
+
+    if logs_metadata.file_type().is_symlink() || !logs_metadata.is_dir() {
+        return Err("Недопустимый путь к папке logs".into());
+    }
+
+    let path = logs_dir.join(file);
+
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                return Err("Файл журнала должен быть обычным файлом".into());
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
+
     let mut f = fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&path)
         .map_err(|e| e.to_string())?;
+
     writeln!(f, "[{}] {}", now_iso(), line).map_err(|e| e.to_string())?;
+
     Ok(())
 }
 
@@ -461,41 +519,89 @@ pub fn write_project_text(root: &Path, relative_path: &str, content: &str) -> Re
 }
 
 pub fn list_project_tree(root: &Path, max_depth: u32) -> Result<Vec<TreeNode>, String> {
-    fn walk(dir: &Path, depth: u32, max_depth: u32) -> Vec<TreeNode> {
+    fn walk(dir: &Path, canonical_root: &Path, depth: u32, max_depth: u32) -> Vec<TreeNode> {
         if depth > max_depth {
             return vec![];
         }
-        let mut nodes = vec![];
+
+        let mut nodes = Vec::new();
+
         let Ok(rd) = fs::read_dir(dir) else {
             return nodes;
         };
+
         let mut entries: Vec<_> = rd.flatten().collect();
-        entries.sort_by_key(|e| (!e.path().is_dir(), e.file_name()));
-        for e in entries {
-            let path = e.path();
-            let name = e.file_name().to_string_lossy().to_string();
-            if name == "." || name == ".." {
+
+        entries.sort_by_key(|entry| {
+            let is_dir = entry
+                .file_type()
+                .map(|file_type| file_type.is_dir())
+                .unwrap_or(false);
+
+            (!is_dir, entry.file_name())
+        });
+
+        for entry in entries {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+
+            // Не обходим символические ссылки.
+            if file_type.is_symlink() {
                 continue;
             }
-            if path.is_dir() {
+
+            let Ok(metadata) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+
+            if metadata.file_type().is_symlink() {
+                continue;
+            }
+
+            let Ok(canonical_path) = path.canonicalize() else {
+                continue;
+            };
+
+            if !canonical_path.starts_with(canonical_root) {
+                continue;
+            }
+
+            if metadata.is_dir() {
                 nodes.push(TreeNode {
                     name,
-                    path: path.display().to_string(),
+                    path: canonical_path.display().to_string(),
                     is_dir: true,
-                    children: walk(&path, depth + 1, max_depth),
+                    children: walk(&canonical_path, canonical_root, depth + 1, max_depth),
                 });
-            } else {
+            } else if metadata.is_file() {
                 nodes.push(TreeNode {
                     name,
-                    path: path.display().to_string(),
+                    path: canonical_path.display().to_string(),
                     is_dir: false,
                     children: vec![],
                 });
             }
         }
+
         nodes
     }
-    Ok(walk(root, 0, max_depth))
+
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|e| format!("Не удалось определить корень проекта: {e}"))?;
+
+    if !canonical_root.is_dir() {
+        return Err("Корень проекта не является папкой".into());
+    }
+
+    // Ограничиваем глубину обхода, чтобы дерево не могло вызвать чрезмерную нагрузку.
+    let max_depth = max_depth.min(32);
+
+    Ok(walk(&canonical_root, &canonical_root, 0, max_depth))
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -616,5 +722,47 @@ mod project_path_tests {
         let absolute = root.join("outside.txt").to_string_lossy().into_owned();
 
         assert!(resolve_project_file_path(&root, &absolute, true).is_err());
+    }
+}
+
+#[cfg(test)]
+mod log_path_tests {
+    use super::validate_log_file_name;
+
+    #[test]
+    fn accepts_safe_log_names() {
+        for name in [
+            "engine.log",
+            "compile.log",
+            "server.log",
+            "custom-log_01.log",
+        ] {
+            assert!(
+                validate_log_file_name(name).is_ok(),
+                "Имя должно быть допустимым: {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_unsafe_log_names() {
+        let invalid_names = [
+            "",
+            "../outside.log",
+            r"..\outside.log",
+            "folder/file.log",
+            "folder\\file.log",
+            "file.txt",
+            ".log",
+            "bad:name.log",
+            "name.log:stream",
+        ];
+
+        for name in invalid_names {
+            assert!(
+                validate_log_file_name(name).is_err(),
+                "Имя должно быть отклонено: {name}"
+            );
+        }
     }
 }

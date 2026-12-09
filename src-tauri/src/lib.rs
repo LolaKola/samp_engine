@@ -19,7 +19,10 @@ use project::{
     resolve_project_file_path, save_manifest, write_project_text, write_text, ProjectInfo,
     ProjectManifest, TreeNode, PROJECT_FILE,
 };
-use server_proc::{read_server_log, server_status, start_server, stop_server, ServerStatus};
+use server_proc::{
+    read_server_log, server_metrics, server_status, start_server, stop_server, ServerMetrics,
+    ServerStatus,
+};
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager, State};
 
@@ -166,13 +169,29 @@ fn write_external_file(path: String, content: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn project_tree(root: String, max_depth: Option<u32>) -> Result<Vec<TreeNode>, String> {
-    list_project_tree(PathBuf::from(root).as_path(), max_depth.unwrap_or(5))
+fn project_tree(
+    root: String,
+    max_depth: Option<u32>,
+    state: State<'_, AppState>,
+) -> Result<Vec<TreeNode>, String> {
+    let active_root = require_active_project_root(state.inner(), &root)?;
+
+    // Не позволяем запросить чрезмерно глубокий обход дерева.
+    let max_depth = max_depth.unwrap_or(5).min(10);
+
+    list_project_tree(&active_root, max_depth)
 }
 
 #[tauri::command]
-fn log_message(root: String, file: String, message: String) -> Result<(), String> {
-    append_log(PathBuf::from(root).as_path(), &file, &message)
+fn log_message(
+    root: String,
+    file: String,
+    message: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let active_root = require_active_project_root(state.inner(), &root)?;
+
+    append_log(&active_root, &file, &message)
 }
 
 #[tauri::command]
@@ -298,10 +317,10 @@ fn project_file_name() -> String {
 }
 
 #[tauri::command]
-fn start_samp_server(root: String) -> Result<ServerStatus, String> {
-    let root_pb = PathBuf::from(&root);
-    let log = root_pb.join("logs/server.log");
-    start_server(&root_pb, &log)
+fn start_samp_server(root: String, state: State<'_, AppState>) -> Result<ServerStatus, String> {
+    let active_root = require_active_project_root(state.inner(), &root)?;
+
+    start_server(&active_root)
 }
 
 #[tauri::command]
@@ -315,11 +334,19 @@ fn get_server_status() -> ServerStatus {
 }
 
 #[tauri::command]
-fn get_server_log(root: String, max_bytes: Option<usize>) -> Result<String, String> {
-    read_server_log(
-        PathBuf::from(root).join("logs/server.log").as_path(),
-        max_bytes.unwrap_or(64_000),
-    )
+fn get_server_metrics() -> ServerMetrics {
+    server_metrics()
+}
+
+#[tauri::command]
+fn get_server_log(
+    root: String,
+    max_bytes: Option<usize>,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let active_root = require_active_project_root(state.inner(), &root)?;
+
+    read_server_log(&active_root, max_bytes.unwrap_or(64_000))
 }
 
 #[tauri::command]
@@ -393,6 +420,7 @@ pub fn run() {
             start_samp_server,
             stop_samp_server,
             get_server_status,
+            get_server_metrics,
             get_server_log,
             generate_pawn_from_json,
             open_path_native,

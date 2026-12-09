@@ -1,4 +1,3 @@
-
 use std::env;
 use std::path::PathBuf;
 use std::process::Command;
@@ -6,10 +5,7 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-env-changed=VULKAN_SDK");
 
-    let out_dir = PathBuf::from(
-        env::var_os("OUT_DIR")
-            .expect("Cargo did not provide OUT_DIR"),
-    );
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo did not provide OUT_DIR"));
 
     let glslang_name = if cfg!(windows) {
         "glslangValidator.exe"
@@ -20,9 +16,7 @@ fn main() {
     let glslang = if let Some(sdk_dir) = env::var_os("VULKAN_SDK") {
         let bin_dir = if cfg!(windows) { "Bin" } else { "bin" };
 
-        let path = PathBuf::from(sdk_dir)
-            .join(bin_dir)
-            .join(glslang_name);
+        let path = PathBuf::from(sdk_dir).join(bin_dir).join(glslang_name);
 
         if !path.is_file() {
             panic!(
@@ -61,8 +55,7 @@ fn main() {
                     "Failed to launch glslangValidator ({:?}): {}. \
                      Install Vulkan SDK, set VULKAN_SDK or add \
                      glslangValidator to PATH.",
-                    glslang,
-                    error
+                    glslang, error
                 )
             });
 
