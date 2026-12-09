@@ -3,6 +3,8 @@
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { goto } from '$app/navigation';
   import { activeModule, editorMode, type EditorMode } from '$lib/stores/app';
+  import { closeProject, projectInfo } from '$lib/stores/project';
+
   import Minus from '@lucide/svelte/icons/minus';
   import Square from '@lucide/svelte/icons/square';
   import Copy from '@lucide/svelte/icons/copy';
@@ -27,6 +29,25 @@
   let mode = $state<EditorMode>('code');
   let maximized = $state(false);
 
+  let closingProject = $state(false);
+let projectActionError = $state('');
+
+async function onCloseProject() {
+  if (closingProject) return;
+
+  closingProject = true;
+  projectActionError = '';
+
+  try {
+    await closeProject();
+    await goto('/');
+  } catch (error) {
+    projectActionError = `Не удалось закрыть проект: ${String(error)}`;
+  } finally {
+    closingProject = false;
+  }
+}
+
   activeModule.subscribe((v) => (module = v));
   editorMode.subscribe((v) => (mode = v));
 
@@ -49,6 +70,7 @@
     action?: () => void;
     separator?: boolean;
     danger?: boolean;
+    requiresProject?: boolean;
   };
 
   const menus: { id: string; label: string; items: MenuItem[] }[] = [
@@ -59,6 +81,7 @@
         { label: 'Новый проект', shortcut: 'Ctrl+N', icon: FilePlus2, action: () => goto('/workspace') },
         { label: 'Сохранить', shortcut: 'Ctrl+S', icon: Save, action: () => {} },
         { label: 'Открыть', shortcut: 'Ctrl+O', icon: FolderOpen, action: () => {} },
+        { label: 'Закрыть проект', icon: LogOut, action: () => { void onCloseProject(); }, requiresProject: true},
         { separator: true },
         { label: 'Выход', icon: LogOut, action: () => appWindow.close(), danger: true }
       ]
@@ -115,7 +138,7 @@
         </button>
         {#if openMenu === menu.id}
           <div class="dropdown">
-            {#each menu.items as item}
+            {#each menu.items.filter((item) => !item.requiresProject || $projectInfo) as item}
               {#if item.separator}
                 <hr />
               {:else}
@@ -171,6 +194,12 @@
     </button>
   </div>
 </header>
+
+{#if projectActionError}
+  <div class="project-error" role="alert">
+    {projectActionError}
+  </div>
+{/if}
 
 {#if openMenu}
   <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
@@ -307,4 +336,19 @@
   .controls .close:hover { background: var(--danger); color: #fff; }
 
   .backdrop { position: fixed; inset: 0; z-index: 40; }
+
+  .project-error {
+    position: fixed;
+    top: calc(var(--titlebar-h) + 8px);
+    right: 12px;
+    z-index: 80;
+    max-width: min(460px, calc(100vw - 24px));
+    padding: 10px 14px;
+    border: 1px solid rgba(229, 72, 77, 0.3);
+    border-radius: var(--radius);
+    background: var(--bg-elevated);
+    color: #ffb4b0;
+    box-shadow: var(--shadow);
+    font-size: 12px;
+  }
 </style>

@@ -1,4 +1,7 @@
 //! GTA SA asset helpers: scan game folder, list IMG entries, parse IDE.
+use crate::filesystem::{
+    canonical_directory, resolve_absolute_file_path, resolve_directory_path, resolve_file_path,
+};
 use serde::Serialize;
 use std::fs::{self, File};
 use std::io::Read;
@@ -53,37 +56,92 @@ fn kind_of(name: &str) -> String {
     }
 }
 
-pub fn scan_gta_dir(root: &Path) -> GtaScan {
-    let gta_exe = root.join("gta_sa.exe").exists() || root.join("gta-sa.exe").exists();
-    let models = root.join("models").is_dir();
-    let data = root.join("data").is_dir();
-    let mut img_files = vec![];
-    for sub in ["models", "data", ""] {
-        let dir = if sub.is_empty() {
-            root.to_path_buf()
-        } else {
-            root.join(sub)
+pub fn scan_gta_dir(root: &Path) -> Result<GtaScan, String> {
+    let root = canonical_directory(root)?;
+
+    let gta_exe = ["gta_sa.exe", "gta-sa.exe"]
+        .iter()
+        .any(|name| resolve_file_path(&root, name, false).is_ok_and(|path| path.is_file()));
+
+    let models = resolve_directory_path(&root, "models", false).ok();
+    let data = resolve_directory_path(&root, "data", false).ok();
+
+    let mut img_files = Vec::new();
+
+    let scan_dirs = [models.as_deref(), data.as_deref(), Some(root.as_path())];
+
+    for dir in scan_dirs.into_iter().flatten() {
+        let Ok(rd) = fs::read_dir(dir) else {
+            continue;
         };
-        if let Ok(rd) = fs::read_dir(&dir) {
-            for e in rd.flatten() {
-                let p = e.path();
-                if p.extension()
-                    .and_then(|x| x.to_str())
-                    .map(|x| x.eq_ignore_ascii_case("img"))
-                    == Some(true)
-                {
-                    img_files.push(p.display().to_string());
-                }
+
+        for entry in rd.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+
+            if file_type.is_symlink() || !file_type.is_file() {
+                continue;
+            }
+
+            let path = entry.path();
+
+            let is_img = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("img"));
+
+            if !is_img {
+                continue;
+            }
+
+            let Ok(relative) = path.strip_prefix(&root) else {
+                continue;
+            };
+
+            let Some(relative) = relative.to_str() else {
+                continue;
+            };
+
+            if let Ok(safe_path) = resolve_file_path(&root, relative, false) {
+                img_files.push(safe_path.to_string_lossy().into_owned());
             }
         }
     }
-    GtaScan {
-        root: root.display().to_string(),
-        found_gta: gta_exe || models,
+
+    img_files.sort();
+    img_files.dedup();
+
+    Ok(GtaScan {
+        root: root.to_string_lossy().into_owned(),
+        found_gta: gta_exe || models.is_some(),
         img_files,
-        models_dir: models,
-        data_dir: data,
+        models_dir: models.is_some(),
+        data_dir: data.is_some(),
+    })
+}
+
+/// Разрешает IMG-файл только внутри выбранного корня GTA SA.
+pub fn resolve_img_path_in_root(root: &Path, requested: &str) -> Result<PathBuf, String> {
+    let canonical_root = canonical_directory(root)?;
+    let requested_path = Path::new(requested);
+
+    let resolved = if requested_path.is_absolute() {
+        resolve_absolute_file_path(&canonical_root, requested_path, false)?
+    } else {
+        resolve_file_path(&canonical_root, requested, false)?
+    };
+
+    let is_img = resolved
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("img"));
+
+    if !is_img {
+        return Err("Ожидается IMG-файл".into());
     }
+
+    Ok(resolved)
 }
 
 pub fn list_img_entries(path: &Path) -> Result<Vec<ImgEntry>, String> {
@@ -169,53 +227,111 @@ pub fn parse_ide_file(path: &Path) -> Result<Vec<IdeObject>, String> {
     Ok(out)
 }
 
-pub fn parse_all_ide(root: &Path) -> Vec<IdeObject> {
-    let mut all = vec![];
-    let data = root.join("data");
-    let dirs = [data.clone(), root.to_path_buf()];
-    for dir in &dirs {
-        let Ok(rd) = fs::read_dir(dir) else {
+fn append_ide_files(root: &Path, dir: &Path, out: &mut Vec<IdeObject>) {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+
+    for entry in rd.flatten() {
+        let Ok(file_type) = entry.file_type() else {
             continue;
         };
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.extension()
-                .and_then(|x| x.to_str())
-                .map(|x| x.eq_ignore_ascii_case("ide"))
-                == Some(true)
-            {
-                if let Ok(mut list) = parse_ide_file(&p) {
-                    all.append(&mut list);
-                }
-            }
+
+        if file_type.is_symlink() || !file_type.is_file() {
+            continue;
         }
-        // nested maps
-        let maps = dir.join("maps");
-        if maps.is_dir() {
-            if let Ok(rd) = fs::read_dir(maps) {
-                for e in rd.flatten() {
-                    let p = e.path();
-                    if p.is_dir() {
-                        if let Ok(rd2) = fs::read_dir(p) {
-                            for e2 in rd2.flatten() {
-                                let p2 = e2.path();
-                                if p2
-                                    .extension()
-                                    .and_then(|x| x.to_str())
-                                    .map(|x| x.eq_ignore_ascii_case("ide"))
-                                    == Some(true)
-                                {
-                                    if let Ok(mut list) = parse_ide_file(&p2) {
-                                        all.append(&mut list);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+
+        let path = entry.path();
+
+        let is_ide = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("ide"));
+
+        if !is_ide {
+            continue;
+        }
+
+        let Ok(relative) = path.strip_prefix(root) else {
+            continue;
+        };
+
+        let Some(relative) = relative.to_str() else {
+            continue;
+        };
+
+        let Ok(safe_path) = resolve_file_path(root, relative, false) else {
+            continue;
+        };
+
+        if let Ok(mut objects) = parse_ide_file(&safe_path) {
+            out.append(&mut objects);
         }
     }
+}
+
+fn append_map_ide_files(root: &Path, parent: &Path, out: &mut Vec<IdeObject>) {
+    let Ok(parent_relative) = parent.strip_prefix(root) else {
+        return;
+    };
+
+    let maps_relative = parent_relative.join("maps");
+
+    let Some(maps_relative) = maps_relative.to_str() else {
+        return;
+    };
+
+    let Ok(maps_dir) = resolve_directory_path(root, maps_relative, false) else {
+        return;
+    };
+
+    let Ok(rd) = fs::read_dir(&maps_dir) else {
+        return;
+    };
+
+    for entry in rd.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+
+        if file_type.is_symlink() || !file_type.is_dir() {
+            continue;
+        }
+
+        let path = entry.path();
+
+        let Ok(relative) = path.strip_prefix(root) else {
+            continue;
+        };
+
+        let Some(relative) = relative.to_str() else {
+            continue;
+        };
+
+        let Ok(safe_dir) = resolve_directory_path(root, relative, false) else {
+            continue;
+        };
+
+        append_ide_files(root, &safe_dir, out);
+    }
+}
+
+pub fn parse_all_ide(root: &Path) -> Vec<IdeObject> {
+    let Ok(root) = canonical_directory(root) else {
+        return Vec::new();
+    };
+
+    let mut all = Vec::new();
+
+    let data = resolve_directory_path(&root, "data", false).ok();
+
+    let dirs = [data.as_deref(), Some(root.as_path())];
+
+    for dir in dirs.into_iter().flatten() {
+        append_ide_files(&root, dir, &mut all);
+        append_map_ide_files(&root, dir, &mut all);
+    }
+
     all
 }
 
@@ -269,22 +385,128 @@ pub fn scan_and_list(
     root: &Path,
     img_rel: Option<&str>,
 ) -> Result<(GtaScan, Vec<ImgEntry>, AssetLists), String> {
-    let scan = scan_gta_dir(root);
+    let canonical_root = canonical_directory(root)?;
+    let scan = scan_gta_dir(&canonical_root)?;
+
     if !scan.found_gta && scan.img_files.is_empty() {
-        return Err(format!("Не похоже на GTA SA: {}", root.display()));
+        return Err(format!("Не похоже на GTA SA: {}", canonical_root.display()));
     }
-    let img_path = if let Some(rel) = img_rel {
-        PathBuf::from(rel)
+
+    let requested_img = if let Some(path) = img_rel {
+        path.to_string()
     } else {
         scan.img_files
             .iter()
-            .find(|p| p.to_lowercase().contains("gta3.img"))
+            .find(|path| path.to_lowercase().contains("gta3.img"))
             .or_else(|| scan.img_files.first())
-            .map(PathBuf::from)
+            .cloned()
             .ok_or_else(|| "Нет .img файлов".to_string())?
     };
+
+    let img_path = resolve_img_path_in_root(&canonical_root, &requested_img)?;
+
     let entries = list_img_entries(&img_path).unwrap_or_default();
-    let ide = parse_all_ide(root);
+    let ide = parse_all_ide(&canonical_root);
     let lists = classify_entries(&entries, &ide);
+
     Ok((scan, entries, lists))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_root() -> PathBuf {
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+
+        let root = std::env::temp_dir().join(format!(
+            "samp_engine_gta_assets_{}_{}",
+            std::process::id(),
+            timestamp
+        ));
+
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn rejects_img_path_outside_gta_root() {
+        let root = temp_root();
+        let outside = temp_root();
+
+        fs::create_dir_all(root.join("models")).unwrap();
+
+        let outside_img = outside.join("outside.img");
+        fs::write(&outside_img, b"VER2").unwrap();
+
+        let result = resolve_img_path_in_root(&root, &outside_img.to_string_lossy());
+
+        assert!(result.is_err());
+
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(outside).unwrap();
+    }
+
+    #[test]
+    fn rejects_img_path_with_parent_traversal() {
+        let root = temp_root();
+
+        fs::create_dir_all(root.join("models")).unwrap();
+
+        assert!(resolve_img_path_in_root(&root, "../outside.img").is_err());
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_non_img_file() {
+        let root = temp_root();
+
+        fs::create_dir_all(root.join("models")).unwrap();
+        fs::write(root.join("models/readme.txt"), "test").unwrap();
+
+        assert!(resolve_img_path_in_root(&root, "models/readme.txt").is_err());
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scan_ignores_symlinked_img_file() {
+        let root = temp_root();
+        let outside = temp_root();
+
+        let models = root.join("models");
+        let outside_img = outside.join("outside.img");
+        let linked_img = models.join("linked.img");
+
+        fs::create_dir_all(&models).unwrap();
+        fs::write(&outside_img, b"VER2").unwrap();
+
+        #[cfg(unix)]
+        let link_result = std::os::unix::fs::symlink(&outside_img, &linked_img);
+
+        #[cfg(windows)]
+        let link_result = std::os::windows::fs::symlink_file(&outside_img, &linked_img);
+
+        if link_result.is_err() {
+            fs::remove_dir_all(root).unwrap();
+            fs::remove_dir_all(outside).unwrap();
+            return;
+        }
+
+        let scan = scan_gta_dir(&root).unwrap();
+
+        assert!(
+            scan.img_files.is_empty(),
+            "Символическая ссылка не должна попадать в список IMG"
+        );
+
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(outside).unwrap();
+    }
 }

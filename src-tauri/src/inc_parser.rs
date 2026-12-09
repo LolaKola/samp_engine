@@ -275,7 +275,16 @@ pub fn index_include_dirs(dirs: &[PathBuf]) -> IncIndex {
             continue;
         };
         for entry in rd.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+
+            if file_type.is_symlink() || !file_type.is_file() {
+                continue;
+            }
+
             let p = entry.path();
+
             if p.extension().and_then(|e| e.to_str()) != Some("inc") {
                 continue;
             }

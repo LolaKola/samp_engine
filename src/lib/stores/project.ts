@@ -3,9 +3,11 @@ import { invoke } from '@tauri-apps/api/core';
 import {
   project as visualProject,
   loadProject,
+  resetVisualProject,
   toJSON,
   generatePawnCode
 } from '$lib/visual/store';
+import { resetWorkspaceState } from '$lib/stores/app';
 
 export type ProjectSettings = {
   pawncc_path: string;
@@ -73,6 +75,10 @@ export const compileLog = writable<string>('');
 export const saveStatus = writable<string>('');
 export const projectTree = writable<TreeNode[]>([]);
 
+let autoTimer: ReturnType<typeof setTimeout> | null = null;
+let autosaveSuspended = false;
+let closePromise: Promise<void> | null = null;
+
 export type RecentProject = { name: string; root: string; openedAt: number };
 const RECENT_KEY = 'samp_engine_recent_projects';
 
@@ -124,19 +130,67 @@ function joinPath(root: string, rel: string) {
   return root.replace(/[/\\]+$/, '') + '/' + rel.replace(/^[/\\]+/, '');
 }
 
-export async function createProject(parentDir: string, name: string) {
-  const info = await invoke<ProjectInfo>('create_new_project', { parentDir, name });
+function cancelAutosave() {
+  if (autoTimer) {
+    clearTimeout(autoTimer);
+    autoTimer = null;
+  }
+}
+
+/**
+ * Полностью сбрасывает состояние предыдущего проекта.
+ */
+function clearProjectState(graphName = 'My Gamemode') {
+  cancelAutosave();
+
+  projectInfo.set(null);
+  includeIndex.set(null);
+  lastCompile.set(null);
+  compileLog.set('');
+  saveStatus.set('');
+  projectTree.set([]);
+
+  resetVisualProject(graphName);
+  resetWorkspaceState();
+}
+
+function isActiveProject(info: ProjectInfo) {
+  return get(projectInfo)?.root === info.root;
+}
+
+/**
+ * Переключает Frontend на новый активный проект.
+ */
+async function activateProject(info: ProjectInfo) {
+  autosaveSuspended = true;
+
+  clearProjectState(info.manifest.name);
   projectInfo.set(info);
-  pushRecent(info);
-  await afterOpen(info);
+
+  try {
+    pushRecent(info);
+    await afterOpen(info);
+  } finally {
+    autosaveSuspended = false;
+  }
+}
+
+export async function createProject(parentDir: string, name: string) {
+  const info = await invoke<ProjectInfo>('create_new_project', {
+    parentDir,
+    name
+  });
+
+  await activateProject(info);
   return info;
 }
 
 export async function openProject(root: string) {
-  const info = await invoke<ProjectInfo>('open_existing_project', { root });
-  projectInfo.set(info);
-  pushRecent(info);
-  await afterOpen(info);
+  const info = await invoke<ProjectInfo>('open_existing_project', {
+    root
+  });
+
+  await activateProject(info);
   return info;
 }
 
@@ -153,23 +207,76 @@ export async function restoreActiveProject() {
   return openProject(root);
 }
 
+/**
+ * Безопасно закрывает активный проект.
+ *
+ * Frontend очищается только после успешного ответа Backend.
+ */
+export function closeProject(): Promise<void> {
+  if (closePromise) {
+    return closePromise;
+  }
+
+  const pending = (async () => {
+    autosaveSuspended = true;
+    cancelAutosave();
+
+    try {
+      await invoke<void>('close_active_project');
+
+      // Backend подтвердил закрытие.
+      clearProjectState();
+    } finally {
+      autosaveSuspended = false;
+      closePromise = null;
+
+      // При ошибке Backend сохраняем прежний проект
+      // и восстанавливаем запланированный autosave.
+      if (get(projectInfo)) {
+        scheduleAutosave();
+      }
+    }
+  })();
+
+  closePromise = pending;
+  return pending;
+}
+
 async function afterOpen(info: ProjectInfo) {
   await refreshIncludes();
+
+  if (!isActiveProject(info)) return;
+
   await refreshTree();
-  // load visual graph
+
+  if (!isActiveProject(info)) return;
+
+  // Загружаем Visual Scripting.
   try {
     const json = await invoke<string>('read_project_file', {
       root: info.root,
       relativePath: info.manifest.visual_graph
     });
-    const data = JSON.parse(json);
-    loadProject(data);
+
+    if (!isActiveProject(info)) return;
+
+    loadProject(JSON.parse(json));
   } catch (e) {
-    console.warn('graph load', e);
+    if (isActiveProject(info)) {
+      console.warn('graph load', e);
+    }
   }
-  // auto-detect pawncc in project
+
+  if (!isActiveProject(info)) return;
+
+  // Автоматическое обнаружение Pawn Compiler.
   try {
-    const found = await invoke<string[]>('detect_pawncc', { root: info.root });
+    const found = await invoke<string[]>('detect_pawncc', {
+      root: info.root
+    });
+
+    if (!isActiveProject(info)) return;
+
     if (found.length && !info.manifest.settings.pawncc_path) {
       info.manifest.settings.pawncc_path = found[0];
       projectInfo.set({ ...info });
@@ -188,30 +295,44 @@ export async function saveManifest() {
 
 export async function refreshIncludes() {
   const info = get(projectInfo);
+  const expectedRoot = info?.root ?? null;
   const dirs: string[] = [];
+
   if (info) {
     dirs.push(joinPath(info.root, 'pawno/include'));
     dirs.push(joinPath(info.root, 'includes'));
+
     for (const p of info.manifest.settings.include_paths) {
       dirs.push(joinPath(info.root, p));
     }
   }
+
   const idx = await invoke<IncIndex>('index_includes', { dirs });
-  includeIndex.set(idx);
+
+  if ((get(projectInfo)?.root ?? null) === expectedRoot) {
+    includeIndex.set(idx);
+  }
+
   return idx;
 }
 
 export async function refreshTree() {
   const info = get(projectInfo);
+
   if (!info) {
     projectTree.set([]);
     return [];
   }
+
   const tree = await invoke<TreeNode[]>('project_tree', {
     root: info.root,
     maxDepth: 6
   });
-  projectTree.set(tree);
+
+  if (isActiveProject(info)) {
+    projectTree.set(tree);
+  }
+
   return tree;
 }
 
@@ -239,6 +360,9 @@ export async function saveProjectFiles() {
     file: 'engine.log',
     message: `Saved graph + code (${info.manifest.main_script})`
   });
+
+  if (!isActiveProject(info)) return;
+
   saveStatus.set(`Сохранено ${new Date().toLocaleTimeString()}`);
   await refreshTree();
 }
@@ -248,8 +372,14 @@ export async function compileMain() {
   if (!info) throw new Error('Проект не открыт');
   // save first
   await saveProjectFiles();
+
+  if (!isActiveProject(info)) {
+    throw new Error('Активный проект изменился во время компиляции');
+  }
+
   const s = info.manifest.settings;
   let pawncc = s.pawncc_path || 'pawno/pawncc.exe';
+
   const result = await invoke<CompileResult>('compile_script', {
     root: info.root,
     sourceRel: info.manifest.main_script,
@@ -258,6 +388,11 @@ export async function compileMain() {
     extraArgs: s.compile_args
   });
   lastCompile.set(result);
+
+  if (!isActiveProject(info)) {
+    throw new Error('Активный проект изменился во время компиляции');
+  }
+
   const log = [
     `$ ${result.command}`,
     result.stdout,
@@ -276,12 +411,28 @@ export async function detectPawncc() {
 }
 
 /** Debounced autosave when visual graph changes */
-let autoTimer: ReturnType<typeof setTimeout> | null = null;
 export function scheduleAutosave() {
   const info = get(projectInfo);
-  if (!info?.manifest.settings.auto_save) return;
-  if (autoTimer) clearTimeout(autoTimer);
+
+  if (autosaveSuspended || !info?.manifest.settings.auto_save) {
+    return;
+  }
+
+  cancelAutosave();
+
+  const expectedRoot = info.root;
+
   autoTimer = setTimeout(() => {
+    autoTimer = null;
+
+    // Таймер старого проекта не должен сохранять новый проект.
+    if (
+      autosaveSuspended ||
+      get(projectInfo)?.root !== expectedRoot
+    ) {
+      return;
+    }
+
     saveProjectFiles().catch(console.warn);
   }, 1200);
 }

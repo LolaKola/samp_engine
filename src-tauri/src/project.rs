@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 pub const PROJECT_FILE: &str = "samp_engine.project.json";
 
@@ -441,111 +441,22 @@ pub fn write_text(path: &Path, content: &str) -> Result<(), String> {
     fs::write(path, content).map_err(|e| e.to_string())
 }
 
-/// Проверяет относительный путь и не позволяет выйти за пределы проекта.
-fn resolve_project_path(
-    root: &Path,
-    relative_path: &str,
-    allow_missing_leaf: bool,
-) -> Result<PathBuf, String> {
-    let relative = Path::new(relative_path);
-
-    if relative.as_os_str().is_empty() || relative.is_absolute() {
-        return Err("Путь должен быть относительным к проекту".into());
-    }
-
-    let components: Vec<_> = relative.components().collect();
-
-    if components.is_empty()
-        || components
-            .iter()
-            .any(|component| !matches!(component, Component::Normal(_)))
-    {
-        return Err("Путь содержит недопустимые компоненты".into());
-    }
-
-    let canonical_root = root
-        .canonicalize()
-        .map_err(|e| format!("Не удалось открыть корень проекта: {e}"))?;
-
-    if !canonical_root.is_dir() {
-        return Err("Корень проекта не является папкой".into());
-    }
-
-    let mut current = canonical_root.clone();
-
-    for (index, component) in components.iter().enumerate() {
-        let Component::Normal(part) = component else {
-            return Err("Недопустимый компонент пути".into());
-        };
-
-        current.push(part);
-
-        let is_leaf = index + 1 == components.len();
-
-        match fs::symlink_metadata(&current) {
-            Ok(metadata) => {
-                if metadata.file_type().is_symlink() {
-                    return Err("Символические ссылки внутри проекта запрещены".into());
-                }
-
-                let resolved = current
-                    .canonicalize()
-                    .map_err(|e| format!("Не удалось проверить путь: {e}"))?;
-
-                if !resolved.starts_with(&canonical_root) {
-                    return Err("Доступ за пределы проекта запрещён".into());
-                }
-
-                if !is_leaf && !resolved.is_dir() {
-                    return Err("Промежуточный элемент пути не является папкой".into());
-                }
-
-                current = resolved;
-            }
-
-            Err(error)
-                if allow_missing_leaf
-                    && is_leaf
-                    && error.kind() == std::io::ErrorKind::NotFound =>
-            {
-                break;
-            }
-
-            Err(error) => {
-                return Err(format!("Не удалось проверить файл проекта: {error}"));
-            }
-        }
-    }
-
-    Ok(current)
-}
-
+/// Разрешает файл внутри корня проекта.
 pub fn resolve_project_file_path(
     root: &Path,
     relative_path: &str,
     allow_missing_leaf: bool,
 ) -> Result<PathBuf, String> {
-    let path = resolve_project_path(root, relative_path, allow_missing_leaf)?;
-
-    if path.exists() && !path.is_file() {
-        return Err("Указанный путь не является файлом".into());
-    }
-
-    Ok(path)
+    crate::filesystem::resolve_file_path(root, relative_path, allow_missing_leaf)
 }
 
+/// Разрешает папку внутри корня проекта.
 pub fn resolve_project_directory_path(
     root: &Path,
     relative_path: &str,
     allow_missing_leaf: bool,
 ) -> Result<PathBuf, String> {
-    let path = resolve_project_path(root, relative_path, allow_missing_leaf)?;
-
-    if path.exists() && !path.is_dir() {
-        return Err("Указанный путь не является папкой".into());
-    }
-
-    Ok(path)
+    crate::filesystem::resolve_directory_path(root, relative_path, allow_missing_leaf)
 }
 
 /// Чтение файла относительно корня проекта.

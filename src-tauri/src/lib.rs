@@ -1,5 +1,6 @@
 mod codegen_rs;
 mod compile;
+mod filesystem;
 mod gta_assets;
 mod project;
 mod server_proc;
@@ -301,16 +302,66 @@ fn log_message(
 }
 
 #[tauri::command]
-fn parse_include_file(path: String) -> Result<IncFileInfo, String> {
-    parse_inc_file(PathBuf::from(path).as_path())
+fn parse_include_file(path: String, state: State<'_, AppState>) -> Result<IncFileInfo, String> {
+    let _lifecycle = state
+        .inner()
+        .project_lifecycle
+        .lock()
+        .map_err(|e| e.to_string())?;
+
+    let active_root = state
+        .inner()
+        .active_project_root()?
+        .ok_or_else(|| "Сначала открой проект".to_string())?;
+
+    let path =
+        filesystem::resolve_absolute_file_path(&active_root, PathBuf::from(path).as_path(), false)?;
+
+    if !path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("inc"))
+    {
+        return Err("Ожидается файл с расширением .inc".into());
+    }
+
+    parse_inc_file(&path)
 }
 
 #[tauri::command]
-fn index_includes(dirs: Vec<String>, app: AppHandle) -> Result<IncIndex, String> {
-    let mut paths: Vec<PathBuf> = dirs.into_iter().map(PathBuf::from).collect();
+fn index_includes(
+    dirs: Vec<String>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<IncIndex, String> {
+    let _lifecycle = state
+        .inner()
+        .project_lifecycle
+        .lock()
+        .map_err(|e| e.to_string())?;
+
+    let active_root = state.inner().active_project_root()?;
+    let mut paths: Vec<PathBuf> = Vec::new();
+
+    for dir in dirs {
+        let root = active_root
+            .as_ref()
+            .ok_or_else(|| "Сначала открой проект".to_string())?;
+
+        let path =
+            filesystem::resolve_absolute_directory_path(root, PathBuf::from(dir).as_path(), true)?;
+
+        if path.is_dir() && !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+
+    // Встроенные include приложения не принадлежат проекту,
+    // поэтому добавляем их отдельно.
     if let Some(bundled) = resource_include_dir(&app) {
         paths.insert(0, bundled);
     }
+
     Ok(index_include_dirs(&paths))
 }
 
@@ -419,8 +470,23 @@ fn compile_script(
 }
 
 #[tauri::command]
-fn detect_pawncc(root: Option<String>) -> Vec<String> {
-    find_pawncc_near(root.as_deref().map(PathBuf::from).as_deref())
+fn detect_pawncc(root: Option<String>, state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    let _lifecycle = state
+        .inner()
+        .project_lifecycle
+        .lock()
+        .map_err(|e| e.to_string())?;
+
+    let active_root = state
+        .inner()
+        .active_project_root()?
+        .ok_or_else(|| "Сначала открой проект".to_string())?;
+
+    if let Some(root) = root {
+        state.inner().require_active_project_root(&root)?;
+    }
+
+    Ok(find_pawncc_near(Some(&active_root)))
 }
 
 #[tauri::command]
@@ -481,12 +547,14 @@ fn get_server_log(
 
 #[tauri::command]
 fn scan_gta_sa(path: String) -> Result<gta_assets::GtaScan, String> {
-    Ok(gta_assets::scan_gta_dir(std::path::Path::new(&path)))
+    gta_assets::scan_gta_dir(std::path::Path::new(&path))
 }
 
 #[tauri::command]
-fn list_gta_img(path: String) -> Result<Vec<gta_assets::ImgEntry>, String> {
-    gta_assets::list_img_entries(std::path::Path::new(&path))
+fn list_gta_img(gta_root: String, path: String) -> Result<Vec<gta_assets::ImgEntry>, String> {
+    let img_path = gta_assets::resolve_img_path_in_root(std::path::Path::new(&gta_root), &path)?;
+
+    gta_assets::list_img_entries(&img_path)
 }
 
 #[tauri::command]

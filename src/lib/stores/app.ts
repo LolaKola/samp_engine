@@ -17,6 +17,11 @@ export type EditorMode = 'code' | 'visual';
 export const activeModule = writable<ModuleId>('editor');
 export const editorMode = writable<EditorMode>('code');
 
+export function resetWorkspaceState() {
+  activeModule.set('editor');
+  editorMode.set('code');
+}
+
 export type AppSettings = {
   gta_sa_path: string;
   language: string;

@@ -40,6 +40,21 @@ export const linking = writable<{
   mouseY: number;
 } | null>(null);
 
+function resetVisualEditorState() {
+  currentView.set('event');
+  selectedNodeIds.set(new Set());
+  selectedVarId.set(null);
+  selectedFnId.set(null);
+  detailsFocus.set(null);
+  camera.set({ x: 0, y: 0, zoom: 1 });
+  linking.set(null);
+}
+
+export function resetVisualProject(name = 'My Gamemode') {
+  project.set(createEmptyProject(name));
+  resetVisualEditorState();
+}
+
 export function getActiveGraph(p: VisualProject, view: GraphView) {
   if (view === 'event') return p.eventGraph;
   const fn = p.functions.find((f) => f.id === view);
@@ -459,12 +474,7 @@ export function loadProject(data: VisualProject) {
     next.eventGraph = createEmptyProject(next.name).eventGraph;
   }
   project.set(next);
-  currentView.set('event');
-  selectedNodeIds.set(new Set());
-  selectedVarId.set(null);
-  selectedFnId.set(null);
-  detailsFocus.set(null);
-  camera.set({ x: 0, y: 0, zoom: 1 });
+  resetVisualEditorState();
 }
 
 export function toJSON(): string {
@@ -526,8 +536,7 @@ export function loadVisualProject(data: VisualProject) {
     const empty = createEmptyProject(data.name || 'main');
     project.set({ ...get(project), eventGraph: empty.eventGraph });
   }
-  currentView.set('event');
-  selectedNodeIds.set(new Set());
+  resetVisualEditorState();
 }
 
 // Seed default events if graph empty
