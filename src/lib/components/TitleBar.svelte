@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { getCurrentWindow } from '@tauri-apps/api/window';
+  import { listen } from '@tauri-apps/api/event';
   import { goto } from '$app/navigation';
   import { activeModule, editorMode, type EditorMode } from '$lib/stores/app';
   import { closeProject, projectInfo } from '$lib/stores/project';
@@ -51,16 +52,51 @@ async function onCloseProject() {
   activeModule.subscribe((v) => (module = v));
   editorMode.subscribe((v) => (mode = v));
 
-  // Следим за состоянием окна: иконка "развернуть" ↔ "восстановить"
+  // Следим за размером окна и ошибками остановки сервера.
   onMount(() => {
-    let un: (() => void) | undefined;
-    (async () => {
-      maximized = await appWindow.isMaximized();
-      un = await appWindow.onResized(async () => {
-        maximized = await appWindow.isMaximized();
+    let unlistenResize: (() => void) | undefined;
+    let unlistenShutdownError: (() => void) | undefined;
+    let disposed = false;
+
+    void listen<string>('server-shutdown-error', (event) => {
+      projectActionError =
+        `Не удалось остановить SA-MP сервер: ${event.payload}`;
+    })
+      .then((unlisten) => {
+        if (disposed) {
+          unlisten();
+        } else {
+          unlistenShutdownError = unlisten;
+        }
+      })
+      .catch((error) => {
+        console.error('Не удалось подписаться на ошибки сервера:', error);
       });
+
+    void (async () => {
+      try {
+        maximized = await appWindow.isMaximized();
+
+        const unlisten = await appWindow.onResized(async () => {
+          maximized = await appWindow.isMaximized();
+        });
+
+        if (disposed) {
+          unlisten();
+        } else {
+          unlistenResize = unlisten;
+        }
+      } catch (error) {
+        console.error('Не удалось отслеживать размер окна:', error);
+      }
     })();
-    return () => un?.();
+
+    return () => {
+      disposed = true;
+
+      unlistenResize?.();
+      unlistenShutdownError?.();
+    };
   });
 
   type MenuItem = {

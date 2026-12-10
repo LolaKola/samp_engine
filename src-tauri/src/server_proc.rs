@@ -5,10 +5,16 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-use std::thread;
+use std::thread::{self, JoinHandle};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
-static SERVER: Mutex<Option<Child>> = Mutex::new(None);
+struct ManagedServer {
+    child: Child,
+    binary: PathBuf,
+    log_threads: Vec<JoinHandle<()>>,
+}
+
+static SERVER: Mutex<Option<ManagedServer>> = Mutex::new(None);
 static SERVER_METRICS: Mutex<Option<(u32, System)>> = Mutex::new(None);
 
 #[derive(Debug, Clone, Serialize)]
@@ -25,6 +31,35 @@ pub struct ServerMetrics {
 }
 
 const MAX_SERVER_LOG_BYTES: usize = 1_000_000;
+
+fn stopped_status() -> ServerStatus {
+    ServerStatus {
+        running: false,
+        pid: None,
+        binary: None,
+    }
+}
+
+fn running_status(server: &ManagedServer) -> ServerStatus {
+    ServerStatus {
+        running: true,
+        pid: Some(server.child.id()),
+        binary: Some(server.binary.display().to_string()),
+    }
+}
+
+/// Дожидается завершения потоков записи stdout/stderr.
+fn finish_server(server: ManagedServer) {
+    for handle in server.log_threads {
+        let _ = handle.join();
+    }
+}
+
+fn reset_server_metrics() {
+    if let Ok(mut metrics) = SERVER_METRICS.lock() {
+        *metrics = None;
+    }
+}
 
 fn canonical_project_root(root: &Path) -> Result<PathBuf, String> {
     let canonical = root
@@ -211,37 +246,40 @@ fn server_log_path(root: &Path, create: bool) -> Result<Option<PathBuf>, String>
 }
 
 pub fn server_status() -> ServerStatus {
-    let mut g = SERVER.lock().unwrap();
-    if let Some(child) = g.as_mut() {
-        match child.try_wait() {
-            Ok(Some(_)) => {
-                *g = None;
-                ServerStatus {
-                    running: false,
-                    pid: None,
-                    binary: None,
-                }
-            }
-            Ok(None) => ServerStatus {
-                running: true,
-                pid: Some(child.id()),
-                binary: None,
-            },
-            Err(_) => {
-                *g = None;
-                ServerStatus {
-                    running: false,
-                    pid: None,
-                    binary: None,
-                }
-            }
-        }
-    } else {
-        ServerStatus {
-            running: false,
+    let Ok(mut server) = SERVER.lock() else {
+        // При отравленной блокировке считаем состояние неизвестным,
+        // но не объявляем сервер остановленным.
+        return ServerStatus {
+            running: true,
             pid: None,
             binary: None,
+        };
+    };
+
+    let process_state = match server.as_mut() {
+        Some(managed) => managed.child.try_wait(),
+        None => return stopped_status(),
+    };
+
+    match process_state {
+        Ok(Some(_)) => {
+            let finished = server.take();
+
+            drop(server);
+
+            if let Some(finished) = finished {
+                finish_server(finished);
+            }
+
+            reset_server_metrics();
+
+            stopped_status()
         }
+
+        Ok(None) | Err(_) => server
+            .as_ref()
+            .map(running_status)
+            .unwrap_or_else(stopped_status),
     }
 }
 
@@ -293,11 +331,43 @@ pub fn server_metrics() -> ServerMetrics {
 }
 
 pub fn start_server(root: &Path) -> Result<ServerStatus, String> {
-    {
-        let status = server_status();
+    // Блокировка удерживается до регистрации нового процесса.
+    // Это не позволяет двум параллельным запросам создать два сервера.
+    let mut server_guard = SERVER
+        .lock()
+        .map_err(|e| format!("Не удалось получить блокировку сервера: {e}"))?;
 
-        if status.running {
-            return Ok(status);
+    let existing_state = server_guard.as_mut().map(|managed| {
+        (
+            managed.child.try_wait(),
+            managed.child.id(),
+            managed.binary.display().to_string(),
+        )
+    });
+
+    if let Some((state, pid, binary)) = existing_state {
+        match state {
+            Ok(None) => {
+                return Ok(ServerStatus {
+                    running: true,
+                    pid: Some(pid),
+                    binary: Some(binary),
+                });
+            }
+
+            Ok(Some(_)) => {
+                if let Some(finished) = server_guard.take() {
+                    finish_server(finished);
+                }
+
+                reset_server_metrics();
+            }
+
+            Err(error) => {
+                return Err(format!(
+                    "Не удалось проверить существующий SA-MP сервер: {error}"
+                ));
+            }
         }
     }
 
@@ -313,7 +383,9 @@ pub fn start_server(root: &Path) -> Result<ServerStatus, String> {
         .open(&log_path)
         .map_err(|e| format!("Не удалось открыть server.log: {e}"))?;
 
-    let log_err = log_file.try_clone().map_err(|e| e.to_string())?;
+    let log_err = log_file
+        .try_clone()
+        .map_err(|e| format!("Не удалось подготовить stderr log: {e}"))?;
 
     let mut child = Command::new(&bin)
         .current_dir(&root)
@@ -322,32 +394,43 @@ pub fn start_server(root: &Path) -> Result<ServerStatus, String> {
         .spawn()
         .map_err(|e| format!("Не удалось запустить {}: {e}", bin.display()))?;
 
+    let mut log_threads = Vec::with_capacity(2);
+
     if let Some(out) = child.stdout.take() {
         let mut log = log_file;
 
-        thread::spawn(move || {
+        let handle = thread::spawn(move || {
             let reader = BufReader::new(out);
 
             for line in reader.lines().flatten() {
                 let _ = writeln!(log, "{line}");
             }
         });
+
+        log_threads.push(handle);
     }
 
     if let Some(err) = child.stderr.take() {
         let mut log = log_err;
 
-        thread::spawn(move || {
+        let handle = thread::spawn(move || {
             let reader = BufReader::new(err);
 
             for line in reader.lines().flatten() {
                 let _ = writeln!(log, "[err] {line}");
             }
         });
+
+        log_threads.push(handle);
     }
 
     let pid = child.id();
-    *SERVER.lock().unwrap() = Some(child);
+
+    *server_guard = Some(ManagedServer {
+        child,
+        binary: bin.clone(),
+        log_threads,
+    });
 
     Ok(ServerStatus {
         running: true,
@@ -357,16 +440,70 @@ pub fn start_server(root: &Path) -> Result<ServerStatus, String> {
 }
 
 pub fn stop_server() -> Result<ServerStatus, String> {
-    let mut g = SERVER.lock().unwrap();
-    if let Some(mut child) = g.take() {
-        let _ = child.kill();
-        let _ = child.wait();
+    let mut server_guard = SERVER
+        .lock()
+        .map_err(|e| format!("Не удалось получить блокировку сервера: {e}"))?;
+
+    let Some(managed) = server_guard.as_mut() else {
+        drop(server_guard);
+        reset_server_metrics();
+
+        return Ok(stopped_status());
+    };
+
+    let pid = managed.child.id();
+
+    match managed.child.try_wait() {
+        Ok(Some(_)) => {
+            // Процесс уже завершился самостоятельно.
+        }
+
+        Ok(None) => {
+            if let Err(kill_error) = managed.child.kill() {
+                match managed.child.try_wait() {
+                    Ok(Some(_)) => {
+                        // Процесс успел завершиться самостоятельно.
+                    }
+
+                    Ok(None) => {
+                        return Err(format!(
+                            "Не удалось остановить SA-MP сервер PID {pid}: {kill_error}"
+                        ));
+                    }
+
+                    Err(wait_error) => {
+                        return Err(format!(
+                            "Не удалось остановить сервер PID {pid}: {kill_error}. \
+                             Не удалось проверить его состояние: {wait_error}"
+                        ));
+                    }
+                }
+            }
+
+            managed
+                .child
+                .wait()
+                .map_err(|e| format!("Не удалось дождаться остановки сервера PID {pid}: {e}"))?;
+        }
+
+        Err(error) => {
+            return Err(format!(
+                "Не удалось проверить состояние сервера PID {pid}: {error}"
+            ));
+        }
     }
-    Ok(ServerStatus {
-        running: false,
-        pid: None,
-        binary: None,
-    })
+
+    let finished = server_guard.take();
+
+    drop(server_guard);
+
+    if let Some(finished) = finished {
+        finish_server(finished);
+    }
+
+    reset_server_metrics();
+
+    Ok(stopped_status())
 }
 
 pub fn read_server_log(root: &Path, max_bytes: usize) -> Result<String, String> {

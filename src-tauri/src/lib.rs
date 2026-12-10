@@ -24,7 +24,7 @@ use server_proc::{
     ServerStatus,
 };
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::vulkan::renderer::VkHandle;
@@ -1176,12 +1176,22 @@ fn open_path_native(path: String) -> Result<(), String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState {
             renderer: Mutex::new(None),
             project_root: Mutex::new(None),
             project_lifecycle: Mutex::new(()),
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if let Err(error) = stop_server() {
+                    // Не закрываем окно, пока сервер ещё может работать.
+                    api.prevent_close();
+
+                    let _ = window.emit("server-shutdown-error", error);
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             create_new_project,
@@ -1221,8 +1231,19 @@ pub fn run() {
             commands::vk_list_txd_rasters,
             commands::vk_apply_texture,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::ExitRequested { api, .. } = event {
+            // Дополнительная страховка для программных запросов выхода,
+            // которые не проходят через обычное закрытие окна.
+            if let Err(error) = stop_server() {
+                let _ = app_handle.emit("server-shutdown-error", error);
+                api.prevent_exit();
+            }
+        }
+    });
 }
 
 #[cfg(test)]

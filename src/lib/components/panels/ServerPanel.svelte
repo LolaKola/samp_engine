@@ -26,21 +26,51 @@
   let cpuHist = $state<number[]>(Array(40).fill(0));
   let memHist = $state<number[]>(Array(40).fill(0));
   let timer: ReturnType<typeof setInterval> | null = null;
+  let actionPending = $state(false);
+  let refreshInFlight = false;
 
-  // Опрос статуса + чтение лога
+  // Опрос статуса и чтение логов без параллельных запросов.
   async function refresh() {
+    if (refreshInFlight) return;
+
+    refreshInFlight = true;
+
+    const expectedRoot = $projectInfo?.root ?? null;
+
     try {
-      status = await invoke<Status>('get_server_status');
-      if ($projectInfo) {
-        log = await invoke<string>('get_server_log', { root: $projectInfo.root, maxBytes: 120000 });
-        const m = log.match(/\[.*?\]\s+(\d+)\s+players?/gi);
-        if (m) {
-          const last = m[m.length - 1];
-          const n = last.match(/(\d+)/);
-          if (n) players = Number(n[1]);
+      const nextStatus = await invoke<Status>('get_server_status');
+
+      status = nextStatus;
+
+      if (expectedRoot) {
+        const nextLog = await invoke<string>('get_server_log', {
+          root: expectedRoot,
+          maxBytes: 120000
+        });
+
+        // Не позволяем ответу старого проекта перезаписать новый.
+        if ($projectInfo?.root === expectedRoot) {
+          log = nextLog;
+
+          players = 0;
+
+          const matches = log.match(/\[.*?\]\s+(\d+)\s+players?/gi);
+
+          if (matches?.length) {
+            const last = matches[matches.length - 1];
+            const count = last.match(/(\d+)/);
+
+            if (count) {
+              players = Number(count[1]);
+            }
+          }
         }
+      } else {
+        log = '';
+        players = 0;
       }
-      if (status.running && status.pid !== null) {
+
+      if (nextStatus.running && nextStatus.pid !== null) {
         const metrics = await invoke<ServerMetrics>('get_server_metrics');
 
         cpuHist = [...cpuHist.slice(1), metrics.cpu_percent];
@@ -50,34 +80,83 @@
         memHist = [...memHist.slice(1), 0];
       }
     } catch (e) {
-      err = String(e);
+      if (!actionPending) {
+        err = String(e);
+      }
+    } finally {
+      refreshInFlight = false;
     }
   }
 
   async function start() {
-    if (!$projectInfo) return;
+    const info = $projectInfo;
+
+    if (!info || actionPending) return;
+
+    actionPending = true;
     err = '';
+
     try {
-      status = await invoke('start_samp_server', { root: $projectInfo.root });
+      status = await invoke<Status>('start_samp_server', {
+        root: info.root
+      });
+
       await refresh();
     } catch (e) {
       err = String(e);
+    } finally {
+      actionPending = false;
     }
   }
   async function stop() {
+    if (actionPending) return;
+
+    actionPending = true;
+    err = '';
+
     try {
-      status = await invoke('stop_samp_server');
+      status = await invoke<Status>('stop_samp_server');
+
       await refresh();
     } catch (e) {
       err = String(e);
+    } finally {
+      actionPending = false;
     }
   }
   async function restart() {
-    await stop();
-    await start();
+    const info = $projectInfo;
+
+    if (!info || actionPending) return;
+
+    actionPending = true;
+    err = '';
+
+    try {
+      const stopped = await invoke<Status>('stop_samp_server');
+
+      status = stopped;
+
+      if (stopped.running || stopped.pid !== null) {
+        throw new Error('Backend не подтвердил остановку SA-MP сервера');
+      }
+
+      // Запускаем новый процесс только после подтверждённой остановки.
+      status = await invoke<Status>('start_samp_server', {
+        root: info.root
+      });
+
+      await refresh();
+    } catch (e) {
+      err = String(e);
+      await refresh();
+    } finally {
+      actionPending = false;
+    }
   }
+
   async function clearLog() {
-    if (!$projectInfo) return;
+    if (!$projectInfo || actionPending) return;
 
     err = '';
 
@@ -95,8 +174,11 @@
   }
 
   onMount(() => {
-    refresh();
-    timer = setInterval(refresh, 1200);
+    void refresh();
+
+    timer = setInterval(() => {
+      void refresh();
+    }, 1200);
   });
   onDestroy(() => timer && clearInterval(timer));
 
@@ -118,20 +200,39 @@
 </script>
 
 <PanelShell icon={ServerIcon} title="Сервер" subtitle="Управление samp-server и живая консоль">
-  {#snippet actions()}
-    {#if !status.running}
-      <button class="btn primary" onclick={start} disabled={!$projectInfo}><Play size={15} /> Запустить</button>
-    {:else}
-      <button class="btn danger" onclick={stop}><Square size={14} /> Остановить</button>
-      <button class="btn" onclick={restart}><RotateCcw size={15} /> Рестарт</button>
-    {/if}
-    <button class="btn" onclick={clearLog} disabled={!$projectInfo}>
-      <Trash2 size={14} /> Очистить
+  {#if !status.running}
+    <button
+      class="btn primary"
+      onclick={start}
+      disabled={!$projectInfo || actionPending}
+    >
+      <Play size={15} /> Запустить
     </button>
-    <span class="state-chip" class:ok={status.running}>
-      <i class="pulse"></i>{status.running ? `PID ${status.pid}` : 'Остановлен'}
-    </span>
-  {/snippet}
+  {:else}
+    <button
+      class="btn danger"
+      onclick={stop}
+      disabled={actionPending}
+    >
+      <Square size={14} /> Остановить
+    </button>
+
+    <button
+      class="btn"
+      onclick={restart}
+      disabled={actionPending}
+    >
+      <RotateCcw size={15} /> Рестарт
+    </button>
+  {/if}
+
+  <button
+    class="btn"
+    onclick={clearLog}
+    disabled={!$projectInfo || actionPending}
+  >
+  <Trash2 size={14} /> Очистить
+</button>
 
   {#if !$projectInfo}
     <div class="warn"><TriangleAlert size={15} /> Открой проект. В корне должен быть samp-server.exe (копируется из resources при создании).</div>
