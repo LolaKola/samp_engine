@@ -16,16 +16,16 @@ use compile::{compile_pwn, CompileResult};
 use inc_parser::{index_include_dirs, parse_inc_file, IncFileInfo, IncIndex};
 use project::{
     append_log, create_project, find_pawncc_near, list_project_tree, open_project,
-    read_project_text, read_text, resolve_pawncc, resolve_project_directory_path,
-    resolve_project_file_path, save_manifest, write_project_text, write_text, ProjectInfo,
-    ProjectManifest, TreeNode, PROJECT_FILE,
+    read_project_text, resolve_pawncc, resolve_project_directory_path, resolve_project_file_path,
+    save_manifest, write_project_text, ProjectInfo, ProjectManifest, TreeNode, PROJECT_FILE,
 };
 use server_proc::{
     read_server_log, server_metrics, server_status, start_server, stop_server, ServerMetrics,
     ServerStatus,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager, State};
+use tauri_plugin_dialog::DialogExt;
 
 use crate::vulkan::renderer::VkHandle;
 use std::sync::Mutex;
@@ -253,14 +253,159 @@ fn write_project_file(
     write_project_text(&active_root, &relative_path, &content)
 }
 
-#[tauri::command]
-fn read_external_file(path: String) -> Result<String, String> {
-    read_text(PathBuf::from(path).as_path())
+const MAX_VISUAL_GRAPH_BYTES: usize = 8 * 1024 * 1024;
+
+fn validate_visual_graph_extension(path: &Path) -> Result<(), String> {
+    let is_json = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"));
+
+    if !is_json {
+        return Err("Ожидается JSON-файл визуального графа".into());
+    }
+
+    Ok(())
+}
+
+fn validate_visual_graph_content(content: &str) -> Result<(), String> {
+    if content.len() > MAX_VISUAL_GRAPH_BYTES {
+        return Err("Размер визуального графа превышает 8 MiB".into());
+    }
+
+    let value: serde_json::Value =
+        serde_json::from_str(content).map_err(|e| format!("Некорректный JSON: {e}"))?;
+
+    if !value.is_object() || value.get("version").and_then(serde_json::Value::as_u64) != Some(1) {
+        return Err("Неподдерживаемый формат визуального графа".into());
+    }
+
+    Ok(())
+}
+
+fn validate_visual_graph_target(path: &Path, allow_missing: bool) -> Result<(), String> {
+    validate_visual_graph_extension(path)?;
+
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() {
+                return Err("Символические ссылки для JSON-графов запрещены".into());
+            }
+
+            if !metadata.is_file() {
+                return Err("Путь JSON-графа должен быть обычным файлом".into());
+            }
+
+            Ok(())
+        }
+        Err(error) if allow_missing && error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("Не удалось проверить JSON-граф: {error}")),
+    }
 }
 
 #[tauri::command]
-fn write_external_file(path: String, content: String) -> Result<(), String> {
-    write_text(PathBuf::from(path).as_path(), &content)
+async fn read_external_graph(app: AppHandle) -> Result<Option<String>, String> {
+    let Some(selected) = app
+        .dialog()
+        .file()
+        .set_title("Открыть визуальный граф")
+        .add_filter("Visual Graph", &["json"])
+        .blocking_pick_file()
+    else {
+        return Ok(None);
+    };
+
+    let path = selected
+        .into_path()
+        .map_err(|e| format!("Некорректный путь файла: {e}"))?;
+
+    validate_visual_graph_target(&path, false)?;
+
+    let file =
+        std::fs::File::open(&path).map_err(|e| format!("Не удалось открыть JSON-граф: {e}"))?;
+
+    let metadata = file.metadata().map_err(|e| e.to_string())?;
+
+    if !metadata.is_file() || metadata.len() > MAX_VISUAL_GRAPH_BYTES as u64 {
+        return Err("Недопустимый размер JSON-графа".into());
+    }
+
+    use std::io::Read;
+
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+
+    file.take(MAX_VISUAL_GRAPH_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Ошибка чтения JSON-графа: {e}"))?;
+
+    if bytes.len() > MAX_VISUAL_GRAPH_BYTES {
+        return Err("Размер визуального графа превышает 8 MiB".into());
+    }
+
+    let content =
+        String::from_utf8(bytes).map_err(|e| format!("JSON-граф не является UTF-8: {e}"))?;
+
+    validate_visual_graph_content(&content)?;
+
+    Ok(Some(content))
+}
+
+#[tauri::command]
+async fn write_external_graph(
+    app: AppHandle,
+    content: String,
+    default_name: String,
+) -> Result<bool, String> {
+    validate_visual_graph_content(&content)?;
+
+    let file_name = Path::new(&default_name)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or("graph.json");
+
+    let mut default_file_name = PathBuf::from(file_name);
+    default_file_name.set_extension("json");
+
+    let Some(default_file_name) = default_file_name.file_name() else {
+        return Err("Некорректное имя JSON-графа".into());
+    };
+
+    let Some(selected) = app
+        .dialog()
+        .file()
+        .set_title("Сохранить визуальный граф")
+        .set_file_name(default_file_name.to_string_lossy())
+        .add_filter("Visual Graph", &["json"])
+        .blocking_save_file()
+    else {
+        return Ok(false);
+    };
+
+    let mut path = selected
+        .into_path()
+        .map_err(|e| format!("Некорректный путь файла: {e}"))?;
+
+    if path.extension().is_none() {
+        path.set_extension("json");
+    }
+
+    validate_visual_graph_target(&path, true)?;
+
+    let parent = path
+        .parent()
+        .ok_or_else(|| "Не удалось определить папку сохранения".to_string())?;
+
+    let parent_metadata = std::fs::metadata(parent)
+        .map_err(|e| format!("Не удалось проверить папку сохранения: {e}"))?;
+
+    if !parent_metadata.is_dir() {
+        return Err("Папка сохранения недоступна".into());
+    }
+
+    std::fs::write(&path, content).map_err(|e| format!("Не удалось сохранить JSON-граф: {e}"))?;
+
+    Ok(true)
 }
 
 #[tauri::command]
@@ -608,8 +753,8 @@ pub fn run() {
             close_active_project,
             save_project_manifest,
             read_project_file,
-            read_external_file,
-            write_external_file,
+            read_external_graph,
+            write_external_graph,
             write_project_file,
             project_tree,
             log_message,
@@ -700,5 +845,41 @@ mod app_state_tests {
         state.clear_active_project_root().unwrap();
 
         assert!(state.active_project_root().unwrap().is_none());
+    }
+}
+
+#[cfg(test)]
+mod visual_graph_io_tests {
+    use super::*;
+
+    #[test]
+    fn accepts_json_graph_extension_case_insensitive() {
+        assert!(validate_visual_graph_extension(Path::new("graph.json")).is_ok());
+        assert!(validate_visual_graph_extension(Path::new("graph.JSON")).is_ok());
+    }
+
+    #[test]
+    fn rejects_non_json_graph_extension() {
+        assert!(validate_visual_graph_extension(Path::new("graph.txt")).is_err());
+        assert!(validate_visual_graph_extension(Path::new("graph.exe")).is_err());
+    }
+
+    #[test]
+    fn accepts_supported_visual_graph_version() {
+        assert!(validate_visual_graph_content(r#"{"version":1}"#).is_ok());
+    }
+
+    #[test]
+    fn rejects_invalid_visual_graph_json() {
+        assert!(validate_visual_graph_content("{invalid json").is_err());
+        assert!(validate_visual_graph_content(r#"{"version":2}"#).is_err());
+        assert!(validate_visual_graph_content("[]").is_err());
+    }
+
+    #[test]
+    fn rejects_oversized_visual_graph() {
+        let content = " ".repeat(MAX_VISUAL_GRAPH_BYTES + 1);
+
+        assert!(validate_visual_graph_content(&content).is_err());
     }
 }

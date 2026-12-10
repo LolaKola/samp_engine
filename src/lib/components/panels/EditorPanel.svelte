@@ -55,16 +55,18 @@
         await saveProjectFiles();
         saveMsg = $saveStatus || 'Сохранено в проект';
       } else {
-        const { save } = await import('@tauri-apps/plugin-dialog');
         const { invoke } = await import('@tauri-apps/api/core');
-        const path = await save({
-          defaultPath: `${$project.name || 'graph'}.json`,
-          filters: [{ name: 'Visual Graph', extensions: ['json'] }]
+
+        const saved = await invoke<boolean>('write_external_graph', {
+          content: toJSON(),
+          defaultName: `${$project.name || 'graph'}.json`
         });
-        if (!path) return;
-        await invoke('write_external_file', { path, content: toJSON() });
+
+        if (!saved) return;
+
         saveMsg = 'Сохранено';
       }
+
       setTimeout(() => (saveMsg = ''), 2000);
     } catch (e) {
       console.error(e);
@@ -86,18 +88,21 @@
 
   async function openVisual() {
     try {
-      const { open } = await import('@tauri-apps/plugin-dialog');
       const { invoke } = await import('@tauri-apps/api/core');
-      const path = await open({
-        multiple: false,
-        filters: [{ name: 'Visual Graph', extensions: ['json'] }]
-      });
-      if (!path || typeof path !== 'string') return;
-      const text = await invoke<string>('read_external_file', { path });
+
+      const text = await invoke<string | null>('read_external_graph');
+
+      if (text === null) return;
+
       const data = JSON.parse(text) as VisualProject;
-      if (data.version !== 1) throw new Error('Unsupported version');
+
+      if (data.version !== 1) {
+        throw new Error('Unsupported version');
+      }
+
       loadProject(data);
       saveMsg = 'Загружено';
+
       setTimeout(() => (saveMsg = ''), 2000);
     } catch (e) {
       console.error(e);
