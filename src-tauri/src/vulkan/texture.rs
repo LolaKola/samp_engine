@@ -4,16 +4,53 @@ use super::mesh::{create_buffer, find_memory_type};
 use anyhow::Result;
 use ash::vk;
 
-pub struct Texture {
+pub struct Texture<'gpu> {
+    device: &'gpu ash::Device,
     pub image: vk::Image,
     pub memory: vk::DeviceMemory,
     pub view: vk::ImageView,
     pub sampler: vk::Sampler,
-    #[allow(dead_code)] // Метаданные текстуры для будущего редактора.
+
+    #[allow(dead_code)]
     pub width: u32,
 
-    #[allow(dead_code)] // Метаданные текстуры для будущего редактора.
+    #[allow(dead_code)]
     pub height: u32,
+}
+
+impl Drop for Texture<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            if self.sampler != vk::Sampler::null() {
+                self.device.destroy_sampler(self.sampler, None);
+            }
+
+            if self.view != vk::ImageView::null() {
+                self.device.destroy_image_view(self.view, None);
+            }
+
+            if self.image != vk::Image::null() {
+                self.device.destroy_image(self.image, None);
+            }
+
+            if self.memory != vk::DeviceMemory::null() {
+                self.device.free_memory(self.memory, None);
+            }
+        }
+    }
+}
+
+struct CommandPoolGuard<'gpu> {
+    device: &'gpu ash::Device,
+    pool: vk::CommandPool,
+}
+
+impl Drop for CommandPoolGuard<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            self.device.destroy_command_pool(self.pool, None);
+        }
+    }
 }
 
 // Барьер через device (выносится отдельно, т.к. нужен device)
@@ -59,8 +96,30 @@ fn image_barrier(
 }
 
 /// Загрузка RGBA8-данных в текстуру GPU
-pub fn create_texture_rgba(gpu: &Gpu, w: u32, h: u32, rgba: &[u8]) -> Result<Texture> {
-    // Image в device-local памяти
+pub fn create_texture_rgba<'gpu>(
+    gpu: &'gpu Gpu,
+    w: u32,
+    h: u32,
+    rgba: &[u8],
+) -> Result<Texture<'gpu>> {
+    if w == 0 || h == 0 {
+        anyhow::bail!("Размер Texture не может быть нулевым");
+    }
+
+    let expected_size = (w as usize)
+        .checked_mul(h as usize)
+        .and_then(|pixels| pixels.checked_mul(4))
+        .ok_or_else(|| anyhow::anyhow!("Переполнение размера Texture"))?;
+
+    if rgba.len() != expected_size {
+        anyhow::bail!(
+            "Некорректный размер RGBA Texture: ожидалось {} байт, получено {}",
+            expected_size,
+            rgba.len()
+        );
+    }
+
+    // Создаём Image.
     let image = unsafe {
         gpu.device.create_image(
             &vk::ImageCreateInfo::default()
@@ -80,29 +139,50 @@ pub fn create_texture_rgba(gpu: &Gpu, w: u32, h: u32, rgba: &[u8]) -> Result<Tex
             None,
         )?
     };
-    let req = unsafe { gpu.device.get_image_memory_requirements(image) };
-    let mt = find_memory_type(
+
+    // С этого момента Texture владеет Image.
+    // Все последующие ошибки приведут к автоматической очистке.
+    let mut texture = Texture {
+        device: &gpu.device,
+        image,
+        memory: vk::DeviceMemory::null(),
+        view: vk::ImageView::null(),
+        sampler: vk::Sampler::null(),
+        width: w,
+        height: h,
+    };
+
+    let requirements = unsafe { gpu.device.get_image_memory_requirements(image) };
+
+    let memory_type = find_memory_type(
         gpu,
-        req.memory_type_bits,
+        requirements.memory_type_bits,
         vk::MemoryPropertyFlags::DEVICE_LOCAL,
     )?;
+
     let memory = unsafe {
         gpu.device.allocate_memory(
             &vk::MemoryAllocateInfo::default()
-                .allocation_size(req.size)
-                .memory_type_index(mt),
+                .allocation_size(requirements.size)
+                .memory_type_index(memory_type),
             None,
         )?
     };
-    unsafe { gpu.device.bind_image_memory(image, memory, 0)? };
 
-    // Staging-буфер с пикселями
+    texture.memory = memory;
+
+    unsafe {
+        gpu.device.bind_image_memory(image, memory, 0)?;
+    }
+
+    // Staging автоматически освобождается при выходе из функции.
     let staging = create_buffer(
         gpu,
         rgba.len() as u64,
         vk::BufferUsageFlags::TRANSFER_SRC,
         vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
     )?;
+
     unsafe {
         let ptr = gpu.device.map_memory(
             staging.memory,
@@ -110,11 +190,13 @@ pub fn create_texture_rgba(gpu: &Gpu, w: u32, h: u32, rgba: &[u8]) -> Result<Tex
             rgba.len() as u64,
             vk::MemoryMapFlags::empty(),
         )?;
+
         std::ptr::copy_nonoverlapping(rgba.as_ptr(), ptr as *mut u8, rgba.len());
+
         gpu.device.unmap_memory(staging.memory);
     }
 
-    // One-time commands: UNDEFINED → TRANSFER_DST → copy → SHADER_READ_ONLY
+    // Создаём временный CommandPool с автоматическим освобождением.
     let pool = unsafe {
         gpu.device.create_command_pool(
             &vk::CommandPoolCreateInfo::default()
@@ -123,6 +205,12 @@ pub fn create_texture_rgba(gpu: &Gpu, w: u32, h: u32, rgba: &[u8]) -> Result<Tex
             None,
         )?
     };
+
+    let _pool_guard = CommandPoolGuard {
+        device: &gpu.device,
+        pool,
+    };
+
     let cmd = unsafe {
         gpu.device.allocate_command_buffers(
             &vk::CommandBufferAllocateInfo::default()
@@ -131,12 +219,14 @@ pub fn create_texture_rgba(gpu: &Gpu, w: u32, h: u32, rgba: &[u8]) -> Result<Tex
                 .command_buffer_count(1),
         )?
     }[0];
+
     unsafe {
         gpu.device.begin_command_buffer(
             cmd,
             &vk::CommandBufferBeginInfo::default()
                 .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
         )?;
+
         image_barrier(
             gpu,
             cmd,
@@ -148,6 +238,7 @@ pub fn create_texture_rgba(gpu: &Gpu, w: u32, h: u32, rgba: &[u8]) -> Result<Tex
             vk::PipelineStageFlags::TOP_OF_PIPE,
             vk::PipelineStageFlags::TRANSFER,
         );
+
         let region = vk::BufferImageCopy::default()
             .buffer_offset(0)
             .buffer_row_length(0)
@@ -165,6 +256,7 @@ pub fn create_texture_rgba(gpu: &Gpu, w: u32, h: u32, rgba: &[u8]) -> Result<Tex
                 height: h,
                 depth: 1,
             });
+
         gpu.device.cmd_copy_buffer_to_image(
             cmd,
             staging.buffer,
@@ -172,6 +264,7 @@ pub fn create_texture_rgba(gpu: &Gpu, w: u32, h: u32, rgba: &[u8]) -> Result<Tex
             vk::ImageLayout::TRANSFER_DST_OPTIMAL,
             &[region],
         );
+
         image_barrier(
             gpu,
             cmd,
@@ -185,19 +278,22 @@ pub fn create_texture_rgba(gpu: &Gpu, w: u32, h: u32, rgba: &[u8]) -> Result<Tex
         );
 
         gpu.device.end_command_buffer(cmd)?;
-        let cmd_bufs = [cmd];
-        let submits = [vk::SubmitInfo::default().command_buffers(&cmd_bufs)];
+
+        let commands = [cmd];
+        let submits = [vk::SubmitInfo::default().command_buffers(&commands)];
+
         gpu.device
             .queue_submit(gpu.queue, &submits, vk::Fence::null())?;
 
+        // До этого момента освобождать staging и его память нельзя.
         gpu.device.queue_wait_idle(gpu.queue)?;
-        gpu.device.free_command_buffers(pool, &[cmd]);
-        gpu.device.destroy_command_pool(pool, None);
-        gpu.device.destroy_buffer(staging.buffer, None);
-        gpu.device.free_memory(staging.memory, None);
     }
 
-    let view = unsafe {
+    // Загрузка закончена: временные ресурсы больше не нужны.
+    drop(staging);
+
+    // Создаём ImageView.
+    texture.view = unsafe {
         gpu.device.create_image_view(
             &vk::ImageViewCreateInfo::default()
                 .image(image)
@@ -212,7 +308,9 @@ pub fn create_texture_rgba(gpu: &Gpu, w: u32, h: u32, rgba: &[u8]) -> Result<Tex
             None,
         )?
     };
-    let sampler = unsafe {
+
+    // Создаём Sampler.
+    texture.sampler = unsafe {
         gpu.device.create_sampler(
             &vk::SamplerCreateInfo::default()
                 .mag_filter(vk::Filter::LINEAR)
@@ -232,18 +330,12 @@ pub fn create_texture_rgba(gpu: &Gpu, w: u32, h: u32, rgba: &[u8]) -> Result<Tex
             None,
         )?
     };
-    Ok(Texture {
-        image,
-        memory,
-        view,
-        sampler,
-        width: w,
-        height: h,
-    })
+
+    Ok(texture)
 }
 
 /// Процедурная «шахматка» — заглушка, пока текстура не загружена (сразу видно UV)
-pub fn create_checkerboard(gpu: &Gpu, cells: u32) -> Result<Texture> {
+pub fn create_checkerboard<'gpu>(gpu: &'gpu Gpu, cells: u32) -> Result<Texture<'gpu>> {
     let size = 256u32;
     let mut px = vec![0u8; (size * size * 4) as usize];
     let cell = (size / cells.max(1)).max(1);
@@ -258,15 +350,4 @@ pub fn create_checkerboard(gpu: &Gpu, cells: u32) -> Result<Texture> {
         }
     }
     create_texture_rgba(gpu, size, size, &px)
-}
-
-impl Texture {
-    pub fn destroy(&self, gpu: &Gpu) {
-        unsafe {
-            gpu.device.destroy_sampler(self.sampler, None);
-            gpu.device.destroy_image_view(self.view, None);
-            gpu.device.destroy_image(self.image, None);
-            gpu.device.free_memory(self.memory, None);
-        }
-    }
 }

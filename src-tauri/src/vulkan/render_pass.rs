@@ -1,11 +1,55 @@
 use anyhow::Result;
 use ash::vk;
 
+use std::ops::Deref;
+
+pub struct RenderPass<'device> {
+    device: &'device ash::Device,
+    pub handle: vk::RenderPass,
+}
+
+impl Drop for RenderPass<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            self.device.destroy_render_pass(self.handle, None);
+        }
+    }
+}
+
+pub struct FramebufferSet<'device> {
+    device: &'device ash::Device,
+    handles: Vec<vk::Framebuffer>,
+}
+
+impl FramebufferSet<'_> {
+    pub fn clear(&mut self) {
+        for framebuffer in self.handles.drain(..) {
+            unsafe {
+                self.device.destroy_framebuffer(framebuffer, None);
+            }
+        }
+    }
+}
+
+impl Deref for FramebufferSet<'_> {
+    type Target = [vk::Framebuffer];
+
+    fn deref(&self) -> &Self::Target {
+        &self.handles
+    }
+}
+
+impl Drop for FramebufferSet<'_> {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
 /// Создаёт render pass с color + depth attachments
-pub fn create_render_pass(
-    device: &ash::Device,
+pub fn create_render_pass<'device>(
+    device: &'device ash::Device,
     color_format: vk::Format,
-) -> Result<vk::RenderPass> {
+) -> Result<RenderPass<'device>> {
     let color_att = vk::AttachmentDescription::default()
         .format(color_format)
         .samples(vk::SampleCountFlags::TYPE_1)
@@ -64,27 +108,43 @@ pub fn create_render_pass(
         .attachments(&atts)
         .subpasses(&subs)
         .dependencies(&deps);
-    Ok(unsafe { device.create_render_pass(&ci, None)? })
+    let handle = unsafe { device.create_render_pass(&ci, None)? };
+
+    Ok(RenderPass { device, handle })
 }
 
-pub fn create_framebuffers(
-    device: &ash::Device,
+pub fn create_framebuffers<'device>(
+    device: &'device ash::Device,
     rp: vk::RenderPass,
     color_views: &[vk::ImageView],
     depth_view: vk::ImageView,
     extent: vk::Extent2D,
-) -> Result<Vec<vk::Framebuffer>> {
-    color_views
-        .iter()
-        .map(|v| {
-            let atts = [*v, depth_view];
-            let ci = vk::FramebufferCreateInfo::default()
-                .render_pass(rp)
-                .attachments(&atts)
-                .width(extent.width)
-                .height(extent.height)
-                .layers(1);
-            Ok(unsafe { device.create_framebuffer(&ci, None)? })
-        })
-        .collect()
+) -> Result<FramebufferSet<'device>> {
+    let mut result = FramebufferSet {
+        device,
+        handles: Vec::with_capacity(color_views.len()),
+    };
+
+    for color_view in color_views {
+        let attachments = [*color_view, depth_view];
+
+        let create_info = vk::FramebufferCreateInfo::default()
+            .render_pass(rp)
+            .attachments(&attachments)
+            .width(extent.width)
+            .height(extent.height)
+            .layers(1);
+
+        match unsafe { device.create_framebuffer(&create_info, None) } {
+            Ok(framebuffer) => result.handles.push(framebuffer),
+
+            Err(error) => {
+                // Уже созданные Framebuffer освобождаются при частичной ошибке.
+                result.clear();
+                return Err(error.into());
+            }
+        }
+    }
+
+    Ok(result)
 }

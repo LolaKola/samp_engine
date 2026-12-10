@@ -44,21 +44,22 @@ impl Skeleton {
 }
 
 /// Объект сцены
-pub struct SceneObject {
-    pub mesh: Mesh,
-    pub tex: Option<Texture>,
+pub struct SceneObject<'gpu> {
+    pub mesh: Mesh<'gpu>,
+    pub tex: Option<Texture<'gpu>>,
     pub set: vk::DescriptorSet,
     pub pos: [f32; 3],
-    pub rot: [f32; 3], // euler XYZ (Этап 4)
+    pub rot: [f32; 3],
     pub scale: f32,
-    #[allow(dead_code)] // Метаданные объекта для будущего редактора сцены.
+
+    #[allow(dead_code)]
     pub name: String,
 
-    #[allow(dead_code)] // Будет использоваться при реализации скелетной анимации.
+    #[allow(dead_code)]
     pub skeleton: Option<Skeleton>,
 }
 
-impl SceneObject {
+impl SceneObject<'_> {
     pub fn world_matrix(&self) -> Matrix4<f32> {
         Matrix4::from_translation(Vector3::new(self.pos[0], self.pos[1], self.pos[2] + 1.0))
             * Matrix4::from_angle_z(cgmath::Rad(self.rot[2]))
@@ -127,15 +128,15 @@ pub fn convert_dff_vertices(positions: &[f32], uvs: &[f32], nverts: usize) -> Ve
 }
 
 /// Загрузить DFF-модель из очереди и создать SceneObject
-pub fn load_dff_to_scene(
-    gpu: &Gpu,
+pub fn load_dff_to_scene<'gpu>(
+    gpu: &'gpu Gpu,
     root: &str,
     model: &str,
     pos: [f32; 3],
-    cur_tex: &Texture,
+    cur_tex: &Texture<'gpu>,
     set: vk::DescriptorSet,
-    write_tex_set: &dyn Fn(&Gpu, vk::DescriptorSet, &Texture),
-) -> Result<SceneObject> {
+    write_tex_set: &dyn Fn(&Gpu, vk::DescriptorSet, &Texture<'gpu>),
+) -> Result<SceneObject<'gpu>> {
     let dff = dff_parser::load_dff_model(std::path::Path::new(root), model)
         .map_err(|e| anyhow::anyhow!("{}", e))?;
     let m = &dff.mesh;

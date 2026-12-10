@@ -164,9 +164,14 @@ pub fn resize_vulkan(window: Window, x: i32, y: i32, w: i32, h: i32) -> Result<(
 #[tauri::command]
 pub fn stop_vulkan(window: Window) -> Result<(), String> {
     let state = window.state::<AppState>();
+
     let mut guard = state.renderer.lock().map_err(|e| e.to_string())?;
-    if let Some(vk) = guard.take() {
-        renderer::stop(vk);
+    let handle = guard.take();
+    drop(guard);
+
+    if let Some(handle) = handle {
+        renderer::stop(handle).map_err(|error| format!("{error:#}"))?;
     }
+
     Ok(())
 }

@@ -21,6 +21,66 @@ use crate::{dff_parser, txd_parser};
 
 const FRAMES: usize = 2;
 
+struct DescriptorPoolGuard<'device> {
+    device: &'device ash::Device,
+    handle: vk::DescriptorPool,
+}
+
+impl Drop for DescriptorPoolGuard<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            self.device.destroy_descriptor_pool(self.handle, None);
+        }
+    }
+}
+
+struct CommandPoolGuard<'device> {
+    device: &'device ash::Device,
+    handle: vk::CommandPool,
+}
+
+impl Drop for CommandPoolGuard<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            self.device.destroy_command_pool(self.handle, None);
+        }
+    }
+}
+
+struct FrameSyncGuard<'device> {
+    device: &'device ash::Device,
+    fences: Vec<vk::Fence>,
+    acquire_sems: Vec<vk::Semaphore>,
+}
+
+impl Drop for FrameSyncGuard<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            for fence in self.fences.drain(..) {
+                self.device.destroy_fence(fence, None);
+            }
+
+            for semaphore in self.acquire_sems.drain(..) {
+                self.device.destroy_semaphore(semaphore, None);
+            }
+        }
+    }
+}
+
+struct DeviceIdleGuard<'device> {
+    device: &'device ash::Device,
+}
+
+impl Drop for DeviceIdleGuard<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            if let Err(error) = self.device.device_wait_idle() {
+                eprintln!("[vulkan] final device_wait_idle failed: {error:?}");
+            }
+        }
+    }
+}
+
 pub struct VkHandle {
     pub hwnd: isize,
     stop: Arc<AtomicBool>,
@@ -29,6 +89,36 @@ pub struct VkHandle {
     pub pending_tex: Arc<Mutex<Option<(String, String)>>>,
     pub pending_models: Arc<Mutex<Vec<(String, String, [f32; 3])>>>,
     thread: Option<JoinHandle<()>>,
+}
+
+impl VkHandle {
+    fn request_stop(&self) {
+        self.stop.store(true, Ordering::Release);
+
+        unsafe {
+            let _ = PostMessageW(HWND(self.hwnd as *mut _), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
+
+    fn join(&mut self) -> Result<()> {
+        if let Some(thread) = self.thread.take() {
+            thread
+                .join()
+                .map_err(|_| anyhow::anyhow!("Vulkan render thread panicked"))?;
+        }
+
+        Ok(())
+    }
+}
+
+impl Drop for VkHandle {
+    fn drop(&mut self) {
+        self.request_stop();
+
+        if let Err(error) = self.join() {
+            eprintln!("[vulkan] render thread shutdown failed: {error:#}");
+        }
+    }
 }
 
 pub fn start_on_hwnd(hwnd_val: isize, cam: SharedCam) -> Result<VkHandle> {
@@ -81,16 +171,9 @@ pub fn resize(h: &VkHandle, x: i32, y: i32, w: i32, h_: i32) {
     h.resized.store(true, Ordering::Relaxed);
 }
 
-pub fn stop(mut h: VkHandle) {
-    h.stop.store(true, Ordering::Relaxed);
-    unsafe {
-        let _ = PostMessageW(HWND(h.hwnd as *mut _), WM_CLOSE, WPARAM(0), LPARAM(0));
-    }
-    if let Some(t) = h.thread.take() {
-        std::thread::spawn(move || {
-            let _ = t.join();
-        });
-    }
+pub fn stop(mut h: VkHandle) -> Result<()> {
+    h.request_stop();
+    h.join()
 }
 
 pub fn set_visible(h: &VkHandle, visible: bool) {
@@ -103,7 +186,7 @@ pub fn set_visible(h: &VkHandle, visible: bool) {
     }
 }
 
-fn write_tex_set(gpu: &Gpu, set: vk::DescriptorSet, tex: &Texture) {
+fn write_tex_set(gpu: &Gpu, set: vk::DescriptorSet, tex: &Texture<'_>) {
     let info = [vk::DescriptorImageInfo::default()
         .sampler(tex.sampler)
         .image_view(tex.view)
@@ -131,7 +214,12 @@ fn run_render(
     let surface = create_surface(&gpu, hwnd.0 as isize).context("create_surface")?;
     let (w, h) = camera::client_size(hwnd);
     let sl = ash::khr::surface::Instance::new(&gpu.entry, &gpu.instance);
-    let formats = unsafe { sl.get_physical_device_surface_formats(gpu.physical_device, surface)? };
+
+    let formats =
+        unsafe { sl.get_physical_device_surface_formats(gpu.physical_device, surface.handle)? };
+    if formats.is_empty() {
+        anyhow::bail!("Vulkan surface returned no supported formats");
+    }
     let format = formats
         .iter()
         .find(|f| {
@@ -141,68 +229,92 @@ fn run_render(
         .copied()
         .unwrap_or(formats[0])
         .format;
+
     let rp = create_render_pass(&gpu.device, format)?;
-    let (grid_pipeline, grid_layout) = create_grid_pipeline(&gpu.device, rp)?;
-    let (mesh_pipeline, mesh_layout, tex_set_layout) = create_mesh_pipeline(&gpu.device, rp)?;
+
+    let grid_pipeline = create_grid_pipeline(&gpu.device, rp.handle)?;
+
+    let mesh_pipeline = create_mesh_pipeline(&gpu.device, rp.handle)?;
+
+    let tex_set_layout = mesh_pipeline
+        .descriptor_set_layout
+        .ok_or_else(|| anyhow::anyhow!("Mesh pipeline has no descriptor set layout"))?;
 
     // Descriptor pool: до 64 сетов
-    let desc_pool = unsafe {
-        gpu.device.create_descriptor_pool(
-            &vk::DescriptorPoolCreateInfo::default()
-                .max_sets(64)
-                .flags(vk::DescriptorPoolCreateFlags::FREE_DESCRIPTOR_SET)
-                .pool_sizes(&[vk::DescriptorPoolSize::default()
-                    .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                    .descriptor_count(64)]),
-            None,
-        )?
+    let desc_pool = DescriptorPoolGuard {
+        device: &gpu.device,
+        handle: unsafe {
+            gpu.device.create_descriptor_pool(
+                &vk::DescriptorPoolCreateInfo::default()
+                    .max_sets(64)
+                    .flags(vk::DescriptorPoolCreateFlags::FREE_DESCRIPTOR_SET)
+                    .pool_sizes(&[vk::DescriptorPoolSize::default()
+                        .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                        .descriptor_count(64)]),
+                None,
+            )?
+        },
     };
     let layouts = [tex_set_layout; 64];
     let alloc_info = vk::DescriptorSetAllocateInfo::default()
-        .descriptor_pool(desc_pool)
+        .descriptor_pool(desc_pool.handle)
         .set_layouts(&layouts);
     let all_sets = unsafe { gpu.device.allocate_descriptor_sets(&alloc_info)? };
 
     let mut cur_tex = texture::create_checkerboard(&gpu, 8)?;
     write_tex_set(&gpu, all_sets[0], &cur_tex);
 
-    let mut objects: Vec<SceneObject> = Vec::new();
+    let mut objects: Vec<SceneObject<'_>> = Vec::new();
     let mut next_set = 1usize;
 
-    let mut sc = swapchain::create_swapchain(&gpu, surface, w, h, vk::SwapchainKHR::null())?;
+    let mut sc = swapchain::create_swapchain(&gpu, surface.handle, w, h, vk::SwapchainKHR::null())?;
+
     let mut depth = swapchain::create_depth(&gpu, sc.extent.width, sc.extent.height)?;
-    let mut fbs = create_framebuffers(&gpu.device, rp, &sc.views, depth.view, sc.extent)?;
+
+    let mut fbs = create_framebuffers(&gpu.device, rp.handle, &sc.views, depth.view, sc.extent)?;
 
     let (cv, ci) = mesh::create_cube();
     let cube = Mesh::new(&gpu, &cv, &ci)?;
     eprintln!("[vulkan] cube uploaded, {} indices", cube.index_count);
 
-    let pool = unsafe {
-        gpu.device.create_command_pool(
-            &vk::CommandPoolCreateInfo::default()
-                .queue_family_index(gpu.queue_family)
-                .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER),
-            None,
-        )?
+    let pool = CommandPoolGuard {
+        device: &gpu.device,
+        handle: unsafe {
+            gpu.device.create_command_pool(
+                &vk::CommandPoolCreateInfo::default()
+                    .queue_family_index(gpu.queue_family)
+                    .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER),
+                None,
+            )?
+        },
     };
+
     let cmds = unsafe {
         gpu.device.allocate_command_buffers(
             &vk::CommandBufferAllocateInfo::default()
-                .command_pool(pool)
+                .command_pool(pool.handle)
                 .level(vk::CommandBufferLevel::PRIMARY)
                 .command_buffer_count(FRAMES as u32),
         )?
     };
-    let mut fences = Vec::new();
-    let mut acquire_sems = Vec::new();
+
+    let mut fences: Vec<vk::Fence> = Vec::new();
+    let mut acquire_sems: Vec<vk::Semaphore> = Vec::new();
+    let mut frame_sync = FrameSyncGuard {
+        device: &gpu.device,
+        fences: Vec::with_capacity(FRAMES),
+        acquire_sems: Vec::with_capacity(FRAMES),
+    };
+
     for _ in 0..FRAMES {
-        fences.push(unsafe {
+        frame_sync.fences.push(unsafe {
             gpu.device.create_fence(
                 &vk::FenceCreateInfo::default().flags(vk::FenceCreateFlags::SIGNALED),
                 None,
             )?
         });
-        acquire_sems.push(unsafe {
+
+        frame_sync.acquire_sems.push(unsafe {
             gpu.device
                 .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?
         });
@@ -213,7 +325,11 @@ fn run_render(
     let mut msg = MSG::default();
     eprintln!("[vulkan] loop start");
 
-    while !stop.load(Ordering::Relaxed) {
+    let _device_idle = DeviceIdleGuard {
+        device: &gpu.device,
+    };
+
+    while !stop.load(Ordering::Acquire) {
         while unsafe { PeekMessageW(&mut msg, hwnd, 0, 0, PM_REMOVE) }.as_bool() {
             unsafe {
                 let _ = TranslateMessage(&msg);
@@ -229,13 +345,20 @@ fn run_render(
         if resized.swap(false, Ordering::Relaxed) || cw != sc.extent.width || ch != sc.extent.height
         {
             swapchain::recreate_swapchain(
-                &gpu, surface, &mut sc, &mut depth, &mut fbs, rp, cw, ch,
+                &gpu,
+                surface.handle,
+                &mut sc,
+                &mut depth,
+                &mut fbs,
+                rp.handle,
+                cw,
+                ch,
             )?;
             continue;
         }
         if unsafe {
             gpu.device
-                .wait_for_fences(&[fences[frame]], true, 50_000_000)
+                .wait_for_fences(&[frame_sync.fences[frame]], true, 50_000_000)
         }
         .is_err()
         {
@@ -245,7 +368,7 @@ fn run_render(
             match sc.loader.acquire_next_image(
                 sc.swapchain,
                 50_000_000,
-                acquire_sems[frame],
+                frame_sync.acquire_sems[frame],
                 vk::Fence::null(),
             ) {
                 Ok((i, _)) => i,
@@ -263,8 +386,8 @@ fn run_render(
                     .ok();
             }
         }
-        sc.images_in_flight[idx as usize] = fences[frame];
-        unsafe { gpu.device.reset_fences(&[fences[frame]])? };
+        sc.images_in_flight[idx as usize] = frame_sync.fences[frame];
+        unsafe { gpu.device.reset_fences(&[frame_sync.fences[frame]])? };
 
         // === Загрузка DFF-моделей ===
         let reqs: Vec<(String, String, [f32; 3])> = pending_models
@@ -341,7 +464,7 @@ fn run_render(
                             }
                             let old = std::mem::replace(&mut cur_tex, nt);
                             write_tex_set(&gpu, all_sets[0], &cur_tex);
-                            old.destroy(&gpu);
+
                             eprintln!(
                                 "[vulkan] текстура применена: {} {}x{}",
                                 p.name, p.width, p.height
@@ -391,7 +514,7 @@ fn run_render(
             gpu.device.cmd_begin_render_pass(
                 cmd,
                 &vk::RenderPassBeginInfo::default()
-                    .render_pass(rp)
+                    .render_pass(rp.handle)
                     .framebuffer(fbs[idx as usize])
                     .render_area(vk::Rect2D {
                         offset: vk::Offset2D::default(),
@@ -422,8 +545,11 @@ fn run_render(
             );
 
             // --- Проход 1: сетка ---
-            gpu.device
-                .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, grid_pipeline);
+            gpu.device.cmd_bind_pipeline(
+                cmd,
+                vk::PipelineBindPoint::GRAPHICS,
+                grid_pipeline.pipeline,
+            );
             #[repr(C)]
             struct GridPc {
                 inv_vp: [[f32; 4]; 4],
@@ -437,7 +563,7 @@ fn run_render(
             };
             gpu.device.cmd_push_constants(
                 cmd,
-                grid_layout,
+                grid_pipeline.layout,
                 vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
                 0,
                 std::slice::from_raw_parts(&gpc as *const GridPc as *const u8, 96),
@@ -445,13 +571,16 @@ fn run_render(
             gpu.device.cmd_draw(cmd, 3, 1, 0, 0);
 
             // --- Проход 2: меши ---
-            gpu.device
-                .cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, mesh_pipeline);
+            gpu.device.cmd_bind_pipeline(
+                cmd,
+                vk::PipelineBindPoint::GRAPHICS,
+                mesh_pipeline.pipeline,
+            );
             let cube_sets = [all_sets[0]];
             gpu.device.cmd_bind_descriptor_sets(
                 cmd,
                 vk::PipelineBindPoint::GRAPHICS,
-                mesh_layout,
+                mesh_pipeline.layout,
                 0,
                 &cube_sets,
                 &[],
@@ -475,7 +604,7 @@ fn run_render(
             };
             gpu.device.cmd_push_constants(
                 cmd,
-                mesh_layout,
+                mesh_pipeline.layout,
                 vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
                 0,
                 std::slice::from_raw_parts(&mpc as *const MeshPc as *const u8, 80),
@@ -488,7 +617,7 @@ fn run_render(
                 gpu.device.cmd_bind_descriptor_sets(
                     cmd,
                     vk::PipelineBindPoint::GRAPHICS,
-                    mesh_layout,
+                    mesh_pipeline.layout,
                     0,
                     &sets,
                     &[],
@@ -504,7 +633,7 @@ fn run_render(
                 };
                 gpu.device.cmd_push_constants(
                     cmd,
-                    mesh_layout,
+                    mesh_pipeline.layout,
                     vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
                     0,
                     std::slice::from_raw_parts(&mpc as *const MeshPc as *const u8, 80),
@@ -517,7 +646,7 @@ fn run_render(
             gpu.device.end_command_buffer(cmd)?;
         }
 
-        let wait_sems = [acquire_sems[frame]];
+        let wait_sems = [frame_sync.acquire_sems[frame]];
         let wait_stages = [vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT];
         let cmd_bufs = [cmd];
         let signal_sems = [sc.render_sems[idx as usize]];
@@ -528,7 +657,7 @@ fn run_render(
             .signal_semaphores(&signal_sems);
         unsafe {
             gpu.device
-                .queue_submit(gpu.queue, &[submit], fences[frame])?
+                .queue_submit(gpu.queue, &[submit], frame_sync.fences[frame])?
         };
         let present_sems = [sc.render_sems[idx as usize]];
         let present_swapchains = [sc.swapchain];
@@ -544,41 +673,17 @@ fn run_render(
         frame = (frame + 1) % FRAMES;
     }
 
-    // Очистка
-    cube.destroy(&gpu);
-    for o in &objects {
-        o.mesh.destroy(&gpu);
-        if let Some(t) = &o.tex {
-            t.destroy(&gpu);
-        }
-    }
-    cur_tex.destroy(&gpu);
+    // Последний кадр мог ещё выполняться на GPU.
     unsafe {
-        gpu.device.destroy_descriptor_pool(desc_pool, None);
-        gpu.device
-            .destroy_descriptor_set_layout(tex_set_layout, None);
-        let _ = gpu.device.device_wait_idle();
-        for fb in fbs {
-            gpu.device.destroy_framebuffer(fb, None);
-        }
-        swapchain::destroy_depth(&gpu, depth);
-        for f in fences {
-            gpu.device.destroy_fence(f, None);
-        }
-        for s in acquire_sems {
-            gpu.device.destroy_semaphore(s, None);
-        }
-        swapchain::destroy_swapchain(&gpu, &mut sc);
-        sc.loader.destroy_swapchain(sc.swapchain, None);
-        gpu.device.destroy_pipeline(grid_pipeline, None);
-        gpu.device.destroy_pipeline_layout(grid_layout, None);
-        gpu.device.destroy_pipeline(mesh_pipeline, None);
-        gpu.device.destroy_pipeline_layout(mesh_layout, None);
-        gpu.device.destroy_render_pass(rp, None);
-        gpu.device.destroy_command_pool(pool, None);
-        ash::khr::surface::Instance::new(&gpu.entry, &gpu.instance).destroy_surface(surface, None);
-        gpu.device.destroy_device(None);
-        gpu.instance.destroy_instance(None);
+        gpu.device.device_wait_idle()?;
     }
+
+    // DescriptorSet больше не нужны. Освобождаем Pool до завершения функции.
+    drop(desc_pool);
+
+    // Остальные ресурсы освобождаются через Drop:
+    // frame_sync → command pool → Mesh → Framebuffers → Depth → Swapchain
+    // → SceneObject / Texture → Pipeline → RenderPass → Surface → Gpu.
+
     Ok(())
 }

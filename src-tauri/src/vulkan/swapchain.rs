@@ -1,11 +1,12 @@
 //! Swapchain, depth buffer, framebuffers.
 use super::init::Gpu;
 use super::mesh;
-use super::render_pass::create_framebuffers;
+use super::render_pass::{create_framebuffers, FramebufferSet};
 use anyhow::Result;
 use ash::vk;
 
-pub struct SwapState {
+pub struct SwapState<'device> {
+    device: &'device ash::Device,
     pub loader: ash::khr::swapchain::Device,
     pub swapchain: vk::SwapchainKHR,
     pub views: Vec<vk::ImageView>,
@@ -14,20 +15,50 @@ pub struct SwapState {
     pub images_in_flight: Vec<vk::Fence>,
 }
 
-pub fn create_swapchain(
-    gpu: &Gpu,
+impl Drop for SwapState<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            if let Err(error) = self.device.device_wait_idle() {
+                eprintln!("[vulkan] swapchain wait idle failed: {error:?}");
+            }
+
+            for semaphore in self.render_sems.drain(..) {
+                self.device.destroy_semaphore(semaphore, None);
+            }
+
+            // ImageView уничтожаются до Swapchain.
+            for view in self.views.drain(..) {
+                self.device.destroy_image_view(view, None);
+            }
+
+            if self.swapchain != vk::SwapchainKHR::null() {
+                self.loader.destroy_swapchain(self.swapchain, None);
+            }
+        }
+    }
+}
+
+pub fn create_swapchain<'device>(
+    gpu: &'device Gpu,
     surface: vk::SurfaceKHR,
     w: u32,
     h: u32,
     old: vk::SwapchainKHR,
-) -> Result<SwapState> {
-    let sl = ash::khr::surface::Instance::new(&gpu.entry, &gpu.instance);
-    let caps =
-        unsafe { sl.get_physical_device_surface_capabilities(gpu.physical_device, surface)? };
-    let formats = unsafe { sl.get_physical_device_surface_formats(gpu.physical_device, surface)? };
+) -> Result<SwapState<'device>> {
+    let surface_loader = ash::khr::surface::Instance::new(&gpu.entry, &gpu.instance);
+
+    let caps = unsafe {
+        surface_loader.get_physical_device_surface_capabilities(gpu.physical_device, surface)?
+    };
+
+    let formats = unsafe {
+        surface_loader.get_physical_device_surface_formats(gpu.physical_device, surface)?
+    };
+
     if formats.is_empty() {
         anyhow::bail!("no surface formats");
     }
+
     let format = formats
         .iter()
         .find(|f| {
@@ -36,6 +67,7 @@ pub fn create_swapchain(
         })
         .copied()
         .unwrap_or(formats[0]);
+
     let extent = vk::Extent2D {
         width: w
             .clamp(
@@ -50,13 +82,16 @@ pub fn create_swapchain(
             )
             .max(1),
     };
+
     let count = (caps.min_image_count + 1).min(if caps.max_image_count == 0 {
         8
     } else {
         caps.max_image_count
     });
+
     let loader = ash::khr::swapchain::Device::new(&gpu.instance, &gpu.device);
-    let ci = vk::SwapchainCreateInfoKHR::default()
+
+    let create_info = vk::SwapchainCreateInfoKHR::default()
         .min_image_count(count)
         .image_format(format.format)
         .image_color_space(format.color_space)
@@ -70,66 +105,92 @@ pub fn create_swapchain(
         .clipped(true)
         .old_swapchain(old)
         .surface(surface);
-    let swapchain = unsafe { loader.create_swapchain(&ci, None)? };
-    if old != vk::SwapchainKHR::null() {
-        unsafe { loader.destroy_swapchain(old, None) };
-    }
-    let images = unsafe { loader.get_swapchain_images(swapchain)? };
-    let mut views = Vec::with_capacity(images.len());
-    for img in &images {
-        views.push(unsafe {
-            gpu.device.create_image_view(
-                &vk::ImageViewCreateInfo::default()
-                    .image(*img)
-                    .view_type(vk::ImageViewType::TYPE_2D)
-                    .format(format.format)
-                    .subresource_range(
-                        vk::ImageSubresourceRange::default()
-                            .aspect_mask(vk::ImageAspectFlags::COLOR)
-                            .level_count(1)
-                            .layer_count(1),
-                    ),
-                None,
-            )?
-        });
-    }
-    let mut render_sems = Vec::new();
-    for _ in &images {
-        render_sems.push(unsafe {
-            gpu.device
-                .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?
-        });
-    }
-    Ok(SwapState {
+
+    let swapchain = unsafe { loader.create_swapchain(&create_info, None)? };
+
+    // Сразу передаём Swapchain RAII-владельцу.
+    // Если любое следующее действие завершится ошибкой, он будет уничтожен.
+    let mut state = SwapState {
+        device: &gpu.device,
         loader,
         swapchain,
-        views,
+        views: Vec::new(),
         extent,
-        render_sems,
-        images_in_flight: vec![vk::Fence::null(); images.len()],
-    })
-}
+        render_sems: Vec::new(),
+        images_in_flight: Vec::new(),
+    };
 
-pub fn destroy_swapchain(gpu: &Gpu, sc: &mut SwapState) {
-    unsafe {
-        let _ = gpu.device.device_wait_idle();
-        for s in sc.render_sems.drain(..) {
-            gpu.device.destroy_semaphore(s, None);
-        }
-        for v in sc.views.drain(..) {
-            gpu.device.destroy_image_view(v, None);
-        }
+    let images = unsafe { state.loader.get_swapchain_images(state.swapchain)? };
+
+    state.images_in_flight = vec![vk::Fence::null(); images.len()];
+
+    for image in &images {
+        let view_info = vk::ImageViewCreateInfo::default()
+            .image(*image)
+            .view_type(vk::ImageViewType::TYPE_2D)
+            .format(format.format)
+            .subresource_range(
+                vk::ImageSubresourceRange::default()
+                    .aspect_mask(vk::ImageAspectFlags::COLOR)
+                    .level_count(1)
+                    .layer_count(1),
+            );
+
+        let view = unsafe { gpu.device.create_image_view(&view_info, None)? };
+
+        state.views.push(view);
     }
+
+    for _ in &images {
+        let semaphore = unsafe {
+            gpu.device
+                .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?
+        };
+
+        state.render_sems.push(semaphore);
+    }
+
+    Ok(state)
 }
 
-pub struct Depth {
+pub struct Depth<'device> {
+    device: &'device ash::Device,
     pub image: vk::Image,
     pub memory: vk::DeviceMemory,
     pub view: vk::ImageView,
 }
 
-pub fn create_depth(gpu: &Gpu, w: u32, h: u32) -> Result<Depth> {
-    let image = unsafe {
+impl Drop for Depth<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            if self.view != vk::ImageView::null() {
+                self.device.destroy_image_view(self.view, None);
+            }
+
+            if self.image != vk::Image::null() {
+                self.device.destroy_image(self.image, None);
+            }
+
+            if self.memory != vk::DeviceMemory::null() {
+                self.device.free_memory(self.memory, None);
+            }
+        }
+    }
+}
+
+pub fn create_depth<'device>(gpu: &'device Gpu, w: u32, h: u32) -> Result<Depth<'device>> {
+    if w == 0 || h == 0 {
+        anyhow::bail!("Depth extent cannot be zero");
+    }
+
+    let mut depth = Depth {
+        device: &gpu.device,
+        image: vk::Image::null(),
+        memory: vk::DeviceMemory::null(),
+        view: vk::ImageView::null(),
+    };
+
+    depth.image = unsafe {
         gpu.device.create_image(
             &vk::ImageCreateInfo::default()
                 .image_type(vk::ImageType::TYPE_2D)
@@ -148,25 +209,32 @@ pub fn create_depth(gpu: &Gpu, w: u32, h: u32) -> Result<Depth> {
             None,
         )?
     };
-    let req = unsafe { gpu.device.get_image_memory_requirements(image) };
-    let mt = mesh::find_memory_type(
+
+    let requirements = unsafe { gpu.device.get_image_memory_requirements(depth.image) };
+
+    let memory_type = mesh::find_memory_type(
         gpu,
-        req.memory_type_bits,
+        requirements.memory_type_bits,
         vk::MemoryPropertyFlags::DEVICE_LOCAL,
     )?;
-    let memory = unsafe {
+
+    depth.memory = unsafe {
         gpu.device.allocate_memory(
             &vk::MemoryAllocateInfo::default()
-                .allocation_size(req.size)
-                .memory_type_index(mt),
+                .allocation_size(requirements.size)
+                .memory_type_index(memory_type),
             None,
         )?
     };
-    unsafe { gpu.device.bind_image_memory(image, memory, 0)? };
-    let view = unsafe {
+
+    unsafe {
+        gpu.device.bind_image_memory(depth.image, depth.memory, 0)?;
+    }
+
+    depth.view = unsafe {
         gpu.device.create_image_view(
             &vk::ImageViewCreateInfo::default()
-                .image(image)
+                .image(depth.image)
                 .view_type(vk::ImageViewType::TYPE_2D)
                 .format(vk::Format::D32_SFLOAT)
                 .subresource_range(
@@ -178,46 +246,46 @@ pub fn create_depth(gpu: &Gpu, w: u32, h: u32) -> Result<Depth> {
             None,
         )?
     };
-    Ok(Depth {
-        image,
-        memory,
-        view,
-    })
+
+    Ok(depth)
 }
 
-pub fn destroy_depth(gpu: &Gpu, d: Depth) {
-    unsafe {
-        gpu.device.destroy_image_view(d.view, None);
-        gpu.device.destroy_image(d.image, None);
-        gpu.device.free_memory(d.memory, None);
-    }
-}
-
-pub fn recreate_swapchain(
-    gpu: &Gpu,
+pub fn recreate_swapchain<'device>(
+    gpu: &'device Gpu,
     surface: vk::SurfaceKHR,
-    sc: &mut SwapState,
-    depth: &mut Depth,
-    fbs: &mut Vec<vk::Framebuffer>,
+    sc: &mut SwapState<'device>,
+    depth: &mut Depth<'device>,
+    fbs: &mut FramebufferSet<'device>,
     rp: vk::RenderPass,
     w: u32,
     h: u32,
 ) -> Result<()> {
     unsafe {
-        let _ = gpu.device.device_wait_idle();
+        gpu.device.device_wait_idle()?;
     }
-    let old = sc.swapchain;
-    destroy_swapchain(gpu, sc);
-    *sc = create_swapchain(gpu, surface, w, h, old)?;
-    for fb in fbs.drain(..) {
-        unsafe {
-            gpu.device.destroy_framebuffer(fb, None);
-        }
-    }
-    destroy_depth(
-        gpu,
-        std::mem::replace(depth, create_depth(gpu, sc.extent.width, sc.extent.height)?),
-    );
-    *fbs = create_framebuffers(&gpu.device, rp, &sc.views, depth.view, sc.extent)?;
+
+    // Framebuffer используют старые ImageView и Depth View.
+    // Поэтому уничтожаем их ПЕРВЫМИ.
+    fbs.clear();
+
+    // Создаём новый Swapchain, передавая текущий как oldSwapchain.
+    let next_sc = create_swapchain(gpu, surface, w, h, sc.swapchain)?;
+
+    let next_depth = create_depth(gpu, next_sc.extent.width, next_sc.extent.height)?;
+
+    let next_fbs = create_framebuffers(
+        &gpu.device,
+        rp,
+        &next_sc.views,
+        next_depth.view,
+        next_sc.extent,
+    )?;
+
+    // Старые ресурсы освобождаются при замене.
+    // Старый FramebufferSet уже очищен выше.
+    *sc = next_sc;
+    *depth = next_depth;
+    *fbs = next_fbs;
+
     Ok(())
 }

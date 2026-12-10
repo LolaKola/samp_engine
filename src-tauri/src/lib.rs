@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
+use crate::vulkan::renderer;
 use crate::vulkan::renderer::VkHandle;
 use std::sync::Mutex;
 
@@ -97,6 +98,20 @@ impl AppState {
 
         Ok(active.clone())
     }
+}
+
+fn stop_vulkan_renderer(state: &AppState) -> Result<(), String> {
+    let handle = state
+        .renderer
+        .lock()
+        .map_err(|error| error.to_string())?
+        .take();
+
+    if let Some(handle) = handle {
+        renderer::stop(handle).map_err(|error| format!("{error:#}"))?;
+    }
+
+    Ok(())
 }
 
 /// Запрещает переключение проекта при работающем SA-MP сервере.
@@ -1190,6 +1205,13 @@ pub fn run() {
                     api.prevent_close();
 
                     let _ = window.emit("server-shutdown-error", error);
+                } else {
+                    let state = window.state::<AppState>();
+
+                    if let Err(error) = stop_vulkan_renderer(state.inner()) {
+                        api.prevent_close();
+                        let _ = window.emit("vulkan-shutdown-error", error);
+                    }
                 }
             }
         })
@@ -1241,6 +1263,13 @@ pub fn run() {
             if let Err(error) = stop_server() {
                 let _ = app_handle.emit("server-shutdown-error", error);
                 api.prevent_exit();
+            } else {
+                let state = app_handle.state::<AppState>();
+
+                if let Err(error) = stop_vulkan_renderer(state.inner()) {
+                    let _ = app_handle.emit("vulkan-shutdown-error", error);
+                    api.prevent_exit();
+                }
             }
         }
     });
