@@ -132,6 +132,43 @@ pub fn parse_txd(data: &[u8]) -> Result<Vec<TxdRaster>> {
     Ok(out)
 }
 
+fn expected_texture_data_size(d3d: u32, depth: u8, width: u32, height: u32) -> Option<usize> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+
+    let w = usize::try_from(width).ok()?;
+    let h = usize::try_from(height).ok()?;
+
+    let pixels = w.checked_mul(h)?;
+
+    let size = match d3d {
+        value if value == fourcc(b"DXT1") => {
+            let blocks_x = w.checked_add(3)? / 4;
+            let blocks_y = h.checked_add(3)? / 4;
+            blocks_x.checked_mul(blocks_y)?.checked_mul(8)?
+        }
+        value
+            if value == fourcc(b"DXT3") || value == fourcc(b"DXT4") || value == fourcc(b"DXT5") =>
+        {
+            let blocks_x = w.checked_add(3)? / 4;
+            let blocks_y = h.checked_add(3)? / 4;
+            blocks_x.checked_mul(blocks_y)?.checked_mul(16)?
+        }
+        20 => pixels.checked_mul(3)?,
+        25 => pixels.checked_mul(2)?,
+        _ => match depth {
+            32 => pixels.checked_mul(4)?,
+            16 => pixels.checked_mul(2)?,
+            8 => pixels,
+            4 => pixels.checked_add(1)? / 2,
+            _ => return None,
+        },
+    };
+
+    Some(size)
+}
+
 /// rwTextureNative (PC, 88-байтный заголовок) из вложенного STRUCT.
 /// Layout: platform(4) filter(4) name(32) mask(32) rasterFormat(4) d3dFormat(4)
 ///         width(2) height(2) depth(1) numLevels(1) rasterType(1) flags(1)
@@ -139,40 +176,94 @@ fn parse_texture_data(d: &[u8]) -> Option<TxdRaster> {
     if d.len() < 92 {
         return None;
     }
+
     let platform = u32_at(d, 0)?;
+
     if platform != 9 && platform != 8 {
         return None;
-    } // PC D3D9 / D3D8
+    }
+
     let name = str32_at(d, 8)?;
     let d3d = u32_at(d, 76)?;
     let width = u16_at(d, 80)? as u32;
     let height = u16_at(d, 82)? as u32;
     let depth = d[84];
+    let num_levels = d[85];
+
     if width == 0 || height == 0 || width > 2048 || height > 2048 {
+        return None;
+    }
+
+    // Mipmap chain must contain the base texture.
+    if num_levels == 0 {
+        return None;
+    }
+
+    // Reject more levels than the dimensions can represent.
+    let max_levels = u32::BITS - width.max(height).leading_zeros();
+
+    if u32::from(num_levels) > max_levels {
         return None;
     }
 
     let mut p = 88usize;
     let mut palette: Vec<u8> = Vec::new();
-    if depth == 8 {
-        if p + 1024 > d.len() {
+
+    if depth == 8 && d3d != 20 && d3d != 25 {
+        let palette_end = p.checked_add(1024)?;
+
+        palette = d.get(p..palette_end)?.to_vec();
+        p = palette_end;
+    }
+
+    let mut mip_width = width;
+    let mut mip_height = height;
+    let mut base_data: Option<&[u8]> = None;
+
+    for level in 0..num_levels {
+        let declared_size = usize::try_from(u32_at(d, p)?).ok()?;
+
+        p = p.checked_add(4)?;
+
+        let expected_size = expected_texture_data_size(d3d, depth, mip_width, mip_height)?;
+
+        if declared_size != expected_size {
             return None;
         }
-        palette = d[p..p + 1024].to_vec();
-        p += 1024;
+
+        let data_end = p.checked_add(declared_size)?;
+        let level_data = d.get(p..data_end)?;
+
+        if level == 0 {
+            base_data = Some(level_data);
+        }
+
+        p = data_end;
+
+        // Next mip level dimensions.
+        mip_width = (mip_width / 2).max(1);
+        mip_height = (mip_height / 2).max(1);
     }
-    let data_size = (u32_at(d, p)? as usize).min(d.len().saturating_sub(p + 4));
-    p += 4;
-    let data = d.get(p..p + data_size)?;
+
+    // Reject trailing or unexplained bytes.
+    if p != d.len() {
+        return None;
+    }
+
+    // Renderer currently uses only mip level zero.
+    let data = base_data?;
 
     let rgba = decode_texture(d3d, depth, &palette, data, width, height)?;
+
     if rgba.len() != (width * height * 4) as usize {
         return None;
     }
+
     eprintln!(
-        "[txd]   raster: {} {}x{} d3d={:#x} depth={}",
-        name, width, height, d3d, depth
+        "[txd]   raster: {} {}x{} d3d={:#x} depth={} mips={}",
+        name, width, height, d3d, depth, num_levels
     );
+
     Some(TxdRaster {
         name,
         width,
@@ -1199,6 +1290,31 @@ mod strict_rw_chunk_tests {
         chunk
     }
 
+    fn make_texture_data(
+        d3d: u32,
+        depth: u8,
+        width: u16,
+        height: u16,
+        mipmaps: &[&[u8]],
+    ) -> Vec<u8> {
+        let mut data = vec![0u8; 88];
+
+        data[0..4].copy_from_slice(&9u32.to_le_bytes());
+        data[8..14].copy_from_slice(b"mipmap");
+        data[76..80].copy_from_slice(&d3d.to_le_bytes());
+        data[80..82].copy_from_slice(&width.to_le_bytes());
+        data[82..84].copy_from_slice(&height.to_le_bytes());
+        data[84] = depth;
+        data[85] = u8::try_from(mipmaps.len()).unwrap();
+
+        for mipmap in mipmaps {
+            data.extend_from_slice(&u32::try_from(mipmap.len()).unwrap().to_le_bytes());
+            data.extend_from_slice(mipmap);
+        }
+
+        data
+    }
+
     #[test]
     fn rejects_txd_with_truncated_root_chunk() {
         let mut txd = make_rw_chunk(0x16, &[]);
@@ -1229,5 +1345,85 @@ mod strict_rw_chunk_tests {
         txd[28..32].copy_from_slice(&1u32.to_le_bytes());
 
         assert!(parse_txd(&txd).is_err());
+    }
+
+    #[test]
+    fn rejects_truncated_dxt1_texture_data() {
+        assert_eq!(
+            expected_texture_data_size(fourcc(b"DXT1"), 4, 4, 4),
+            Some(8)
+        );
+
+        assert_ne!(
+            expected_texture_data_size(fourcc(b"DXT1"), 4, 4, 4),
+            Some(7)
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_texture_data_size_overflow() {
+        assert_eq!(
+            expected_texture_data_size(fourcc(b"DXT5"), 32, u32::MAX, u32::MAX),
+            None
+        );
+    }
+
+    #[test]
+    fn validates_uncompressed_texture_data_size() {
+        assert_eq!(expected_texture_data_size(20, 24, 4, 4), Some(48));
+
+        assert_eq!(expected_texture_data_size(25, 16, 4, 4), Some(32));
+
+        assert_eq!(expected_texture_data_size(0, 32, 4, 4), Some(64));
+    }
+
+    #[test]
+    fn accepts_valid_mipmap_chain() {
+        let mip0 = vec![0u8; 16]; // 8x4 DXT1
+        let mip1 = vec![0u8; 8]; // 4x2 DXT1
+        let mip2 = vec![0u8; 8]; // 2x1 DXT1
+
+        let data = make_texture_data(fourcc(b"DXT1"), 4, 8, 4, &[&mip0, &mip1, &mip2]);
+
+        assert!(parse_texture_data(&data).is_some());
+    }
+
+    #[test]
+    fn rejects_truncated_mipmap_payload() {
+        let mip0 = vec![0u8; 16];
+
+        let mut data = make_texture_data(fourcc(b"DXT1"), 4, 8, 4, &[&mip0]);
+
+        // Объявляем второй mip-уровень.
+        data[85] = 2;
+
+        // Для DXT1 4x2 нужно 8 байт, но фактически есть только 7.
+        data.extend_from_slice(&8u32.to_le_bytes());
+        data.extend_from_slice(&[0u8; 7]);
+
+        assert!(parse_texture_data(&data).is_none());
+    }
+
+    #[test]
+    fn rejects_excessive_mipmap_level_count() {
+        let mip0 = vec![0u8; 8];
+
+        let mut data = make_texture_data(fourcc(b"DXT1"), 4, 4, 4, &[&mip0]);
+
+        // Для 4x4 допустимо максимум три уровня.
+        data[85] = 4;
+
+        assert!(parse_texture_data(&data).is_none());
+    }
+
+    #[test]
+    fn rejects_trailing_texture_data() {
+        let mip0 = vec![0u8; 8];
+
+        let mut data = make_texture_data(fourcc(b"DXT1"), 4, 4, 4, &[&mip0]);
+
+        data.push(0xFF);
+
+        assert!(parse_texture_data(&data).is_none());
     }
 }
