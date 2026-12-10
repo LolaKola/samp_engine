@@ -286,9 +286,21 @@
 </div>
 
 {#if ctx}
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="ctx-backdrop" onclick={() => (ctx = null)}></div>
-  <ContextMenu x={ctx.x} y={ctx.y} worldX={ctx.worldX} worldY={ctx.worldY} onClose={() => (ctx = null)} />
+  <button
+    class="ctx-backdrop"
+    type="button"
+    aria-label="Закрыть контекстное меню"
+    tabindex="-1"
+    onclick={() => (ctx = null)}
+  ></button>
+
+  <ContextMenu
+    x={ctx.x}
+    y={ctx.y}
+    worldX={ctx.worldX}
+    worldY={ctx.worldY}
+    onClose={() => (ctx = null)}
+  />
 {/if}
 
 <style>

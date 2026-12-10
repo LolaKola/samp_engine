@@ -48,10 +48,27 @@
   }
 </script>
 
-<div class="modal-backdrop" onclick={onClose}>
-  <div class="modal" onclick={(e) => e.stopPropagation()}>
+<svelte:window onkeydown={(e) => {
+  if (e.key === 'Escape') onClose();
+}} />
+
+<div class="modal-backdrop">
+  <button
+    class="modal-dismiss"
+    type="button"
+    aria-label="Закрыть окно выбора текстуры"
+    tabindex="-1"
+    onclick={onClose}
+  ></button>
+
+  <div
+    class="modal"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="texture-picker-title"
+  >
     <header class="modal-header">
-      <h2>Выбор текстуры из {txdName}</h2>
+      <h2 id="texture-picker-title">Выбор текстуры из {txdName}</h2>
       <button class="close-btn" onclick={onClose}>
         <X size={18} />
       </button>
@@ -105,6 +122,27 @@
     align-items: center;
     justify-content: center;
     z-index: 1000;
+  }
+
+  .modal-dismiss {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    cursor: default;
+  }
+
+  .modal-dismiss:hover {
+    background: transparent;
+  }
+
+  .modal {
+    position: relative;
+    z-index: 1;
   }
 
   .modal {

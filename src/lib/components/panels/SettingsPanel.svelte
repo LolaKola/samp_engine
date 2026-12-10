@@ -58,7 +58,6 @@
     border-radius: 8px; border: 1px solid var(--border-soft);
   }
   .cicon.gta { background: rgba(255, 122, 47, 0.1); color: var(--accent); }
-  .cicon.build { background: rgba(91, 156, 255, 0.1); color: var(--info); }
   .card-head h3 { font-size: 13.5px; font-weight: 600; }
   .card-head p { font-size: 12px; color: var(--text-muted); margin-top: 2px; line-height: 1.5; }
 
@@ -77,16 +76,4 @@
     margin-top: 10px; font-size: 11.5px; color: #8dffb0;
   }
   .path-ok .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--success); box-shadow: 0 0 8px rgba(61, 214, 140, 0.6); }
-
-  .facts { list-style: none; display: flex; flex-direction: column; gap: 8px; }
-  .facts li { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--text-dim); }
-  .facts span {
-    min-width: 74px; font-size: 10.5px; font-weight: 700; text-transform: uppercase;
-    letter-spacing: 0.5px; color: var(--text-muted);
-  }
-  code {
-    color: var(--accent); font-size: 11.5px;
-    padding: 2px 7px; background: var(--bg-input);
-    border: 1px solid var(--border-soft); border-radius: 5px;
-  }
 </style>

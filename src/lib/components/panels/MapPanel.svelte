@@ -304,6 +304,8 @@ function handleApplyTexture(rasterName: string) {
     <div
       class="viewport"
       class:drag={dragOver}
+      role="region"
+      aria-label="Область 3D-просмотра. Перетащите сюда объект."
       bind:this={host}
       ondragover={(e) => {
         e.preventDefault();

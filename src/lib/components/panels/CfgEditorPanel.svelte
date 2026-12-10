@@ -167,7 +167,15 @@
             </span>
           </div>
           {#if f.type === 'toggle'}
-            <button type="button" class="toggle" class:on={f.value === '1'} onclick={() => toggle(f)} id={f.key}>
+            <button
+              type="button"
+              class="toggle"
+              class:on={f.value === '1'}
+              onclick={() => toggle(f)}
+              id={f.key}
+              aria-label={f.label}
+              aria-pressed={f.value === '1'}
+            >
               <span class="knob"></span>
             </button>
           {:else if f.type === 'number'}

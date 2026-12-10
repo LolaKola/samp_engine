@@ -63,6 +63,8 @@
       <div
         class="row-line"
         class:active={$selectedFnId === f.id || $currentView === f.id}
+        role="group"
+        aria-label={`Функция ${f.name}`}
         draggable="true"
         ondragstart={(e) => {
           e.dataTransfer?.setData('application/x-samp-fn', f.id);

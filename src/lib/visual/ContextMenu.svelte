@@ -131,8 +131,7 @@ import { includeIndex, type IncIndex } from '$lib/stores/project';
   );
 </script>
 
-<!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="menu" style="left: {x}px; top: {y}px" onclick={(e) => e.stopPropagation()}>
+<div class="menu" style="left: {x}px; top: {y}px">
   <div class="search">
     <Search size={14} strokeWidth={2} />
     <input

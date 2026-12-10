@@ -20,6 +20,7 @@ use super::texture::{self, Texture};
 use crate::{dff_parser, txd_parser};
 
 const FRAMES: usize = 2;
+const MAX_DESCRIPTOR_SETS: u32 = 4096;
 
 struct DescriptorPoolGuard<'device> {
     device: &'device ash::Device,
@@ -240,32 +241,34 @@ fn run_render(
         .descriptor_set_layout
         .ok_or_else(|| anyhow::anyhow!("Mesh pipeline has no descriptor set layout"))?;
 
-    // Descriptor pool: до 64 сетов
+    // Descriptor pool: отдельный набор для каждого объекта сцены.
     let desc_pool = DescriptorPoolGuard {
         device: &gpu.device,
         handle: unsafe {
             gpu.device.create_descriptor_pool(
                 &vk::DescriptorPoolCreateInfo::default()
-                    .max_sets(64)
+                    .max_sets(MAX_DESCRIPTOR_SETS)
                     .flags(vk::DescriptorPoolCreateFlags::FREE_DESCRIPTOR_SET)
                     .pool_sizes(&[vk::DescriptorPoolSize::default()
                         .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                        .descriptor_count(64)]),
+                        .descriptor_count(MAX_DESCRIPTOR_SETS)]),
                 None,
             )?
         },
     };
-    let layouts = [tex_set_layout; 64];
+
+    let cube_layouts = [tex_set_layout];
     let alloc_info = vk::DescriptorSetAllocateInfo::default()
         .descriptor_pool(desc_pool.handle)
-        .set_layouts(&layouts);
+        .set_layouts(&cube_layouts);
+
     let all_sets = unsafe { gpu.device.allocate_descriptor_sets(&alloc_info)? };
 
     let mut cur_tex = texture::create_checkerboard(&gpu, 8)?;
     write_tex_set(&gpu, all_sets[0], &cur_tex);
 
+    let model_layouts = [tex_set_layout];
     let mut objects: Vec<SceneObject<'_>> = Vec::new();
-    let mut next_set = 1usize;
 
     let mut sc = swapchain::create_swapchain(&gpu, surface.handle, w, h, vk::SwapchainKHR::null())?;
 
@@ -416,6 +419,22 @@ fn run_render(
                 continue;
             }
 
+            let model_alloc_info = vk::DescriptorSetAllocateInfo::default()
+                .descriptor_pool(desc_pool.handle)
+                .set_layouts(&model_layouts);
+
+            let model_set = match unsafe { gpu.device.allocate_descriptor_sets(&model_alloc_info) }
+            {
+                Ok(sets) => sets[0],
+                Err(error) => {
+                    eprintln!(
+                        "[vulkan] не удалось выделить DescriptorSet для {}: {error:?}",
+                        model
+                    );
+                    continue;
+                }
+            };
+
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 scene::load_dff_to_scene(
                     &gpu,
@@ -423,18 +442,42 @@ fn run_render(
                     &model,
                     pos,
                     &cur_tex,
-                    all_sets[next_set % all_sets.len()],
+                    model_set,
                     &|g, s, t| write_tex_set(g, s, t),
                 )
             }));
+
             match result {
                 Ok(Ok(obj)) => {
                     eprintln!("[vulkan] DFF {} spawned", model);
                     objects.push(obj);
-                    next_set += 1;
                 }
-                Ok(Err(e)) => eprintln!("[vulkan] load DFF: {e}"),
-                Err(_) => eprintln!("[vulkan] DFF {}: парсер упал", model),
+                Ok(Err(error)) => {
+                    eprintln!("[vulkan] load DFF: {error}");
+
+                    if let Err(free_error) = unsafe {
+                        gpu.device
+                            .free_descriptor_sets(desc_pool.handle, &[model_set])
+                    } {
+                        eprintln!(
+                            "[vulkan] не удалось освободить DescriptorSet после ошибки {}: {free_error:?}",
+                            model
+                        );
+                    }
+                }
+                Err(_) => {
+                    eprintln!("[vulkan] DFF {}: парсер упал", model);
+
+                    if let Err(free_error) = unsafe {
+                        gpu.device
+                            .free_descriptor_sets(desc_pool.handle, &[model_set])
+                    } {
+                        eprintln!(
+                            "[vulkan] не удалось освободить DescriptorSet после panic {}: {free_error:?}",
+                            model
+                        );
+                    }
+                }
             }
         }
 
@@ -480,7 +523,12 @@ fn run_render(
 
                             write_tex_set(&gpu, all_sets[0], &cur_tex);
 
-                            // Старая текстура освобождается только после обновления DescriptorSet.
+                            // Обновляем fallback-текстуру объектов до освобождения старой.
+                            for object in objects.iter().filter(|object| object._tex.is_none()) {
+                                write_tex_set(&gpu, object.set, &cur_tex);
+                            }
+
+                            // Все DescriptorSet больше не ссылаются на старую fallback-текстуру.
                             drop(old);
 
                             eprintln!(

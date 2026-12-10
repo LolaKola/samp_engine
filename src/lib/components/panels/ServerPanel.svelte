@@ -306,19 +306,6 @@
   .btn.danger:hover { background: rgba(229, 72, 77, 0.16); }
   .btn:disabled { opacity: 0.45; pointer-events: none; }
 
-  .state-chip {
-    display: inline-flex; align-items: center; gap: 7px;
-    padding: 5px 12px; border-radius: 999px;
-    font-size: 11.5px; font-weight: 600;
-    background: var(--bg-elevated); color: var(--text-muted);
-    border: 1px solid var(--border-soft);
-  }
-  .state-chip .pulse { width: 7px; height: 7px; border-radius: 50%; background: var(--text-muted); }
-  .state-chip.ok { color: #8dffb0; background: rgba(61, 214, 140, 0.08); border-color: rgba(61, 214, 140, 0.25); }
-  .state-chip.ok .pulse {
-    background: var(--success); box-shadow: 0 0 8px rgba(61, 214, 140, 0.7);
-    animation: pulse 2s ease infinite;
-  }
   @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
 
   .warn {

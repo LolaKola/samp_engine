@@ -224,7 +224,7 @@
     background: var(--bg-elevated); border-color: var(--border);
     transform: translateY(-2px); box-shadow: var(--shadow-sm);
   }
-  .action:hover .chev { transform: translateX(3px); color: var(--accent); }
+  .action:hover :global(.chev) { transform: translateX(3px); color: var(--accent); }
   .action:disabled { opacity: 0.55; pointer-events: none; }
   .action.primary { border-color: rgba(255, 122, 47, 0.35); background: linear-gradient(135deg, var(--accent-soft), transparent 60%), var(--bg-panel); }
   .action.primary:hover { border-color: var(--accent); box-shadow: 0 6px 24px var(--accent-glow); }
@@ -241,7 +241,10 @@
   .text { flex: 1; display: flex; flex-direction: column; gap: 2px; }
   .text b { font-size: 13.5px; font-weight: 600; }
   .text small { font-size: 11.5px; color: var(--text-muted); }
-  .chev { color: var(--text-muted); transition: transform 0.15s ease, color 0.15s ease; }
+  .action :global(.chev) {
+      color: var(--text-muted);
+      transition: transform 0.15s ease, color 0.15s ease;
+  }
 
   .err { margin-top: 14px; padding: 10px 14px; border-radius: var(--radius); font-size: 12px; color: #ffb4b0; background: rgba(229, 72, 77, 0.1); border: 1px solid rgba(229, 72, 77, 0.3); }
   .ok { margin-top: 14px; padding: 10px 14px; border-radius: var(--radius); font-size: 12px; color: #8dffb0; background: rgba(61, 214, 140, 0.08); border: 1px solid rgba(61, 214, 140, 0.25); }

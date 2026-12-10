@@ -142,7 +142,6 @@
   }
   .gta-row:hover { background: var(--bg-elevated); color: var(--text); }
   .gta-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
-  .gta-row .ext { opacity: 0.4; }
 
   .tree {
     flex: 1; overflow: auto; min-height: 200px;

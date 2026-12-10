@@ -238,8 +238,13 @@ async function onCloseProject() {
 {/if}
 
 {#if openMenu}
-  <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
-  <div class="backdrop" onclick={() => (openMenu = null)}></div>
+  <button
+    class="backdrop"
+    type="button"
+    aria-label="Закрыть меню"
+    tabindex="-1"
+    onclick={() => (openMenu = null)}
+  ></button>
 {/if}
 
 <style>
@@ -371,7 +376,19 @@ async function onCloseProject() {
   .controls button:hover { background: var(--bg-elevated); color: var(--text); }
   .controls .close:hover { background: var(--danger); color: #fff; }
 
-  .backdrop { position: fixed; inset: 0; z-index: 40; }
+  .backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+
+  .backdrop:hover {
+    background: transparent;
+  }
 
   .project-error {
     position: fixed;

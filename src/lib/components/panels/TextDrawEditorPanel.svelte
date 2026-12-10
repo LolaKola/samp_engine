@@ -63,7 +63,14 @@ TextDrawShowForPlayer(playerid, td);`);
 
       <label class="toggle-row">
         <span>Box (подложка)</span>
-        <button type="button" class="toggle" class:on={box} onclick={() => (box = !box)}>
+        <button
+          type="button"
+          class="toggle"
+          class:on={box}
+          onclick={() => (box = !box)}
+          aria-label="Включить подложку Box"
+          aria-pressed={box}
+        >
           <span class="knob"></span>
         </button>
       </label>
