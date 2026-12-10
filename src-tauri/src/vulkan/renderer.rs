@@ -298,8 +298,6 @@ fn run_render(
         )?
     };
 
-    let mut fences: Vec<vk::Fence> = Vec::new();
-    let mut acquire_sems: Vec<vk::Semaphore> = Vec::new();
     let mut frame_sync = FrameSyncGuard {
         device: &gpu.device,
         fences: Vec::with_capacity(FRAMES),
@@ -356,36 +354,49 @@ fn run_render(
             )?;
             continue;
         }
-        if unsafe {
+
+        let frame_wait = unsafe {
             gpu.device
                 .wait_for_fences(&[frame_sync.fences[frame]], true, 50_000_000)
+        };
+
+        match frame_wait {
+            Ok(()) => {}
+            Err(vk::Result::TIMEOUT) => continue,
+            Err(error) => return Err(error.into()),
         }
-        .is_err()
-        {
-            continue;
-        }
-        let idx = unsafe {
+
+        let (idx, acquire_suboptimal) = unsafe {
             match sc.loader.acquire_next_image(
                 sc.swapchain,
                 50_000_000,
                 frame_sync.acquire_sems[frame],
                 vk::Fence::null(),
             ) {
-                Ok((i, _)) => i,
-                Err(vk::Result::ERROR_OUT_OF_DATE_KHR) | Err(vk::Result::TIMEOUT) => {
+                Ok((index, suboptimal)) => (index, suboptimal),
+
+                Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
                     resized.store(true, Ordering::Relaxed);
                     continue;
                 }
-                Err(e) => return Err(e.into()),
+
+                Err(vk::Result::TIMEOUT) => continue,
+
+                Err(error) => return Err(error.into()),
             }
         };
-        if sc.images_in_flight[idx as usize] != vk::Fence::null() {
+
+        let image_fence = sc.images_in_flight[idx as usize];
+
+        if image_fence != vk::Fence::null() {
+            // Изображение уже получено, поэтому нельзя пропускать
+            // кадр при TIMEOUT: acquire semaphore уже сигнализирован.
+            // Дожидаемся завершения предыдущей GPU-работы.
             unsafe {
-                gpu.device
-                    .wait_for_fences(&[sc.images_in_flight[idx as usize]], true, 50_000_000)
-                    .ok();
+                gpu.device.wait_for_fences(&[image_fence], true, u64::MAX)?;
             }
         }
+
         sc.images_in_flight[idx as usize] = frame_sync.fences[frame];
         unsafe { gpu.device.reset_fences(&[frame_sync.fences[frame]])? };
 
@@ -460,10 +471,17 @@ fn run_render(
                             texture::create_texture_rgba(&gpu, p.width, p.height, &p.rgba)
                         {
                             unsafe {
-                                let _ = gpu.device.device_wait_idle();
+                                gpu.device
+                                    .device_wait_idle()
+                                    .context("wait for GPU before replacing texture")?;
                             }
+
                             let old = std::mem::replace(&mut cur_tex, nt);
+
                             write_tex_set(&gpu, all_sets[0], &cur_tex);
+
+                            // Старая текстура освобождается только после обновления DescriptorSet.
+                            drop(old);
 
                             eprintln!(
                                 "[vulkan] текстура применена: {} {}x{}",
@@ -667,8 +685,17 @@ fn run_render(
             .swapchains(&present_swapchains)
             .image_indices(&present_indices);
         match unsafe { sc.loader.queue_present(gpu.queue, &present) } {
-            Ok(_) | Err(vk::Result::ERROR_OUT_OF_DATE_KHR) | Err(vk::Result::SUBOPTIMAL_KHR) => {}
-            Err(e) => return Err(e.into()),
+            Ok(present_suboptimal) => {
+                if acquire_suboptimal || present_suboptimal {
+                    resized.store(true, Ordering::Relaxed);
+                }
+            }
+
+            Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => {
+                resized.store(true, Ordering::Relaxed);
+            }
+
+            Err(error) => return Err(error.into()),
         }
         frame = (frame + 1) % FRAMES;
     }

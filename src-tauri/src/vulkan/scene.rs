@@ -46,7 +46,7 @@ impl Skeleton {
 /// Объект сцены
 pub struct SceneObject<'gpu> {
     pub mesh: Mesh<'gpu>,
-    pub tex: Option<Texture<'gpu>>,
+    pub _tex: Option<Texture<'gpu>>,
     pub set: vk::DescriptorSet,
     pub pos: [f32; 3],
     pub rot: [f32; 3],
@@ -169,7 +169,7 @@ pub fn load_dff_to_scene<'gpu>(
 
     Ok(SceneObject {
         mesh: gm,
-        tex,
+        _tex: tex,
         set,
         pos,
         rot: [0.0, 0.0, 0.0],

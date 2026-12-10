@@ -430,17 +430,6 @@ pub fn append_log(root: &Path, file: &str, line: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn read_text(path: &Path) -> Result<String, String> {
-    fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))
-}
-
-pub fn write_text(path: &Path, content: &str) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    fs::write(path, content).map_err(|e| e.to_string())
-}
-
 /// Разрешает файл внутри корня проекта.
 pub fn resolve_project_file_path(
     root: &Path,
