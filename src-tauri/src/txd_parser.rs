@@ -3,6 +3,9 @@
 //! Поддержка IMG: VER2 (offset=sectors, size=bytes), VER3 (оба в bytes), и другие варианты.
 use anyhow::{anyhow, Result};
 
+use crate::filesystem::{canonical_directory, resolve_directory_path, resolve_file_path};
+use std::path::{Component, Path, PathBuf};
+
 #[derive(Debug, Clone)]
 pub struct TxdRaster {
     pub name: String,
@@ -201,22 +204,123 @@ fn pal8(pal: &[u8], data: &[u8], w: u32, h: u32) -> Vec<u8> {
     o
 }
 
+fn normalize_txd_stem(txd: &str) -> Result<String, String> {
+    let name = txd.trim();
+    let lower = name.to_ascii_lowercase();
+
+    let stem = if lower.ends_with(".txd") {
+        &name[..name.len() - 4]
+    } else {
+        name
+    };
+
+    let mut components = Path::new(stem).components();
+
+    let is_single_component =
+        matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none();
+
+    let invalid = stem.is_empty()
+        || stem.len() > 128
+        || stem == "."
+        || stem == ".."
+        || stem.contains('/')
+        || stem.contains('\\')
+        || stem.contains(':')
+        || stem.ends_with('.')
+        || stem.ends_with(' ')
+        || stem
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, '<' | '>' | '"' | '|' | '?' | '*'))
+        || !is_single_component;
+
+    if invalid {
+        return Err(format!("Недопустимое имя TXD: {txd}"));
+    }
+
+    Ok(stem.to_ascii_lowercase())
+}
+
+fn collect_model_img_files(root: &Path, models: &Path) -> Vec<PathBuf> {
+    let mut imgs = Vec::new();
+
+    // Основные архивы GTA SA имеют приоритет.
+    for name in ["gta3.img", "gta_int.img"] {
+        let relative = format!("models/{name}");
+
+        if let Ok(path) = resolve_file_path(root, &relative, false) {
+            if !imgs.contains(&path) {
+                imgs.push(path);
+            }
+        }
+    }
+
+    let Ok(rd) = std::fs::read_dir(models) else {
+        return imgs;
+    };
+
+    for entry in rd.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+
+        if file_type.is_symlink() || !file_type.is_file() {
+            continue;
+        }
+
+        let path = entry.path();
+
+        let is_img = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("img"));
+
+        if !is_img {
+            continue;
+        }
+
+        let Ok(relative) = path.strip_prefix(root) else {
+            continue;
+        };
+
+        let Some(relative) = relative.to_str() else {
+            continue;
+        };
+
+        if let Ok(safe_path) = resolve_file_path(root, relative, false) {
+            if !imgs.contains(&safe_path) {
+                imgs.push(safe_path);
+            }
+        }
+    }
+
+    imgs
+}
+
 /// Найти TXD в models/*.img (или loose-файл) и распарсить
 pub fn load_txd_rasters(gta_root: &str, txd: &str) -> Result<Vec<TxdRaster>> {
-    let models = std::path::Path::new(gta_root).join("models");
-    eprintln!("[txd] gta_root={gta_root}, models={}", models.display());
+    let root = canonical_directory(Path::new(gta_root)).map_err(anyhow::Error::msg)?;
 
-    let t = txd.to_lowercase();
-    let targets: Vec<String> = if t.ends_with(".txd") {
-        vec![t.clone(), t.trim_end_matches(".txd").to_string()]
-    } else {
-        vec![format!("{t}.txd"), t.clone()]
-    };
+    let models = resolve_directory_path(&root, "models", false).map_err(anyhow::Error::msg)?;
+
+    let stem = normalize_txd_stem(txd).map_err(anyhow::Error::msg)?;
+
+    let targets = [format!("{stem}.txd"), stem.clone()];
+
+    eprintln!(
+        "[txd] gta_root={}, models={}",
+        root.display(),
+        models.display()
+    );
 
     // 1. Пробуем loose-файл рядом с models (пропускаем директории!)
     for target in &targets {
-        let loose = models.join(target);
-        if loose.exists() && loose.is_file() {
+        let relative = format!("models/{target}");
+
+        let Ok(loose) = resolve_file_path(&root, &relative, false) else {
+            continue;
+        };
+
+        if loose.is_file() {
             eprintln!("[txd] found loose: {}", loose.display());
             match std::fs::read(&loose) {
                 Ok(data) => {
@@ -248,22 +352,8 @@ pub fn load_txd_rasters(gta_root: &str, txd: &str) -> Result<Vec<TxdRaster>> {
         }
     }
 
-    // 2. Собираем все IMG-файлы
-    let mut imgs = vec![models.join("gta3.img"), models.join("gta_int.img")];
-    if let Ok(rd) = std::fs::read_dir(&models) {
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.extension()
-                .and_then(|x| x.to_str())
-                .map(|x| x.eq_ignore_ascii_case("img"))
-                == Some(true)
-            {
-                if !imgs.contains(&p) {
-                    imgs.push(p);
-                }
-            }
-        }
-    }
+    // 2. Собираем только безопасные IMG-файлы из models.
+    let imgs = collect_model_img_files(&root, &models);
 
     for img in &imgs {
         if !img.exists() {
@@ -618,4 +708,40 @@ fn hex_dump(d: &[u8]) -> String {
         .map(|b| format!("{:02x}", b))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_valid_txd_names() {
+        assert_eq!(normalize_txd_stem("generic").unwrap(), "generic");
+
+        assert_eq!(normalize_txd_stem("Generic.TXD").unwrap(), "generic");
+
+        assert_eq!(normalize_txd_stem("vehicle_test").unwrap(), "vehicle_test");
+    }
+
+    #[test]
+    fn rejects_unsafe_txd_names() {
+        let invalid = [
+            "",
+            ".",
+            "..",
+            "../outside",
+            "../../models/gta3",
+            "folder/texture",
+            r"folder\texture",
+            r"C:\models\texture",
+            "texture:stream",
+        ];
+
+        for name in invalid {
+            assert!(
+                normalize_txd_stem(name).is_err(),
+                "Имя должно быть отклонено: {name}"
+            );
+        }
+    }
 }
