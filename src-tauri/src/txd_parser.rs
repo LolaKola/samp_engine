@@ -37,51 +37,98 @@ impl<'a> R<'a> {
         self.p += 4;
         Some(v)
     }
-    fn chunk(&mut self) -> Option<(u32, u32)> {
-        let id = self.u32()?;
-        let size = self.u32()?;
-        let _ver = self.u32()?;
-        Some((id, size))
+    fn chunk(&mut self) -> Result<(u32, &'a [u8])> {
+        if self.left() < 12 {
+            return Err(anyhow!("Обрезанный заголовок RenderWare chunk"));
+        }
+
+        let id = self
+            .u32()
+            .ok_or_else(|| anyhow!("Обрезанный RenderWare chunk ID"))?;
+
+        let size = self
+            .u32()
+            .ok_or_else(|| anyhow!("Обрезанный RenderWare chunk size"))?;
+
+        let _version = self
+            .u32()
+            .ok_or_else(|| anyhow!("Обрезанный RenderWare chunk version"))?;
+
+        let payload_len = usize::try_from(size)
+            .map_err(|_| anyhow!("Размер RenderWare chunk не помещается в память"))?;
+
+        let end = self
+            .p
+            .checked_add(payload_len)
+            .ok_or_else(|| anyhow!("Переполнение границ RenderWare chunk"))?;
+
+        let payload = self
+            .d
+            .get(self.p..end)
+            .ok_or_else(|| anyhow!("RenderWare chunk выходит за границы родительского чанка"))?;
+
+        self.p = end;
+
+        Ok((id, payload))
     }
 }
 
 /// Разбор TXD. Дерево: 0x16 → [0x01 info] → (0x15 → 0x01 данные) × N.
 /// Данные текстуры лежат ВНУТРИ чанка 0x15 во вложенном STRUCT-чанке 0x01!
 pub fn parse_txd(data: &[u8]) -> Result<Vec<TxdRaster>> {
-    let mut r = R::new(data);
-    let (id, size) = r.chunk().ok_or_else(|| anyhow!("не RW-чанк"))?;
+    let mut file = R::new(data);
+
+    let (id, root_data) = file.chunk()?;
+
     if id != 0x16 {
         return Err(anyhow!("это не TXD (id {:#x})", id));
     }
-    let end = (r.p + size as usize).min(data.len());
+
+    if file.left() != 0 {
+        return Err(anyhow!("Лишние данные после корневого TXD-чанка"));
+    }
+
+    let mut root = R::new(root_data);
     let mut out = Vec::new();
 
-    while r.p + 12 <= end {
-        let (cid, csize) = match r.chunk() {
-            Some(c) => c,
-            None => break,
-        };
-        let cend = (r.p + csize as usize).min(end);
-        if cid == 0x15 {
-            // TXDTexture — контейнер, обходим вложенные чанки
-            let mut ir = R::new(&data[r.p..cend]);
-            while ir.p + 12 <= ir.d.len() {
-                let (icid, isize) = match ir.chunk() {
-                    Some(c) => c,
-                    None => break,
-                };
-                let iend = (ir.p + isize as usize).min(ir.d.len());
-                if icid == 0x01 {
-                    if let Some(rast) = parse_texture_data(&ir.d[ir.p..iend]) {
-                        out.push(rast);
-                    }
-                }
-                ir.p = iend;
+    while root.left() > 0 {
+        let (cid, child_data) = root.chunk()?;
+
+        if cid != 0x15 {
+            continue;
+        }
+
+        // NativeTexture — контейнер вложенных RenderWare chunks.
+        let mut texture = R::new(child_data);
+        let mut has_struct = false;
+
+        while texture.left() > 0 {
+            let (icid, inner_data) = texture.chunk()?;
+
+            if icid != 0x01 {
+                continue;
+            }
+
+            if has_struct {
+                return Err(anyhow!("NativeTexture содержит несколько STRUCT-чанков"));
+            }
+
+            has_struct = true;
+
+            if let Some(rast) = parse_texture_data(inner_data) {
+                out.push(rast);
             }
         }
-        r.p = cend;
+
+        if !has_struct {
+            return Err(anyhow!(
+                "NativeTexture не содержит обязательный STRUCT-чанк"
+            ));
+        }
     }
+
     eprintln!("[txd] parse_txd: найдено растеров = {}", out.len());
+
     Ok(out)
 }
 
@@ -277,6 +324,64 @@ pub fn validate_txd_name(txd: &str) -> Result<(), String> {
     normalize_txd_stem(txd).map(|_| ())
 }
 
+/// Безопасно читает отдельный TXD-файл из models/.
+fn read_loose_txd(path: &Path) -> Result<Vec<u8>> {
+    use std::io::Read;
+
+    let metadata = std::fs::symlink_metadata(path)?;
+
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(anyhow!("TXD должен быть обычным файлом"));
+    }
+
+    let file_size = metadata.len();
+
+    if !(12..=MAX_TXD_ENTRY_SIZE).contains(&file_size) {
+        return Err(anyhow!("Недопустимый размер loose TXD: {file_size} байт"));
+    }
+
+    let mut file = std::fs::File::open(path)?;
+    let opened_metadata = file.metadata()?;
+
+    if !opened_metadata.is_file() || opened_metadata.len() != file_size {
+        return Err(anyhow!("TXD изменился во время открытия"));
+    }
+
+    let buffer_size =
+        usize::try_from(file_size).map_err(|_| anyhow!("Размер TXD не помещается в память"))?;
+
+    let mut data = vec![0u8; buffer_size];
+    file.read_exact(&mut data)?;
+
+    let mut extra = [0u8; 1];
+
+    if file.read(&mut extra)? != 0 {
+        return Err(anyhow!("TXD изменился во время чтения"));
+    }
+
+    let id = u32::from_le_bytes(data[0..4].try_into()?);
+
+    if id != 0x16 {
+        return Err(anyhow!("Некорректная сигнатура RenderWare TXD"));
+    }
+
+    let payload_size = u32::from_le_bytes(data[4..8].try_into()?) as u64;
+    let chunk_size = 12u64
+        .checked_add(payload_size)
+        .ok_or_else(|| anyhow!("Переполнение размера TXD chunk"))?;
+
+    if chunk_size > file_size {
+        return Err(anyhow!("Корневой TXD chunk выходит за границы файла"));
+    }
+
+    let chunk_size = usize::try_from(chunk_size)
+        .map_err(|_| anyhow!("Размер TXD chunk не помещается в память"))?;
+
+    data.truncate(chunk_size);
+
+    Ok(data)
+}
+
 fn collect_model_img_files(root: &Path, models: &Path) -> Vec<PathBuf> {
     let mut imgs = Vec::new();
 
@@ -359,7 +464,7 @@ pub fn load_txd_rasters(gta_root: &str, txd: &str) -> Result<Vec<TxdRaster>> {
 
         if loose.is_file() {
             eprintln!("[txd] found loose: {}", loose.display());
-            match std::fs::read(&loose) {
+            match read_loose_txd(&loose) {
                 Ok(data) => {
                     eprintln!("[txd] loose size: {} bytes", data.len());
                     if data.len() >= 12 {
@@ -853,6 +958,7 @@ fn hex_dump(d: &[u8]) -> String {
         .join(" ")
 }
 
+#[cfg(test)]
 fn create_temp_img(data: &[u8]) -> PathBuf {
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -871,6 +977,7 @@ fn create_temp_img(data: &[u8]) -> PathBuf {
     path
 }
 
+#[cfg(test)]
 fn make_img_entry(offset: u32, size: u32, name: &str) -> [u8; 32] {
     let mut record = [0u8; 32];
 
@@ -1031,5 +1138,96 @@ mod tests {
                 "Имя должно быть отклонено: {name}"
             );
         }
+    }
+}
+
+#[test]
+fn rejects_loose_txd_with_invalid_signature() {
+    let path = create_temp_img(b"BAD!\0\0\0\0\0\0\0\0");
+
+    let result = read_loose_txd(&path);
+
+    std::fs::remove_file(&path).unwrap();
+
+    assert!(result.is_err());
+}
+
+#[test]
+fn rejects_loose_txd_with_truncated_root_chunk() {
+    let mut data = vec![0u8; 12];
+
+    data[0..4].copy_from_slice(&0x16u32.to_le_bytes());
+    data[4..8].copy_from_slice(&1024u32.to_le_bytes());
+
+    let path = create_temp_img(&data);
+
+    let result = read_loose_txd(&path);
+
+    std::fs::remove_file(&path).unwrap();
+
+    assert!(result.is_err());
+}
+
+#[test]
+fn accepts_valid_loose_txd() {
+    let mut data = vec![0u8; 12];
+
+    data[0..4].copy_from_slice(&0x16u32.to_le_bytes());
+    data[4..8].copy_from_slice(&0u32.to_le_bytes());
+
+    let path = create_temp_img(&data);
+
+    let result = read_loose_txd(&path);
+
+    std::fs::remove_file(&path).unwrap();
+
+    assert_eq!(result.unwrap().len(), 12);
+}
+
+#[cfg(test)]
+mod strict_rw_chunk_tests {
+    use super::*;
+
+    fn make_rw_chunk(id: u32, payload: &[u8]) -> Vec<u8> {
+        let mut chunk = Vec::new();
+
+        chunk.extend_from_slice(&id.to_le_bytes());
+        chunk.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_le_bytes());
+        chunk.extend_from_slice(&0u32.to_le_bytes());
+        chunk.extend_from_slice(payload);
+
+        chunk
+    }
+
+    #[test]
+    fn rejects_txd_with_truncated_root_chunk() {
+        let mut txd = make_rw_chunk(0x16, &[]);
+
+        txd[4..8].copy_from_slice(&1u32.to_le_bytes());
+
+        assert!(parse_txd(&txd).is_err());
+    }
+
+    #[test]
+    fn rejects_txd_with_truncated_child_chunk() {
+        let child = make_rw_chunk(0x01, &[0; 4]);
+        let mut txd = make_rw_chunk(0x16, &child);
+
+        // Child объявляет больше данных, чем содержит родитель.
+        txd[16..20].copy_from_slice(&5u32.to_le_bytes());
+
+        assert!(parse_txd(&txd).is_err());
+    }
+
+    #[test]
+    fn rejects_txd_with_truncated_texture_struct() {
+        let structure = make_rw_chunk(0x01, &[]);
+        let texture = make_rw_chunk(0x15, &structure);
+        let mut txd = make_rw_chunk(0x16, &texture);
+
+        // Повреждаем размер вложенного STRUCT.
+        txd[28..32].copy_from_slice(&1u32.to_le_bytes());
+
+        assert!(parse_txd(&txd).is_err());
     }
 }
