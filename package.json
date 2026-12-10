@@ -9,8 +9,14 @@
     "build": "vite build",
     "preview": "vite preview",
     "prepare": "svelte-kit sync || echo ''",
-    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+
+    "check": "npm run check:frontend && npm run check:backend",
+    "check:frontend": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+    "check:backend": "cargo fmt --manifest-path src-tauri/Cargo.toml && cargo test --manifest-path src-tauri/Cargo.toml --lib && cargo check --manifest-path src-tauri/Cargo.toml",
     "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
+
+    "git:status": "git status --short",
+
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build"
   },
