@@ -1,10 +1,14 @@
 //! Парсер TXD (RenderWare Texture Dictionary) из GTA SA.
 //! Поддержка: DXT1/DXT3/DXT5 (распаковка в RGBA8 на CPU) + uncompressed 8888/888/1555/565/4444.
-//! Поддержка IMG: VER2 (offset=sectors, size=bytes), VER3 (оба в bytes), и другие варианты.
+//! Поддержка IMG VER2: смещения и размеры записей задаются в блоках по 2048 байт.
 use anyhow::{anyhow, Result};
 
 use crate::filesystem::{canonical_directory, resolve_directory_path, resolve_file_path};
 use std::path::{Component, Path, PathBuf};
+
+const IMG_SECTOR_SIZE: u64 = 2048;
+const MAX_IMG_ENTRIES: usize = 100_000;
+const MAX_TXD_ENTRY_SIZE: u64 = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct TxdRaster {
@@ -205,7 +209,7 @@ fn pal8(pal: &[u8], data: &[u8], w: u32, h: u32) -> Vec<u8> {
 }
 
 fn normalize_txd_stem(txd: &str) -> Result<String, String> {
-    let name = txd.trim();
+    let name = txd;
     let lower = name.to_ascii_lowercase();
 
     let stem = if lower.ends_with(".txd") {
@@ -219,7 +223,34 @@ fn normalize_txd_stem(txd: &str) -> Result<String, String> {
     let is_single_component =
         matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none();
 
-    let invalid = stem.is_empty()
+    let reserved_name = matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+
+    let invalid = name != name.trim()
+        || stem.is_empty()
         || stem.len() > 128
         || stem == "."
         || stem == ".."
@@ -228,6 +259,7 @@ fn normalize_txd_stem(txd: &str) -> Result<String, String> {
         || stem.contains(':')
         || stem.ends_with('.')
         || stem.ends_with(' ')
+        || reserved_name
         || stem
             .chars()
             .any(|ch| ch.is_control() || matches!(ch, '<' | '>' | '"' | '|' | '?' | '*'))
@@ -238,6 +270,11 @@ fn normalize_txd_stem(txd: &str) -> Result<String, String> {
     }
 
     Ok(stem.to_ascii_lowercase())
+}
+
+/// Публичная проверка имени TXD для командной границы.
+pub fn validate_txd_name(txd: &str) -> Result<(), String> {
+    normalize_txd_stem(txd).map(|_| ())
 }
 
 fn collect_model_img_files(root: &Path, models: &Path) -> Vec<PathBuf> {
@@ -405,71 +442,177 @@ struct ImgEntry {
     size: u32,
 }
 
+/// Читает и проверяет заголовок GTA SA IMG VER2.
+fn read_img_header(file: &mut std::fs::File, file_len: u64) -> Result<(usize, u64)> {
+    use std::io::Read;
+
+    if file_len < 8 {
+        return Err(anyhow!("Некорректный IMG: заголовок слишком маленький"));
+    }
+
+    let mut header = [0u8; 8];
+    file.read_exact(&mut header)?;
+
+    if &header[0..4] != b"VER2" {
+        return Err(anyhow!("Неподдерживаемый формат IMG: ожидался VER2"));
+    }
+
+    let count = u32::from_le_bytes(header[4..8].try_into()?) as usize;
+
+    if count > MAX_IMG_ENTRIES {
+        return Err(anyhow!("IMG содержит слишком много записей: {count}"));
+    }
+
+    let table_size = (count as u64)
+        .checked_mul(32)
+        .ok_or_else(|| anyhow!("Переполнение размера таблицы IMG"))?;
+
+    let data_start = 8u64
+        .checked_add(table_size)
+        .ok_or_else(|| anyhow!("Переполнение границ таблицы IMG"))?;
+
+    if data_start > file_len {
+        return Err(anyhow!("Таблица записей IMG выходит за пределы архива"));
+    }
+
+    Ok((count, data_start))
+}
+
 fn list_img_entries(img: &std::path::Path) -> Result<Vec<ImgEntry>> {
     use std::io::Read;
-    let mut f = std::fs::File::open(img)?;
-    let mut hdr = [0u8; 8];
-    f.read_exact(&mut hdr)?;
-    let num = u32::from_le_bytes(hdr[4..8].try_into()?) as usize;
 
-    let mut entries = Vec::new();
-    for _ in 0..num.min(100_000) {
-        let mut rec = [0u8; 32];
-        if f.read_exact(&mut rec).is_err() {
-            break;
+    let metadata = std::fs::symlink_metadata(img)?;
+
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(anyhow!("IMG должен быть обычным файлом"));
+    }
+
+    let file_len = metadata.len();
+    let mut file = std::fs::File::open(img)?;
+
+    let (count, data_start) = read_img_header(&mut file, file_len)?;
+
+    let mut entries = Vec::with_capacity(count);
+
+    for _ in 0..count {
+        let mut record = [0u8; 32];
+        file.read_exact(&mut record)
+            .map_err(|e| anyhow!("Повреждённая таблица IMG: {e}"))?;
+
+        let offset = u32::from_le_bytes(record[0..4].try_into()?) as u64;
+        let size = u32::from_le_bytes(record[4..8].try_into()?) as u64;
+
+        let byte_offset = offset
+            .checked_mul(IMG_SECTOR_SIZE)
+            .ok_or_else(|| anyhow!("Переполнение IMG offset"))?;
+
+        let byte_size = size
+            .checked_mul(IMG_SECTOR_SIZE)
+            .ok_or_else(|| anyhow!("Переполнение IMG size"))?;
+
+        let byte_end = byte_offset
+            .checked_add(byte_size)
+            .ok_or_else(|| anyhow!("Переполнение границ IMG entry"))?;
+
+        if byte_size == 0 || byte_offset < data_start || byte_end > file_len {
+            return Err(anyhow!(
+                "Запись IMG выходит за допустимые границы: offset={byte_offset}, size={byte_size}"
+            ));
         }
-        let offset = u32::from_le_bytes(rec[0..4].try_into().unwrap_or([0; 4]));
-        let size = u32::from_le_bytes(rec[4..8].try_into().unwrap_or([0; 4]));
-        let nb = &rec[8..32];
-        let e = nb.iter().position(|&b| b == 0).unwrap_or(24);
-        let name = String::from_utf8_lossy(&nb[..e]).to_string();
+
+        let name_bytes = &record[8..32];
+        let name_end = name_bytes.iter().position(|&b| b == 0).unwrap_or(24);
+        let name = String::from_utf8_lossy(&name_bytes[..name_end]).to_string();
+
         if !name.is_empty() {
-            entries.push(ImgEntry { name, offset, size });
+            entries.push(ImgEntry {
+                name,
+                offset: offset as u32,
+                size: size as u32,
+            });
         }
     }
+
     Ok(entries)
+}
+
+/// Проверяет размер корневого RenderWare TXD-чанка.
+fn txd_chunk_length(data: &[u8]) -> Option<usize> {
+    if data.len() < 12 {
+        return None;
+    }
+
+    let id = u32::from_le_bytes(data[0..4].try_into().ok()?);
+
+    if id != 0x16 {
+        return None;
+    }
+
+    let payload_size = u32::from_le_bytes(data[4..8].try_into().ok()?) as usize;
+    let total_size = 12usize.checked_add(payload_size)?;
+
+    if total_size > data.len() || total_size as u64 > MAX_TXD_ENTRY_SIZE {
+        return None;
+    }
+
+    Some(total_size)
 }
 
 fn extract_by_entry(img: &std::path::Path, entry: &ImgEntry) -> Result<Vec<u8>> {
     use std::io::{Read, Seek, SeekFrom};
-    const CAP: u64 = 32 * 1024 * 1024;
-    let mut f = std::fs::File::open(img)?;
 
-    // Пробуем все возможные трактовки offset/size
-    let variants = [
-        (entry.offset as u64 * 2048, entry.size as u64), // VER2: offset sectors, size bytes
-        (entry.offset as u64, entry.size as u64),        // VER3: оба в bytes
-        (entry.offset as u64 * 2048, entry.size as u64 * 2048), // VER1: оба в sectors
-    ];
+    let metadata = std::fs::symlink_metadata(img)?;
 
-    for (i, (off, len)) in variants.iter().enumerate() {
-        let len = (*len).min(CAP) as usize;
-        if len == 0 {
-            continue;
-        }
-
-        if f.seek(SeekFrom::Start(*off)).is_err() {
-            continue;
-        }
-        let mut buf = vec![0u8; len];
-        let n = f.read(&mut buf).unwrap_or(0);
-        buf.truncate(n);
-
-        // Проверяем, начинается ли с RW chunk ID 0x16 (TXD)
-        if n >= 12 {
-            let id = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]);
-            eprintln!(
-                "[txd] variant {}: off={}, len={}, read={}, id={:#x}",
-                i, off, len, n, id
-            );
-            if id == 0x16 {
-                eprintln!("[txd] ✓ variant {} OK", i);
-                return Ok(buf);
-            }
-        }
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(anyhow!("IMG должен быть обычным файлом"));
     }
 
-    Err(anyhow!("Не удалось извлечь данные для {}", entry.name))
+    let file_len = metadata.len();
+    let mut file = std::fs::File::open(img)?;
+
+    // Повторно проверяем заголовок непосредственно перед чтением данных.
+    let (_, data_start) = read_img_header(&mut file, file_len)?;
+
+    // В GTA SA VER2 оба значения задаются в блоках по 2048 байт.
+    let byte_offset = (entry.offset as u64)
+        .checked_mul(IMG_SECTOR_SIZE)
+        .ok_or_else(|| anyhow!("Переполнение IMG offset"))?;
+
+    let byte_size = (entry.size as u64)
+        .checked_mul(IMG_SECTOR_SIZE)
+        .ok_or_else(|| anyhow!("Переполнение IMG size"))?;
+
+    if byte_size == 0 || byte_size > MAX_TXD_ENTRY_SIZE {
+        return Err(anyhow!("Недопустимый размер TXD в IMG: {byte_size} байт"));
+    }
+
+    let byte_end = byte_offset
+        .checked_add(byte_size)
+        .ok_or_else(|| anyhow!("Переполнение границ TXD в IMG"))?;
+
+    if byte_offset < data_start || byte_end > file_len {
+        return Err(anyhow!(
+            "TXD выходит за границы IMG: offset={byte_offset}, size={byte_size}"
+        ));
+    }
+
+    let buffer_size =
+        usize::try_from(byte_size).map_err(|_| anyhow!("Размер TXD не помещается в память"))?;
+
+    file.seek(SeekFrom::Start(byte_offset))?;
+
+    let mut buffer = vec![0u8; buffer_size];
+
+    // Частичное чтение больше не считается успешным извлечением.
+    file.read_exact(&mut buffer)
+        .map_err(|e| anyhow!("Не удалось полностью прочитать TXD из IMG: {e}"))?;
+
+    let logical_size = txd_chunk_length(&buffer)
+        .ok_or_else(|| anyhow!("Повреждённый или обрезанный TXD в IMG: {}", entry.name))?;
+
+    buffer.truncate(logical_size);
+
+    Ok(buffer)
 }
 
 // ===== DXT-декомпрессия =====
@@ -710,6 +853,145 @@ fn hex_dump(d: &[u8]) -> String {
         .join(" ")
 }
 
+fn create_temp_img(data: &[u8]) -> PathBuf {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+
+    let path = std::env::temp_dir().join(format!(
+        "samp_engine_txd_img_{}_{}.img",
+        std::process::id(),
+        timestamp
+    ));
+
+    std::fs::write(&path, data).unwrap();
+    path
+}
+
+fn make_img_entry(offset: u32, size: u32, name: &str) -> [u8; 32] {
+    let mut record = [0u8; 32];
+
+    record[0..4].copy_from_slice(&offset.to_le_bytes());
+    record[4..8].copy_from_slice(&size.to_le_bytes());
+
+    let name_bytes = name.as_bytes();
+    let name_len = name_bytes.len().min(24);
+    record[8..8 + name_len].copy_from_slice(&name_bytes[..name_len]);
+
+    record
+}
+
+#[test]
+fn rejects_unsupported_img_signature() {
+    let path = create_temp_img(b"BAD!\0\0\0\0");
+
+    let result = list_img_entries(&path);
+
+    std::fs::remove_file(&path).unwrap();
+
+    assert!(result.is_err());
+}
+
+#[test]
+fn rejects_truncated_img_directory() {
+    let mut data = b"VER2".to_vec();
+    data.extend_from_slice(&1u32.to_le_bytes());
+
+    let path = create_temp_img(&data);
+
+    let result = list_img_entries(&path);
+
+    std::fs::remove_file(&path).unwrap();
+
+    assert!(result.is_err());
+}
+
+#[test]
+fn rejects_excessive_img_entry_count() {
+    let mut data = b"VER2".to_vec();
+    data.extend_from_slice(&((MAX_IMG_ENTRIES as u32) + 1).to_le_bytes());
+
+    let path = create_temp_img(&data);
+
+    let result = list_img_entries(&path);
+
+    std::fs::remove_file(&path).unwrap();
+
+    assert!(result.is_err());
+}
+
+#[test]
+fn rejects_img_entry_outside_archive() {
+    let mut data = b"VER2".to_vec();
+    data.extend_from_slice(&1u32.to_le_bytes());
+    data.extend_from_slice(&make_img_entry(1, 2, "generic.txd"));
+
+    let path = create_temp_img(&data);
+
+    let result = list_img_entries(&path);
+
+    std::fs::remove_file(&path).unwrap();
+
+    assert!(result.is_err());
+}
+
+#[test]
+fn extracts_ver2_txd_and_trims_sector_padding() {
+    let mut data = b"VER2".to_vec();
+    data.extend_from_slice(&1u32.to_le_bytes());
+    data.extend_from_slice(&make_img_entry(1, 1, "generic.txd"));
+
+    data.resize(IMG_SECTOR_SIZE as usize * 2, 0);
+
+    let payload_offset = IMG_SECTOR_SIZE as usize;
+    data[payload_offset..payload_offset + 4].copy_from_slice(&0x16u32.to_le_bytes());
+    data[payload_offset + 4..payload_offset + 8].copy_from_slice(&0u32.to_le_bytes());
+    data[payload_offset + 8..payload_offset + 12].copy_from_slice(&0u32.to_le_bytes());
+
+    let path = create_temp_img(&data);
+
+    let entries = list_img_entries(&path).unwrap();
+    let entry = entries
+        .iter()
+        .find(|entry| entry.name == "generic.txd")
+        .unwrap();
+
+    let extracted = extract_by_entry(&path, entry).unwrap();
+
+    std::fs::remove_file(&path).unwrap();
+
+    assert_eq!(extracted.len(), 12);
+    assert_eq!(
+        u32::from_le_bytes(extracted[0..4].try_into().unwrap()),
+        0x16
+    );
+}
+
+#[test]
+fn rejects_txd_chunk_larger_than_archive_entry() {
+    let mut data = b"VER2".to_vec();
+    data.extend_from_slice(&1u32.to_le_bytes());
+    data.extend_from_slice(&make_img_entry(1, 1, "generic.txd"));
+
+    data.resize(IMG_SECTOR_SIZE as usize * 2, 0);
+
+    let payload_offset = IMG_SECTOR_SIZE as usize;
+    data[payload_offset..payload_offset + 4].copy_from_slice(&0x16u32.to_le_bytes());
+    data[payload_offset + 4..payload_offset + 8].copy_from_slice(&4096u32.to_le_bytes());
+
+    let path = create_temp_img(&data);
+
+    let entries = list_img_entries(&path).unwrap();
+    let result = extract_by_entry(&path, &entries[0]);
+
+    std::fs::remove_file(&path).unwrap();
+
+    assert!(result.is_err());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -735,6 +1017,12 @@ mod tests {
             r"folder\texture",
             r"C:\models\texture",
             "texture:stream",
+            " model",
+            "model ",
+            "CON",
+            "NUL.TXD",
+            "COM1",
+            "LPT1",
         ];
 
         for name in invalid {

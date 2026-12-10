@@ -17,7 +17,7 @@ use super::scene::{self, SceneObject};
 use super::swapchain;
 use super::texture::{self, Texture};
 
-use crate::txd_parser;
+use crate::{dff_parser, txd_parser};
 
 const FRAMES: usize = 2;
 
@@ -272,6 +272,16 @@ fn run_render(
             .map(|mut g| std::mem::take(&mut *g))
             .unwrap_or_default();
         for (root, model, pos) in reqs {
+            if let Err(error) = dff_parser::validate_dff_name(&model) {
+                eprintln!("[vulkan] отклонён DFF-запрос: {error}");
+                continue;
+            }
+
+            if !pos.iter().all(|value| value.is_finite()) {
+                eprintln!("[vulkan] отклонены некорректные координаты DFF: {model}");
+                continue;
+            }
+
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 scene::load_dff_to_scene(
                     &gpu,
@@ -301,9 +311,13 @@ fn run_render(
             } else {
                 (req.1.as_str(), None)
             };
+
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                txd_parser::validate_txd_name(txd_name).map_err(|error| anyhow::anyhow!(error))?;
+
                 txd_parser::load_txd_rasters(&req.0, txd_name)
             }));
+
             match result {
                 Ok(Ok(rasters)) => {
                     eprintln!("[vulkan] TXD {}: растров {}", txd_name, rasters.len());

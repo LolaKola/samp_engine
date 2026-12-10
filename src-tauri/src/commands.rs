@@ -1,4 +1,3 @@
-use crate::txd_parser;
 use crate::vulkan::camera::create_child;
 use crate::vulkan::camera::SharedCam;
 use crate::vulkan::renderer::{self};
@@ -8,11 +7,16 @@ use std::sync::mpsc;
 use std::time::Duration;
 use tauri::{Manager, Window};
 
+use crate::dff_parser;
+use crate::txd_parser;
+
 #[tauri::command]
 pub fn vk_list_txd_rasters(
     gta_root: String,
     txd: String,
 ) -> Result<Vec<serde_json::Value>, String> {
+    txd_parser::validate_txd_name(&txd)?;
+
     match txd_parser::load_txd_rasters(&gta_root, &txd) {
         Ok(rasters) => Ok(rasters
             .iter()
@@ -35,6 +39,16 @@ pub fn vk_apply_texture(
     txd: String,
     raster_name: String,
 ) -> Result<(), String> {
+    txd_parser::validate_txd_name(&txd)?;
+
+    if raster_name.is_empty()
+        || raster_name.len() > 128
+        || raster_name.contains(':')
+        || raster_name.chars().any(char::is_control)
+    {
+        return Err("Недопустимое имя растра".into());
+    }
+
     let state = window.state::<AppState>();
     let guard = state.renderer.lock().map_err(|e| e.to_string())?;
     if let Some(vk) = guard.as_ref() {
@@ -94,6 +108,8 @@ pub fn init_vulkan(window: Window, x: i32, y: i32, w: i32, h: i32) -> Result<Str
 /// Запрос в рендер-поток: загрузить текстуру из TXD
 #[tauri::command]
 pub fn vk_load_texture(window: Window, gta_root: String, txd: String) -> Result<(), String> {
+    txd_parser::validate_txd_name(&txd)?;
+
     let state = window.state::<AppState>();
     let guard = state.renderer.lock().map_err(|e| e.to_string())?;
     if let Some(vk) = guard.as_ref() {
@@ -112,6 +128,7 @@ pub fn vk_spawn_object(
     y: f32,
     z: f32,
 ) -> Result<(), String> {
+    dff_parser::validate_dff_name(&model)?;
     let state = window.state::<AppState>();
     let guard = state.renderer.lock().map_err(|e| e.to_string())?;
     if let Some(vk) = guard.as_ref() {
