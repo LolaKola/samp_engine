@@ -1,0 +1,122 @@
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use tauri::AppHandle;
+use tauri_plugin_dialog::DialogExt;
+
+use crate::codegen_rs;
+use crate::visual::validator::{
+    validate_visual_graph_content, validate_visual_graph_target, MAX_VISUAL_GRAPH_BYTES,
+};
+
+/// Открывает внешний JSON-файл визуального графа.
+#[tauri::command]
+pub async fn read_external_graph(app: AppHandle) -> Result<Option<String>, String> {
+    let Some(selected) = app
+        .dialog()
+        .file()
+        .set_title("Открыть визуальный граф")
+        .add_filter("Visual Graph", &["json"])
+        .blocking_pick_file()
+    else {
+        return Ok(None);
+    };
+
+    let path = selected
+        .into_path()
+        .map_err(|e| format!("Некорректный путь файла: {e}"))?;
+
+    validate_visual_graph_target(&path, false)?;
+
+    let file =
+        std::fs::File::open(&path).map_err(|e| format!("Не удалось открыть JSON-граф: {e}"))?;
+
+    let metadata = file.metadata().map_err(|e| e.to_string())?;
+
+    if !metadata.is_file() || metadata.len() > MAX_VISUAL_GRAPH_BYTES as u64 {
+        return Err("Недопустимый размер JSON-графа".into());
+    }
+
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+
+    file.take(MAX_VISUAL_GRAPH_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("Ошибка чтения JSON-графа: {e}"))?;
+
+    if bytes.len() > MAX_VISUAL_GRAPH_BYTES {
+        return Err("Размер визуального графа превышает 8 MiB".into());
+    }
+
+    let content =
+        String::from_utf8(bytes).map_err(|e| format!("JSON-граф не является UTF-8: {e}"))?;
+
+    validate_visual_graph_content(&content)?;
+
+    Ok(Some(content))
+}
+
+/// Сохраняет визуальный граф во внешний JSON-файл.
+#[tauri::command]
+pub async fn write_external_graph(
+    app: AppHandle,
+    content: String,
+    default_name: String,
+) -> Result<bool, String> {
+    validate_visual_graph_content(&content)?;
+
+    let file_name = Path::new(&default_name)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or("graph.json");
+
+    let mut default_file_name = PathBuf::from(file_name);
+    default_file_name.set_extension("json");
+
+    let Some(default_file_name) = default_file_name.file_name() else {
+        return Err("Некорректное имя JSON-графа".into());
+    };
+
+    let Some(selected) = app
+        .dialog()
+        .file()
+        .set_title("Сохранить визуальный граф")
+        .set_file_name(default_file_name.to_string_lossy())
+        .add_filter("Visual Graph", &["json"])
+        .blocking_save_file()
+    else {
+        return Ok(false);
+    };
+
+    let mut path = selected
+        .into_path()
+        .map_err(|e| format!("Некорректный путь файла: {e}"))?;
+
+    if path.extension().is_none() {
+        path.set_extension("json");
+    }
+
+    validate_visual_graph_target(&path, true)?;
+
+    let parent = path
+        .parent()
+        .ok_or_else(|| "Не удалось определить папку сохранения".to_string())?;
+
+    let parent_metadata =
+        std::fs::metadata(parent).map_err(|e| format!("Не удалось проверить папку сохранения: {e}"))?;
+
+    if !parent_metadata.is_dir() {
+        return Err("Папка сохранения недоступна".into());
+    }
+
+    std::fs::write(&path, content)
+        .map_err(|e| format!("Не удалось сохранить JSON-граф: {e}"))?;
+
+    Ok(true)
+}
+
+/// Генерирует Pawn-код из JSON визуального проекта.
+#[tauri::command]
+pub fn generate_pawn_from_json(json: String) -> Result<String, String> {
+    codegen_rs::generate_from_json(&json)
+}

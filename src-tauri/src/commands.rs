@@ -13,6 +13,13 @@ use tauri::{Manager, Window};
 use crate::dff_parser;
 use crate::txd_parser;
 
+pub(crate) mod assets;
+pub(crate) mod compiler;
+pub(crate) mod pawn;
+pub(crate) mod project;
+pub(crate) mod server;
+pub(crate) mod visual;
+
 #[tauri::command]
 pub fn vk_replace_scene(window: Window, mut objects: Vec<SceneObjectSpec>) -> Result<(), String> {
     const MAX_SCENE_OBJECTS: usize = 256;
