@@ -46,6 +46,73 @@
   let vkReady = $state(false);
   let vkError = $state('');
 
+  let previewHeight = $state(370);
+
+  let previewResizeStartY = 0;
+  let previewResizeStartHeight = 370;
+  let resizingPreview = false;
+
+  function getPreviewMaxHeight() {
+    const inspector = host?.closest('.asset-inspector');
+
+    if (inspector instanceof HTMLElement) {
+      return Math.max(220, inspector.clientHeight - 120);
+    }
+
+    return 640;
+  }
+
+  function startPreviewResize(event: PointerEvent) {
+    if (event.button !== 0) return;
+
+    event.preventDefault();
+
+    const panel = host?.closest('.preview-panel');
+
+    previewResizeStartHeight =
+      panel instanceof HTMLElement
+        ? panel.getBoundingClientRect().height
+        : previewHeight;
+
+    previewResizeStartY = event.clientY;
+    resizingPreview = true;
+
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+  }
+
+  function movePreviewResize(event: PointerEvent) {
+    if (!resizingPreview) return;
+
+    const nextHeight =
+      previewResizeStartHeight + event.clientY - previewResizeStartY;
+
+    previewHeight = Math.max(
+      220,
+      Math.min(getPreviewMaxHeight(), nextHeight)
+    );
+  }
+
+  function endPreviewResize() {
+    resizingPreview = false;
+  }
+
+  function onPreviewResizeKeydown(event: KeyboardEvent) {
+    const step = event.shiftKey ? 40 : 16;
+
+    if (event.key === 'ArrowUp') {
+      previewHeight = Math.min(
+        getPreviewMaxHeight(),
+        previewHeight + step
+      );
+    } else if (event.key === 'ArrowDown') {
+      previewHeight = Math.max(220, previewHeight - step);
+    } else {
+      return;
+    }
+
+    event.preventDefault();
+  }
+
   onMount(() => {
     let observer: ResizeObserver | null = null;
 
@@ -53,24 +120,41 @@
     let initializing = false;
     let initialized = false;
 
+    let lastBoundsKey = '';
+    let syncFrame = 0;
+
+    let syncQueue: Promise<void> = Promise.resolve();
+
     function getBounds() {
       const rect = host.getBoundingClientRect();
 
+      // DOM возвращает CSS px, а Win32 SetWindowPos ожидает физические px.
+      const scale = window.devicePixelRatio || 1;
+
       return {
-        x: Math.round(rect.left),
-        y: Math.round(rect.top),
-        w: Math.round(rect.width),
-        h: Math.round(rect.height)
+        x: Math.round(rect.left * scale),
+        y: Math.round(rect.top * scale),
+        w: Math.round(rect.width * scale),
+        h: Math.round(rect.height * scale)
       };
+    }
+
+    function getBoundsKey(bounds: {
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+    }) {
+      return `${bounds.x}:${bounds.y}:${bounds.w}:${bounds.h}`;
     }
 
     async function syncViewport() {
       if (!alive || !host) return;
 
       const bounds = getBounds();
+      const boundsKey = getBoundsKey(bounds);
 
       if (!initialized) {
-        // Не создаём HWND для скрытого или ещё не рассчитанного viewport.
         if (initializing || bounds.w < 2 || bounds.h < 2) return;
 
         initializing = true;
@@ -78,13 +162,14 @@
         try {
           await invoke<string>('init_asset_preview', bounds);
 
-          // Компонент мог размонтироваться во время создания HWND.
           if (!alive) {
             await invoke('stop_asset_preview');
             return;
           }
 
           initialized = true;
+          lastBoundsKey = boundsKey;
+
           vkReady = true;
           vkError = '';
         } catch (reason) {
@@ -98,13 +183,35 @@
         return;
       }
 
+      // Не отправляем одинаковые координаты повторно.
+      if (boundsKey === lastBoundsKey) return;
+
       try {
         await invoke('resize_asset_preview', bounds);
+
+        lastBoundsKey = boundsKey;
       } catch (reason) {
         if (alive) {
           vkError = String(reason);
         }
       }
+    }
+
+    function queueSyncViewport() {
+      syncQueue = syncQueue
+        .catch(() => undefined)
+        .then(() => syncViewport());
+
+      return syncQueue;
+    }
+
+    function scheduleSync() {
+      if (!alive || syncFrame !== 0) return;
+
+      syncFrame = requestAnimationFrame(() => {
+        syncFrame = 0;
+        void queueSyncViewport();
+      });
     }
 
     async function start() {
@@ -118,13 +225,22 @@
 
       if (!alive) return;
 
-      observer = new ResizeObserver(() => {
-        void syncViewport();
-      });
+      observer = new ResizeObserver(scheduleSync);
 
       observer.observe(host);
 
-      await syncViewport();
+      // Отслеживаем изменения layout, которые могут переместить viewport.
+      const layoutRoot = host.closest('.browser-content');
+
+      if (layoutRoot instanceof HTMLElement) {
+        observer.observe(layoutRoot);
+      }
+
+      window.addEventListener('resize', scheduleSync);
+      window.addEventListener('transitionend', scheduleSync, true);
+      document.addEventListener('scroll', scheduleSync, true);
+
+      await queueSyncViewport();
     }
 
     void start();
@@ -134,7 +250,15 @@
 
       observer?.disconnect();
 
-      if (initialized || initializing) {
+      if (syncFrame !== 0) {
+        cancelAnimationFrame(syncFrame);
+      }
+
+      window.removeEventListener('resize', scheduleSync);
+      window.removeEventListener('transitionend', scheduleSync, true);
+      document.removeEventListener('scroll', scheduleSync, true);
+
+      if (initialized) {
         void invoke('stop_asset_preview').catch(() => {});
       }
     };
@@ -180,7 +304,10 @@
   });
 </script>
 
-<section class="preview-panel" aria-label="Предпросмотр ресурса"
+<section 
+  class="preview-panel"
+  style={`height: ${previewHeight}px;`}
+  aria-label="Предпросмотр ресурса"
   class:drop-active={dropActive}
   ondragover={onPreviewDragOver}
   ondragleave={() => (dropActive = false)}
@@ -283,15 +410,39 @@
       </div>
     {/if}
   </div>
+
+  <div
+    class="preview-resize-handle"
+    role="separator"
+    aria-orientation="horizontal"
+    aria-label="Изменить высоту предпросмотра"
+    aria-valuemin={220}
+    aria-valuemax={getPreviewMaxHeight()}
+    aria-valuenow={Math.round(Math.min(previewHeight, getPreviewMaxHeight()))}
+    tabindex="0"
+    title="Перетащи, чтобы изменить высоту предпросмотра"
+    onpointerdown={startPreviewResize}
+    onpointermove={movePreviewResize}
+    onpointerup={endPreviewResize}
+    onpointercancel={endPreviewResize}
+    onkeydown={onPreviewResizeKeydown}
+  >
+    <span></span>
+  </div>
+
 </section>
 
 <style>
   .preview-panel {
     display: flex;
-    flex: 0 0 205px;
+    flex: 0 0 auto;
     flex-direction: column;
     gap: 10px;
+    width: 100%;
+    height: 370px;
     min-width: 0;
+    min-height: 220px;
+    max-height: calc(100% - 120px);
     padding: 13px;
     overflow: hidden;
     border: 1px solid var(--border-soft);
@@ -418,5 +569,28 @@
   .camera-reset:hover {
     border-color: var(--accent);
     color: var(--accent);
+  }
+
+  .preview-resize-handle {
+    display: flex;
+    flex: 0 0 8px;
+    align-items: center;
+    justify-content: center;
+    cursor: ns-resize;
+    touch-action: none;
+    user-select: none;
+  }
+
+  .preview-resize-handle span {
+    width: 38px;
+    height: 3px;
+    border-radius: 3px;
+    background: var(--border);
+    transition: background 0.15s ease;
+  }
+
+  .preview-resize-handle:hover span,
+  .preview-resize-handle:focus-visible span {
+    background: var(--accent);
   }
 </style>

@@ -33,6 +33,54 @@
   let isScanning = $state(false);
   let error = $state('');
 
+  let inspectorWidth = $state(280);
+
+  let inspectorResizeStartX = 0;
+  let inspectorResizeStartWidth = 280;
+  let resizingInspector = false;
+
+  function startInspectorResize(event: PointerEvent) {
+    if (event.button !== 0) return;
+
+    event.preventDefault();
+
+    resizingInspector = true;
+    inspectorResizeStartX = event.clientX;
+    inspectorResizeStartWidth = inspectorWidth;
+
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+  }
+
+  function moveInspectorResize(event: PointerEvent) {
+    if (!resizingInspector) return;
+
+    inspectorWidth = Math.max(
+      220,
+      Math.min(
+        480,
+        inspectorResizeStartWidth + inspectorResizeStartX - event.clientX
+      )
+    );
+  }
+
+  function endInspectorResize() {
+    resizingInspector = false;
+  }
+
+  function onInspectorResizeKeydown(event: KeyboardEvent) {
+    const step = event.shiftKey ? 40 : 10;
+
+    if (event.key === 'ArrowLeft') {
+      inspectorWidth = Math.min(480, inspectorWidth + step);
+    } else if (event.key === 'ArrowRight') {
+      inspectorWidth = Math.max(220, inspectorWidth - step);
+    } else {
+      return;
+    }
+
+    event.preventDefault();
+  }
+
   // Не даём результату старого сканирования перезаписать новый.
   let scanRequest = 0;
 
@@ -314,7 +362,10 @@
     </div>
   {/if}
 
-  <div class="browser-content">
+  <div
+    class="browser-content"
+    style={`--inspector-width: ${inspectorWidth}px;`}
+  >
     <AssetFilters
       search={search}
       activeKind={activeKind}
@@ -336,6 +387,23 @@
       onPreviousPage={previousPage}
       onNextPage={nextPage}
     />
+
+    <div
+      class="inspector-resizer"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Изменить ширину правой панели"
+      aria-valuemin={220}
+      aria-valuemax={480}
+      aria-valuenow={inspectorWidth}
+      tabindex="0"
+      title="Перетащи, чтобы изменить ширину правой панели"
+      onpointerdown={startInspectorResize}
+      onpointermove={moveInspectorResize}
+      onpointerup={endInspectorResize}
+      onpointercancel={endInspectorResize}
+      onkeydown={onInspectorResizeKeydown}
+    ></div>
 
     <div class="asset-inspector">
       <AssetPreview
@@ -504,7 +572,11 @@
   .browser-content {
     display: grid;
     flex: 1;
-    grid-template-columns: 205px minmax(0, 1fr) 250px;
+    grid-template-columns:
+      205px
+      minmax(0, 1fr)
+      8px
+      minmax(220px, var(--inspector-width));
     gap: 12px;
     min-height: 0;
   }
@@ -541,6 +613,10 @@
     .asset-inspector {
       display: none;
     }
+
+    .inspector-resizer {
+      display: none;
+    }
   }
 
   @media (max-width: 700px) {
@@ -556,5 +632,34 @@
     .browser-content {
       grid-template-columns: 1fr;
     }
+  }
+
+  .inspector-resizer {
+    position: relative;
+    display: grid;
+    width: 8px;
+    min-width: 8px;
+    min-height: 0;
+    place-items: stretch center;
+    padding: 0;
+    border: 0;
+    outline: none;
+    background: transparent;
+    cursor: col-resize;
+    touch-action: none;
+  }
+
+  .inspector-resizer::before {
+    width: 2px;
+    height: 100%;
+    border-radius: 4px;
+    background: var(--border-soft);
+    content: '';
+    transition: background 0.15s ease;
+  }
+
+  .inspector-resizer:hover::before,
+  .inspector-resizer:focus-visible::before {
+    background: var(--accent);
   }
 </style>
