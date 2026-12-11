@@ -102,15 +102,14 @@ pub async fn write_external_graph(
         .parent()
         .ok_or_else(|| "Не удалось определить папку сохранения".to_string())?;
 
-    let parent_metadata =
-        std::fs::metadata(parent).map_err(|e| format!("Не удалось проверить папку сохранения: {e}"))?;
+    let parent_metadata = std::fs::metadata(parent)
+        .map_err(|e| format!("Не удалось проверить папку сохранения: {e}"))?;
 
     if !parent_metadata.is_dir() {
         return Err("Папка сохранения недоступна".into());
     }
 
-    std::fs::write(&path, content)
-        .map_err(|e| format!("Не удалось сохранить JSON-граф: {e}"))?;
+    std::fs::write(&path, content).map_err(|e| format!("Не удалось сохранить JSON-граф: {e}"))?;
 
     Ok(true)
 }

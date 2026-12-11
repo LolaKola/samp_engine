@@ -1,5 +1,7 @@
 use std::path::Path;
 
+use crate::diagnostics::{Diagnostic, DiagnosticCode, DiagnosticSeverity, DiagnosticSource};
+
 use crate::{
     MAX_VISUAL_GRAPH_CONNECTIONS, MAX_VISUAL_GRAPH_FUNCTIONS, MAX_VISUAL_GRAPH_ID_BYTES,
     MAX_VISUAL_GRAPH_NODES, MAX_VISUAL_GRAPH_PINS, MAX_VISUAL_GRAPH_STRING_BYTES,
@@ -7,6 +9,49 @@ use crate::{
 };
 
 pub const MAX_VISUAL_GRAPH_BYTES: usize = 8 * 1024 * 1024;
+
+/// Машинные коды диагностики Visual Validator.
+pub const VISUAL_EXTENSION_DIAGNOSTIC_CODE: &str = "VISUAL_GRAPH_EXTENSION_INVALID";
+pub const VISUAL_CONTENT_DIAGNOSTIC_CODE: &str = "VISUAL_GRAPH_CONTENT_INVALID";
+pub const VISUAL_TARGET_DIAGNOSTIC_CODE: &str = "VISUAL_GRAPH_TARGET_INVALID";
+
+/// Создаёт структурированную диагностику Visual Validator.
+///
+/// Все коды здесь являются статическими константами,
+/// поэтому создание DiagnosticCode не должно завершаться ошибкой.
+fn create_visual_diagnostic(code: &str, message: impl Into<String>) -> Diagnostic {
+    let code = DiagnosticCode::new(code).expect("static visual diagnostic code must be valid");
+
+    Diagnostic::new(
+        DiagnosticSeverity::Error,
+        DiagnosticSource::Visual,
+        code,
+        message,
+    )
+}
+
+/// Извлекает необязательный ID графа из JSON.
+///
+/// ID используется только как дополнительный контекст диагностики.
+/// Мы не считаем его обязательным полем старой схемы VisualProject.
+///
+/// Перед разбором проверяется размер, чтобы не выполнять повторный
+/// разбор потенциально слишком большого пользовательского JSON.
+fn extract_visual_graph_id(content: &str) -> Option<String> {
+    if content.len() > MAX_VISUAL_GRAPH_BYTES {
+        return None;
+    }
+
+    let value: serde_json::Value = serde_json::from_str(content).ok()?;
+
+    let graph_id = value.get("id")?.as_str()?;
+
+    if graph_id.trim().is_empty() || graph_id.len() > MAX_VISUAL_GRAPH_ID_BYTES {
+        return None;
+    }
+
+    Some(graph_id.to_owned())
+}
 
 pub fn validate_visual_graph_extension(path: &Path) -> Result<(), String> {
     let is_json = path
@@ -19,6 +64,15 @@ pub fn validate_visual_graph_extension(path: &Path) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+/// Структурированная версия проверки расширения Visual Graph.
+///
+/// Старая функция validate_visual_graph_extension продолжает
+/// возвращать Result<(), String> для обратной совместимости.
+pub fn validate_visual_graph_extension_diagnostic(path: &Path) -> Result<(), Diagnostic> {
+    validate_visual_graph_extension(path)
+        .map_err(|message| create_visual_diagnostic(VISUAL_EXTENSION_DIAGNOSTIC_CODE, message))
 }
 
 fn visual_graph_field<'a>(
@@ -467,6 +521,30 @@ pub fn validate_visual_graph_content(content: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Структурированная версия проверки содержимого Visual Graph.
+///
+/// Преобразует старую строковую ошибку в Diagnostic.
+///
+/// Существующая проверка сохраняет своё поведение:
+/// - тот же формат JSON;
+/// - те же ограничения;
+/// - те же проверки соединений;
+/// - тот же текст ошибок.
+///
+/// Позиция исходного кода намеренно не создаётся:
+/// текущий валидатор не хранит source mapping и не знает
+/// точное расположение ошибки внутри исходного JSON.
+pub fn validate_visual_graph_content_diagnostic(content: &str) -> Result<(), Diagnostic> {
+    validate_visual_graph_content(content).map_err(|message| {
+        let diagnostic = create_visual_diagnostic(VISUAL_CONTENT_DIAGNOSTIC_CODE, message);
+
+        match extract_visual_graph_id(content) {
+            Some(graph_id) => diagnostic.with_graph_context(graph_id, None),
+            None => diagnostic,
+        }
+    })
+}
+
 pub fn validate_visual_graph_target(path: &Path, allow_missing: bool) -> Result<(), String> {
     validate_visual_graph_extension(path)?;
 
@@ -485,6 +563,21 @@ pub fn validate_visual_graph_target(path: &Path, allow_missing: bool) -> Result<
         Err(error) if allow_missing && error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(format!("Не удалось проверить JSON-граф: {error}")),
     }
+}
+
+/// Структурированная версия проверки целевого файла Visual Graph.
+///
+/// Поддерживает те же правила:
+/// - JSON расширение;
+/// - запрет символических ссылок;
+/// - проверка обычного файла;
+/// - возможность разрешить отсутствующий файл.
+pub fn validate_visual_graph_target_diagnostic(
+    path: &Path,
+    allow_missing: bool,
+) -> Result<(), Diagnostic> {
+    validate_visual_graph_target(path, allow_missing)
+        .map_err(|message| create_visual_diagnostic(VISUAL_TARGET_DIAGNOSTIC_CODE, message))
 }
 
 #[cfg(test)]
@@ -642,5 +735,114 @@ mod visual_graph_io_tests {
         let content = " ".repeat(MAX_VISUAL_GRAPH_BYTES + 1);
 
         assert!(validate_visual_graph_content(&content).is_err());
+    }
+
+    // ---------------------------------------------------------
+    // Diagnostics adapter tests
+    // ---------------------------------------------------------
+
+    #[test]
+    fn diagnostic_adapter_accepts_valid_graph() {
+        assert!(validate_visual_graph_content_diagnostic(&valid_visual_graph()).is_ok());
+    }
+
+    #[test]
+    fn diagnostic_adapter_converts_invalid_json() {
+        let diagnostic = validate_visual_graph_content_diagnostic("{invalid json").unwrap_err();
+
+        assert_eq!(diagnostic.severity, DiagnosticSeverity::Error);
+
+        assert_eq!(diagnostic.source, DiagnosticSource::Visual);
+
+        assert_eq!(diagnostic.code.as_str(), VISUAL_CONTENT_DIAGNOSTIC_CODE);
+
+        assert!(
+            diagnostic.message.starts_with("Некорректный JSON:"),
+            "Получено неожиданное сообщение: {}",
+            diagnostic.message
+        );
+
+        assert!(diagnostic.location.is_none());
+    }
+
+    #[test]
+    fn diagnostic_adapter_converts_invalid_graph_structure() {
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        value["eventGraph"]["nodes"][0]["x"] = serde_json::json!("not-a-number");
+
+        let diagnostic = validate_visual_graph_content_diagnostic(&value.to_string()).unwrap_err();
+
+        assert_eq!(diagnostic.code.as_str(), VISUAL_CONTENT_DIAGNOSTIC_CODE);
+
+        assert!(
+            diagnostic.message.contains("должен быть числом"),
+            "Получено неожиданное сообщение: {}",
+            diagnostic.message
+        );
+    }
+
+    #[test]
+    fn diagnostic_adapter_attaches_graph_id() {
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        value["id"] = serde_json::json!("graph_123");
+
+        value["eventGraph"]["nodes"][0]["x"] = serde_json::json!("invalid");
+
+        let diagnostic = validate_visual_graph_content_diagnostic(&value.to_string()).unwrap_err();
+
+        assert!(diagnostic.belongs_to_graph("graph_123"));
+        assert!(diagnostic.node_id.is_none());
+    }
+
+    #[test]
+    fn diagnostic_adapter_ignores_invalid_graph_id() {
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        value["id"] = serde_json::json!("A".repeat(MAX_VISUAL_GRAPH_ID_BYTES + 1));
+
+        value["eventGraph"]["nodes"][0]["x"] = serde_json::json!("invalid");
+
+        let diagnostic = validate_visual_graph_content_diagnostic(&value.to_string()).unwrap_err();
+
+        assert!(diagnostic.graph_id.is_none());
+    }
+
+    #[test]
+    fn diagnostic_adapter_does_not_parse_oversized_graph_for_id() {
+        let content = " ".repeat(MAX_VISUAL_GRAPH_BYTES + 1);
+
+        let diagnostic = validate_visual_graph_content_diagnostic(&content).unwrap_err();
+
+        assert_eq!(diagnostic.code.as_str(), VISUAL_CONTENT_DIAGNOSTIC_CODE);
+
+        assert!(diagnostic.message.contains("превышает 8 MiB"));
+
+        assert!(diagnostic.graph_id.is_none());
+    }
+
+    #[test]
+    fn extension_diagnostic_adapter_returns_structured_error() {
+        let diagnostic =
+            validate_visual_graph_extension_diagnostic(Path::new("graph.txt")).unwrap_err();
+
+        assert_eq!(diagnostic.source, DiagnosticSource::Visual);
+
+        assert_eq!(diagnostic.code.as_str(), VISUAL_EXTENSION_DIAGNOSTIC_CODE);
+
+        assert!(diagnostic.message.contains("JSON"));
+    }
+
+    #[test]
+    fn target_diagnostic_adapter_returns_structured_error() {
+        let diagnostic =
+            validate_visual_graph_target_diagnostic(Path::new("graph.txt"), false).unwrap_err();
+
+        assert_eq!(diagnostic.source, DiagnosticSource::Visual);
+
+        assert_eq!(diagnostic.code.as_str(), VISUAL_TARGET_DIAGNOSTIC_CODE);
+
+        assert!(diagnostic.message.contains("JSON"));
     }
 }

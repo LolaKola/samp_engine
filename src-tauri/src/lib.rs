@@ -14,6 +14,9 @@ mod inc_parser;
 mod txd_parser;
 
 mod commands;
+
+pub mod diagnostics;
+
 mod vulkan;
 
 mod visual;
@@ -105,38 +108,28 @@ pub fn run() {
             commands::project::write_project_file,
             commands::project::project_tree,
             commands::project::log_message,
-
             commands::pawn::parse_include_file,
             commands::pawn::index_includes,
-
             commands::compiler::compile_script,
             commands::compiler::detect_pawncc,
-
             commands::project::project_file_name,
-
             commands::server::start_samp_server,
             commands::server::stop_samp_server,
             commands::server::get_server_status,
             commands::server::get_server_metrics,
             commands::server::get_server_log,
-
             commands::visual::generate_pawn_from_json,
-
             commands::app::open_path_native,
-
             commands::assets::gta_asset_lists,
             commands::assets::scan_asset_catalog,
             commands::assets::load_gta_dff_mesh,
             commands::assets::list_gta_img,
             commands::assets::scan_gta_sa,
-
             commands::project::create_new_project,
             commands::project::open_existing_project,
             commands::project::get_active_project,
             commands::project::close_active_project,
-
             commands::app::greet,
-
             commands::vulkan::init_vulkan,
             commands::vulkan::init_asset_preview,
             commands::vulkan::resize_vulkan,

@@ -7,10 +7,7 @@ use crate::{filesystem, resource_include_dir, AppState};
 
 /// Разбирает отдельный Pawn include-файл.
 #[tauri::command]
-pub fn parse_include_file(
-    path: String,
-    state: State<'_, AppState>,
-) -> Result<IncFileInfo, String> {
+pub fn parse_include_file(path: String, state: State<'_, AppState>) -> Result<IncFileInfo, String> {
     let _lifecycle = state
         .inner()
         .project_lifecycle

@@ -52,6 +52,60 @@ export type IncIndex = {
   defines: { name: string; value: string; source_file: string }[];
 };
 
+// =============================================================
+// Backend Diagnostics
+// =============================================================
+
+export type DiagnosticSeverity =
+  | 'error'
+  | 'warning'
+  | 'information'
+  | 'hint';
+
+export type DiagnosticSource =
+  | 'pawn'
+  | 'compiler'
+  | 'visual'
+  | 'project'
+  | 'debugger';
+
+export type DiagnosticPosition = {
+  line: number;
+  character: number;
+};
+
+export type DiagnosticRange = {
+  start: DiagnosticPosition;
+  end: DiagnosticPosition;
+};
+
+export type DiagnosticLocation = {
+  uri: string;
+  range: DiagnosticRange;
+};
+
+export type DiagnosticRelatedInformation = {
+  location: DiagnosticLocation;
+  message: string;
+};
+
+export type Diagnostic = {
+  severity: DiagnosticSeverity;
+  source: DiagnosticSource;
+  code: string;
+  message: string;
+
+  location?: DiagnosticLocation;
+  related_information?: DiagnosticRelatedInformation[];
+
+  graph_id?: string;
+  node_id?: string;
+};
+
+// =============================================================
+// Compile Result
+// =============================================================
+
 export type CompileResult = {
   success: boolean;
   exit_code: number;
@@ -59,6 +113,8 @@ export type CompileResult = {
   stderr: string;
   output_amx: string | null;
   command: string;
+
+  diagnostics: Diagnostic[];
 };
 
 export type TreeNode = {
