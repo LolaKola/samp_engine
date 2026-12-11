@@ -1,6 +1,7 @@
 use crate::vulkan::camera::create_child;
 use crate::vulkan::camera::SharedCam;
 use crate::vulkan::renderer::{self};
+use crate::vulkan::scene::SceneId;
 use crate::AppState;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::sync::mpsc;
@@ -52,6 +53,10 @@ pub fn vk_apply_texture(
     let state = window.state::<AppState>();
     let guard = state.renderer.lock().map_err(|e| e.to_string())?;
     if let Some(vk) = guard.as_ref() {
+        if vk.scene != SceneId::Editor {
+            return Err("Эта команда доступна только в режиме Editor".into());
+        }
+
         // Сохраняем имя растра для применения
         *vk.pending_tex.lock().map_err(|e| e.to_string())? =
             Some((gta_root, format!("{}:{}", txd, raster_name)));
@@ -65,16 +70,31 @@ pub fn greet(name: &str) -> String {
 }
 
 /// Create HWND on the UI thread, start Vulkan render thread.
-#[tauri::command]
-pub fn init_vulkan(window: Window, x: i32, y: i32, w: i32, h: i32) -> Result<String, String> {
+fn init_vulkan_for_scene(
+    window: Window,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    scene_id: SceneId,
+) -> Result<String, String> {
     let state = window.state::<AppState>();
-    {
-        let guard = state.renderer.lock().map_err(|e| e.to_string())?;
-        if guard.is_some() {
-            drop(guard);
-            resize_vulkan(window, x, y, w, h)?;
-            return Ok("Vulkan уже запущен (resize)".into());
+
+    // Гарантируем, что одновременно существует только один Renderer.
+    let mut renderer_guard = state.renderer.lock().map_err(|e| e.to_string())?;
+
+    if let Some(active) = renderer_guard.as_ref() {
+        if active.scene == scene_id {
+            renderer::resize(active, x, y, w.max(1), h.max(1));
+            renderer::set_visible(active, true);
+
+            return Ok(format!("Vulkan {scene_id:?} уже запущен (resize)"));
         }
+    }
+
+    // При переключении режима сначала останавливаем предыдущий Renderer.
+    if let Some(previous) = renderer_guard.take() {
+        renderer::stop(previous).map_err(|error| format!("{error:#}"))?;
     }
 
     let parent = match window.window_handle().map_err(|e| e.to_string())?.as_raw() {
@@ -83,13 +103,16 @@ pub fn init_vulkan(window: Window, x: i32, y: i32, w: i32, h: i32) -> Result<Str
     };
 
     let (tx, rx) = mpsc::channel::<Result<(isize, SharedCam), String>>();
+
     let ww = w.max(1);
     let hh = h.max(1);
+
     window
         .run_on_main_thread(move || {
             let res = unsafe { create_child(parent, x, y, ww, hh) }
                 .map(|(h, cam)| (h.0 as isize, cam))
                 .map_err(|e| e.to_string());
+
             let _ = tx.send(res);
         })
         .map_err(|e| format!("run_on_main_thread: {e}"))?;
@@ -99,10 +122,29 @@ pub fn init_vulkan(window: Window, x: i32, y: i32, w: i32, h: i32) -> Result<Str
         .map_err(|_| "timeout: CreateWindow на main thread (5s)".to_string())?
         .map_err(|e| format!("CreateWindow: {e}"))?;
 
-    let handle = renderer::start_on_hwnd(hwnd, cam).map_err(|e| e.to_string())?;
-    *state.renderer.lock().map_err(|e| e.to_string())? = Some(handle);
+    let handle = renderer::start_on_hwnd(hwnd, cam, scene_id).map_err(|e| e.to_string())?;
 
-    Ok(format!("Vulkan ON · HWND={hwnd:#x} · {ww}x{hh}"))
+    *renderer_guard = Some(handle);
+
+    Ok(format!(
+        "Vulkan {scene_id:?} ON · HWND={hwnd:#x} · {ww}x{hh}"
+    ))
+}
+
+#[tauri::command]
+pub fn init_vulkan(window: Window, x: i32, y: i32, w: i32, h: i32) -> Result<String, String> {
+    init_vulkan_for_scene(window, x, y, w, h, SceneId::Editor)
+}
+
+#[tauri::command]
+pub fn init_asset_preview(
+    window: Window,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+) -> Result<String, String> {
+    init_vulkan_for_scene(window, x, y, w, h, SceneId::AssetPreview)
 }
 
 /// Запрос в рендер-поток: загрузить текстуру из TXD
@@ -113,6 +155,10 @@ pub fn vk_load_texture(window: Window, gta_root: String, txd: String) -> Result<
     let state = window.state::<AppState>();
     let guard = state.renderer.lock().map_err(|e| e.to_string())?;
     if let Some(vk) = guard.as_ref() {
+        if vk.scene != SceneId::Editor {
+            return Err("Эта команда доступна только в режиме Editor".into());
+        }
+
         *vk.pending_tex.lock().map_err(|e| e.to_string())? = Some((gta_root, txd));
     }
     Ok(())
@@ -132,6 +178,10 @@ pub fn vk_spawn_object(
     let state = window.state::<AppState>();
     let guard = state.renderer.lock().map_err(|e| e.to_string())?;
     if let Some(vk) = guard.as_ref() {
+        if vk.scene != SceneId::Editor {
+            return Err("Эта команда доступна только в режиме Editor".into());
+        }
+
         vk.pending_models
             .lock()
             .map_err(|e| e.to_string())?
@@ -146,6 +196,10 @@ pub fn vk_set_visible(window: Window, visible: bool) -> Result<(), String> {
     let state = window.state::<AppState>();
     let guard = state.renderer.lock().map_err(|e| e.to_string())?;
     if let Some(vk) = guard.as_ref() {
+        if vk.scene != SceneId::Editor {
+            return Err("Эта команда доступна только в режиме Editor".into());
+        }
+
         renderer::set_visible(vk, visible);
     }
     Ok(())
@@ -155,23 +209,61 @@ pub fn vk_set_visible(window: Window, visible: bool) -> Result<(), String> {
 pub fn resize_vulkan(window: Window, x: i32, y: i32, w: i32, h: i32) -> Result<(), String> {
     let state = window.state::<AppState>();
     let guard = state.renderer.lock().map_err(|e| e.to_string())?;
+
     if let Some(vk) = guard.as_ref() {
-        renderer::resize(vk, x, y, w.max(1), h.max(1));
+        if vk.scene != SceneId::Editor {
+            return Err("Эта команда доступна только в режиме Editor".into());
+        }
+
+        if vk.scene == SceneId::Editor {
+            renderer::resize(vk, x, y, w.max(1), h.max(1));
+        }
     }
+
     Ok(())
 }
 
 #[tauri::command]
-pub fn stop_vulkan(window: Window) -> Result<(), String> {
+pub fn resize_asset_preview(window: Window, x: i32, y: i32, w: i32, h: i32) -> Result<(), String> {
+    let state = window.state::<AppState>();
+    let guard = state.renderer.lock().map_err(|e| e.to_string())?;
+
+    if let Some(vk) = guard.as_ref() {
+        if vk.scene == SceneId::AssetPreview {
+            renderer::resize(vk, x, y, w.max(1), h.max(1));
+            renderer::set_visible(vk, w >= 2 && h >= 2);
+        }
+    }
+
+    Ok(())
+}
+
+fn stop_vulkan_scene(window: Window, scene_id: SceneId) -> Result<(), String> {
     let state = window.state::<AppState>();
 
-    let mut guard = state.renderer.lock().map_err(|e| e.to_string())?;
-    let handle = guard.take();
-    drop(guard);
+    let handle = {
+        let mut guard = state.renderer.lock().map_err(|e| e.to_string())?;
+
+        if guard.as_ref().is_some_and(|vk| vk.scene == scene_id) {
+            guard.take()
+        } else {
+            None
+        }
+    };
 
     if let Some(handle) = handle {
         renderer::stop(handle).map_err(|error| format!("{error:#}"))?;
     }
 
     Ok(())
+}
+
+#[tauri::command]
+pub fn stop_vulkan(window: Window) -> Result<(), String> {
+    stop_vulkan_scene(window, SceneId::Editor)
+}
+
+#[tauri::command]
+pub fn stop_asset_preview(window: Window) -> Result<(), String> {
+    stop_vulkan_scene(window, SceneId::AssetPreview)
 }

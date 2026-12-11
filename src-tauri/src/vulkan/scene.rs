@@ -178,3 +178,73 @@ pub fn load_dff_to_scene<'gpu>(
         skeleton: None, // Этап 4
     })
 }
+
+/// Логическая сцена, которой принадлежат GPU-объекты.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SceneId {
+    Editor,
+    AssetPreview,
+}
+
+/// Независимое хранилище объектов разных сцен.
+///
+/// Само по себе не владеет Vulkan Device и не создаёт GPU-ресурсы.
+/// Оно только разделяет владение SceneObject между сценами.
+pub struct SceneStore<T> {
+    editor: Vec<T>,
+    asset_preview: Vec<T>,
+}
+
+impl<T> Default for SceneStore<T> {
+    fn default() -> Self {
+        Self {
+            editor: Vec::new(),
+            asset_preview: Vec::new(),
+        }
+    }
+}
+
+impl<T> SceneStore<T> {
+    pub fn objects(&self, scene: SceneId) -> &[T] {
+        match scene {
+            SceneId::Editor => &self.editor,
+            SceneId::AssetPreview => &self.asset_preview,
+        }
+    }
+
+    pub fn objects_mut(&mut self, scene: SceneId) -> &mut Vec<T> {
+        match scene {
+            SceneId::Editor => &mut self.editor,
+            SceneId::AssetPreview => &mut self.asset_preview,
+        }
+    }
+}
+
+#[cfg(test)]
+mod scene_store_tests {
+    use super::{SceneId, SceneStore};
+
+    #[test]
+    fn editor_and_preview_scenes_have_independent_storage() {
+        let mut scenes = SceneStore::<&str>::default();
+
+        scenes.objects_mut(SceneId::Editor).push("editor-object");
+        scenes
+            .objects_mut(SceneId::AssetPreview)
+            .push("preview-object");
+
+        assert_eq!(scenes.objects(SceneId::Editor), &["editor-object"]);
+
+        assert_eq!(scenes.objects(SceneId::AssetPreview), &["preview-object"]);
+    }
+
+    #[test]
+    fn empty_preview_scene_does_not_affect_editor_scene() {
+        let mut scenes = SceneStore::<&str>::default();
+
+        scenes.objects_mut(SceneId::Editor).push("editor-object");
+
+        assert!(scenes.objects(SceneId::AssetPreview).is_empty());
+        assert_eq!(scenes.objects(SceneId::Editor).len(), 1);
+    }
+}

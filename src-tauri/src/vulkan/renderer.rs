@@ -13,7 +13,7 @@ use super::init::{create_surface, init_gpu, Gpu};
 use super::mesh::{self, Mesh};
 use super::pipeline::{create_grid_pipeline, create_mesh_pipeline};
 use super::render_pass::{create_framebuffers, create_render_pass};
-use super::scene::{self, SceneObject};
+use super::scene::{self, SceneId, SceneObject, SceneStore};
 use super::swapchain;
 use super::texture::{self, Texture};
 
@@ -84,6 +84,7 @@ impl Drop for DeviceIdleGuard<'_> {
 
 pub struct VkHandle {
     pub hwnd: isize,
+    pub scene: SceneId,
     stop: Arc<AtomicBool>,
     resized: Arc<AtomicBool>,
     hidden: Arc<AtomicBool>,
@@ -122,7 +123,7 @@ impl Drop for VkHandle {
     }
 }
 
-pub fn start_on_hwnd(hwnd_val: isize, cam: SharedCam) -> Result<VkHandle> {
+pub fn start_on_hwnd(hwnd_val: isize, cam: SharedCam, scene_id: SceneId) -> Result<VkHandle> {
     let stop = Arc::new(AtomicBool::new(false));
     let resized = Arc::new(AtomicBool::new(true));
     let pending = Arc::new(Mutex::new(None::<(String, String)>));
@@ -132,17 +133,21 @@ pub fn start_on_hwnd(hwnd_val: isize, cam: SharedCam) -> Result<VkHandle> {
     let resized_c = resized.clone();
     let pending_c = pending.clone();
     let models_c = models.clone();
+    let scene_c = scene_id;
     let thread = std::thread::Builder::new()
         .name("vk-render".into())
         .spawn(move || {
             let hwnd = HWND(hwnd_val as *mut _);
-            if let Err(e) = run_render(hwnd, &stop_c, &resized_c, &cam, &pending_c, &models_c) {
+            if let Err(e) = run_render(
+                hwnd, &stop_c, &resized_c, &cam, &pending_c, &models_c, scene_c,
+            ) {
                 eprintln!("[vulkan] render loop ended: {e:#}");
             }
         })
         .context("spawn vk-render thread")?;
     Ok(VkHandle {
         hwnd: hwnd_val,
+        scene: scene_id,
         stop,
         resized,
         pending_tex: pending,
@@ -210,6 +215,7 @@ fn run_render(
     cam: &Mutex<camera::Camera>,
     pending: &Mutex<Option<(String, String)>>,
     pending_models: &Mutex<Vec<(String, String, [f32; 3])>>,
+    scene_id: SceneId,
 ) -> Result<()> {
     let gpu = init_gpu().context("init_gpu")?;
     let surface = create_surface(&gpu, hwnd.0 as isize).context("create_surface")?;
@@ -268,7 +274,7 @@ fn run_render(
     write_tex_set(&gpu, all_sets[0], &cur_tex);
 
     let model_layouts = [tex_set_layout];
-    let mut objects: Vec<SceneObject<'_>> = Vec::new();
+    let mut scenes: SceneStore<SceneObject<'_>> = SceneStore::default();
 
     let mut sc = swapchain::create_swapchain(&gpu, surface.handle, w, h, vk::SwapchainKHR::null())?;
 
@@ -276,9 +282,16 @@ fn run_render(
 
     let mut fbs = create_framebuffers(&gpu.device, rp.handle, &sc.views, depth.view, sc.extent)?;
 
-    let (cv, ci) = mesh::create_cube();
-    let cube = Mesh::new(&gpu, &cv, &ci)?;
-    eprintln!("[vulkan] cube uploaded, {} indices", cube.index_count);
+    let cube = if scene_id == SceneId::Editor {
+        let (cv, ci) = mesh::create_cube();
+        let cube = Mesh::new(&gpu, &cv, &ci)?;
+
+        eprintln!("[vulkan] cube uploaded, {} indices", cube.index_count);
+
+        Some(cube)
+    } else {
+        None
+    };
 
     let pool = CommandPoolGuard {
         device: &gpu.device,
@@ -450,7 +463,7 @@ fn run_render(
             match result {
                 Ok(Ok(obj)) => {
                     eprintln!("[vulkan] DFF {} spawned", model);
-                    objects.push(obj);
+                    scenes.objects_mut(SceneId::Editor).push(obj);
                 }
                 Ok(Err(error)) => {
                     eprintln!("[vulkan] load DFF: {error}");
@@ -524,7 +537,11 @@ fn run_render(
                             write_tex_set(&gpu, all_sets[0], &cur_tex);
 
                             // Обновляем fallback-текстуру объектов до освобождения старой.
-                            for object in objects.iter().filter(|object| object._tex.is_none()) {
+                            for object in scenes
+                                .objects(SceneId::Editor)
+                                .iter()
+                                .filter(|object| object._tex.is_none())
+                            {
                                 write_tex_set(&gpu, object.set, &cur_tex);
                             }
 
@@ -642,43 +659,56 @@ fn run_render(
                 vk::PipelineBindPoint::GRAPHICS,
                 mesh_pipeline.pipeline,
             );
-            let cube_sets = [all_sets[0]];
-            gpu.device.cmd_bind_descriptor_sets(
-                cmd,
-                vk::PipelineBindPoint::GRAPHICS,
-                mesh_pipeline.layout,
-                0,
-                &cube_sets,
-                &[],
-            );
-            gpu.device
-                .cmd_bind_vertex_buffers(cmd, 0, &[cube.vbo.buffer], &[0u64]);
-            gpu.device
-                .cmd_bind_index_buffer(cmd, cube.ebo.buffer, 0, vk::IndexType::UINT32);
-            let angle = t0.elapsed().as_secs_f32() * 0.4;
-            let model = Matrix4::from_translation(Vector3::new(0.0, 0.0, 0.5))
-                * Matrix4::from_angle_z(cgmath::Rad(angle))
-                * Matrix4::from_scale(0.5);
+
             #[repr(C)]
             struct MeshPc {
                 mvp: [[f32; 4]; 4],
                 color: [f32; 4],
             }
-            let mpc = MeshPc {
-                mvp: (view_proj * model).into(),
-                color: [1.0, 1.0, 1.0, 1.0],
-            };
-            gpu.device.cmd_push_constants(
-                cmd,
-                mesh_pipeline.layout,
-                vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
-                0,
-                std::slice::from_raw_parts(&mpc as *const MeshPc as *const u8, 80),
-            );
-            gpu.device
-                .cmd_draw_indexed(cmd, cube.index_count, 1, 0, 0, 0);
 
-            for o in &objects {
+            // Тестовый куб существует только в Editor.
+            if let Some(cube) = cube.as_ref() {
+                let cube_sets = [all_sets[0]];
+
+                gpu.device.cmd_bind_descriptor_sets(
+                    cmd,
+                    vk::PipelineBindPoint::GRAPHICS,
+                    mesh_pipeline.layout,
+                    0,
+                    &cube_sets,
+                    &[],
+                );
+
+                gpu.device
+                    .cmd_bind_vertex_buffers(cmd, 0, &[cube.vbo.buffer], &[0u64]);
+
+                gpu.device
+                    .cmd_bind_index_buffer(cmd, cube.ebo.buffer, 0, vk::IndexType::UINT32);
+
+                let angle = t0.elapsed().as_secs_f32() * 0.4;
+
+                let model = Matrix4::from_translation(Vector3::new(0.0, 0.0, 0.5))
+                    * Matrix4::from_angle_z(cgmath::Rad(angle))
+                    * Matrix4::from_scale(0.5);
+
+                let mpc = MeshPc {
+                    mvp: (view_proj * model).into(),
+                    color: [1.0, 1.0, 1.0, 1.0],
+                };
+
+                gpu.device.cmd_push_constants(
+                    cmd,
+                    mesh_pipeline.layout,
+                    vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+                    0,
+                    std::slice::from_raw_parts(&mpc as *const MeshPc as *const u8, 80),
+                );
+
+                gpu.device
+                    .cmd_draw_indexed(cmd, cube.index_count, 1, 0, 0, 0);
+            }
+
+            for o in scenes.objects(scene_id) {
                 let sets = [o.set];
                 gpu.device.cmd_bind_descriptor_sets(
                     cmd,

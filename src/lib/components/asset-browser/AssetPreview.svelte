@@ -1,11 +1,112 @@
 <script lang="ts">
   import type { AssetEntry } from './types';
+  import { onMount } from 'svelte';
+  import { invoke } from '@tauri-apps/api/core';
 
   let {
     asset
   }: {
     asset: AssetEntry | null;
   } = $props();
+
+  let host: HTMLDivElement;
+
+  let vkReady = $state(false);
+  let vkError = $state('');
+
+  onMount(() => {
+    let observer: ResizeObserver | null = null;
+
+    let alive = true;
+    let initializing = false;
+    let initialized = false;
+
+    function getBounds() {
+      const rect = host.getBoundingClientRect();
+
+      return {
+        x: Math.round(rect.left),
+        y: Math.round(rect.top),
+        w: Math.round(rect.width),
+        h: Math.round(rect.height)
+      };
+    }
+
+    async function syncViewport() {
+      if (!alive || !host) return;
+
+      const bounds = getBounds();
+
+      if (!initialized) {
+        // Не создаём HWND для скрытого или ещё не рассчитанного viewport.
+        if (initializing || bounds.w < 2 || bounds.h < 2) return;
+
+        initializing = true;
+
+        try {
+          await invoke<string>('init_asset_preview', bounds);
+
+          // Компонент мог размонтироваться во время создания HWND.
+          if (!alive) {
+            await invoke('stop_asset_preview');
+            return;
+          }
+
+          initialized = true;
+          vkReady = true;
+          vkError = '';
+        } catch (reason) {
+          if (alive) {
+            vkError = String(reason);
+          }
+        } finally {
+          initializing = false;
+        }
+
+        return;
+      }
+
+      try {
+        await invoke('resize_asset_preview', bounds);
+      } catch (reason) {
+        if (alive) {
+          vkError = String(reason);
+        }
+      }
+    }
+
+    async function start() {
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => resolve());
+      });
+
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 100);
+      });
+
+      if (!alive) return;
+
+      observer = new ResizeObserver(() => {
+        void syncViewport();
+      });
+
+      observer.observe(host);
+
+      await syncViewport();
+    }
+
+    void start();
+
+    return () => {
+      alive = false;
+
+      observer?.disconnect();
+
+      if (initialized || initializing) {
+        void invoke('stop_asset_preview').catch(() => {});
+      }
+    };
+  });
 </script>
 
 <section class="preview-panel" aria-label="Предпросмотр ресурса">
@@ -21,7 +122,23 @@
     {/if}
   </header>
 
-  <div class="preview-viewport" aria-live="polite">
+  <div
+    class="preview-viewport"
+    aria-live="polite"
+    bind:this={host}
+  >
+    {#if vkError}
+      <div class="preview-content" role="alert">
+        <strong>Ошибка Vulkan Preview</strong>
+
+        <p class="preview-description">
+          {vkError}
+        </p>
+      </div>
+    {:else if !vkReady}
+      <!-- Здесь оставь существующие состояния:
+          нет выбранного ресурса, DFF, TXD, image и остальные. -->
+    {/if}
     {#if !asset}
       <div class="preview-content">
         <span class="preview-symbol">—</span>
