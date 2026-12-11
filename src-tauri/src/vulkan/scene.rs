@@ -109,8 +109,21 @@ impl Drop for DescriptorSetCollection<'_> {
     }
 }
 
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneObjectSpec {
+    pub id: String,
+    pub gta_root: String,
+    pub model: String,
+    pub position: [f32; 3],
+    pub rotation_deg: [f32; 3],
+    pub scale: f32,
+}
+
 /// Объект сцены.
 pub struct SceneObject<'gpu> {
+    pub id: String,
+
     // Важно: DescriptorSet уничтожаются раньше текстур.
     _descriptor_sets: DescriptorSetCollection<'gpu>,
 
@@ -575,12 +588,18 @@ pub fn load_dff_to_scene_with_txd<'gpu>(
     );
 
     Ok(SceneObject {
+        id: String::new(),
+
+        // Важно: DescriptorSet уничтожаются раньше текстур.
         _descriptor_sets: descriptor_sets,
+
         geometries: gpu_geometries,
         _textures: gpu_textures,
+
         pos,
         rot: [0.0, 0.0, 0.0],
         scale: 1.0,
+
         name: model.to_string(),
         skeleton: None,
     })

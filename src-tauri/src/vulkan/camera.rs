@@ -61,6 +61,25 @@ impl Camera {
         self.ty += (-right.y * dx + up.y * dy) * s;
         self.tz += (-right.z * dx + up.z * dy) * s;
     }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// DFF в Preview нормализуется до размера около 2 единиц.
+    pub fn fit_preview(&mut self) {
+        self.yaw = -45.0;
+        self.pitch = 25.0;
+        self.dist = 3.8;
+
+        self.tx = 0.0;
+        self.ty = 0.0;
+        self.tz = 0.5;
+
+        self.drag = false;
+        self.last_x = 0;
+        self.last_y = 0;
+    }
 }
 
 // ===== Win32 wndproc =====

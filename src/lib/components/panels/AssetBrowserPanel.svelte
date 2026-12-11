@@ -338,7 +338,11 @@
     />
 
     <div class="asset-inspector">
-      <AssetPreview asset={selectedAsset} root={previewRoot} />
+      <AssetPreview
+        asset={selectedAsset}
+        root={previewRoot}
+        onAssetDrop={selectAsset}
+      />
 
       <AssetDetails
         asset={selectedAsset}

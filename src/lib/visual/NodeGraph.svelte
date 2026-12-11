@@ -14,7 +14,9 @@
     selectNodes,
     disconnectPin,
     addFunctionCall,
-    focusFunction
+    focusFunction,
+    beginVisualHistoryTransaction,
+    endVisualHistoryTransaction,
   } from './store';
   // addFunctionCall used for sidebar drag-drop
   import { PIN_COLORS, type Pin, type GraphNode as GNode } from './types';
@@ -27,6 +29,8 @@
   let panStart = { x: 0, y: 0, camX: 0, camY: 0 };
   let dragging = false;
   let dragStart = { x: 0, y: 0 };
+
+  let dragHistoryActive = false;
 
   const graph = $derived(getActiveGraph($project, $currentView));
   const cam = $derived($camera);
@@ -86,6 +90,11 @@
   function onPointerUp() {
     panning = false;
     dragging = false;
+
+    if (dragHistoryActive) {
+      dragHistoryActive = false;
+      endVisualHistoryTransaction();
+    }
   }
 
   
@@ -125,6 +134,12 @@
 
   function startDrag(e: MouseEvent) {
     if (e.button !== 0) return;
+
+    if (!dragHistoryActive) {
+      beginVisualHistoryTransaction();
+      dragHistoryActive = true;
+    }
+
     dragging = true;
     dragStart = { x: e.clientX, y: e.clientY };
   }

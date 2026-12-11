@@ -23,11 +23,106 @@
   import Blocks from '@lucide/svelte/icons/blocks';
   import Code2 from '@lucide/svelte/icons/code-2';
 
+  import {
+    canUndoVisual,
+    canRedoVisual,
+    undoVisual,
+    redoVisual
+  } from '$lib/visual/store';
+
+  import {
+    canUndoScene,
+    canRedoScene,
+    undoScene,
+    redoScene
+  } from '$lib/stores/scene';
+
   const appWindow = getCurrentWindow();
 
   let openMenu = $state<string | null>(null);
   let module = $state('editor');
   let mode = $state<EditorMode>('code');
+
+  const historyScope = $derived(
+    module === 'map'
+      ? 'scene'
+      : module === 'editor' && mode === 'visual'
+        ? 'visual'
+        : null
+  );
+
+  const canUndoActive = $derived(
+    historyScope === 'scene'
+      ? $canUndoScene
+      : historyScope === 'visual'
+        ? $canUndoVisual
+        : false
+  );
+
+  const canRedoActive = $derived(
+    historyScope === 'scene'
+      ? $canRedoScene
+      : historyScope === 'visual'
+        ? $canRedoVisual
+        : false
+  );
+
+  function undoActiveHistory() {
+    if (historyScope === 'scene') {
+      undoScene();
+    } else if (historyScope === 'visual') {
+      undoVisual();
+    }
+  }
+
+  function redoActiveHistory() {
+    if (historyScope === 'scene') {
+      redoScene();
+    } else if (historyScope === 'visual') {
+      redoVisual();
+    }
+  }
+
+  function onGlobalKeydown(event: KeyboardEvent) {
+    if (event.key === 'Escape') {
+      openMenu = null;
+      return;
+    }
+
+    if (!historyScope || !(event.ctrlKey || event.metaKey) || event.altKey) {
+      return;
+    }
+
+    const target = event.target as HTMLElement | null;
+
+    if (
+      target &&
+      (
+        target.isContentEditable ||
+        target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT'
+      )
+    ) {
+      return;
+    }
+
+    const key = event.key.toLowerCase();
+
+    if (key === 'z') {
+      event.preventDefault();
+
+      if (event.shiftKey) {
+        redoActiveHistory();
+      } else {
+        undoActiveHistory();
+      }
+    } else if (key === 'y') {
+      event.preventDefault();
+      redoActiveHistory();
+    }
+  }
+
   let maximized = $state(false);
 
   let closingProject = $state(false);
@@ -126,8 +221,8 @@ async function onCloseProject() {
       id: 'editor',
       label: 'Редактор',
       items: [
-        { label: 'Отменить', shortcut: 'Ctrl+Z', icon: Undo2, action: () => {} },
-        { label: 'Повторить', shortcut: 'Ctrl+Y', icon: Redo2, action: () => {} },
+        { label: 'Отменить', shortcut: 'Ctrl+Z', icon: Undo2, action: undoActiveHistory },
+        { label: 'Повторить', shortcut: 'Ctrl+Y', icon: Redo2, action: redoActiveHistory },
         { separator: true },
         { label: 'Найти', shortcut: 'Ctrl+F', icon: Search, action: () => {} }
       ]
@@ -153,7 +248,7 @@ async function onCloseProject() {
   }
 </script>
 
-<svelte:window onkeydown={(e) => { if (e.key === 'Escape') openMenu = null; }} />
+<svelte:window onkeydown={onGlobalKeydown} />
 
 <header class="titlebar" data-tauri-drag-region>
   <!-- Бренд: градиентный логотип со свечением -->
@@ -181,11 +276,24 @@ async function onCloseProject() {
                 <button
                   class="item"
                   class:danger={item.danger}
-                  onclick={() => { openMenu = null; item.action?.(); }}
+                  disabled={
+                    (item.label === 'Отменить' && !canUndoActive) ||
+                    (item.label === 'Повторить' && !canRedoActive)
+                  }
+                  onclick={() => {
+                    openMenu = null;
+                    item.action?.();
+                  }}
                 >
-                  {#if item.icon}<item.icon size={14} strokeWidth={1.75} />{/if}
+                  {#if item.icon}
+                    <item.icon size={14} strokeWidth={1.75} />
+                  {/if}
+
                   <span class="label">{item.label}</span>
-                  {#if item.shortcut}<span class="shortcut">{item.shortcut}</span>{/if}
+
+                  {#if item.shortcut}
+                    <span class="shortcut">{item.shortcut}</span>
+                  {/if}
                 </button>
               {/if}
             {/each}
@@ -194,6 +302,26 @@ async function onCloseProject() {
       </div>
     {/each}
   </nav>
+
+  {#if historyScope}
+    <div class="history-actions">
+      <button
+        disabled={!canUndoActive}
+        onclick={undoActiveHistory}
+        title="Отменить (Ctrl+Z)"
+      >
+        <Undo2 size={15} strokeWidth={1.8} />
+      </button>
+
+      <button
+        disabled={!canRedoActive}
+        onclick={redoActiveHistory}
+        title="Повторить (Ctrl+Y)"
+      >
+        <Redo2 size={15} strokeWidth={1.8} />
+      </button>
+    </div>
+  {/if}
 
   <!-- Переключатель визуального программирования -->
   {#if module === 'editor'}
@@ -403,5 +531,31 @@ async function onCloseProject() {
     color: #ffb4b0;
     box-shadow: var(--shadow);
     font-size: 12px;
+  }
+
+  .history-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    margin-left: 8px;
+  }
+
+  .history-actions button {
+    display: grid;
+    width: 28px;
+    height: 28px;
+    place-items: center;
+    border-radius: 7px;
+    color: var(--text-dim);
+  }
+
+  .history-actions button:hover:not(:disabled) {
+    background: var(--bg-elevated);
+    color: var(--text);
+  }
+
+  .history-actions button:disabled {
+    cursor: not-allowed;
+    opacity: 0.35;
   }
 </style>

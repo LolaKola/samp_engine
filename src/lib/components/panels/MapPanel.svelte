@@ -6,9 +6,21 @@
   import Move from '@lucide/svelte/icons/move';
   import Box from '@lucide/svelte/icons/box';
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
+  import Focus from '@lucide/svelte/icons/focus';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import ImageUp from '@lucide/svelte/icons/image-up';
   import TexturePickerModal from '$lib/components/TexturePickerModal.svelte';
+
+  import {
+    sceneObjects,
+    selectedSceneObjectId,
+    sceneSyncError,
+    addSceneObject,
+    selectSceneObject,
+    updateSceneObject,
+    removeSceneObject,
+    setSceneRendererReady
+  } from '$lib/stores/scene';
 
   let showTexturePicker = $state(false);
   let pickerTxdName = $state('');
@@ -19,15 +31,6 @@
     peds: string[];
   };
 
-  type MapObj = {
-    id: number;
-    name: string;
-    modelId: number;
-    x: number;
-    y: number;
-    z: number;
-  };
-
   let host: HTMLDivElement;
   let tool = $state<'select' | 'place'>('select');
   let assets = $state<AssetLists | null>(null);
@@ -36,43 +39,44 @@
   let filter = $state('');
   let status = $state('Vulkan…');
   let assetTab = $state<'objects' | 'vehicles' | 'peds'>('objects');
-  let objects = $state<MapObj[]>([]);
-  let selected = $state<number | null>(null);
   let placeName = $state('object');
   let placeModelId = $state(0);
-  let nextId = 1;
   let dragOver = $state(false);
   let vkReady = $state(false);
 
   let txdName = $state('generic');
 
+  const selectedObject = $derived(
+    $sceneObjects.find((object) => object.id === $selectedSceneObjectId) ?? null
+  );
+
   // Загрузка текстуры из TXD в Vulkan-рендерер
-async function loadTxd() {
-  const root = $appSettings.gta_sa_path;
-  if (!root) { status = 'Укажи путь GTA SA в Настройках'; return; }
-  pickerTxdName = txdName.trim() || 'generic';
-  // Прячем нативный HWND, чтобы модалка была видна поверх WebView
-  invoke('vk_set_visible', { visible: false }).catch(() => {});
-  showTexturePicker = true;
-}
+  async function loadTxd() {
+    const root = $appSettings.gta_sa_path;
+    if (!root) { status = 'Укажи путь GTA SA в Настройках'; return; }
+    pickerTxdName = txdName.trim() || 'generic';
+    // Прячем нативный HWND, чтобы модалка была видна поверх WebView
+    invoke('vk_set_visible', { visible: false }).catch(() => {});
+    showTexturePicker = true;
+  }
 
-function handleApplyTexture(rasterName: string) {
-  // Возвращаем нативный вьюпорт на место
-  invoke('vk_set_visible', { visible: true }).catch(() => {});
+  function handleApplyTexture(rasterName: string) {
+    // Возвращаем нативный вьюпорт на место
+    invoke('vk_set_visible', { visible: true }).catch(() => {});
 
-  showTexturePicker = false;
-  const root = $appSettings.gta_sa_path;
-  if (!root) return;
-  invoke('vk_apply_texture', { 
-    gtaRoot: root, 
-    txd: pickerTxdName,
-    rasterName 
-  }).then(() => {
-    status = `Текстура «${rasterName}» из ${pickerTxdName} применена`;
-  }).catch(e => {
-    status = `Ошибка: ${e}`;
-  });
-}
+    showTexturePicker = false;
+    const root = $appSettings.gta_sa_path;
+    if (!root) return;
+    invoke('vk_apply_texture', { 
+      gtaRoot: root, 
+      txd: pickerTxdName,
+      rasterName 
+    }).then(() => {
+      status = `Текстура «${rasterName}» из ${pickerTxdName} применена`;
+    }).catch(e => {
+      status = `Ошибка: ${e}`;
+    });
+  }
 
   function parseAssetLabel(label: string) {
     const m = label.match(/^(.*?)\s*\((\d+)\)\s*$/);
@@ -114,23 +118,59 @@ function handleApplyTexture(rasterName: string) {
   }
 
   function place(name?: string, modelId?: number) {
+    const root = $appSettings.gta_sa_path.trim();
+
+    if (!root) {
+      status = 'Укажи путь GTA SA в Настройках';
+      return;
+    }
+
     const n = name ?? placeName;
     const mid = modelId ?? placeModelId;
-    const obj: MapObj = { id: nextId++, name: n, modelId: mid, x: 0, y: 0, z: 0 };
-    objects = [...objects, obj];
-    selected = obj.id;
-    // Расставляем объекты по спирали чтобы не слипались
-    const idx = objects.length - 1;
-    const ox = Math.cos(idx * 0.7) * (2 + idx * 0.4);
-    const oy = Math.sin(idx * 0.7) * (2 + idx * 0.4);
-    const root = $appSettings.gta_sa_path;
-    if (root) {
-      invoke('vk_spawn_object', { gtaRoot: root, model: n, x: ox, y: oy, z: 0 })
-        .then(() => { status = `Спавн: ${n}`; })
-        .catch((e) => { status = `Ошибка спавна: ${e}`; });
+
+    // Расставляем новые модели по спирали.
+    const index = $sceneObjects.length;
+    const x = Math.cos(index * 0.7) * (2 + index * 0.4);
+    const y = Math.sin(index * 0.7) * (2 + index * 0.4);
+
+    addSceneObject({
+      name: n,
+      modelId: mid,
+      gtaRoot: root,
+      position: [x, y, 0],
+      rotationDeg: [0, 0, 0],
+      scale: 1
+    });
+
+    status = `Добавлен объект: ${n}`;
+  }
+
+  function updateSelectedAxis(
+    field: 'position' | 'rotationDeg',
+    axis: 0 | 1 | 2,
+    value: number
+  ) {
+    if (!selectedObject || !Number.isFinite(value)) return;
+
+    const next: [number, number, number] = [
+      ...(field === 'position'
+        ? selectedObject.position
+        : selectedObject.rotationDeg)
+    ];
+
+    next[axis] = value;
+
+    if (field === 'position') {
+      updateSceneObject(selectedObject.id, { position: next });
     } else {
-      status = `Укажи путь GTA SA в Настройках`;
+      updateSceneObject(selectedObject.id, { rotationDeg: next });
     }
+  }
+
+  function updateSelectedScale(value: number) {
+    if (!selectedObject || !Number.isFinite(value) || value <= 0) return;
+
+    updateSceneObject(selectedObject.id, { scale: value });
   }
 
   const list = $derived.by(() => {
@@ -160,6 +200,8 @@ function handleApplyTexture(rasterName: string) {
         status = await invoke<string>('init_vulkan', rect);
         vkReady = true;
 
+        setSceneRendererReady(true);
+
         // Автозагрузка тестовой текстуры
         if ($appSettings.gta_sa_path) {
           invoke('vk_load_texture', { gtaRoot: $appSettings.gta_sa_path, txd: 'generic' }).catch(() => {});
@@ -167,6 +209,7 @@ function handleApplyTexture(rasterName: string) {
       } catch (e) {
         status = `Vulkan error: ${e}`;
         vkReady = false;
+        setSceneRendererReady(false);
         console.error('init_vulkan', e);
       }
       ro = new ResizeObserver(() => {
@@ -187,6 +230,7 @@ function handleApplyTexture(rasterName: string) {
 
   onDestroy(() => {
     invoke('stop_vulkan').catch(() => {});
+    setSceneRendererReady(false)
   });
 </script>
 
@@ -229,18 +273,138 @@ function handleApplyTexture(rasterName: string) {
     </div>
 
     <div class="placed">
-      <div class="placed-head">На сцене ({objects.length})</div>
+      <div class="placed-head">На сцене ({$sceneObjects.length})</div>
       <div class="placed-list">
-        {#each objects as o}
-          <button class="prow" class:on={selected === o.id} onclick={() => (selected = o.id)}>
+        {#each $sceneObjects as o (o.id)}
+          <button
+            class="prow"
+            class:on={$selectedSceneObjectId === o.id}
+            onclick={() => selectSceneObject(o.id)}
+          >
             <span>{o.name}</span>
             <small>#{o.modelId}</small>
           </button>
         {/each}
-        {#if objects.length === 0}
+
+        {#if $sceneObjects.length === 0}
           <div class="empty">Двойной клик по ассету →</div>
         {/if}
       </div>
+
+      {#if selectedObject}
+        <div class="object-transform">
+          <div class="placed-head">Трансформация</div>
+
+          <div class="transform-grid">
+            <label>
+              X
+              <input
+                type="number"
+                step="0.1"
+                value={selectedObject.position[0]}
+                onchange={(event) =>
+                  updateSelectedAxis(
+                    'position',
+                    0,
+                    Number((event.currentTarget as HTMLInputElement).value)
+                  )}
+              />
+            </label>
+
+            <label>
+              Y
+              <input
+                type="number"
+                step="0.1"
+                value={selectedObject.position[1]}
+                onchange={(event) =>
+                  updateSelectedAxis(
+                    'position',
+                    1,
+                    Number((event.currentTarget as HTMLInputElement).value)
+                  )}
+              />
+            </label>
+
+            <label>
+              Z
+              <input
+                type="number"
+                step="0.1"
+                value={selectedObject.position[2]}
+                onchange={(event) =>
+                  updateSelectedAxis(
+                    'position',
+                    2,
+                    Number((event.currentTarget as HTMLInputElement).value)
+                  )}
+              />
+            </label>
+          </div>
+
+          <div class="transform-grid">
+            <label>
+              RX°
+              <input
+                type="number"
+                step="1"
+                value={selectedObject.rotationDeg[0]}
+                onchange={(event) =>
+                  updateSelectedAxis(
+                    'rotationDeg',
+                    0,
+                    Number((event.currentTarget as HTMLInputElement).value)
+                  )}
+              />
+            </label>
+
+            <label>
+              RY°
+              <input
+                type="number"
+                step="1"
+                value={selectedObject.rotationDeg[1]}
+                onchange={(event) =>
+                  updateSelectedAxis(
+                    'rotationDeg',
+                    1,
+                    Number((event.currentTarget as HTMLInputElement).value)
+                  )}
+              />
+            </label>
+
+            <label>
+              RZ°
+              <input
+                type="number"
+                step="1"
+                value={selectedObject.rotationDeg[2]}
+                onchange={(event) =>
+                  updateSelectedAxis(
+                    'rotationDeg',
+                    2,
+                    Number((event.currentTarget as HTMLInputElement).value)
+                  )}
+              />
+            </label>
+          </div>
+
+          <label class="scale-field">
+            Масштаб
+            <input
+              type="number"
+              min="0.001"
+              max="1000"
+              step="0.1"
+              value={selectedObject.scale}
+              onchange={(event) =>
+                updateSelectedScale(
+                  Number((event.currentTarget as HTMLInputElement).value)
+                )}
+            />
+          </label>
+        </div>
+      {/if}
     </div>
 
     {#if showTexturePicker}
@@ -271,15 +435,37 @@ function handleApplyTexture(rasterName: string) {
       </div>
       <div class="sep"></div>
       <div class="tool-group">
-        <button class="tbtn" onclick={() => panelRect().then((r) => invoke('resize_vulkan', r))} title="Переподключить вьюпорт">
+        <!-- Переподключение Vulkan viewport -->
+        <button
+          class="tbtn"
+          onclick={() => panelRect().then((r) => invoke('resize_vulkan', r))}
+          title="Переподключить вьюпорт"
+        >
           <RotateCcw size={15} />
         </button>
+
+        <!-- Reset Camera -->
+        <button
+          class="tbtn"
+          onclick={() =>
+            invoke('vk_reset_camera')
+              .then(() => (status = 'Камера сброшена'))
+              .catch((error) => (status = `Ошибка камеры: ${error}`))
+          }
+          title="Сбросить камеру"
+        >
+          <Focus size={15} />
+        </button>
+
+        <!-- Удаление выбранного объекта: оставь свой текущий обработчик -->
         <button
           class="tbtn danger"
           onclick={() => {
-            objects = objects.filter((o) => o.id !== selected);
-            selected = null;
+            if ($selectedSceneObjectId) {
+              removeSceneObject($selectedSceneObjectId);
+            }
           }}
+          disabled={!$selectedSceneObjectId}
           title="Удалить выбранный"
         >
           <Trash2 size={15} />
@@ -294,7 +480,7 @@ function handleApplyTexture(rasterName: string) {
 
       <div class="spacer"></div>
 
-      <span class="stat">Объектов: <b>{objects.length}</b></span>
+      <span class="stat">Объектов: <b>{$sceneObjects.length}</b></span>
       <span class="vk-chip" class:ok={vkReady}>
         <i class="pulse"></i>{vkReady ? 'Vulkan ON' : 'Vulkan OFF'}
       </span>
@@ -329,7 +515,9 @@ function handleApplyTexture(rasterName: string) {
     <!-- Статус-бар ПОД вьюпортом: подсказки управления -->
     <div class="vk-statusbar">
       <span class="hints"><b>СКМ</b> вращение · <b>Shift+СКМ</b> панорама · <b>Колесо</b> зум</span>
-      <span class="status-text">{loading ? '…' : status}</span>
+      <span class="status-text" title={$sceneSyncError || status}>
+        {$sceneSyncError ? `Ошибка сцены: ${$sceneSyncError}` : loading ? '…' : status}
+      </span>
     </div>
     
   </div>
@@ -459,4 +647,36 @@ function handleApplyTexture(rasterName: string) {
   }
   .hints b { color: var(--text-dim); font-weight: 600; }
   .status-text { max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .object-transform {
+    flex-shrink: 0;
+    padding: 8px 10px 10px;
+    border-top: 1px solid var(--border-soft);
+  }
+
+  .transform-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+    margin-bottom: 7px;
+  }
+
+  .transform-grid label,
+  .scale-field {
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: 4px;
+    color: var(--text-muted);
+    font-size: 10px;
+  }
+
+  .transform-grid input,
+  .scale-field input {
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+    padding: 5px;
+    font-size: 11px;
+  }
 </style>

@@ -1,0 +1,203 @@
+import { get, writable } from 'svelte/store';
+import { invoke } from '@tauri-apps/api/core';
+
+export type Vec3 = [number, number, number];
+
+export type SceneObject = {
+  id: string;
+  name: string;
+  modelId: number;
+  gtaRoot: string;
+  position: Vec3;
+  rotationDeg: Vec3;
+  scale: number;
+};
+
+type NewSceneObject = Omit<SceneObject, 'id'>;
+
+const MAX_HISTORY = 100;
+
+export const sceneObjects = writable<SceneObject[]>([]);
+export const selectedSceneObjectId = writable<string | null>(null);
+
+export const canUndoScene = writable(false);
+export const canRedoScene = writable(false);
+export const sceneSyncError = writable('');
+
+let undoStack: SceneObject[][] = [];
+let redoStack: SceneObject[][] = [];
+
+let previousScene = get(sceneObjects);
+let applyingHistory = false;
+let nextObjectId = 0;
+
+let rendererReady = false;
+let syncVersion = 0;
+let syncQueue: Promise<void> = Promise.resolve();
+
+function publishHistory() {
+  canUndoScene.set(undoStack.length > 0);
+  canRedoScene.set(redoStack.length > 0);
+}
+
+function pushHistory(stack: SceneObject[][], snapshot: SceneObject[]) {
+  stack.push(snapshot);
+
+  if (stack.length > MAX_HISTORY) {
+    stack.shift();
+  }
+}
+
+function scheduleSceneSync(snapshot: SceneObject[]) {
+  const version = ++syncVersion;
+
+  const objects = snapshot.map((object) => ({
+    id: object.id,
+    gtaRoot: object.gtaRoot,
+    model: object.name,
+    position: [...object.position],
+    rotationDeg: [...object.rotationDeg],
+    scale: object.scale
+  }));
+
+  syncQueue = syncQueue
+    .catch(() => undefined)
+    .then(async () => {
+      if (!rendererReady || version !== syncVersion) return;
+
+      try {
+        await invoke('vk_replace_scene', { objects });
+
+        if (version === syncVersion) {
+          sceneSyncError.set('');
+        }
+      } catch (error) {
+        if (version === syncVersion) {
+          sceneSyncError.set(String(error));
+        }
+      }
+    });
+}
+
+sceneObjects.subscribe((next) => {
+  if (next === previousScene) return;
+
+  if (!applyingHistory) {
+    pushHistory(undoStack, previousScene);
+    redoStack = [];
+  }
+
+  previousScene = next;
+
+  publishHistory();
+
+  if (rendererReady) {
+    scheduleSceneSync(next);
+  }
+});
+
+export function setSceneRendererReady(ready: boolean) {
+  if (rendererReady === ready) return;
+
+  rendererReady = ready;
+
+  if (ready) {
+    scheduleSceneSync(get(sceneObjects));
+  } else {
+    syncVersion++;
+  }
+}
+
+export function addSceneObject(data: NewSceneObject): string {
+  const id = `scene-${Date.now().toString(36)}-${(++nextObjectId).toString(36)}`;
+
+  const object: SceneObject = {
+    ...data,
+    id,
+    position: [...data.position],
+    rotationDeg: [...data.rotationDeg]
+  };
+
+  sceneObjects.update((objects) => [...objects, object]);
+  selectedSceneObjectId.set(id);
+
+  return id;
+}
+
+export function selectSceneObject(id: string | null) {
+  selectedSceneObjectId.set(id);
+}
+
+export function updateSceneObject(
+  id: string,
+  patch: Partial<Pick<SceneObject, 'position' | 'rotationDeg' | 'scale'>>
+) {
+  sceneObjects.update((objects) =>
+    objects.map((object) => {
+      if (object.id !== id) return object;
+
+      return {
+        ...object,
+        ...patch,
+        position: patch.position
+          ? [...patch.position]
+          : object.position,
+        rotationDeg: patch.rotationDeg
+          ? [...patch.rotationDeg]
+          : object.rotationDeg
+      };
+    })
+  );
+}
+
+export function removeSceneObject(id: string) {
+  sceneObjects.update((objects) =>
+    objects.filter((object) => object.id !== id)
+  );
+
+  if (get(selectedSceneObjectId) === id) {
+    selectedSceneObjectId.set(null);
+  }
+}
+
+function normalizeSelection(objects: SceneObject[]) {
+  const selected = get(selectedSceneObjectId);
+
+  if (selected && !objects.some((object) => object.id === selected)) {
+    selectedSceneObjectId.set(null);
+  }
+}
+
+export function undoScene(): boolean {
+  const snapshot = undoStack.pop();
+
+  if (!snapshot) return false;
+
+  pushHistory(redoStack, get(sceneObjects));
+
+  applyingHistory = true;
+  sceneObjects.set(snapshot);
+  applyingHistory = false;
+
+  normalizeSelection(snapshot);
+  publishHistory();
+
+  return true;
+}
+
+export function redoScene(): boolean {
+  const snapshot = redoStack.pop();
+
+  if (!snapshot) return false;
+
+  pushHistory(undoStack, get(sceneObjects));
+
+  applyingHistory = true;
+  sceneObjects.set(snapshot);
+  applyingHistory = false;
+
+  normalizeSelection(snapshot);
+  publishHistory();
+
+  return true;
+}

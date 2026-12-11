@@ -13,7 +13,7 @@ use super::init::{create_surface, init_gpu, Gpu};
 use super::mesh::{self, Mesh};
 use super::pipeline::{create_grid_pipeline, create_mesh_pipeline};
 use super::render_pass::{create_framebuffers, create_render_pass};
-use super::scene::{self, SceneId, SceneObject, SceneStore};
+use super::scene::{self, SceneId, SceneObject, SceneObjectSpec, SceneStore};
 use super::swapchain;
 use super::texture::{self, Texture};
 
@@ -93,6 +93,8 @@ impl Drop for DeviceIdleGuard<'_> {
 }
 
 pub struct VkHandle {
+    camera: SharedCam,
+    pub pending_scene_replace: Arc<Mutex<Option<Vec<SceneObjectSpec>>>>,
     pub hwnd: isize,
     pub scene: SceneId,
     stop: Arc<AtomicBool>,
@@ -140,25 +142,32 @@ pub fn start_on_hwnd(hwnd_val: isize, cam: SharedCam, scene_id: SceneId) -> Resu
     let pending = Arc::new(Mutex::new(None::<(String, String)>));
     let models = Arc::new(Mutex::new(Vec::<(String, String, [f32; 3])>::new()));
     let preview_requests = Arc::new(Mutex::new(None::<AssetPreviewRequest>));
+    let scene_replace = Arc::new(Mutex::new(None::<Vec<SceneObjectSpec>>));
     let hidden = Arc::new(AtomicBool::new(false));
     let stop_c = stop.clone();
     let resized_c = resized.clone();
     let pending_c = pending.clone();
     let models_c = models.clone();
+
     let preview_requests_c = preview_requests.clone();
+    let scene_replace_c = scene_replace.clone();
+    let cam_c = cam.clone();
     let scene_c = scene_id;
+
     let thread = std::thread::Builder::new()
         .name("vk-render".into())
         .spawn(move || {
             let hwnd = HWND(hwnd_val as *mut _);
+
             if let Err(e) = run_render(
                 hwnd,
                 &stop_c,
                 &resized_c,
-                &cam,
+                &cam_c,
                 &pending_c,
                 &models_c,
                 &preview_requests_c,
+                &scene_replace_c,
                 scene_c,
             ) {
                 eprintln!("[vulkan] render loop ended: {e:#}");
@@ -173,6 +182,8 @@ pub fn start_on_hwnd(hwnd_val: isize, cam: SharedCam, scene_id: SceneId) -> Resu
         pending_tex: pending,
         pending_models: models,
         pending_asset_preview: preview_requests,
+        camera: cam,
+        pending_scene_replace: scene_replace,
         hidden,
         thread: Some(thread),
     })
@@ -211,6 +222,33 @@ pub fn set_visible(h: &VkHandle, visible: bool) {
             if visible { SW_SHOW } else { SW_HIDE },
         );
     }
+}
+
+pub fn replace_scene(handle: &VkHandle, objects: Vec<SceneObjectSpec>) -> Result<(), String> {
+    if handle.scene != SceneId::Editor {
+        return Err("Замена объектов доступна только в Editor Scene".into());
+    }
+
+    let mut pending = handle
+        .pending_scene_replace
+        .lock()
+        .map_err(|error| error.to_string())?;
+
+    *pending = Some(objects);
+
+    Ok(())
+}
+
+pub fn reset_camera(handle: &VkHandle) -> Result<(), String> {
+    let mut camera = handle.camera.lock().map_err(|error| error.to_string())?;
+
+    if handle.scene == SceneId::AssetPreview {
+        camera.fit_preview();
+    } else {
+        camera.reset();
+    }
+
+    Ok(())
 }
 
 fn write_tex_set(gpu: &Gpu, set: vk::DescriptorSet, tex: &Texture<'_>) {
@@ -293,6 +331,7 @@ fn run_render(
     pending: &Mutex<Option<(String, String)>>,
     pending_models: &Mutex<Vec<(String, String, [f32; 3])>>,
     pending_asset_preview: &Mutex<Option<AssetPreviewRequest>>,
+    pending_scene_replace: &Mutex<Option<Vec<SceneObjectSpec>>>,
     scene_id: SceneId,
 ) -> Result<()> {
     let gpu = init_gpu().context("init_gpu")?;
@@ -493,6 +532,79 @@ fn run_render(
         sc.images_in_flight[idx as usize] = frame_sync.fences[frame];
         unsafe { gpu.device.reset_fences(&[frame_sync.fences[frame]])? };
 
+        // === Атомарное восстановление Editor Scene ===
+        if scene_id == SceneId::Editor {
+            let replacement_request = pending_scene_replace
+                .lock()
+                .map_err(|error| anyhow::anyhow!("Scene replacement queue poisoned: {error}"))?
+                .take();
+
+            if let Some(specs) = replacement_request {
+                let mut replacement = Vec::with_capacity(specs.len());
+                let mut load_error: Option<String> = None;
+
+                for spec in specs {
+                    let model = spec.model.clone();
+
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        scene::load_dff_to_scene(
+                            &gpu,
+                            &spec.gta_root,
+                            &spec.model,
+                            spec.position,
+                            all_sets[0],
+                            desc_pool.handle,
+                            tex_set_layout,
+                            &|g, s, t| write_tex_set(g, s, t),
+                        )
+                    }));
+
+                    match result {
+                        Ok(Ok(mut object)) => {
+                            object.id = spec.id;
+                            object.pos = spec.position;
+                            object.rot = spec.rotation_deg.map(f32::to_radians);
+                            object.scale = spec.scale;
+
+                            replacement.push(object);
+                        }
+
+                        Ok(Err(error)) => {
+                            load_error =
+                                Some(format!("Не удалось восстановить объект {model}: {error:#}"));
+                            break;
+                        }
+
+                        Err(_) => {
+                            load_error = Some(format!("Загрузчик модели {model} завершился panic"));
+                            break;
+                        }
+                    }
+                }
+
+                if let Some(error) = load_error {
+                    // Старую сцену сохраняем. Частично загруженная новая
+                    // сцена освободится через RAII.
+                    eprintln!("[vulkan] Scene replacement отклонён: {error}");
+                } else {
+                    unsafe {
+                        gpu.device
+                            .device_wait_idle()
+                            .context("wait for GPU before replacing Editor Scene")?;
+                    }
+
+                    let old = std::mem::replace(scenes.objects_mut(SceneId::Editor), replacement);
+
+                    drop(old);
+
+                    eprintln!(
+                        "[vulkan] Editor Scene восстановлена: {} объектов",
+                        scenes.objects(SceneId::Editor).len()
+                    );
+                }
+            }
+        }
+
         // === Загрузка DFF-моделей ===
         let reqs: Vec<(String, String, [f32; 3])> = if scene_id == SceneId::Editor {
             pending_models
@@ -578,6 +690,10 @@ fn run_render(
                                 clear_asset_preview_scene(&gpu, desc_pool.handle, &mut scenes)?;
 
                                 scenes.objects_mut(SceneId::AssetPreview).push(object);
+
+                                if let Ok(mut camera) = cam.lock() {
+                                    camera.fit_preview();
+                                }
 
                                 eprintln!("[vulkan] AssetPreview loaded: {}", model);
                             }

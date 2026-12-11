@@ -802,6 +802,8 @@ pub fn run() {
             commands::stop_asset_preview,
             commands::vk_load_texture,
             commands::vk_spawn_object,
+            commands::vk_replace_scene,
+            commands::vk_reset_camera,
             commands::vk_preview_object,
             commands::vk_clear_asset_preview,
             commands::vk_set_visible,

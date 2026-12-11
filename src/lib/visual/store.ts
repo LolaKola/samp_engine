@@ -22,6 +22,137 @@ import { generatePawnCode as genPawn } from './codegen';
 export type GraphView = 'event' | string;
 
 export const project = writable<VisualProject>(createEmptyProject('My Gamemode'));
+const MAX_VISUAL_HISTORY = 100;
+
+const visualUndoStack: VisualProject[] = [];
+const visualRedoStack: VisualProject[] = [];
+
+export const canUndoVisual = writable(false);
+export const canRedoVisual = writable(false);
+
+let lastProjectSnapshot = get(project);
+let applyingVisualHistory = false;
+
+let visualTransactionDepth = 0;
+let visualTransactionStart: VisualProject | null = null;
+
+function publishVisualHistory() {
+  canUndoVisual.set(visualUndoStack.length > 0);
+  canRedoVisual.set(visualRedoStack.length > 0);
+}
+
+function pushVisualUndo(snapshot: VisualProject) {
+  visualUndoStack.push(snapshot);
+
+  if (visualUndoStack.length > MAX_VISUAL_HISTORY) {
+    visualUndoStack.shift();
+  }
+}
+
+project.subscribe((next) => {
+  if (next === lastProjectSnapshot) return;
+
+  const previous = lastProjectSnapshot;
+  lastProjectSnapshot = next;
+
+  if (applyingVisualHistory) {
+    publishVisualHistory();
+    return;
+  }
+
+  if (visualTransactionDepth > 0) {
+    return;
+  }
+
+  pushVisualUndo(previous);
+  visualRedoStack.length = 0;
+
+  publishVisualHistory();
+});
+
+export function beginVisualHistoryTransaction() {
+  if (visualTransactionDepth === 0) {
+    visualTransactionStart = lastProjectSnapshot;
+  }
+
+  visualTransactionDepth++;
+}
+
+export function endVisualHistoryTransaction() {
+  if (visualTransactionDepth === 0) return;
+
+  visualTransactionDepth--;
+
+  if (visualTransactionDepth !== 0) return;
+
+  const before = visualTransactionStart;
+  visualTransactionStart = null;
+
+  if (before && before !== lastProjectSnapshot) {
+    pushVisualUndo(before);
+    visualRedoStack.length = 0;
+  }
+
+  publishVisualHistory();
+}
+
+function resetVisualHistory() {
+  visualUndoStack.length = 0;
+  visualRedoStack.length = 0;
+
+  visualTransactionDepth = 0;
+  visualTransactionStart = null;
+
+  lastProjectSnapshot = get(project);
+
+  publishVisualHistory();
+}
+
+function replaceProjectWithoutHistory(next: VisualProject) {
+  applyingVisualHistory = true;
+  project.set(next);
+  applyingVisualHistory = false;
+
+  resetVisualHistory();
+}
+
+export function undoVisual(): boolean {
+  if (visualTransactionDepth > 0) return false;
+
+  const snapshot = visualUndoStack.pop();
+
+  if (!snapshot) return false;
+
+  visualRedoStack.push(get(project));
+
+  applyingVisualHistory = true;
+  project.set(snapshot);
+  applyingVisualHistory = false;
+
+  lastProjectSnapshot = snapshot;
+  publishVisualHistory();
+
+  return true;
+}
+
+export function redoVisual(): boolean {
+  if (visualTransactionDepth > 0) return false;
+
+  const snapshot = visualRedoStack.pop();
+
+  if (!snapshot) return false;
+
+  pushVisualUndo(get(project));
+
+  applyingVisualHistory = true;
+  project.set(snapshot);
+  applyingVisualHistory = false;
+
+  lastProjectSnapshot = snapshot;
+  publishVisualHistory();
+
+  return true;
+}
 export const currentView = writable<GraphView>('event');
 export const selectedNodeIds = writable<Set<string>>(new Set());
 export const selectedVarId = writable<string | null>(null);
@@ -51,7 +182,7 @@ function resetVisualEditorState() {
 }
 
 export function resetVisualProject(name = 'My Gamemode') {
-  project.set(createEmptyProject(name));
+  replaceProjectWithoutHistory(createEmptyProject(name));
   resetVisualEditorState();
 }
 
@@ -473,7 +604,7 @@ export function loadProject(data: VisualProject) {
   if (!next.eventGraph.nodes.length) {
     next.eventGraph = createEmptyProject(next.name).eventGraph;
   }
-  project.set(next);
+  replaceProjectWithoutHistory(next);
   resetVisualEditorState();
 }
 
@@ -523,19 +654,21 @@ export function serializeVisualProject() {
 }
 
 export function loadVisualProject(data: VisualProject) {
-  // basic validation
   if (!data || data.version == null) return;
-  project.set({
+
+  const next: VisualProject = {
     version: 1,
     name: data.name || 'main',
     globals: data.globals || [],
     eventGraph: data.eventGraph || { nodes: [], connections: [] },
     functions: data.functions || []
-  });
-  if (!data.eventGraph?.nodes?.length) {
-    const empty = createEmptyProject(data.name || 'main');
-    project.set({ ...get(project), eventGraph: empty.eventGraph });
+  };
+
+  if (!next.eventGraph.nodes.length) {
+    next.eventGraph = createEmptyProject(next.name).eventGraph;
   }
+
+  replaceProjectWithoutHistory(next);
   resetVisualEditorState();
 }
 

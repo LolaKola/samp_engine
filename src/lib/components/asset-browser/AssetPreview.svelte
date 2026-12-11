@@ -2,14 +2,44 @@
   import type { AssetEntry } from './types';
   import { onMount } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
+  import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
 
   let {
     asset,
-    root
+    root,
+    onAssetDrop
   }: {
     asset: AssetEntry | null;
     root: string;
+    onAssetDrop?: (assetId: string) => void;
   } = $props();
+
+  let dropActive = $state(false);
+
+  function onPreviewDragOver(event: DragEvent) {
+    if (event.dataTransfer?.types.includes('application/x-samp-asset-id')) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'copy';
+      dropActive = true;
+    }
+  }
+
+  function onPreviewDrop(event: DragEvent) {
+    const id = event.dataTransfer?.getData('application/x-samp-asset-id');
+
+    if (!id) return;
+
+    event.preventDefault();
+    dropActive = false;
+
+    onAssetDrop?.(id);
+  }
+
+  function resetPreviewCamera() {
+    invoke('vk_reset_camera').catch((reason: unknown) => {
+      vkError = String(reason);
+    });
+  }
 
   let host: HTMLDivElement;
 
@@ -150,9 +180,24 @@
   });
 </script>
 
-<section class="preview-panel" aria-label="Предпросмотр ресурса">
+<section class="preview-panel" aria-label="Предпросмотр ресурса"
+  class:drop-active={dropActive}
+  ondragover={onPreviewDragOver}
+  ondragleave={() => (dropActive = false)}
+  ondrop={onPreviewDrop}
+>
   <header class="preview-header">
     <span class="preview-title">Предпросмотр</span>
+
+    {#if vkReady && asset?.kind === 'model'}
+      <button
+        class="camera-reset"
+        onclick={resetPreviewCamera}
+        title="Подогнать камеру под модель"
+      >
+        <RotateCcw size={13} />
+      </button>
+    {/if}
 
     {#if asset}
       <span class="preview-format">
@@ -352,5 +397,26 @@
     color: var(--text-muted);
     font-size: 10px;
     line-height: 1.45;
+  }
+
+  .preview-panel.drop-active {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+
+  .camera-reset {
+    display: grid;
+    width: 25px;
+    height: 25px;
+    flex-shrink: 0;
+    place-items: center;
+    border: 1px solid var(--border-soft);
+    border-radius: 6px;
+    color: var(--text-dim);
+  }
+
+  .camera-reset:hover {
+    border-color: var(--accent);
+    color: var(--accent);
   }
 </style>

@@ -68,6 +68,15 @@
           aria-pressed={selectedAssetId === asset.id}
           title={asset.name}
           onclick={() => onSelect(asset.id)}
+          draggable="true"
+          ondragstart={(event) => {
+            const transfer = event.dataTransfer;
+
+            if (!transfer) return;
+
+            transfer.setData('application/x-samp-asset-id', asset.id);
+            transfer.effectAllowed = 'copy';
+          }}
         >
           <span class="asset-format">
             {asset.format.toUpperCase()}
