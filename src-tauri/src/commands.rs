@@ -196,12 +196,19 @@ pub fn vk_preview_object(
     window: Window,
     gta_root: String,
     model: String,
+    txd_name: Option<String>,
 ) -> Result<(), String> {
     if gta_root.trim().is_empty() {
         return Err("Не указан путь к GTA SA".into());
     }
 
     dff_parser::validate_dff_name(&model)?;
+
+    let txd_name = txd_name.filter(|name| !name.trim().is_empty());
+
+    if let Some(name) = txd_name.as_deref() {
+        txd_parser::validate_txd_name(name)?;
+    }
 
     let state = window.state::<AppState>();
     let guard = state.renderer.lock().map_err(|e| e.to_string())?;
@@ -214,12 +221,11 @@ pub fn vk_preview_object(
         return Err("Renderer работает не в режиме AssetPreview".into());
     }
 
-    *vk.pending_asset_preview
-        .lock()
-        .map_err(|e| e.to_string())? =
+    *vk.pending_asset_preview.lock().map_err(|e| e.to_string())? =
         Some(renderer::AssetPreviewRequest::Load {
             gta_root,
             model,
+            txd_name,
         });
 
     Ok(())
@@ -239,9 +245,7 @@ pub fn vk_clear_asset_preview(window: Window) -> Result<(), String> {
         return Err("Renderer работает не в режиме AssetPreview".into());
     }
 
-    *vk.pending_asset_preview
-        .lock()
-        .map_err(|e| e.to_string())? =
+    *vk.pending_asset_preview.lock().map_err(|e| e.to_string())? =
         Some(renderer::AssetPreviewRequest::Clear);
 
     Ok(())

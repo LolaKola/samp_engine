@@ -27,6 +27,7 @@ pub enum AssetPreviewRequest {
     Load {
         gta_root: String,
         model: String,
+        txd_name: Option<String>,
     },
     Clear,
 }
@@ -138,8 +139,7 @@ pub fn start_on_hwnd(hwnd_val: isize, cam: SharedCam, scene_id: SceneId) -> Resu
     let resized = Arc::new(AtomicBool::new(true));
     let pending = Arc::new(Mutex::new(None::<(String, String)>));
     let models = Arc::new(Mutex::new(Vec::<(String, String, [f32; 3])>::new()));
-    let preview_requests =
-        Arc::new(Mutex::new(None::<AssetPreviewRequest>));
+    let preview_requests = Arc::new(Mutex::new(None::<AssetPreviewRequest>));
     let hidden = Arc::new(AtomicBool::new(false));
     let stop_c = stop.clone();
     let resized_c = resized.clone();
@@ -250,30 +250,29 @@ fn load_asset_preview_object<'gpu>(
     gpu: &'gpu Gpu,
     root: &str,
     model: &str,
+    txd_name: Option<&str>,
     cur_tex: &Texture<'gpu>,
     descriptor_pool: vk::DescriptorPool,
     model_layouts: &[vk::DescriptorSetLayout],
 ) -> Result<SceneObject<'gpu>> {
-    dff_parser::validate_dff_name(model)
-        .map_err(anyhow::Error::msg)?;
+    dff_parser::validate_dff_name(model).map_err(anyhow::Error::msg)?;
 
     let model_alloc_info = vk::DescriptorSetAllocateInfo::default()
         .descriptor_pool(descriptor_pool)
         .set_layouts(model_layouts);
 
-    let model_sets = unsafe {
-        gpu.device.allocate_descriptor_sets(&model_alloc_info)?
-    };
+    let model_sets = unsafe { gpu.device.allocate_descriptor_sets(&model_alloc_info)? };
 
     let model_set = *model_sets
         .first()
         .ok_or_else(|| anyhow::anyhow!("Не удалось выделить Preview DescriptorSet"))?;
 
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        scene::load_dff_to_scene(
+        scene::load_dff_to_scene_with_txd(
             gpu,
             root,
             model,
+            txd_name,
             [0.0, 0.0, 0.0],
             cur_tex,
             model_set,
@@ -285,23 +284,13 @@ fn load_asset_preview_object<'gpu>(
         Ok(Ok(object)) => Ok(object),
 
         Ok(Err(error)) => {
-            free_preview_descriptor_set(
-                gpu,
-                descriptor_pool,
-                model_set,
-                model,
-            );
+            free_preview_descriptor_set(gpu, descriptor_pool, model_set, model);
 
             Err(error)
         }
 
         Err(_) => {
-            free_preview_descriptor_set(
-                gpu,
-                descriptor_pool,
-                model_set,
-                model,
-            );
+            free_preview_descriptor_set(gpu, descriptor_pool, model_set, model);
 
             Err(anyhow::anyhow!(
                 "DFF parser panicked while loading Preview model: {model}"
@@ -637,28 +626,27 @@ fn run_render(
         if scene_id == SceneId::AssetPreview {
             let preview_request = pending_asset_preview
                 .lock()
-                .map_err(|error| {
-                    anyhow::anyhow!("AssetPreview request queue poisoned: {error}")
-                })?
+                .map_err(|error| anyhow::anyhow!("AssetPreview request queue poisoned: {error}"))?
                 .take();
 
             if let Some(request) = preview_request {
                 match request {
                     AssetPreviewRequest::Clear => {
-                        clear_asset_preview_scene(
-                            &gpu,
-                            desc_pool.handle,
-                            &mut scenes,
-                        )?;
+                        clear_asset_preview_scene(&gpu, desc_pool.handle, &mut scenes)?;
 
                         eprintln!("[vulkan] AssetPreview cleared");
                     }
 
-                    AssetPreviewRequest::Load { gta_root, model } => {
+                    AssetPreviewRequest::Load {
+                        gta_root,
+                        model,
+                        txd_name,
+                    } => {
                         match load_asset_preview_object(
                             &gpu,
                             &gta_root,
                             &model,
+                            txd_name.as_deref(),
                             &cur_tex,
                             desc_pool.handle,
                             &model_layouts,
@@ -666,20 +654,11 @@ fn run_render(
                             Ok(object) => {
                                 // Новая модель уже загружена.
                                 // Теперь безопасно заменяем предыдущую.
-                                clear_asset_preview_scene(
-                                    &gpu,
-                                    desc_pool.handle,
-                                    &mut scenes,
-                                )?;
+                                clear_asset_preview_scene(&gpu, desc_pool.handle, &mut scenes)?;
 
-                                scenes
-                                    .objects_mut(SceneId::AssetPreview)
-                                    .push(object);
+                                scenes.objects_mut(SceneId::AssetPreview).push(object);
 
-                                eprintln!(
-                                    "[vulkan] AssetPreview loaded: {}",
-                                    model
-                                );
+                                eprintln!("[vulkan] AssetPreview loaded: {}", model);
                             }
 
                             Err(error) => {

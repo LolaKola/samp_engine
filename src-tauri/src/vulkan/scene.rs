@@ -127,11 +127,74 @@ pub fn convert_dff_vertices(positions: &[f32], uvs: &[f32], nverts: usize) -> Ve
     verts
 }
 
-/// Загрузить DFF-модель из очереди и создать SceneObject
+/// Формирует порядок поиска TXD:
+/// 1. Словарь из IDE.
+/// 2. Словарь с именем модели, если он ещё не проверялся.
+fn preview_txd_candidates<'a>(model: &'a str, preferred_txd: Option<&'a str>) -> Vec<&'a str> {
+    let mut candidates = Vec::with_capacity(2);
+
+    if let Some(name) = preferred_txd.filter(|name| !name.trim().is_empty()) {
+        candidates.push(name);
+    }
+
+    if !candidates
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(model))
+    {
+        candidates.push(model);
+    }
+
+    candidates
+}
+
+/// Загружает первый подходящий TXD по заданному порядку.
+fn load_preview_txd_rasters(
+    root: &str,
+    model: &str,
+    preferred_txd: Option<&str>,
+) -> Option<Vec<txd_parser::TxdRaster>> {
+    for candidate in preview_txd_candidates(model, preferred_txd) {
+        match txd_parser::load_txd_rasters(root, candidate) {
+            Ok(rasters) if !rasters.is_empty() => {
+                eprintln!("[scene] DFF {}: выбран TXD {}", model, candidate);
+
+                return Some(rasters);
+            }
+
+            Ok(_) => {
+                eprintln!("[scene] TXD {} не содержит растров", candidate);
+            }
+
+            Err(error) => {
+                eprintln!(
+                    "[scene] Не удалось загрузить TXD {} для {}: {}",
+                    candidate, model, error
+                );
+            }
+        }
+    }
+
+    None
+}
+
 pub fn load_dff_to_scene<'gpu>(
     gpu: &'gpu Gpu,
     root: &str,
     model: &str,
+    pos: [f32; 3],
+    cur_tex: &Texture<'gpu>,
+    set: vk::DescriptorSet,
+    write_tex_set: &dyn Fn(&Gpu, vk::DescriptorSet, &Texture<'gpu>),
+) -> Result<SceneObject<'gpu>> {
+    load_dff_to_scene_with_txd(gpu, root, model, None, pos, cur_tex, set, write_tex_set)
+}
+
+/// Загрузить DFF-модель из очереди и создать SceneObject
+pub fn load_dff_to_scene_with_txd<'gpu>(
+    gpu: &'gpu Gpu,
+    root: &str,
+    model: &str,
+    txd_name: Option<&str>,
     pos: [f32; 3],
     cur_tex: &Texture<'gpu>,
     set: vk::DescriptorSet,
@@ -147,20 +210,25 @@ pub fn load_dff_to_scene<'gpu>(
     let verts = convert_dff_vertices(&m.positions, &m.uvs, nverts);
     let gm = Mesh::new(gpu, &verts, &m.indices)?;
 
-    // Текстура: ищем в TXD с именем модели
+    // Сначала используем TXD из IDE, затем fallback по имени модели.
     let mut tex: Option<Texture> = None;
-    if let Ok(rasters) = txd_parser::load_txd_rasters(root, model) {
+
+    if let Some(rasters) = load_preview_txd_rasters(root, model, txd_name) {
         let want = dff.texture_names.first().cloned();
+
         let pick = want
             .as_ref()
             .and_then(|w| rasters.iter().find(|r| r.name.eq_ignore_ascii_case(w)))
             .or_else(|| rasters.iter().find(|r| r.width >= 16 && r.height >= 16))
             .or_else(|| rasters.first());
+
         if let Some(p) = pick {
             tex = texture::create_texture_rgba(gpu, p.width, p.height, &p.rgba).ok();
+
             eprintln!("[scene] DFF {}: {} verts, tex={}", model, nverts, p.name);
         }
     }
+
     if let Some(t) = &tex {
         write_tex_set(gpu, set, t);
     } else {
@@ -263,4 +331,28 @@ mod scene_store_tests {
         assert!(scenes.objects(SceneId::AssetPreview).is_empty());
         assert_eq!(scenes.objects(SceneId::Editor).len(), 1);
     }
+}
+
+#[test]
+fn preview_prefers_ide_txd_before_model_name() {
+    assert_eq!(
+        preview_txd_candidates("vehicle", Some("vehicles")),
+        vec!["vehicles", "vehicle"]
+    );
+}
+
+#[test]
+fn preview_does_not_duplicate_same_txd() {
+    assert_eq!(
+        preview_txd_candidates("vehicle", Some("Vehicle")),
+        vec!["Vehicle"]
+    );
+}
+
+#[test]
+fn preview_falls_back_when_ide_txd_is_empty() {
+    assert_eq!(
+        preview_txd_candidates("vehicle", Some("  ")),
+        vec!["vehicle"]
+    );
 }

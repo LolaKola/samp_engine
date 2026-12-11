@@ -135,7 +135,8 @@
 
           await invoke('vk_preview_object', {
             gtaRoot,
-            model: selected.name
+            model: selected.name,
+            txdName: selected.txd_name?.trim() || null
           });
         } else {
           await invoke('vk_clear_asset_preview');

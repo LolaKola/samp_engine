@@ -4,6 +4,8 @@ use std::path::{Component, Path, PathBuf};
 
 const MAX_IMG_ENTRIES: usize = 100_000;
 const MAX_DFF_SIZE: u64 = 32 * 1024 * 1024;
+const MAX_DFF_MATERIALS: usize = 4096;
+const MAX_DFF_MORPH_TARGETS: usize = 8;
 const IMG_SECTOR_SIZE: u64 = 2048;
 
 const ID_STRUCT: u32 = 0x01;
@@ -34,6 +36,9 @@ pub struct DffMesh {
     pub normals: Vec<f32>,
     pub uvs: Vec<f32>, // uv uv ...
     pub indices: Vec<u32>,
+
+    pub triangle_materials: Vec<u16>,
+    pub material_texture_names: Vec<Option<String>>,
 }
 
 /// Модель = геометрия + имена текстур из материалов (для поиска в TXD)
@@ -62,6 +67,11 @@ impl<'a> Reader<'a> {
         let v = u32::from_le_bytes(self.data[self.pos..self.pos + 4].try_into().ok()?);
         self.pos += 4;
         Some(v)
+    }
+    fn u8(&mut self) -> Option<u8> {
+        let value = *self.data.get(self.pos)?;
+        self.pos += 1;
+        Some(value)
     }
     fn u16(&mut self) -> Option<u16> {
         if self.remaining() < 2 {
@@ -99,155 +109,292 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn parse_geometry_body(data: &[u8]) -> Option<(Vec<f32>, Vec<f32>, Vec<f32>, Vec<u32>)> {
+fn parse_geometry_body(data: &[u8]) -> Option<(Vec<f32>, Vec<f32>, Vec<f32>, Vec<u32>, Vec<u16>)> {
     let mut r = Reader::new(data);
-    // Geometry struct often starts with flags, numTris, numVerts, numMorphTargets
-    let flags = r.u32()?;
-    let num_tris = r.u32()? as usize;
-    let num_verts = r.u32()? as usize;
-    let _num_morph = r.u32()?;
 
-    if num_verts == 0 || num_verts > 200_000 || num_tris > 400_000 {
+    // RenderWare Geometry STRUCT:
+    // flags(u16), UV count(u8), native flags(u8),
+    // triangle count, vertex count, morph target count.
+    let flags = r.u16()?;
+    let tex_coord_count = r.u8()? as usize;
+    let _native_geometry_flags = r.u8()?;
+
+    let num_tris = usize::try_from(r.u32()?).ok()?;
+    let num_verts = usize::try_from(r.u32()?).ok()?;
+    let num_morph_targets = usize::try_from(r.u32()?).ok()?;
+
+    if num_verts == 0
+        || num_verts > 200_000
+        || num_tris == 0
+        || num_tris > 400_000
+        || num_morph_targets == 0
+        || num_morph_targets > MAX_DFF_MORPH_TARGETS
+        || tex_coord_count > 8
+    {
         return None;
     }
 
     let mut positions = Vec::with_capacity(num_verts * 3);
     let mut normals = Vec::new();
     let mut uvs = Vec::new();
-    let mut indices = Vec::new();
 
-    // Skip optional sphere / unknown depending on version — try heuristic
-    // Many SA DFFs: after header come triangles (uint32 each: 2 idx + 2 idx + 2 idx + 2 flags) then colors then UV then verts
+    let mut indices = Vec::with_capacity(num_tris * 3);
+    let mut triangle_materials = Vec::with_capacity(num_tris);
 
-    // SA typical layout after struct header inside geometry:
-    // - if not native: color (optional), UV, verts, then morph
-    // We'll scan child chunks outside; here parse STRUCT payload carefully.
+    // RpGeometryFlag::PRELIT.
+    if flags & 0x08 != 0 {
+        r.slice(num_verts.checked_mul(4)?)?;
+    }
 
-    // For RW 3.6 (SA): after 16-byte header in struct:
-    // triangles: num_tris * 8 bytes (3xu16 indices + u16 flags)
-    // if prelit: num_verts * 4
-    // tex coords sets...
+    // RpGeometryFlag::TEXTURED | RpGeometryFlag::TEXTURED2.
+    let has_textures = flags & (0x04 | 0x80) != 0;
 
-    let has_verts = true;
+    let uv_sets = if has_textures {
+        tex_coord_count.max(1)
+    } else {
+        0
+    };
 
-    // RW 3.6 (GTA SA) flags:
-    // bit 0: normals present
-    // bit 1: prelit colors present
-    // bit 2: texturing (UVs)
-    // bits 16-23: number of UV sets
-    let has_normals = (flags & 0x01) != 0;
-    let has_prelit = (flags & 0x08) != 0;
-    let tex_sets = ((flags >> 16) & 0xFF) as usize;
-    let has_tex = tex_sets > 0 || (flags & 0x04) != 0;
+    for set in 0..uv_sets {
+        for _ in 0..num_verts {
+            let u = r.f32()?;
+            let v = r.f32()?;
 
-    // triangles
+            if set == 0 {
+                uvs.push(u);
+                uvs.push(v);
+            }
+        }
+    }
+
+    // RpTriangle:
+    // vertex2, vertex1, material index, vertex3.
     for _ in 0..num_tris {
-        let a = r.u16()? as u32;
-        let b = r.u16()? as u32;
-        let c = r.u16()? as u32;
-        let _flags = r.u16()?;
-        indices.push(a);
-        indices.push(b);
-        indices.push(c);
+        let vertex2 = r.u16()? as u32;
+        let vertex1 = r.u16()? as u32;
+        let material_index = r.u16()?;
+        let vertex3 = r.u16()? as u32;
+
+        if vertex1 >= num_verts as u32 || vertex2 >= num_verts as u32 || vertex3 >= num_verts as u32
+        {
+            return None;
+        }
+
+        indices.extend_from_slice(&[vertex1, vertex2, vertex3]);
+
+        triangle_materials.push(material_index);
     }
 
-    if has_prelit {
-        r.skip(num_verts * 4);
-    }
+    // Морф-цели содержат bounding sphere,
+    // флаги вершин и нормалей, затем соответствующие массивы.
+    for morph_index in 0..num_morph_targets {
+        r.slice(16)?;
 
-    if has_tex || tex_sets > 0 {
-        let sets = if tex_sets > 0 { tex_sets } else { 1 };
-        for s in 0..sets {
+        let has_vertices = r.u32()? != 0;
+        let has_normals = r.u32()? != 0;
+
+        if morph_index == 0 && !has_vertices {
+            return None;
+        }
+
+        if has_vertices {
             for _ in 0..num_verts {
-                let u = r.f32()?;
-                let v = r.f32()?;
-                if s == 0 {
-                    uvs.push(u);
-                    uvs.push(v);
+                let vertex = [r.f32()?, r.f32()?, r.f32()?];
+
+                if !vertex.iter().all(|value| value.is_finite()) {
+                    return None;
+                }
+
+                if morph_index == 0 {
+                    positions.extend_from_slice(&vertex);
+                }
+            }
+        }
+
+        if has_normals {
+            for _ in 0..num_verts {
+                let normal = [r.f32()?, r.f32()?, r.f32()?];
+
+                if !normal.iter().all(|value| value.is_finite()) {
+                    return None;
+                }
+
+                if morph_index == 0 {
+                    normals.extend_from_slice(&normal);
                 }
             }
         }
     }
 
-    // vertices
-    if has_verts {
-        for _ in 0..num_verts {
-            positions.push(r.f32()?);
-            positions.push(r.f32()?);
-            positions.push(r.f32()?);
-        }
-    }
-
-    // normals optional after verts
-    if has_normals && r.remaining() >= num_verts * 12 {
-        for _ in 0..num_verts {
-            normals.push(r.f32()?);
-            normals.push(r.f32()?);
-            normals.push(r.f32()?);
-        }
-    }
-
-    if positions.len() < 9 || indices.is_empty() {
+    if positions.len() != num_verts * 3
+        || indices.is_empty()
+        || triangle_materials.len() != num_tris
+    {
         return None;
     }
-    Some((positions, normals, uvs, indices))
+
+    Some((positions, normals, uvs, indices, triangle_materials))
 }
 
 fn walk(data: &[u8], depth: usize, out: &mut Vec<DffMesh>, name: &str) {
     if depth > 24 {
         return;
     }
+
     let mut r = Reader::new(data);
+
     while r.remaining() >= 12 {
-        let start = r.pos;
-        let Some((id, size, _ver)) = r.chunk_header() else {
+        let Some((id, size, _version)) = r.chunk_header() else {
             break;
         };
-        let payload_len = size as usize;
-        if r.remaining() < payload_len {
+
+        let Ok(payload_size) = usize::try_from(size) else {
             break;
-        }
-        let payload = &r.data[r.pos..r.pos + payload_len];
-        r.pos += payload_len;
+        };
+
+        let Some(payload) = r.slice(payload_size) else {
+            break;
+        };
 
         match id {
             ID_CLUMP | ID_GEOMETRYLIST | ID_ATOMIC | ID_FRAMELIST | ID_MATLIST | ID_EXTENSION => {
                 walk(payload, depth + 1, out, name);
             }
+
             ID_GEOMETRY => {
-                // geometry contains STRUCT + material list + morph etc.
                 let mut gr = Reader::new(payload);
+
+                let mut geometry = None;
+                let mut material_texture_names = Vec::new();
+
                 while gr.remaining() >= 12 {
                     let Some((cid, csize, _)) = gr.chunk_header() else {
                         break;
                     };
-                    let plen = csize as usize;
-                    if gr.remaining() < plen {
+
+                    let Ok(chunk_size) = usize::try_from(csize) else {
                         break;
-                    }
-                    let chunk = &gr.data[gr.pos..gr.pos + plen];
-                    gr.pos += plen;
-                    if cid == ID_STRUCT {
-                        if let Some((pos, norm, uv, idx)) = parse_geometry_body(chunk) {
-                            out.push(DffMesh {
-                                name: name.to_string(),
-                                positions: pos,
-                                normals: norm,
-                                uvs: uv,
-                                indices: idx,
-                            });
+                    };
+
+                    let Some(chunk) = gr.slice(chunk_size) else {
+                        break;
+                    };
+
+                    match cid {
+                        ID_STRUCT => {
+                            geometry = parse_geometry_body(chunk);
                         }
-                    } else if cid == ID_EXTENSION || cid == ID_MATLIST {
-                        walk(chunk, depth + 1, out, name);
+
+                        ID_MATLIST => {
+                            material_texture_names = parse_material_list(chunk);
+                        }
+
+                        _ => {}
                     }
                 }
+
+                if let Some((pos, norm, uv, idx, triangle_materials)) = geometry {
+                    out.push(DffMesh {
+                        name: name.to_string(),
+                        positions: pos,
+                        normals: norm,
+                        uvs: uv,
+                        indices: idx,
+                        triangle_materials,
+                        material_texture_names,
+                    });
+                }
             }
+
             _ => {}
         }
-        if start == r.pos {
+    }
+}
+
+/// Читает Material List и восстанавливает соответствие
+/// между индексами материалов и именами diffuse-текстур.
+///
+/// Индекс -1 означает новый Material chunk.
+/// Неотрицательный индекс ссылается на ранее добавленный материал.
+fn parse_material_list(data: &[u8]) -> Vec<Option<String>> {
+    let mut reader = Reader::new(data);
+
+    let mut material_indices: Option<Vec<i32>> = None;
+    let mut material_chunks: Vec<Option<String>> = Vec::new();
+
+    while reader.remaining() >= 12 {
+        let Some((id, size, _version)) = reader.chunk_header() else {
             break;
+        };
+
+        let Ok(payload_size) = usize::try_from(size) else {
+            break;
+        };
+
+        let Some(payload) = reader.slice(payload_size) else {
+            break;
+        };
+
+        match id {
+            ID_STRUCT => {
+                let mut structure = Reader::new(payload);
+
+                let Some(count) = structure
+                    .u32()
+                    .and_then(|value| usize::try_from(value).ok())
+                else {
+                    return Vec::new();
+                };
+
+                if count > MAX_DFF_MATERIALS {
+                    return Vec::new();
+                }
+
+                let mut indices = Vec::with_capacity(count);
+
+                for _ in 0..count {
+                    let Some(index) = structure.u32() else {
+                        return Vec::new();
+                    };
+
+                    indices.push(index as i32);
+                }
+
+                material_indices = Some(indices);
+            }
+
+            ID_MATERIAL => {
+                let mut names = Vec::new();
+
+                collect_texture_names(payload, &mut names, 0);
+
+                material_chunks.push(names.into_iter().next());
+            }
+
+            _ => {}
         }
     }
+
+    let Some(indices) = material_indices else {
+        return material_chunks;
+    };
+
+    let mut resolved = Vec::with_capacity(indices.len());
+    let mut new_materials = material_chunks.into_iter();
+
+    for index in indices {
+        let texture_name = if index == -1 {
+            new_materials.next().unwrap_or(None)
+        } else if index >= 0 {
+            resolved.get(index as usize).cloned().unwrap_or(None)
+        } else {
+            None
+        };
+
+        resolved.push(texture_name);
+    }
+
+    resolved
 }
 
 /// Рекурсивно собираем имена текстур: чанк 0x06 (Texture) → Extension 0x03 → String 0x02
@@ -275,6 +422,7 @@ fn collect_texture_names(data: &[u8], out: &mut Vec<String>, depth: usize) {
             }
             collect_names_from_extension(&mut tr, out, depth + 1);
         } else if id == ID_MATLIST
+            || id == ID_MATERIAL
             || id == ID_EXTENSION
             || id == ID_CLUMP
             || id == ID_GEOMETRYLIST
@@ -749,5 +897,114 @@ mod tests {
 
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("Неподдерживаемый формат IMG"));
+    }
+
+    fn make_rw_chunk(id: u32, payload: &[u8]) -> Vec<u8> {
+        let mut chunk = Vec::new();
+
+        chunk.extend_from_slice(&id.to_le_bytes());
+        chunk.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        chunk.extend_from_slice(&0x1803_FFFFu32.to_le_bytes());
+        chunk.extend_from_slice(payload);
+
+        chunk
+    }
+
+    fn make_rw_string(value: &str) -> Vec<u8> {
+        let mut payload = Vec::new();
+
+        payload.extend_from_slice(&(value.len() as u32).to_le_bytes());
+        payload.extend_from_slice(value.as_bytes());
+
+        make_rw_chunk(ID_STRING, &payload)
+    }
+
+    fn make_test_material(texture_name: &str) -> Vec<u8> {
+        let structure = make_rw_chunk(ID_STRUCT, &[0; 4]);
+
+        let mut texture_payload = structure.clone();
+        texture_payload.extend(make_rw_string(texture_name));
+
+        let texture = make_rw_chunk(ID_TEXTURE, &texture_payload);
+
+        let mut material_payload = structure;
+        material_payload.extend(texture);
+
+        make_rw_chunk(ID_MATERIAL, &material_payload)
+    }
+
+    #[test]
+    fn parses_geometry_triangle_material_indices() {
+        let mut data = Vec::new();
+
+        // Geometry STRUCT header.
+        data.extend_from_slice(&0x04u16.to_le_bytes());
+        data.push(1); // UV sets
+        data.push(0); // Native geometry flags
+
+        data.extend_from_slice(&2u32.to_le_bytes()); // triangles
+        data.extend_from_slice(&4u32.to_le_bytes()); // vertices
+        data.extend_from_slice(&1u32.to_le_bytes()); // morph targets
+
+        // Four UV coordinates.
+        for value in [0.0f32, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0] {
+            data.extend_from_slice(&value.to_le_bytes());
+        }
+
+        // vertex2, vertex1, material ID, vertex3.
+        for (v2, v1, material, v3) in [(1u16, 0u16, 0u16, 2u16), (2, 1, 1, 3)] {
+            data.extend_from_slice(&v2.to_le_bytes());
+            data.extend_from_slice(&v1.to_le_bytes());
+            data.extend_from_slice(&material.to_le_bytes());
+            data.extend_from_slice(&v3.to_le_bytes());
+        }
+
+        // Bounding sphere.
+        for value in [0.0f32, 0.0, 0.0, 1.0] {
+            data.extend_from_slice(&value.to_le_bytes());
+        }
+
+        data.extend_from_slice(&1u32.to_le_bytes()); // Has vertices.
+        data.extend_from_slice(&0u32.to_le_bytes()); // No normals.
+
+        for value in [
+            0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0,
+        ] {
+            data.extend_from_slice(&value.to_le_bytes());
+        }
+
+        let parsed = parse_geometry_body(&data).unwrap();
+
+        assert_eq!(parsed.3, vec![0, 1, 2, 1, 2, 3]);
+        assert_eq!(parsed.4, vec![0, 1]);
+        assert_eq!(parsed.0.len(), 12);
+        assert_eq!(parsed.2.len(), 8);
+    }
+
+    #[test]
+    fn resolves_referenced_materials_in_material_list() {
+        let mut structure_data = Vec::new();
+
+        structure_data.extend_from_slice(&3u32.to_le_bytes());
+
+        for index in [-1i32, 0, -1] {
+            structure_data.extend_from_slice(&index.to_le_bytes());
+        }
+
+        let mut material_list = make_rw_chunk(ID_STRUCT, &structure_data);
+
+        material_list.extend(make_test_material("body"));
+        material_list.extend(make_test_material("window"));
+
+        let materials = parse_material_list(&material_list);
+
+        assert_eq!(
+            materials,
+            vec![
+                Some("body".to_string()),
+                Some("body".to_string()),
+                Some("window".to_string()),
+            ]
+        );
     }
 }
