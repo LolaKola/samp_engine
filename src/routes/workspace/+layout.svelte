@@ -10,6 +10,7 @@
   import DialogEditorPanel from '$lib/components/panels/DialogEditorPanel.svelte';
   import TextDrawEditorPanel from '$lib/components/panels/TextDrawEditorPanel.svelte';
   import AccessoriesPanel from '$lib/components/panels/AccessoriesPanel.svelte';
+  import AssetBrowserPanel from '$lib/components/panels/AssetBrowserPanel.svelte';
   import { activeModule, type ModuleId } from '$lib/stores/app';
 
   let { children } = $props();
@@ -17,6 +18,7 @@
   activeModule.subscribe((v) => (active = v));
 
   const labels: Record<string, string> = {
+    assets: 'Ресурсы',
     editor: 'Редактор', compiler: 'Компилятор', map: 'Map Editor', project: 'Проект',
     server: 'Сервер', cfg: 'server.cfg', settings: 'Настройки', dialogs: 'Диалоги',
     ui_builder: 'UI / HUD', accessories: 'Аксессуары'
@@ -28,6 +30,7 @@
   <main class="workspace">
     {#if active === 'editor'}<EditorPanel />
     {:else if active === 'compiler'}<CompilerPanel />
+    {:else if active === 'assets'}<AssetBrowserPanel />
     {:else if active === 'map'}<MapPanel />
     {:else if active === 'project'}<ProjectPanel />
     {:else if active === 'server'}<ServerPanel />

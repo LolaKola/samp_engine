@@ -7,6 +7,8 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+const MAX_IMG_ENTRIES: usize = 100_000;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct GtaScan {
     pub root: String,
@@ -145,27 +147,110 @@ pub fn resolve_img_path_in_root(root: &Path, requested: &str) -> Result<PathBuf,
 }
 
 pub fn list_img_entries(path: &Path) -> Result<Vec<ImgEntry>, String> {
-    let mut f = File::open(path).map_err(|e| e.to_string())?;
-    let mut magic = [0u8; 4];
-    f.read_exact(&mut magic).map_err(|e| e.to_string())?;
-    let mut num_buf = [0u8; 4];
-    f.read_exact(&mut num_buf).map_err(|e| e.to_string())?;
-    let num = u32::from_le_bytes(num_buf) as usize;
+    let metadata =
+        fs::symlink_metadata(path).map_err(|e| format!("Не удалось проверить IMG: {e}"))?;
 
-    let mut entries = Vec::with_capacity(num.min(50_000));
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err("IMG должен быть обычным файлом".into());
+    }
+
+    let file_len = metadata.len();
+
+    if file_len < 8 {
+        return Err("Некорректный IMG: слишком маленький заголовок".into());
+    }
+
+    let mut file = File::open(path).map_err(|e| format!("Не удалось открыть IMG: {e}"))?;
+
+    let opened_metadata = file
+        .metadata()
+        .map_err(|e| format!("Не удалось проверить открытый IMG: {e}"))?;
+
+    if !opened_metadata.is_file() || opened_metadata.len() != file_len {
+        return Err("IMG изменился во время открытия".into());
+    }
+
+    let mut header = [0u8; 8];
+
+    file.read_exact(&mut header)
+        .map_err(|e| format!("Не удалось прочитать заголовок IMG: {e}"))?;
+
+    if &header[0..4] != b"VER2" && &header[0..4] != b"VER3" {
+        return Err("Неподдерживаемый формат IMG: ожидался VER2 или VER3".into());
+    }
+
+    let num = u32::from_le_bytes(header[4..8].try_into().unwrap()) as usize;
+
+    if num > MAX_IMG_ENTRIES {
+        return Err(format!("IMG содержит слишком много записей: {num}"));
+    }
+
+    let directory_size = (num as u64)
+        .checked_mul(32)
+        .ok_or_else(|| "Переполнение размера таблицы IMG".to_string())?;
+
+    let directory_end = 8u64
+        .checked_add(directory_size)
+        .ok_or_else(|| "Переполнение границ таблицы IMG".to_string())?;
+
+    if directory_end > file_len {
+        return Err("Таблица записей IMG выходит за пределы файла".into());
+    }
+
+    let mut entries = Vec::with_capacity(num);
+
     for _ in 0..num {
         let mut rec = [0u8; 32];
-        if f.read_exact(&mut rec).is_err() {
-            break;
-        }
+
+        file.read_exact(&mut rec)
+            .map_err(|e| format!("Повреждённая таблица IMG: {e}"))?;
+
         let offset = u32::from_le_bytes(rec[0..4].try_into().unwrap());
+
         let size = u32::from_le_bytes(rec[4..8].try_into().unwrap());
+
         let name_bytes = &rec[8..32];
         let end = name_bytes.iter().position(|&b| b == 0).unwrap_or(24);
+
         let name = String::from_utf8_lossy(&name_bytes[..end]).to_string();
+
         if name.is_empty() {
             continue;
         }
+
+        let offset_bytes = (offset as u64).checked_mul(2048);
+        let size_bytes = (size as u64).checked_mul(2048);
+
+        // VER2 преимущественно использует сектора;
+        // VER3 сначала проверяем как байтовые смещения.
+        let candidates = if &header[0..4] == b"VER2" {
+            [
+                (offset_bytes, size_bytes),
+                (offset_bytes, Some(size as u64)),
+                (Some(offset as u64), Some(size as u64)),
+            ]
+        } else {
+            [
+                (Some(offset as u64), Some(size as u64)),
+                (offset_bytes, size_bytes),
+                (offset_bytes, Some(size as u64)),
+            ]
+        };
+
+        let valid_range = candidates.into_iter().any(|(start, length)| {
+            let (Some(start), Some(length)) = (start, length) else {
+                return false;
+            };
+
+            length > 0
+                && start >= directory_end
+                && start.checked_add(length).is_some_and(|end| end <= file_len)
+        });
+
+        if !valid_range {
+            return Err(format!("Запись IMG выходит за границы архива: {name}"));
+        }
+
         entries.push(ImgEntry {
             kind: kind_of(&name),
             name,
@@ -173,6 +258,7 @@ pub fn list_img_entries(path: &Path) -> Result<Vec<ImgEntry>, String> {
             size,
         });
     }
+
     Ok(entries)
 }
 
@@ -435,6 +521,55 @@ mod tests {
     }
 
     #[test]
+    fn rejects_img_entry_outside_archive() {
+        let root = temp_root();
+        let path = root.join("invalid_entry.img");
+
+        let mut data = b"VER2".to_vec();
+        data.extend_from_slice(&1u32.to_le_bytes());
+
+        let mut record = [0u8; 32];
+
+        record[0..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        record[4..8].copy_from_slice(&1u32.to_le_bytes());
+        record[8..17].copy_from_slice(b"model.dff");
+
+        data.extend_from_slice(&record);
+        fs::write(&path, data).unwrap();
+
+        assert!(list_img_entries(&path).is_err());
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn accepts_valid_img_entry_inside_archive() {
+        let root = temp_root();
+        let path = root.join("valid_entry.img");
+
+        let mut data = b"VER2".to_vec();
+        data.extend_from_slice(&1u32.to_le_bytes());
+
+        let mut record = [0u8; 32];
+
+        record[0..4].copy_from_slice(&1u32.to_le_bytes());
+        record[4..8].copy_from_slice(&1u32.to_le_bytes());
+        record[8..17].copy_from_slice(b"model.dff");
+
+        data.extend_from_slice(&record);
+        data.resize(4096, 0);
+
+        fs::write(&path, data).unwrap();
+
+        let entries = list_img_entries(&path).unwrap();
+
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "model.dff");
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn rejects_img_path_outside_gta_root() {
         let root = temp_root();
         let outside = temp_root();
@@ -471,6 +606,50 @@ mod tests {
         fs::write(root.join("models/readme.txt"), "test").unwrap();
 
         assert!(resolve_img_path_in_root(&root, "models/readme.txt").is_err());
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_img_with_unsupported_header() {
+        let root = temp_root();
+        let path = root.join("invalid.img");
+
+        fs::write(&path, b"NOPE\0\0\0\0").unwrap();
+
+        assert!(list_img_entries(&path).is_err());
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_img_with_excessive_entry_count() {
+        let root = temp_root();
+        let path = root.join("oversized.img");
+
+        let mut data = b"VER2".to_vec();
+
+        data.extend_from_slice(&((MAX_IMG_ENTRIES as u32) + 1).to_le_bytes());
+
+        fs::write(&path, data).unwrap();
+
+        assert!(list_img_entries(&path).is_err());
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_truncated_img_directory() {
+        let root = temp_root();
+        let path = root.join("truncated.img");
+
+        let mut data = b"VER2".to_vec();
+
+        data.extend_from_slice(&1u32.to_le_bytes());
+
+        fs::write(&path, data).unwrap();
+
+        assert!(list_img_entries(&path).is_err());
 
         fs::remove_dir_all(root).unwrap();
     }

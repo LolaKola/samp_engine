@@ -10,6 +10,7 @@
   import MessageSquare from '@lucide/svelte/icons/message-square';
   import LayoutDashboard from '@lucide/svelte/icons/layout-dashboard';
   import Shirt from '@lucide/svelte/icons/shirt';
+  import Package from '@lucide/svelte/icons/package';
 
   let active = $state<ModuleId>('editor');
   activeModule.subscribe((v) => (active = v));
@@ -30,6 +31,7 @@
     {
       title: '3D и визуал',
       items: [
+        { id: 'assets', label: 'Ресурсы', icon: Package },
         { id: 'map', label: 'Map Editor', icon: Map, badge: 'VK', badgeClass: 'vk' },
         { id: 'dialogs', label: 'Диалоги', icon: MessageSquare },
         { id: 'ui_builder', label: 'UI / HUD', icon: LayoutDashboard },

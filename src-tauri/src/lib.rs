@@ -1,3 +1,4 @@
+mod asset_browser;
 mod codegen_rs;
 mod compile;
 mod filesystem;
@@ -692,6 +693,29 @@ fn gta_asset_lists(
 }
 
 #[tauri::command]
+async fn scan_asset_catalog(
+    gta_root: String,
+    project_root: Option<String>,
+    app: AppHandle,
+) -> Result<asset_browser::AssetCatalog, String> {
+    let mut additional_roots = Vec::with_capacity(2);
+
+    if let Some(project_root) = project_root.filter(|path| !path.trim().is_empty()) {
+        additional_roots.push((PathBuf::from(project_root), "Проект".to_string()));
+    }
+
+    if let Some(resources_root) = resource_root_dir(&app) {
+        additional_roots.push((resources_root, "Samp Engine".to_string()));
+    }
+
+    tauri::async_runtime::spawn_blocking(move || {
+        asset_browser::scan_gta_assets_with_sources(Path::new(&gta_root), additional_roots)
+    })
+    .await
+    .map_err(|error| format!("Не удалось выполнить индексацию ресурсов: {error}"))?
+}
+
+#[tauri::command]
 fn load_gta_dff_mesh(gta_root: String, model_name: String) -> Result<dff_parser::DffMesh, String> {
     // strip " (12345)" suffix from IDE labels
     let clean = model_name
@@ -765,6 +789,7 @@ pub fn run() {
             generate_pawn_from_json,
             open_path_native,
             gta_asset_lists,
+            scan_asset_catalog,
             load_gta_dff_mesh,
             list_gta_img,
             scan_gta_sa,
