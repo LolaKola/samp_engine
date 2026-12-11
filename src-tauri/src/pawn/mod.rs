@@ -14,6 +14,7 @@
 pub mod ast;
 pub mod lexer;
 pub mod parser;
+pub mod symbols;
 
 pub use lexer::{
     lex, LexResult, Lexer, OperatorKind, PawnKeyword, PreprocessorDirective, PunctuationKind,
@@ -21,3 +22,8 @@ pub use lexer::{
 };
 
 pub use parser::{parse, parse_source, ParseResult, Parser};
+
+pub use symbols::{
+    build_symbol_table, Scope, ScopeId, ScopeKind, Symbol, SymbolId, SymbolKind, SymbolModifiers,
+    SymbolReference, SymbolTable, SymbolTableBuildResult,
+};
