@@ -18,13 +18,9 @@ mod vulkan;
 
 mod visual;
 
-use project::{
-    append_log, list_project_tree, read_project_text, save_manifest, write_project_text,
-    ProjectManifest, TreeNode, PROJECT_FILE,
-};
 use server_proc::stop_server;
 use std::path::PathBuf;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::vulkan::renderer;
 
@@ -79,106 +75,6 @@ fn resource_include_dir(app: &AppHandle) -> Option<PathBuf> {
         .filter(|p| p.is_dir())
 }
 
-#[tauri::command]
-fn save_project_manifest(
-    root: String,
-    manifest: ProjectManifest,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
-    let _lifecycle = state
-        .inner()
-        .project_lifecycle
-        .lock()
-        .map_err(|e| e.to_string())?;
-
-    let active_root = state.inner().require_active_project_root(&root)?;
-
-    save_manifest(&active_root, &manifest)
-}
-
-#[tauri::command]
-fn read_project_file(
-    root: String,
-    relative_path: String,
-    state: State<'_, AppState>,
-) -> Result<String, String> {
-    let _lifecycle = state
-        .inner()
-        .project_lifecycle
-        .lock()
-        .map_err(|e| e.to_string())?;
-
-    let active_root = state.inner().require_active_project_root(&root)?;
-
-    read_project_text(&active_root, &relative_path)
-}
-
-#[tauri::command]
-fn write_project_file(
-    root: String,
-    relative_path: String,
-    content: String,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
-    let _lifecycle = state
-        .inner()
-        .project_lifecycle
-        .lock()
-        .map_err(|e| e.to_string())?;
-
-    let active_root = state.inner().require_active_project_root(&root)?;
-
-    write_project_text(&active_root, &relative_path, &content)
-}
-
-#[tauri::command]
-fn project_tree(
-    root: String,
-    max_depth: Option<u32>,
-    state: State<'_, AppState>,
-) -> Result<Vec<TreeNode>, String> {
-    let _lifecycle = state
-        .inner()
-        .project_lifecycle
-        .lock()
-        .map_err(|e| e.to_string())?;
-
-    let active_root = state.inner().require_active_project_root(&root)?;
-
-    // Не позволяем запросить чрезмерно глубокий обход дерева.
-    let max_depth = max_depth.unwrap_or(5).min(10);
-
-    list_project_tree(&active_root, max_depth)
-}
-
-#[tauri::command]
-fn log_message(
-    root: String,
-    file: String,
-    message: String,
-    state: State<'_, AppState>,
-) -> Result<(), String> {
-    let _lifecycle = state
-        .inner()
-        .project_lifecycle
-        .lock()
-        .map_err(|e| e.to_string())?;
-
-    let active_root = state.inner().require_active_project_root(&root)?;
-
-    append_log(&active_root, &file, &message)
-}
-
-#[tauri::command]
-fn project_file_name() -> String {
-    PROJECT_FILE.into()
-}
-
-#[tauri::command]
-fn open_path_native(path: String) -> Result<(), String> {
-    open::that(&path).map_err(|e| e.to_string())
-}
-
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
@@ -202,50 +98,60 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            save_project_manifest,
-            read_project_file,
+            commands::project::save_project_manifest,
+            commands::project::read_project_file,
             commands::visual::read_external_graph,
             commands::visual::write_external_graph,
-            write_project_file,
-            project_tree,
-            log_message,
+            commands::project::write_project_file,
+            commands::project::project_tree,
+            commands::project::log_message,
+
             commands::pawn::parse_include_file,
             commands::pawn::index_includes,
+
             commands::compiler::compile_script,
             commands::compiler::detect_pawncc,
-            project_file_name,
+
+            commands::project::project_file_name,
+
             commands::server::start_samp_server,
             commands::server::stop_samp_server,
             commands::server::get_server_status,
             commands::server::get_server_metrics,
             commands::server::get_server_log,
+
             commands::visual::generate_pawn_from_json,
-            open_path_native,
+
+            commands::app::open_path_native,
+
             commands::assets::gta_asset_lists,
             commands::assets::scan_asset_catalog,
             commands::assets::load_gta_dff_mesh,
             commands::assets::list_gta_img,
             commands::assets::scan_gta_sa,
+
             commands::project::create_new_project,
             commands::project::open_existing_project,
             commands::project::get_active_project,
             commands::project::close_active_project,
-            commands::greet,
-            commands::init_vulkan,
-            commands::init_asset_preview,
-            commands::resize_vulkan,
-            commands::resize_asset_preview,
-            commands::stop_vulkan,
-            commands::stop_asset_preview,
-            commands::vk_load_texture,
-            commands::vk_spawn_object,
-            commands::vk_replace_scene,
-            commands::vk_reset_camera,
-            commands::vk_preview_object,
-            commands::vk_clear_asset_preview,
-            commands::vk_set_visible,
-            commands::vk_list_txd_rasters,
-            commands::vk_apply_texture,
+
+            commands::app::greet,
+
+            commands::vulkan::init_vulkan,
+            commands::vulkan::init_asset_preview,
+            commands::vulkan::resize_vulkan,
+            commands::vulkan::resize_asset_preview,
+            commands::vulkan::stop_vulkan,
+            commands::vulkan::stop_asset_preview,
+            commands::vulkan::vk_load_texture,
+            commands::vulkan::vk_spawn_object,
+            commands::vulkan::vk_replace_scene,
+            commands::vulkan::vk_reset_camera,
+            commands::vulkan::vk_preview_object,
+            commands::vulkan::vk_clear_asset_preview,
+            commands::vulkan::vk_set_visible,
+            commands::vulkan::vk_list_txd_rasters,
+            commands::vulkan::vk_apply_texture,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
