@@ -16,6 +16,7 @@ mod txd_parser;
 mod commands;
 
 pub mod diagnostics;
+pub mod pawn;
 
 mod vulkan;
 
