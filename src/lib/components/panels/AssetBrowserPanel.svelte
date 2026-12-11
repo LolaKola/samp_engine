@@ -90,6 +90,14 @@
     filteredAssets.find((asset) => asset.id === selectedAssetId) ?? null
   );
 
+  let previewRoot = $derived(
+    selectedAsset
+      ? (catalog?.roots.find(
+          (source) => source.id === selectedAsset.source_id
+        )?.path ?? root)
+      : root
+  );
+
   let resultsState = $derived.by((): AssetGridState => {
     if (isScanning && !catalog) return 'loading';
 
@@ -330,7 +338,7 @@
     />
 
     <div class="asset-inspector">
-      <AssetPreview asset={selectedAsset} />
+      <AssetPreview asset={selectedAsset} root={previewRoot} />
 
       <AssetDetails
         asset={selectedAsset}

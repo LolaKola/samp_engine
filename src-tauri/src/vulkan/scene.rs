@@ -225,6 +225,22 @@ mod scene_store_tests {
     use super::{SceneId, SceneStore};
 
     #[test]
+    fn clearing_preview_scene_keeps_editor_objects() {
+        let mut scenes = SceneStore::<&str>::default();
+
+        scenes.objects_mut(SceneId::Editor).push("editor-object");
+
+        scenes
+            .objects_mut(SceneId::AssetPreview)
+            .push("preview-object");
+
+        scenes.objects_mut(SceneId::AssetPreview).clear();
+
+        assert!(scenes.objects(SceneId::AssetPreview).is_empty());
+        assert_eq!(scenes.objects(SceneId::Editor), &["editor-object"]);
+    }
+
+    #[test]
     fn editor_and_preview_scenes_have_independent_storage() {
         let mut scenes = SceneStore::<&str>::default();
 

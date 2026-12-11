@@ -22,6 +22,15 @@ use crate::{dff_parser, txd_parser};
 const FRAMES: usize = 2;
 const MAX_DESCRIPTOR_SETS: u32 = 4096;
 
+/// Команды управления изолированной сценой AssetPreview.
+pub enum AssetPreviewRequest {
+    Load {
+        gta_root: String,
+        model: String,
+    },
+    Clear,
+}
+
 struct DescriptorPoolGuard<'device> {
     device: &'device ash::Device,
     handle: vk::DescriptorPool,
@@ -89,6 +98,7 @@ pub struct VkHandle {
     resized: Arc<AtomicBool>,
     hidden: Arc<AtomicBool>,
     pub pending_tex: Arc<Mutex<Option<(String, String)>>>,
+    pub pending_asset_preview: Arc<Mutex<Option<AssetPreviewRequest>>>,
     pub pending_models: Arc<Mutex<Vec<(String, String, [f32; 3])>>>,
     thread: Option<JoinHandle<()>>,
 }
@@ -128,18 +138,28 @@ pub fn start_on_hwnd(hwnd_val: isize, cam: SharedCam, scene_id: SceneId) -> Resu
     let resized = Arc::new(AtomicBool::new(true));
     let pending = Arc::new(Mutex::new(None::<(String, String)>));
     let models = Arc::new(Mutex::new(Vec::<(String, String, [f32; 3])>::new()));
+    let preview_requests =
+        Arc::new(Mutex::new(None::<AssetPreviewRequest>));
     let hidden = Arc::new(AtomicBool::new(false));
     let stop_c = stop.clone();
     let resized_c = resized.clone();
     let pending_c = pending.clone();
     let models_c = models.clone();
+    let preview_requests_c = preview_requests.clone();
     let scene_c = scene_id;
     let thread = std::thread::Builder::new()
         .name("vk-render".into())
         .spawn(move || {
             let hwnd = HWND(hwnd_val as *mut _);
             if let Err(e) = run_render(
-                hwnd, &stop_c, &resized_c, &cam, &pending_c, &models_c, scene_c,
+                hwnd,
+                &stop_c,
+                &resized_c,
+                &cam,
+                &pending_c,
+                &models_c,
+                &preview_requests_c,
+                scene_c,
             ) {
                 eprintln!("[vulkan] render loop ended: {e:#}");
             }
@@ -152,6 +172,7 @@ pub fn start_on_hwnd(hwnd_val: isize, cam: SharedCam, scene_id: SceneId) -> Resu
         resized,
         pending_tex: pending,
         pending_models: models,
+        pending_asset_preview: preview_requests,
         hidden,
         thread: Some(thread),
     })
@@ -208,6 +229,119 @@ fn write_tex_set(gpu: &Gpu, set: vk::DescriptorSet, tex: &Texture<'_>) {
     unsafe { gpu.device.update_descriptor_sets(&writes, &[]) };
 }
 
+fn free_preview_descriptor_set(
+    gpu: &Gpu,
+    descriptor_pool: vk::DescriptorPool,
+    descriptor_set: vk::DescriptorSet,
+    model: &str,
+) {
+    if let Err(error) = unsafe {
+        gpu.device
+            .free_descriptor_sets(descriptor_pool, &[descriptor_set])
+    } {
+        eprintln!(
+            "[vulkan] не удалось освободить Preview DescriptorSet для {}: {error:?}",
+            model
+        );
+    }
+}
+
+fn load_asset_preview_object<'gpu>(
+    gpu: &'gpu Gpu,
+    root: &str,
+    model: &str,
+    cur_tex: &Texture<'gpu>,
+    descriptor_pool: vk::DescriptorPool,
+    model_layouts: &[vk::DescriptorSetLayout],
+) -> Result<SceneObject<'gpu>> {
+    dff_parser::validate_dff_name(model)
+        .map_err(anyhow::Error::msg)?;
+
+    let model_alloc_info = vk::DescriptorSetAllocateInfo::default()
+        .descriptor_pool(descriptor_pool)
+        .set_layouts(model_layouts);
+
+    let model_sets = unsafe {
+        gpu.device.allocate_descriptor_sets(&model_alloc_info)?
+    };
+
+    let model_set = *model_sets
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("Не удалось выделить Preview DescriptorSet"))?;
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        scene::load_dff_to_scene(
+            gpu,
+            root,
+            model,
+            [0.0, 0.0, 0.0],
+            cur_tex,
+            model_set,
+            &|g, s, t| write_tex_set(g, s, t),
+        )
+    }));
+
+    match result {
+        Ok(Ok(object)) => Ok(object),
+
+        Ok(Err(error)) => {
+            free_preview_descriptor_set(
+                gpu,
+                descriptor_pool,
+                model_set,
+                model,
+            );
+
+            Err(error)
+        }
+
+        Err(_) => {
+            free_preview_descriptor_set(
+                gpu,
+                descriptor_pool,
+                model_set,
+                model,
+            );
+
+            Err(anyhow::anyhow!(
+                "DFF parser panicked while loading Preview model: {model}"
+            ))
+        }
+    }
+}
+
+fn clear_asset_preview_scene<'gpu>(
+    gpu: &Gpu,
+    descriptor_pool: vk::DescriptorPool,
+    scenes: &mut SceneStore<SceneObject<'gpu>>,
+) -> Result<()> {
+    if scenes.objects(SceneId::AssetPreview).is_empty() {
+        return Ok(());
+    }
+
+    // Сначала убеждаемся, что GPU больше не использует старые ресурсы.
+    unsafe {
+        gpu.device
+            .device_wait_idle()
+            .context("wait for GPU before clearing AssetPreview")?;
+    }
+
+    // Drain уничтожает SceneObject, включая Mesh и Texture.
+    let descriptor_sets: Vec<_> = scenes
+        .objects_mut(SceneId::AssetPreview)
+        .drain(..)
+        .map(|object| object.set)
+        .collect();
+
+    unsafe {
+        gpu.device
+            .free_descriptor_sets(descriptor_pool, &descriptor_sets)
+            .context("free AssetPreview descriptor sets")?;
+    }
+
+    Ok(())
+}
+
 fn run_render(
     hwnd: HWND,
     stop: &AtomicBool,
@@ -215,6 +349,7 @@ fn run_render(
     cam: &Mutex<camera::Camera>,
     pending: &Mutex<Option<(String, String)>>,
     pending_models: &Mutex<Vec<(String, String, [f32; 3])>>,
+    pending_asset_preview: &Mutex<Option<AssetPreviewRequest>>,
     scene_id: SceneId,
 ) -> Result<()> {
     let gpu = init_gpu().context("init_gpu")?;
@@ -417,10 +552,14 @@ fn run_render(
         unsafe { gpu.device.reset_fences(&[frame_sync.fences[frame]])? };
 
         // === Загрузка DFF-моделей ===
-        let reqs: Vec<(String, String, [f32; 3])> = pending_models
-            .lock()
-            .map(|mut g| std::mem::take(&mut *g))
-            .unwrap_or_default();
+        let reqs: Vec<(String, String, [f32; 3])> = if scene_id == SceneId::Editor {
+            pending_models
+                .lock()
+                .map(|mut g| std::mem::take(&mut *g))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         for (root, model, pos) in reqs {
             if let Err(error) = dff_parser::validate_dff_name(&model) {
                 eprintln!("[vulkan] отклонён DFF-запрос: {error}");
@@ -489,6 +628,67 @@ fn run_render(
                             "[vulkan] не удалось освободить DescriptorSet после panic {}: {free_error:?}",
                             model
                         );
+                    }
+                }
+            }
+        }
+
+        // === Изолированная загрузка AssetPreview ===
+        if scene_id == SceneId::AssetPreview {
+            let preview_request = pending_asset_preview
+                .lock()
+                .map_err(|error| {
+                    anyhow::anyhow!("AssetPreview request queue poisoned: {error}")
+                })?
+                .take();
+
+            if let Some(request) = preview_request {
+                match request {
+                    AssetPreviewRequest::Clear => {
+                        clear_asset_preview_scene(
+                            &gpu,
+                            desc_pool.handle,
+                            &mut scenes,
+                        )?;
+
+                        eprintln!("[vulkan] AssetPreview cleared");
+                    }
+
+                    AssetPreviewRequest::Load { gta_root, model } => {
+                        match load_asset_preview_object(
+                            &gpu,
+                            &gta_root,
+                            &model,
+                            &cur_tex,
+                            desc_pool.handle,
+                            &model_layouts,
+                        ) {
+                            Ok(object) => {
+                                // Новая модель уже загружена.
+                                // Теперь безопасно заменяем предыдущую.
+                                clear_asset_preview_scene(
+                                    &gpu,
+                                    desc_pool.handle,
+                                    &mut scenes,
+                                )?;
+
+                                scenes
+                                    .objects_mut(SceneId::AssetPreview)
+                                    .push(object);
+
+                                eprintln!(
+                                    "[vulkan] AssetPreview loaded: {}",
+                                    model
+                                );
+                            }
+
+                            Err(error) => {
+                                eprintln!(
+                                    "[vulkan] AssetPreview DFF load failed ({}): {error:#}",
+                                    model
+                                );
+                            }
+                        }
                     }
                 }
             }

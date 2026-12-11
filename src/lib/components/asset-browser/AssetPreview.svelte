@@ -4,9 +4,11 @@
   import { invoke } from '@tauri-apps/api/core';
 
   let {
-    asset
+    asset,
+    root
   }: {
     asset: AssetEntry | null;
+    root: string;
   } = $props();
 
   let host: HTMLDivElement;
@@ -107,6 +109,44 @@
       }
     };
   });
+
+  // Последовательно отправляем запросы, чтобы быстрое переключение
+  // ресурсов не привело к загрузке устаревшей модели последней.
+  let previewRequestId = 0;
+  let previewUpdate: Promise<void> = Promise.resolve();
+
+  $effect(() => {
+    const selected = asset;
+    const gtaRoot = root.trim();
+
+    if (!vkReady) return;
+
+    const requestId = ++previewRequestId;
+    vkError = '';
+
+    previewUpdate = previewUpdate
+      .catch(() => undefined)
+      .then(async () => {
+        if (selected?.kind === 'model') {
+          if (!gtaRoot) {
+            await invoke('vk_clear_asset_preview');
+            throw new Error('Не указан путь к источнику GTA SA.');
+          }
+
+          await invoke('vk_preview_object', {
+            gtaRoot,
+            model: selected.name
+          });
+        } else {
+          await invoke('vk_clear_asset_preview');
+        }
+      })
+      .catch((reason: unknown) => {
+        if (requestId === previewRequestId) {
+          vkError = String(reason);
+        }
+      });
+  });
 </script>
 
 <section class="preview-panel" aria-label="Предпросмотр ресурса">
@@ -135,11 +175,17 @@
           {vkError}
         </p>
       </div>
+
     {:else if !vkReady}
-      <!-- Здесь оставь существующие состояния:
-          нет выбранного ресурса, DFF, TXD, image и остальные. -->
-    {/if}
-    {#if !asset}
+      <div class="preview-content">
+        <strong>Подготовка Vulkan Preview</strong>
+
+        <p class="preview-description">
+          Создаём изолированную сцену предпросмотра.
+        </p>
+      </div>
+
+    {:else if !asset}
       <div class="preview-content">
         <span class="preview-symbol">—</span>
 
@@ -151,16 +197,7 @@
       </div>
 
     {:else if asset.kind === 'model'}
-      <div class="preview-content">
-        <span class="preview-symbol model">3D</span>
-
-        <strong>3D-модель</strong>
-
-        <p class="preview-description">
-          Геометрия DFF будет подключена на этапе
-          3D Preview DFF/TXD.
-        </p>
-      </div>
+      <!-- DFF отображается в нативном Vulkan Preview. -->
 
     {:else if asset.kind === 'texture_dictionary'}
       <div class="preview-content">
