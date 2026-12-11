@@ -5,6 +5,7 @@ use std::path::{Component, Path, PathBuf};
 const MAX_IMG_ENTRIES: usize = 100_000;
 const MAX_DFF_SIZE: u64 = 32 * 1024 * 1024;
 const MAX_DFF_MATERIALS: usize = 4096;
+const MAX_DFF_GEOMETRIES: usize = 4096;
 const MAX_DFF_MORPH_TARGETS: usize = 8;
 const IMG_SECTOR_SIZE: u64 = 2048;
 
@@ -41,10 +42,10 @@ pub struct DffMesh {
     pub material_texture_names: Vec<Option<String>>,
 }
 
-/// Модель = геометрия + имена текстур из материалов (для поиска в TXD)
+/// Модель = все геометрии + имена текстур из материалов.
 #[derive(Debug, Clone, Serialize)]
 pub struct DffModel {
-    pub mesh: DffMesh,
+    pub meshes: Vec<DffMesh>,
     pub texture_names: Vec<String>,
 }
 
@@ -236,9 +237,9 @@ fn parse_geometry_body(data: &[u8]) -> Option<(Vec<f32>, Vec<f32>, Vec<f32>, Vec
     Some((positions, normals, uvs, indices, triangle_materials))
 }
 
-fn walk(data: &[u8], depth: usize, out: &mut Vec<DffMesh>, name: &str) {
+fn walk(data: &[u8], depth: usize, out: &mut Vec<DffMesh>, name: &str) -> bool {
     if depth > 24 {
-        return;
+        return false;
     }
 
     let mut r = Reader::new(data);
@@ -258,7 +259,9 @@ fn walk(data: &[u8], depth: usize, out: &mut Vec<DffMesh>, name: &str) {
 
         match id {
             ID_CLUMP | ID_GEOMETRYLIST | ID_ATOMIC | ID_FRAMELIST | ID_MATLIST | ID_EXTENSION => {
-                walk(payload, depth + 1, out, name);
+                if walk(payload, depth + 1, out, name) {
+                    return true;
+                }
             }
 
             ID_GEOMETRY => {
@@ -294,6 +297,11 @@ fn walk(data: &[u8], depth: usize, out: &mut Vec<DffMesh>, name: &str) {
                 }
 
                 if let Some((pos, norm, uv, idx, triangle_materials)) = geometry {
+                    // Не позволяем DFF бесконтрольно создавать GPU/CPU-объекты.
+                    if out.len() >= MAX_DFF_GEOMETRIES {
+                        return true;
+                    }
+
                     out.push(DffMesh {
                         name: name.to_string(),
                         positions: pos,
@@ -309,6 +317,8 @@ fn walk(data: &[u8], depth: usize, out: &mut Vec<DffMesh>, name: &str) {
             _ => {}
         }
     }
+
+    false
 }
 
 /// Читает Material List и восстанавливает соответствие
@@ -477,20 +487,25 @@ fn collect_names_from_extension(r: &mut Reader, out: &mut Vec<String>, depth: us
 }
 
 pub fn parse_dff_model(data: &[u8], name: &str) -> Result<DffModel, String> {
-    let mut meshes = vec![];
-    walk(data, 0, &mut meshes, name);
-    meshes.sort_by_key(|m| std::cmp::Reverse(m.indices.len()));
-    let mesh = meshes
-        .into_iter()
-        .next()
-        .ok_or_else(|| format!("No geometry in DFF: {name}"))?;
-    let mut texture_names = vec![];
+    let mut meshes = Vec::new();
+
+    if walk(data, 0, &mut meshes, name) {
+        return Err(format!("DFF contains too many geometry chunks: {name}"));
+    }
+
+    if meshes.is_empty() {
+        return Err(format!("No geometry in DFF: {name}"));
+    }
+
+    let mut texture_names = Vec::new();
     collect_texture_names(data, &mut texture_names, 0);
-    // дедупликация
+
+    // Дедупликация без изменения порядка.
     let mut seen = std::collections::HashSet::new();
-    texture_names.retain(|t| seen.insert(t.to_lowercase()));
+    texture_names.retain(|texture| seen.insert(texture.to_lowercase()));
+
     Ok(DffModel {
-        mesh,
+        meshes,
         texture_names,
     })
 }
@@ -819,9 +834,13 @@ pub fn load_dff_model(gta_root: &Path, model_name: &str) -> Result<DffModel, Str
     Err(last_err)
 }
 
-/// Старая сигнатура — только геометрия.
+/// Старая сигнатура: возвращает самую крупную геометрию модели.
 pub fn load_dff_mesh(gta_root: &Path, model_name: &str) -> Result<DffMesh, String> {
-    Ok(load_dff_model(gta_root, model_name)?.mesh)
+    load_dff_model(gta_root, model_name)?
+        .meshes
+        .into_iter()
+        .max_by_key(|mesh| mesh.indices.len())
+        .ok_or_else(|| format!("No geometry in DFF: {model_name}"))
 }
 
 #[cfg(test)]
@@ -933,6 +952,67 @@ mod tests {
         make_rw_chunk(ID_MATERIAL, &material_payload)
     }
 
+    fn make_test_material_list(texture_name: &str) -> Vec<u8> {
+        let mut structure = Vec::new();
+
+        structure.extend_from_slice(&1u32.to_le_bytes());
+        structure.extend_from_slice(&(-1i32).to_le_bytes());
+
+        let mut payload = make_rw_chunk(ID_STRUCT, &structure);
+        payload.extend(make_test_material(texture_name));
+
+        make_rw_chunk(ID_MATLIST, &payload)
+    }
+
+    fn make_test_geometry(x_offset: f32, texture_name: &str) -> Vec<u8> {
+        let mut structure = Vec::new();
+
+        structure.extend_from_slice(&0x04u16.to_le_bytes());
+        structure.push(1);
+        structure.push(0);
+
+        structure.extend_from_slice(&1u32.to_le_bytes()); // triangles
+        structure.extend_from_slice(&3u32.to_le_bytes()); // vertices
+        structure.extend_from_slice(&1u32.to_le_bytes()); // morph targets
+
+        // UV coordinates.
+        for value in [0.0f32, 0.0, 1.0, 0.0, 0.0, 1.0] {
+            structure.extend_from_slice(&value.to_le_bytes());
+        }
+
+        // vertex2, vertex1, material ID, vertex3.
+        for value in [1u16, 0, 0, 2] {
+            structure.extend_from_slice(&value.to_le_bytes());
+        }
+
+        // Bounding sphere.
+        for value in [0.0f32, 0.0, 0.0, 1.0] {
+            structure.extend_from_slice(&value.to_le_bytes());
+        }
+
+        structure.extend_from_slice(&1u32.to_le_bytes()); // Has vertices.
+        structure.extend_from_slice(&0u32.to_le_bytes()); // No normals.
+
+        for value in [
+            x_offset,
+            0.0,
+            0.0,
+            x_offset + 1.0,
+            0.0,
+            0.0,
+            x_offset,
+            1.0,
+            0.0,
+        ] {
+            structure.extend_from_slice(&value.to_le_bytes());
+        }
+
+        let mut payload = make_rw_chunk(ID_STRUCT, &structure);
+        payload.extend(make_test_material_list(texture_name));
+
+        make_rw_chunk(ID_GEOMETRY, &payload)
+    }
+
     #[test]
     fn parses_geometry_triangle_material_indices() {
         let mut data = Vec::new();
@@ -1005,6 +1085,42 @@ mod tests {
                 Some("body".to_string()),
                 Some("window".to_string()),
             ]
+        );
+    }
+
+    #[test]
+    fn parses_all_geometry_chunks_in_dff_model() {
+        let mut geometry_list = make_rw_chunk(ID_STRUCT, &2u32.to_le_bytes());
+
+        geometry_list.extend(make_test_geometry(0.0, "body"));
+        geometry_list.extend(make_test_geometry(10.0, "window"));
+
+        let geometry_list = make_rw_chunk(ID_GEOMETRYLIST, &geometry_list);
+        let data = make_rw_chunk(ID_CLUMP, &geometry_list);
+
+        let model = parse_dff_model(&data, "multi_geometry").unwrap();
+
+        assert_eq!(model.meshes.len(), 2);
+
+        // Проверяем, что порядок Geometry chunks сохранён.
+        assert_eq!(model.meshes[0].positions[0], 0.0);
+        assert_eq!(model.meshes[1].positions[0], 10.0);
+
+        // Материалы не смешиваются между геометриями.
+        assert_eq!(
+            model.meshes[0].material_texture_names,
+            vec![Some("body".to_string())]
+        );
+
+        assert_eq!(
+            model.meshes[1].material_texture_names,
+            vec![Some("window".to_string())]
+        );
+
+        // Общий список текстур содержит материалы обеих геометрий.
+        assert_eq!(
+            model.texture_names,
+            vec!["body".to_string(), "window".to_string()]
         );
     }
 }

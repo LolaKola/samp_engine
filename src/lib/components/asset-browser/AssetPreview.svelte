@@ -331,12 +331,6 @@
     font-weight: 800;
   }
 
-  .preview-symbol.model {
-    border-color: var(--accent-dim);
-    background: var(--accent-soft);
-    color: var(--accent);
-  }
-
   .preview-symbol.texture {
     border-color: var(--accent-dim);
     background: var(--accent-soft);

@@ -888,7 +888,9 @@ fn run_render(
             }
 
             for o in scenes.objects(scene_id) {
+                // DescriptorSet общий для всех геометрий текущего объекта.
                 let sets = [o.set];
+
                 gpu.device.cmd_bind_descriptor_sets(
                     cmd,
                     vk::PipelineBindPoint::GRAPHICS,
@@ -897,15 +899,15 @@ fn run_render(
                     &sets,
                     &[],
                 );
-                gpu.device
-                    .cmd_bind_vertex_buffers(cmd, 0, &[o.mesh.vbo.buffer], &[0u64]);
-                gpu.device
-                    .cmd_bind_index_buffer(cmd, o.mesh.ebo.buffer, 0, vk::IndexType::UINT32);
-                let m = o.world_matrix();
+
+                // Общая матрица применяется ко всем Geometry chunks.
+                let model = o.world_matrix();
+
                 let mpc = MeshPc {
-                    mvp: (view_proj * m).into(),
+                    mvp: (view_proj * model).into(),
                     color: [1.0, 1.0, 1.0, 1.0],
                 };
+
                 gpu.device.cmd_push_constants(
                     cmd,
                     mesh_pipeline.layout,
@@ -913,8 +915,22 @@ fn run_render(
                     0,
                     std::slice::from_raw_parts(&mpc as *const MeshPc as *const u8, 80),
                 );
-                gpu.device
-                    .cmd_draw_indexed(cmd, o.mesh.index_count, 1, 0, 0, 0);
+
+                // Отрисовываем каждую геометрию независимо.
+                for mesh in &o.meshes {
+                    gpu.device
+                        .cmd_bind_vertex_buffers(cmd, 0, &[mesh.vbo.buffer], &[0u64]);
+
+                    gpu.device.cmd_bind_index_buffer(
+                        cmd,
+                        mesh.ebo.buffer,
+                        0,
+                        vk::IndexType::UINT32,
+                    );
+
+                    gpu.device
+                        .cmd_draw_indexed(cmd, mesh.index_count, 1, 0, 0, 0);
+                }
             }
 
             gpu.device.cmd_end_render_pass(cmd);

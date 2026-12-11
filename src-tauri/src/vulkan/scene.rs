@@ -45,7 +45,7 @@ impl Skeleton {
 
 /// Объект сцены
 pub struct SceneObject<'gpu> {
-    pub mesh: Mesh<'gpu>,
+    pub meshes: Vec<Mesh<'gpu>>,
     pub _tex: Option<Texture<'gpu>>,
     pub set: vk::DescriptorSet,
     pub pos: [f32; 3],
@@ -70,60 +70,104 @@ impl SceneObject<'_> {
 }
 
 /// Конвертация вершин DFF (GTA Y-up) → Vulkan Z-up + нормализация масштаба
-pub fn convert_dff_vertices(positions: &[f32], uvs: &[f32], nverts: usize) -> Vec<Vertex> {
-    let mut min_x = f32::MAX;
-    let mut max_x = f32::MIN;
-    let mut min_y = f32::MAX;
-    let mut max_y = f32::MIN;
-    let mut min_z = f32::MAX;
-    let mut max_z = f32::MIN;
-    for i in 0..nverts {
-        let x = positions[i * 3];
-        let y = positions[i * 3 + 1];
-        let z = positions[i * 3 + 2];
-        if x < min_x {
-            min_x = x;
-        }
-        if x > max_x {
-            max_x = x;
-        }
-        if y < min_y {
-            min_y = y;
-        }
-        if y > max_y {
-            max_y = y;
-        }
-        if z < min_z {
-            min_z = z;
-        }
-        if z > max_z {
-            max_z = z;
+fn position_bounds(positions: &[f32], nverts: usize) -> Option<([f32; 3], [f32; 3])> {
+    let coordinate_count = nverts.checked_mul(3)?;
+    let positions = positions.get(..coordinate_count)?;
+
+    if nverts == 0 {
+        return None;
+    }
+
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+
+    for vertex in positions.chunks_exact(3) {
+        for axis in 0..3 {
+            let value = vertex[axis];
+
+            if !value.is_finite() {
+                return None;
+            }
+
+            min[axis] = min[axis].min(value);
+            max[axis] = max[axis].max(value);
         }
     }
-    let size_x = (max_x - min_x).max(0.001);
-    let size_y = (max_y - min_y).max(0.001);
-    let size_z = (max_z - min_z).max(0.001);
+
+    Some((min, max))
+}
+
+fn model_bounds(meshes: &[dff_parser::DffMesh]) -> Option<([f32; 3], [f32; 3])> {
+    if meshes.is_empty() {
+        return None;
+    }
+
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+
+    for mesh in meshes {
+        if mesh.positions.len() % 3 != 0 {
+            return None;
+        }
+
+        let nverts = mesh.positions.len() / 3;
+        let (mesh_min, mesh_max) = position_bounds(&mesh.positions, nverts)?;
+
+        for axis in 0..3 {
+            min[axis] = min[axis].min(mesh_min[axis]);
+            max[axis] = max[axis].max(mesh_max[axis]);
+        }
+    }
+
+    Some((min, max))
+}
+
+pub fn convert_dff_vertices(positions: &[f32], uvs: &[f32], nverts: usize) -> Vec<Vertex> {
+    let Some((min, max)) = position_bounds(positions, nverts) else {
+        return Vec::new();
+    };
+
+    convert_dff_vertices_with_bounds(positions, uvs, nverts, min, max)
+}
+
+fn convert_dff_vertices_with_bounds(
+    positions: &[f32],
+    uvs: &[f32],
+    nverts: usize,
+    min: [f32; 3],
+    max: [f32; 3],
+) -> Vec<Vertex> {
+    let size_x = (max[0] - min[0]).max(0.001);
+    let size_y = (max[1] - min[1]).max(0.001);
+    let size_z = (max[2] - min[2]).max(0.001);
+
     let max_size = size_x.max(size_y).max(size_z);
     let scale = 2.0 / max_size;
-    let cx = (min_x + max_x) * 0.5;
-    let cy = (min_y + max_y) * 0.5;
-    let cz = (min_z + max_z) * 0.5;
+
+    let cx = (min[0] + max[0]) * 0.5;
+    let cy = (min[1] + max[1]) * 0.5;
+    let cz = (min[2] + max[2]) * 0.5;
+
     let mut verts = Vec::with_capacity(nverts);
+
     for i in 0..nverts {
         let x = (positions[i * 3] - cx) * scale;
         let y = (positions[i * 3 + 1] - cy) * scale;
         let z = (positions[i * 3 + 2] - cz) * scale;
+
         let uv = if uvs.len() >= (i + 1) * 2 {
             [uvs[i * 2], uvs[i * 2 + 1]]
         } else {
             [0.0, 0.0]
         };
-        // GTA: X=right, Y=up, Z=forward → Vulkan: X=right, Y=forward, Z=up
+
+        // GTA: X=right, Y=up, Z=forward → Vulkan: X=right, Y=forward, Z=up.
         verts.push(Vertex {
             position: [x, -z, y],
             uv,
         });
     }
+
     verts
 }
 
@@ -202,13 +246,40 @@ pub fn load_dff_to_scene_with_txd<'gpu>(
 ) -> Result<SceneObject<'gpu>> {
     let dff = dff_parser::load_dff_model(std::path::Path::new(root), model)
         .map_err(|e| anyhow::anyhow!("{}", e))?;
-    let m = &dff.mesh;
-    let nverts = m.positions.len() / 3;
-    if nverts == 0 || m.indices.is_empty() {
-        anyhow::bail!("пустая геометрия");
+
+    let (model_min, model_max) = model_bounds(&dff.meshes)
+        .ok_or_else(|| anyhow::anyhow!("пустая или некорректная геометрия"))?;
+
+    // Все Geometry chunks принадлежат одному SceneObject.
+    // Для них используются общие границы модели.
+    let mut gpu_meshes = Vec::with_capacity(dff.meshes.len());
+    let mut total_vertices = 0usize;
+
+    for (geometry_index, geometry) in dff.meshes.iter().enumerate() {
+        let nverts = geometry.positions.len() / 3;
+
+        if nverts == 0 || geometry.indices.is_empty() {
+            anyhow::bail!("пустая геометрия #{geometry_index}");
+        }
+
+        let vertices = convert_dff_vertices_with_bounds(
+            &geometry.positions,
+            &geometry.uvs,
+            nverts,
+            model_min,
+            model_max,
+        );
+
+        if vertices.len() != nverts {
+            anyhow::bail!("некорректные позиции геометрии #{geometry_index}");
+        }
+
+        total_vertices = total_vertices.saturating_add(nverts);
+
+        // При ошибке создания последующего Mesh предыдущие Mesh
+        // автоматически освобождаются через Drop.
+        gpu_meshes.push(Mesh::new(gpu, &vertices, &geometry.indices)?);
     }
-    let verts = convert_dff_vertices(&m.positions, &m.uvs, nverts);
-    let gm = Mesh::new(gpu, &verts, &m.indices)?;
 
     // Сначала используем TXD из IDE, затем fallback по имени модели.
     let mut tex: Option<Texture> = None;
@@ -225,7 +296,13 @@ pub fn load_dff_to_scene_with_txd<'gpu>(
         if let Some(p) = pick {
             tex = texture::create_texture_rgba(gpu, p.width, p.height, &p.rgba).ok();
 
-            eprintln!("[scene] DFF {}: {} verts, tex={}", model, nverts, p.name);
+            eprintln!(
+                "[scene] DFF {}: geometries={}, verts={}, tex={}",
+                model,
+                gpu_meshes.len(),
+                total_vertices,
+                p.name
+            );
         }
     }
 
@@ -236,7 +313,7 @@ pub fn load_dff_to_scene_with_txd<'gpu>(
     }
 
     Ok(SceneObject {
-        mesh: gm,
+        meshes: gpu_meshes,
         _tex: tex,
         set,
         pos,
@@ -331,6 +408,36 @@ mod scene_store_tests {
         assert!(scenes.objects(SceneId::AssetPreview).is_empty());
         assert_eq!(scenes.objects(SceneId::Editor).len(), 1);
     }
+}
+
+#[test]
+fn model_bounds_include_all_geometry_chunks() {
+    use crate::dff_parser::DffMesh;
+
+    let first = DffMesh {
+        name: "first".into(),
+        positions: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        normals: Vec::new(),
+        uvs: Vec::new(),
+        indices: vec![0, 1, 2],
+        triangle_materials: vec![0],
+        material_texture_names: Vec::new(),
+    };
+
+    let second = DffMesh {
+        name: "second".into(),
+        positions: vec![10.0, 0.0, 0.0, 11.0, 0.0, 1.0, 10.0, 1.0, 0.0],
+        normals: Vec::new(),
+        uvs: Vec::new(),
+        indices: vec![0, 1, 2],
+        triangle_materials: vec![0],
+        material_texture_names: Vec::new(),
+    };
+
+    assert_eq!(
+        model_bounds(&[first, second]),
+        Some(([0.0, 0.0, 0.0], [11.0, 1.0, 1.0]))
+    );
 }
 
 #[test]
