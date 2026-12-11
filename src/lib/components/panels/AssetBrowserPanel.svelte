@@ -5,78 +5,21 @@
   import { open } from '@tauri-apps/plugin-dialog';
   import { appSettings } from '$lib/stores/app';
   import { projectInfo } from '$lib/stores/project';
+  import AssetFilters from '../asset-browser/AssetFilters.svelte';
+  import AssetGrid from '../asset-browser/AssetGrid.svelte';
+  import AssetDetails from '../asset-browser/AssetDetails.svelte';
+  import AssetPreview from '../asset-browser/AssetPreview.svelte';
 
-  type AssetKind =
-    | 'model'
-    | 'texture_dictionary'
-    | 'collision'
-    | 'ipl'
-    | 'ide'
-    | 'image'
-    | 'pawn_script'
-    | 'include'
-    | 'audio';
-
-  type AssetSource =
-    | {
-        type: 'file';
-        relative_path: string;
-      }
-    | {
-        type: 'img';
-        archive_path: string;
-        entry_name: string;
-        offset: number;
-        size: number;
-      };
-
-  type AssetEntry = {
-    id: string;
-    source_id: number;
-    name: string;
-    format: string;
-    kind: AssetKind;
-    source: AssetSource;
-    size_bytes: number | null;
-    modified_unix_ms: number | null;
-    model_id: number | null;
-    txd_name: string | null;
-    category: string | null;
-  };
-
-  type AssetCatalogRoot = {
-    id: number;
-    label: string;
-    path: string;
-    asset_count: number;
-  };
-
-  type AssetCatalog = {
-    root: string;
-    roots: AssetCatalogRoot[];
-    assets: AssetEntry[];
-    scanned_files: number;
-    scanned_archives: number;
-    truncated: boolean;
-    warnings: string[];
-  };
-
-  type KindFilter = 'all' | AssetKind;
+  import {
+    ASSET_KIND_OPTIONS,
+    type AssetCatalog,
+    type AssetGridState,
+    type AssetKind,
+    type AssetSource,
+    type KindFilter
+  } from '../asset-browser/types';
 
   const PAGE_SIZE = 100;
-
-  const kindOptions: { value: KindFilter; label: string }[] = [
-    { value: 'all', label: 'Все ресурсы' },
-    { value: 'model', label: '3D-модели' },
-    { value: 'texture_dictionary', label: 'TXD-текстуры' },
-    { value: 'collision', label: 'COL-коллизии' },
-    { value: 'ipl', label: 'IPL-карты' },
-    { value: 'ide', label: 'IDE-данные' },
-    { value: 'image', label: 'Изображения' },
-    { value: 'pawn_script', label: 'Pawn-скрипты' },
-    { value: 'include', label: 'Includes' },
-    { value: 'audio', label: 'Аудио' }
-  ];
 
   let root = $state(get(appSettings).gta_sa_path);
   let catalog = $state.raw<AssetCatalog | null>(null);
@@ -147,6 +90,16 @@
     filteredAssets.find((asset) => asset.id === selectedAssetId) ?? null
   );
 
+  let resultsState = $derived.by((): AssetGridState => {
+    if (isScanning && !catalog) return 'loading';
+
+    if (!catalog) return 'unavailable';
+
+    if (filteredAssets.length === 0) return 'empty';
+
+    return 'ready';
+  });
+
   function setSearch(value: string) {
     search = value;
     currentPage = 0;
@@ -155,6 +108,10 @@
   function setKindFilter(kind: KindFilter) {
     activeKind = kind;
     currentPage = 0;
+  }
+
+  function selectAsset(assetId: string) {
+    selectedAssetId = assetId;
   }
 
   function previousPage() {
@@ -166,7 +123,9 @@
   }
 
   function kindLabel(kind: AssetKind): string {
-    return kindOptions.find((option) => option.value === kind)?.label ?? kind;
+    return ASSET_KIND_OPTIONS.find(
+      (option) => option.value === kind
+    )?.label ?? kind;
   }
 
   function sourceLabel(source: AssetSource, sourceId: number): string {
@@ -348,147 +307,39 @@
   {/if}
 
   <div class="browser-content">
-    <aside class="filter-panel">
-      <div class="panel-heading">Поиск</div>
+    <AssetFilters
+      search={search}
+      activeKind={activeKind}
+      onSearchChange={setSearch}
+      onKindChange={setKindFilter}
+    />
 
-      <input
-        class="search-input"
-        type="search"
-        value={search}
-        oninput={(event) => setSearch(event.currentTarget.value)}
-        placeholder="Название, Model ID..."
-        aria-label="Поиск ресурсов"
+    <AssetGrid
+      state={resultsState}
+      assets={visibleAssets}
+      totalAssets={filteredAssets.length}
+      selectedAssetId={selectedAssetId}
+      currentPage={currentPage}
+      totalPages={totalPages}
+      visibleStart={visibleStart}
+      visibleEnd={visibleEnd}
+      kindLabel={kindLabel}
+      onSelect={selectAsset}
+      onPreviousPage={previousPage}
+      onNextPage={nextPage}
+    />
+
+    <div class="asset-inspector">
+      <AssetPreview asset={selectedAsset} />
+
+      <AssetDetails
+        asset={selectedAsset}
+        kindLabel={kindLabel}
+        formatBytes={formatBytes}
+        formatDate={formatDate}
+        sourceLabel={sourceLabel}
       />
-
-      <div class="panel-heading filter-heading">Тип ресурса</div>
-
-      <div class="filter-list">
-        {#each kindOptions as option (option.value)}
-          <button
-            class:active={activeKind === option.value}
-            aria-pressed={activeKind === option.value}
-            onclick={() => setKindFilter(option.value)}
-          >
-            {option.label}
-          </button>
-        {/each}
-      </div>
-    </aside>
-
-    <div class="results-panel">
-      {#if isScanning && !catalog}
-        <div class="empty-state">
-          <div class="empty-title">Индексация ресурсов</div>
-          <p>Сканируем файлы и IMG-архивы...</p>
-        </div>
-      {:else if !catalog}
-        <div class="empty-state">
-          <div class="empty-title">Каталог не загружен</div>
-          <p>Выбери папку GTA San Andreas, чтобы начать индексацию.</p>
-        </div>
-      {:else if filteredAssets.length === 0}
-        <div class="empty-state">
-          <div class="empty-title">Ресурсы не найдены</div>
-          <p>Измени поисковый запрос или фильтр.</p>
-        </div>
-      {:else}
-        <div class="results-heading">
-          <span>Ресурсы</span>
-          <span>{filteredAssets.length.toLocaleString('ru-RU')} найдено</span>
-        </div>
-
-        <div class="asset-grid">
-          {#each visibleAssets as asset (asset.id)}
-            <button
-              class="asset-card"
-              class:selected={selectedAssetId === asset.id}
-              aria-pressed={selectedAssetId === asset.id}
-              title={asset.name}
-              onclick={() => (selectedAssetId = asset.id)}
-            >
-              <span class="asset-format">{asset.format.toUpperCase()}</span>
-              <span class="asset-name">{asset.name}</span>
-
-              {#if asset.model_id !== null}
-                <span class="asset-model-id">Model ID: {asset.model_id}</span>
-              {/if}
-
-              <span class="asset-kind">{kindLabel(asset.kind)}</span>
-            </button>
-          {/each}
-        </div>
-
-        {#if totalPages > 1}
-          <div class="pagination">
-            <span>
-              Показано {visibleStart}–{visibleEnd}
-              из {filteredAssets.length.toLocaleString('ru-RU')}
-            </span>
-
-            <div class="page-controls">
-              <button
-                onclick={previousPage}
-                disabled={currentPage === 0}
-              >
-                Назад
-              </button>
-
-              <span>
-                {currentPage + 1} / {totalPages}
-              </span>
-
-              <button
-                onclick={nextPage}
-                disabled={currentPage >= totalPages - 1}
-              >
-                Далее
-              </button>
-            </div>
-          </div>
-        {/if}
-      {/if}
     </div>
-
-    <aside class="details-panel">
-      <div class="panel-heading">Свойства ресурса</div>
-
-      {#if selectedAsset}
-        <div class="detail-format">
-          {selectedAsset.format.toUpperCase()}
-        </div>
-
-        <h2 class="detail-name">{selectedAsset.name}</h2>
-
-        <dl class="properties">
-          <dt>Тип</dt>
-          <dd>{kindLabel(selectedAsset.kind)}</dd>
-
-          <dt>Размер</dt>
-          <dd>{formatBytes(selectedAsset.size_bytes)}</dd>
-
-          <dt>Model ID</dt>
-          <dd>{selectedAsset.model_id ?? '—'}</dd>
-
-          <dt>TXD</dt>
-          <dd>{selectedAsset.txd_name ?? '—'}</dd>
-
-          <dt>Категория</dt>
-          <dd>{selectedAsset.category ?? '—'}</dd>
-
-          <dt>Изменён</dt>
-          <dd>{formatDate(selectedAsset.modified_unix_ms)}</dd>
-
-          <dt>Источник</dt>
-          <dd class="source-value">
-            {sourceLabel(selectedAsset.source, selectedAsset.source_id)}
-          </dd>
-        </dl>
-      {:else}
-        <div class="details-empty">
-          Выбери ресурс, чтобы посмотреть его свойства.
-        </div>
-      {/if}
-    </aside>
   </div>
 
   {#if catalog && catalog.warnings.length > 0}
@@ -646,238 +497,13 @@
     min-height: 0;
   }
 
-  .filter-panel,
-  .details-panel {
-    min-width: 0;
-    padding: 13px;
-    overflow: auto;
-    border: 1px solid var(--border-soft);
-    border-radius: var(--radius-lg);
-    background: var(--bg-panel);
-  }
-
-  .panel-heading {
-    margin-bottom: 11px;
-    color: var(--text-dim);
-    font-size: 11px;
-    font-weight: 700;
-  }
-
-  .search-input {
-    width: 100%;
-    padding: 9px 10px;
-    font-size: 11px;
-  }
-
-  .filter-heading {
-    margin-top: 22px;
-  }
-
-  .filter-list {
+  .asset-inspector {
     display: flex;
-    flex-direction: column;
-    gap: 3px;
-  }
-
-  .filter-list button {
-    padding: 7px 9px;
-    border-radius: 6px;
-    color: var(--text-dim);
-    font-size: 11px;
-    text-align: left;
-  }
-
-  .filter-list button:hover {
-    background: var(--bg-hover);
-    color: var(--text);
-  }
-
-  .filter-list button.active {
-    background: var(--accent-soft);
-    color: var(--accent);
-  }
-
-  .results-panel {
     min-width: 0;
     min-height: 0;
-    padding: 13px;
-    overflow: auto;
-    border: 1px solid var(--border-soft);
-    border-radius: var(--radius-lg);
-    background: var(--bg-panel);
-  }
-
-  .results-heading {
-    display: flex;
-    justify-content: space-between;
-    margin-bottom: 12px;
-    color: var(--text-dim);
-    font-size: 11px;
-    font-weight: 600;
-  }
-
-  .results-heading span:last-child {
-    color: var(--text-muted);
-    font-weight: 400;
-  }
-
-  .asset-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(145px, 1fr));
-    gap: 9px;
-  }
-
-  .pagination {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 10px;
-    margin-top: 14px;
-    padding-top: 12px;
-    border-top: 1px solid var(--border-soft);
-    color: var(--text-muted);
-    font-size: 10px;
-  }
-
-  .page-controls {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-  }
-
-  .page-controls button {
-    padding: 5px 9px;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    background: var(--bg-elevated);
-    color: var(--text-dim);
-    font-size: 10px;
-  }
-
-  .page-controls button:hover:not(:disabled) {
-    background: var(--bg-hover);
-    color: var(--text);
-  }
-
-  .page-controls button:disabled {
-    cursor: not-allowed;
-    opacity: 0.4;
-  }
-
-  .asset-card {
-    display: flex;
-    min-width: 0;
     flex-direction: column;
-    align-items: flex-start;
-    gap: 7px;
-    padding: 11px;
-    border: 1px solid var(--border-soft);
-    border-radius: var(--radius);
-    background: var(--bg);
-    text-align: left;
-  }
-
-  .asset-card:hover {
-    border-color: var(--border);
-    background: var(--bg-hover);
-  }
-
-  .asset-card.selected {
-    border-color: var(--accent-dim);
-    background: var(--accent-soft);
-  }
-
-  .asset-format,
-  .detail-format {
-    display: inline-flex;
-    padding: 3px 6px;
-    border-radius: 4px;
-    background: var(--bg-elevated);
-    color: var(--accent);
-    font-size: 9px;
-    font-weight: 800;
-    letter-spacing: 0.5px;
-  }
-
-  .asset-name {
-    width: 100%;
+    gap: 12px;
     overflow: hidden;
-    color: var(--text);
-    font-size: 11px;
-    font-weight: 600;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .asset-model-id,
-  .asset-kind {
-    color: var(--text-muted);
-    font-size: 10px;
-  }
-
-  .empty-state {
-    display: flex;
-    height: 100%;
-    min-height: 180px;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 7px;
-    text-align: center;
-  }
-
-  .empty-title {
-    color: var(--text);
-    font-size: 13px;
-    font-weight: 600;
-  }
-
-  .empty-state p,
-  .details-empty {
-    max-width: 300px;
-    color: var(--text-muted);
-    font-size: 11px;
-  }
-
-  .detail-format {
-    margin-bottom: 10px;
-  }
-
-  .detail-name {
-    overflow-wrap: anywhere;
-    color: var(--text);
-    font-size: 14px;
-    font-weight: 650;
-  }
-
-  .properties {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-    margin-top: 18px;
-  }
-
-  .properties dt {
-    margin-top: 7px;
-    color: var(--text-muted);
-    font-size: 10px;
-  }
-
-  .properties dd {
-    color: var(--text);
-    font-size: 11px;
-  }
-
-  .properties dd.source-value {
-    overflow-wrap: anywhere;
-    color: var(--text-dim);
-    font-family: Consolas, monospace;
-    font-size: 10px;
-  }
-
-  .details-empty {
-    margin-top: 18px;
   }
 
   .warnings {
@@ -900,7 +526,7 @@
       grid-template-columns: 185px minmax(0, 1fr);
     }
 
-    .details-panel {
+    .asset-inspector {
       display: none;
     }
   }
@@ -917,15 +543,6 @@
 
     .browser-content {
       grid-template-columns: 1fr;
-    }
-
-    .filter-panel {
-      max-height: 190px;
-    }
-
-    .filter-list {
-      display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
 </style>

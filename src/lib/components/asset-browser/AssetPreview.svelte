@@ -1,0 +1,207 @@
+<script lang="ts">
+  import type { AssetEntry } from './types';
+
+  let {
+    asset
+  }: {
+    asset: AssetEntry | null;
+  } = $props();
+</script>
+
+<section class="preview-panel" aria-label="Предпросмотр ресурса">
+  <header class="preview-header">
+    <span class="preview-title">Предпросмотр</span>
+
+    {#if asset}
+      <span class="preview-format">
+        {asset.format.toUpperCase()}
+      </span>
+    {:else}
+      <span class="preview-format">—</span>
+    {/if}
+  </header>
+
+  <div class="preview-viewport" aria-live="polite">
+    {#if !asset}
+      <div class="preview-content">
+        <span class="preview-symbol">—</span>
+
+        <strong>Нет выбранного ресурса</strong>
+
+        <p class="preview-description">
+          Выбери ресурс в библиотеке для предпросмотра.
+        </p>
+      </div>
+
+    {:else if asset.kind === 'model'}
+      <div class="preview-content">
+        <span class="preview-symbol model">3D</span>
+
+        <strong>3D-модель</strong>
+
+        <p class="preview-description">
+          Геометрия DFF будет подключена на этапе
+          3D Preview DFF/TXD.
+        </p>
+      </div>
+
+    {:else if asset.kind === 'texture_dictionary'}
+      <div class="preview-content">
+        <span class="preview-symbol texture">TXD</span>
+
+        <strong>Texture Dictionary</strong>
+
+        <p class="preview-description">
+          Отображение растров TXD будет подключено
+          на этапе 3D Preview DFF/TXD.
+        </p>
+      </div>
+
+    {:else if asset.kind === 'image'}
+      <div class="preview-content">
+        <span class="preview-symbol image">IMG</span>
+
+        <strong>Изображение</strong>
+
+        <p class="preview-description">
+          Визуальный просмотр изображений пока не подключён.
+        </p>
+      </div>
+
+    {:else}
+      <div class="preview-content">
+        <span class="preview-symbol">
+          {asset.format.toUpperCase()}
+        </span>
+
+        <strong>Предпросмотр недоступен</strong>
+
+        <p class="preview-description">
+          Для этого формата пока не предусмотрено
+          визуальное отображение.
+        </p>
+      </div>
+    {/if}
+  </div>
+</section>
+
+<style>
+  .preview-panel {
+    display: flex;
+    flex: 0 0 205px;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+    padding: 13px;
+    overflow: hidden;
+    border: 1px solid var(--border-soft);
+    border-radius: var(--radius-lg);
+    background: var(--bg-panel);
+  }
+
+  .preview-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .preview-title {
+    color: var(--text-dim);
+    font-size: 11px;
+    font-weight: 700;
+  }
+
+  .preview-format {
+    max-width: 100px;
+    overflow: hidden;
+    padding: 3px 6px;
+    border-radius: 4px;
+    background: var(--bg-elevated);
+    color: var(--accent);
+    font-size: 9px;
+    font-weight: 800;
+    letter-spacing: 0.5px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .preview-viewport {
+    position: relative;
+    display: flex;
+    flex: 1;
+    align-items: center;
+    justify-content: center;
+    min-height: 120px;
+    padding: 12px;
+    overflow: hidden;
+    border: 1px solid var(--border-soft);
+    border-radius: var(--radius);
+    background: var(--bg);
+  }
+
+  .preview-viewport::before {
+    position: absolute;
+    inset: 0;
+    background-image:
+      linear-gradient(to right, var(--border-soft) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--border-soft) 1px, transparent 1px);
+    background-size: 24px 24px;
+    content: '';
+    opacity: 0.4;
+    pointer-events: none;
+  }
+
+  .preview-content {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    max-width: 100%;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    text-align: center;
+  }
+
+  .preview-symbol {
+    display: grid;
+    width: 48px;
+    height: 48px;
+    place-items: center;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--bg-elevated);
+    color: var(--text-dim);
+    font-size: 15px;
+    font-weight: 800;
+  }
+
+  .preview-symbol.model {
+    border-color: var(--accent-dim);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .preview-symbol.texture {
+    border-color: var(--accent-dim);
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .preview-symbol.image {
+    color: var(--text);
+  }
+
+  .preview-content strong {
+    color: var(--text);
+    font-size: 11px;
+    font-weight: 650;
+  }
+
+  .preview-description {
+    max-width: 190px;
+    color: var(--text-muted);
+    font-size: 10px;
+    line-height: 1.45;
+  }
+</style>
