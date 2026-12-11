@@ -235,6 +235,36 @@ pub fn create_buffer_with_data<'gpu>(
     Ok(device_buffer)
 }
 
+pub fn create_vertex_buffer<'gpu>(gpu: &'gpu Gpu, vertices: &[Vertex]) -> Result<GpuBuffer<'gpu>> {
+    if vertices.is_empty() {
+        anyhow::bail!("VertexBuffer не может быть пустым");
+    }
+
+    let bytes = unsafe {
+        std::slice::from_raw_parts(
+            vertices.as_ptr() as *const u8,
+            std::mem::size_of_val(vertices),
+        )
+    };
+
+    create_buffer_with_data(gpu, bytes, vk::BufferUsageFlags::VERTEX_BUFFER)
+}
+
+pub fn create_index_buffer<'gpu>(gpu: &'gpu Gpu, indices: &[u32]) -> Result<GpuBuffer<'gpu>> {
+    if indices.is_empty() {
+        anyhow::bail!("IndexBuffer не может быть пустым");
+    }
+
+    let bytes = unsafe {
+        std::slice::from_raw_parts(
+            indices.as_ptr() as *const u8,
+            std::mem::size_of_val(indices),
+        )
+    };
+
+    create_buffer_with_data(gpu, bytes, vk::BufferUsageFlags::INDEX_BUFFER)
+}
+
 pub struct Mesh<'gpu> {
     pub vbo: GpuBuffer<'gpu>,
     pub ebo: GpuBuffer<'gpu>,
@@ -247,28 +277,16 @@ impl<'gpu> Mesh<'gpu> {
             anyhow::bail!("Mesh не может содержать пустую геометрию");
         }
 
-        let vbytes = unsafe {
-            std::slice::from_raw_parts(
-                vertices.as_ptr() as *const u8,
-                std::mem::size_of_val(vertices),
-            )
-        };
+        let index_count = u32::try_from(indices.len())
+            .map_err(|_| anyhow::anyhow!("Слишком много индексов в Mesh"))?;
 
-        let ibytes = unsafe {
-            std::slice::from_raw_parts(
-                indices.as_ptr() as *const u8,
-                std::mem::size_of_val(indices),
-            )
-        };
-
-        let vbo = create_buffer_with_data(gpu, vbytes, vk::BufferUsageFlags::VERTEX_BUFFER)?;
-
-        let ebo = create_buffer_with_data(gpu, ibytes, vk::BufferUsageFlags::INDEX_BUFFER)?;
+        let vbo = create_vertex_buffer(gpu, vertices)?;
+        let ebo = create_index_buffer(gpu, indices)?;
 
         Ok(Self {
             vbo,
             ebo,
-            index_count: indices.len() as u32,
+            index_count,
         })
     }
 }

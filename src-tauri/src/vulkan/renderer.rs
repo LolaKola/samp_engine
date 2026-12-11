@@ -229,43 +229,16 @@ fn write_tex_set(gpu: &Gpu, set: vk::DescriptorSet, tex: &Texture<'_>) {
     unsafe { gpu.device.update_descriptor_sets(&writes, &[]) };
 }
 
-fn free_preview_descriptor_set(
-    gpu: &Gpu,
-    descriptor_pool: vk::DescriptorPool,
-    descriptor_set: vk::DescriptorSet,
-    model: &str,
-) {
-    if let Err(error) = unsafe {
-        gpu.device
-            .free_descriptor_sets(descriptor_pool, &[descriptor_set])
-    } {
-        eprintln!(
-            "[vulkan] не удалось освободить Preview DescriptorSet для {}: {error:?}",
-            model
-        );
-    }
-}
-
 fn load_asset_preview_object<'gpu>(
     gpu: &'gpu Gpu,
     root: &str,
     model: &str,
     txd_name: Option<&str>,
-    cur_tex: &Texture<'gpu>,
+    fallback_set: vk::DescriptorSet,
     descriptor_pool: vk::DescriptorPool,
-    model_layouts: &[vk::DescriptorSetLayout],
+    descriptor_set_layout: vk::DescriptorSetLayout,
 ) -> Result<SceneObject<'gpu>> {
     dff_parser::validate_dff_name(model).map_err(anyhow::Error::msg)?;
-
-    let model_alloc_info = vk::DescriptorSetAllocateInfo::default()
-        .descriptor_pool(descriptor_pool)
-        .set_layouts(model_layouts);
-
-    let model_sets = unsafe { gpu.device.allocate_descriptor_sets(&model_alloc_info)? };
-
-    let model_set = *model_sets
-        .first()
-        .ok_or_else(|| anyhow::anyhow!("Не удалось выделить Preview DescriptorSet"))?;
 
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         scene::load_dff_to_scene_with_txd(
@@ -274,59 +247,40 @@ fn load_asset_preview_object<'gpu>(
             model,
             txd_name,
             [0.0, 0.0, 0.0],
-            cur_tex,
-            model_set,
+            fallback_set,
+            descriptor_pool,
+            descriptor_set_layout,
             &|g, s, t| write_tex_set(g, s, t),
         )
     }));
 
     match result {
-        Ok(Ok(object)) => Ok(object),
+        Ok(result) => result,
 
-        Ok(Err(error)) => {
-            free_preview_descriptor_set(gpu, descriptor_pool, model_set, model);
-
-            Err(error)
-        }
-
-        Err(_) => {
-            free_preview_descriptor_set(gpu, descriptor_pool, model_set, model);
-
-            Err(anyhow::anyhow!(
-                "DFF parser panicked while loading Preview model: {model}"
-            ))
-        }
+        Err(_) => Err(anyhow::anyhow!(
+            "DFF parser panicked while loading Preview model: {model}"
+        )),
     }
 }
 
 fn clear_asset_preview_scene<'gpu>(
     gpu: &Gpu,
-    descriptor_pool: vk::DescriptorPool,
+    _descriptor_pool: vk::DescriptorPool,
     scenes: &mut SceneStore<SceneObject<'gpu>>,
 ) -> Result<()> {
     if scenes.objects(SceneId::AssetPreview).is_empty() {
         return Ok(());
     }
 
-    // Сначала убеждаемся, что GPU больше не использует старые ресурсы.
     unsafe {
         gpu.device
             .device_wait_idle()
             .context("wait for GPU before clearing AssetPreview")?;
     }
 
-    // Drain уничтожает SceneObject, включая Mesh и Texture.
-    let descriptor_sets: Vec<_> = scenes
-        .objects_mut(SceneId::AssetPreview)
-        .drain(..)
-        .map(|object| object.set)
-        .collect();
-
-    unsafe {
-        gpu.device
-            .free_descriptor_sets(descriptor_pool, &descriptor_sets)
-            .context("free AssetPreview descriptor sets")?;
-    }
+    // SceneObject самостоятельно освобождает DescriptorSet,
+    // Vertex/Index Buffer и GPU-текстуры.
+    scenes.objects_mut(SceneId::AssetPreview).clear();
 
     Ok(())
 }
@@ -397,7 +351,6 @@ fn run_render(
     let mut cur_tex = texture::create_checkerboard(&gpu, 8)?;
     write_tex_set(&gpu, all_sets[0], &cur_tex);
 
-    let model_layouts = [tex_set_layout];
     let mut scenes: SceneStore<SceneObject<'_>> = SceneStore::default();
 
     let mut sc = swapchain::create_swapchain(&gpu, surface.handle, w, h, vk::SwapchainKHR::null())?;
@@ -560,64 +513,32 @@ fn run_render(
                 continue;
             }
 
-            let model_alloc_info = vk::DescriptorSetAllocateInfo::default()
-                .descriptor_pool(desc_pool.handle)
-                .set_layouts(&model_layouts);
-
-            let model_set = match unsafe { gpu.device.allocate_descriptor_sets(&model_alloc_info) }
-            {
-                Ok(sets) => sets[0],
-                Err(error) => {
-                    eprintln!(
-                        "[vulkan] не удалось выделить DescriptorSet для {}: {error:?}",
-                        model
-                    );
-                    continue;
-                }
-            };
-
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 scene::load_dff_to_scene(
                     &gpu,
                     &root,
                     &model,
                     pos,
-                    &cur_tex,
-                    model_set,
+                    all_sets[0],
+                    desc_pool.handle,
+                    tex_set_layout,
                     &|g, s, t| write_tex_set(g, s, t),
                 )
             }));
 
             match result {
-                Ok(Ok(obj)) => {
+                Ok(Ok(object)) => {
                     eprintln!("[vulkan] DFF {} spawned", model);
-                    scenes.objects_mut(SceneId::Editor).push(obj);
+
+                    scenes.objects_mut(SceneId::Editor).push(object);
                 }
+
                 Ok(Err(error)) => {
-                    eprintln!("[vulkan] load DFF: {error}");
-
-                    if let Err(free_error) = unsafe {
-                        gpu.device
-                            .free_descriptor_sets(desc_pool.handle, &[model_set])
-                    } {
-                        eprintln!(
-                            "[vulkan] не удалось освободить DescriptorSet после ошибки {}: {free_error:?}",
-                            model
-                        );
-                    }
+                    eprintln!("[vulkan] load DFF {} failed: {error:#}", model);
                 }
-                Err(_) => {
-                    eprintln!("[vulkan] DFF {}: парсер упал", model);
 
-                    if let Err(free_error) = unsafe {
-                        gpu.device
-                            .free_descriptor_sets(desc_pool.handle, &[model_set])
-                    } {
-                        eprintln!(
-                            "[vulkan] не удалось освободить DescriptorSet после panic {}: {free_error:?}",
-                            model
-                        );
-                    }
+                Err(_) => {
+                    eprintln!("[vulkan] DFF {}: загрузчик завершился panic", model);
                 }
             }
         }
@@ -647,9 +568,9 @@ fn run_render(
                             &gta_root,
                             &model,
                             txd_name.as_deref(),
-                            &cur_tex,
+                            all_sets[0],
                             desc_pool.handle,
-                            &model_layouts,
+                            tex_set_layout,
                         ) {
                             Ok(object) => {
                                 // Новая модель уже загружена.
@@ -714,15 +635,6 @@ fn run_render(
                             let old = std::mem::replace(&mut cur_tex, nt);
 
                             write_tex_set(&gpu, all_sets[0], &cur_tex);
-
-                            // Обновляем fallback-текстуру объектов до освобождения старой.
-                            for object in scenes
-                                .objects(SceneId::Editor)
-                                .iter()
-                                .filter(|object| object._tex.is_none())
-                            {
-                                write_tex_set(&gpu, object.set, &cur_tex);
-                            }
 
                             // Все DescriptorSet больше не ссылаются на старую fallback-текстуру.
                             drop(old);
@@ -887,21 +799,8 @@ fn run_render(
                     .cmd_draw_indexed(cmd, cube.index_count, 1, 0, 0, 0);
             }
 
-            for o in scenes.objects(scene_id) {
-                // DescriptorSet общий для всех геометрий текущего объекта.
-                let sets = [o.set];
-
-                gpu.device.cmd_bind_descriptor_sets(
-                    cmd,
-                    vk::PipelineBindPoint::GRAPHICS,
-                    mesh_pipeline.layout,
-                    0,
-                    &sets,
-                    &[],
-                );
-
-                // Общая матрица применяется ко всем Geometry chunks.
-                let model = o.world_matrix();
+            for object in scenes.objects(scene_id) {
+                let model = object.world_matrix();
 
                 let mpc = MeshPc {
                     mvp: (view_proj * model).into(),
@@ -916,20 +815,37 @@ fn run_render(
                     std::slice::from_raw_parts(&mpc as *const MeshPc as *const u8, 80),
                 );
 
-                // Отрисовываем каждую геометрию независимо.
-                for mesh in &o.meshes {
-                    gpu.device
-                        .cmd_bind_vertex_buffers(cmd, 0, &[mesh.vbo.buffer], &[0u64]);
-
-                    gpu.device.cmd_bind_index_buffer(
+                for geometry in &object.geometries {
+                    // Все Submesh используют один Vertex Buffer Geometry.
+                    gpu.device.cmd_bind_vertex_buffers(
                         cmd,
-                        mesh.ebo.buffer,
                         0,
-                        vk::IndexType::UINT32,
+                        &[geometry.vertex_buffer.buffer],
+                        &[0u64],
                     );
 
-                    gpu.device
-                        .cmd_draw_indexed(cmd, mesh.index_count, 1, 0, 0, 0);
+                    for submesh in &geometry.submeshes {
+                        let sets = [submesh.descriptor_set];
+
+                        gpu.device.cmd_bind_descriptor_sets(
+                            cmd,
+                            vk::PipelineBindPoint::GRAPHICS,
+                            mesh_pipeline.layout,
+                            0,
+                            &sets,
+                            &[],
+                        );
+
+                        gpu.device.cmd_bind_index_buffer(
+                            cmd,
+                            submesh.index_buffer.buffer,
+                            0,
+                            vk::IndexType::UINT32,
+                        );
+
+                        gpu.device
+                            .cmd_draw_indexed(cmd, submesh.index_count, 1, 0, 0, 0);
+                    }
                 }
             }
 
