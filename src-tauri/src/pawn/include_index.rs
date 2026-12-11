@@ -33,10 +33,10 @@ use crate::diagnostics::{
     SourcePosition, SourceRange,
 };
 
-use super::ast::{Declaration, FunctionPrototype, Parameter};
+use super::ast::{Declaration, Parameter};
 use super::lexer::{lex, PreprocessorDirective, TokenKind};
 use super::parser::parse_source;
-use super::symbols::{build_symbol_table, SymbolKind, SymbolModifiers, SymbolTable};
+use super::symbols::{build_symbol_table, SymbolKind, SymbolModifiers};
 
 // ============================================================================
 // PUBLIC TYPES
@@ -301,14 +301,24 @@ impl IncludeIndexResult {
 
     /// Возвращает первое найденное объявление символа.
     pub fn lookup_symbol(&self, name: &str) -> Option<&IndexedPawnSymbol> {
-        self.find_symbols(name).next().map(|(_, symbol)| symbol)
+        for file in &self.files {
+            if let Some(symbol) = file.symbols.iter().find(|symbol| symbol.name == name) {
+                return Some(symbol);
+            }
+        }
+
+        None
     }
 
     /// Возвращает первое внешнее объявление символа.
     pub fn lookup_external_symbol(&self, name: &str) -> Option<&IndexedPawnSymbol> {
-        self.find_external_symbols(name)
-            .next()
-            .map(|(_, symbol)| symbol)
+        for file in self.files.iter().filter(|file| !file.is_root) {
+            if let Some(symbol) = file.symbols.iter().find(|symbol| symbol.name == name) {
+                return Some(symbol);
+            }
+        }
+
+        None
     }
 
     /// Ищет макрос по имени.
@@ -562,7 +572,9 @@ impl<'a> IncludeIndexBuilder<'a> {
     // ========================================================================
 
     fn process_file(&mut self, file: IndexedPawnFile, depth: usize) {
-        self.result.diagnostics.extend(file.diagnostics.iter().cloned());
+        self.result
+            .diagnostics
+            .extend(file.diagnostics.iter().cloned());
 
         let directives = file.includes.clone();
 
@@ -575,12 +587,7 @@ impl<'a> IncludeIndexBuilder<'a> {
         }
     }
 
-    fn process_include(
-        &mut self,
-        source_file: &Path,
-        directive: IncludeDirective,
-        depth: usize,
-    ) {
+    fn process_include(&mut self, source_file: &Path, directive: IncludeDirective, depth: usize) {
         let Some(resolved_path) = self.resolve_include_path(source_file, &directive) else {
             self.result.dependencies.push(IncludeDependency {
                 from: source_file.to_path_buf(),
@@ -595,10 +602,7 @@ impl<'a> IncludeIndexBuilder<'a> {
                 self.report(
                     DiagnosticSeverity::Error,
                     "PAWN_INCLUDE_NOT_FOUND",
-                    format!(
-                        "Не удалось найти include-файл `{}`",
-                        directive.target
-                    ),
+                    format!("Не удалось найти include-файл `{}`", directive.target),
                     source_file,
                     directive.range,
                 );
@@ -622,10 +626,7 @@ impl<'a> IncludeIndexBuilder<'a> {
             self.report(
                 DiagnosticSeverity::Warning,
                 "PAWN_INCLUDE_CYCLE",
-                format!(
-                    "Обнаружен циклический include `{}`",
-                    directive.target
-                ),
+                format!("Обнаружен циклический include `{}`", directive.target),
                 source_file,
                 directive.range,
             );
@@ -687,9 +688,7 @@ impl<'a> IncludeIndexBuilder<'a> {
             self.report(
                 DiagnosticSeverity::Warning,
                 "PAWN_INCLUDE_FILE_LIMIT",
-                format!(
-                    "Превышен лимит индексируемых файлов: {max_files}"
-                ),
+                format!("Превышен лимит индексируемых файлов: {max_files}"),
                 source_file,
                 directive.range,
             );
@@ -759,10 +758,7 @@ impl<'a> IncludeIndexBuilder<'a> {
             }
         }
 
-        let mut allowed_roots = vec![
-            self.project_root.clone(),
-            source_parent,
-        ];
+        let mut allowed_roots = vec![self.project_root.clone(), source_parent];
 
         allowed_roots.extend(self.include_dirs.iter().cloned());
 
@@ -777,9 +773,7 @@ impl<'a> IncludeIndexBuilder<'a> {
 
             return candidates
                 .iter()
-                .find_map(|candidate| {
-                    self.validate_candidate(candidate, &allowed_roots)
-                });
+                .find_map(|candidate| self.validate_candidate(candidate, &allowed_roots));
         }
 
         let mut seen_candidates = HashSet::new();
@@ -802,9 +796,7 @@ impl<'a> IncludeIndexBuilder<'a> {
                     continue;
                 }
 
-                if let Some(resolved) =
-                    self.validate_candidate(&candidate, &allowed_roots)
-                {
+                if let Some(resolved) = self.validate_candidate(&candidate, &allowed_roots) {
                     return Some(resolved);
                 }
             }
@@ -813,11 +805,7 @@ impl<'a> IncludeIndexBuilder<'a> {
         None
     }
 
-    fn validate_candidate(
-        &self,
-        candidate: &Path,
-        allowed_roots: &[PathBuf],
-    ) -> Option<PathBuf> {
+    fn validate_candidate(&self, candidate: &Path, allowed_roots: &[PathBuf]) -> Option<PathBuf> {
         let canonical = fs::canonicalize(candidate).ok()?;
 
         if !canonical.is_file() {
@@ -855,12 +843,8 @@ impl<'a> IncludeIndexBuilder<'a> {
         let source = fs::read_to_string(&key)
             .map_err(|error| format!("Не удалось прочитать {}: {error}", key.display()))?;
 
-        let indexed_file = parse_indexed_file(
-            &source,
-            &key,
-            false,
-            self.options.report_parse_diagnostics,
-        );
+        let indexed_file =
+            parse_indexed_file(&source, &key, false, self.options.report_parse_diagnostics);
 
         self.cache.entries.insert(
             key,
@@ -888,8 +872,7 @@ impl<'a> IncludeIndexBuilder<'a> {
         let diagnostic = Diagnostic::new(
             severity,
             DiagnosticSource::Pawn,
-            DiagnosticCode::new(code)
-                .expect("Include Index diagnostic code must be valid"),
+            DiagnosticCode::new(code).expect("Include Index diagnostic code must be valid"),
             message,
         );
 
@@ -1014,17 +997,12 @@ fn collect_function_parameters(
 // INCLUDE DIRECTIVE PARSING
 // ============================================================================
 
-fn parse_include_directives(
-    source: &str,
-    tokens: &[super::lexer::Token],
-) -> Vec<IncludeDirective> {
+fn parse_include_directives(source: &str, tokens: &[super::lexer::Token]) -> Vec<IncludeDirective> {
     let mut includes = Vec::new();
 
     for token in tokens {
         let kind = match token.kind {
-            TokenKind::Directive(PreprocessorDirective::Include) => {
-                IncludeDirectiveKind::Include
-            }
+            TokenKind::Directive(PreprocessorDirective::Include) => IncludeDirectiveKind::Include,
 
             TokenKind::Directive(PreprocessorDirective::TryInclude) => {
                 IncludeDirectiveKind::TryInclude
@@ -1033,9 +1011,7 @@ fn parse_include_directives(
             _ => continue,
         };
 
-        let remainder = source
-            .get(token.byte_range.end..)
-            .unwrap_or_default();
+        let remainder = source.get(token.byte_range.end..).unwrap_or_default();
 
         let line = remainder
             .split(|character| character == '\n' || character == '\r')
@@ -1125,9 +1101,7 @@ fn parse_macro_definitions(
             continue;
         }
 
-        let remainder = source
-            .get(token.byte_range.end..)
-            .unwrap_or_default();
+        let remainder = source.get(token.byte_range.end..).unwrap_or_default();
 
         let line = remainder
             .split(|character| character == '\n' || character == '\r')
@@ -1215,8 +1189,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::{
-        build_include_index, IncludeIndexCache, IncludeIndexOptions,
-        IncludeResolutionStatus,
+        build_include_index, IncludeIndexCache, IncludeIndexOptions, IncludeResolutionStatus,
     };
 
     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -1235,9 +1208,9 @@ mod tests {
         path
     }
 
-    fn options(project_root: &PathBuf) -> IncludeIndexOptions {
+    fn options(project_root: &std::path::Path) -> IncludeIndexOptions {
         IncludeIndexOptions {
-            project_root: Some(project_root.clone()),
+            project_root: Some(project_root.to_path_buf()),
             include_dirs: vec![
                 project_root.join("pawno/include"),
                 project_root.join("include"),
@@ -1251,12 +1224,7 @@ mod tests {
         root: &PathBuf,
         cache: &mut IncludeIndexCache,
     ) -> super::IncludeIndexResult {
-        build_include_index(
-            source,
-            root,
-            options(root.parent().unwrap_or(root)),
-            cache,
-        )
+        build_include_index(source, root, options(root.parent().unwrap_or(root)), cache)
     }
 
     #[test]
@@ -1305,12 +1273,7 @@ mod tests {
 
         let mut cache = IncludeIndexCache::new();
 
-        let result = build_include_index(
-            source,
-            &main_path,
-            options(&root),
-            &mut cache,
-        );
+        let result = build_include_index(source, &main_path, options(&root), &mut cache);
 
         assert_eq!(result.external_file_count(), 1);
         assert!(result.lookup_external_symbol("SendClientMessage").is_some());
@@ -1325,11 +1288,7 @@ mod tests {
         let include_dir = root.join("include");
         fs::create_dir_all(&include_dir).unwrap();
 
-        fs::write(
-            include_dir.join("common.inc"),
-            "native CommonFunction();\n",
-        )
-        .unwrap();
+        fs::write(include_dir.join("common.inc"), "native CommonFunction();\n").unwrap();
 
         let main_path = root.join("main.pwn");
 
@@ -1360,22 +1319,14 @@ mod tests {
         )
         .unwrap();
 
-        fs::write(
-            include_dir.join("second.inc"),
-            "native SecondFunction();\n",
-        )
-        .unwrap();
+        fs::write(include_dir.join("second.inc"), "native SecondFunction();\n").unwrap();
 
         let main_path = root.join("main.pwn");
 
         let mut cache = IncludeIndexCache::new();
 
-        let result = build_include_index(
-            "#include <first>\n",
-            &main_path,
-            options(&root),
-            &mut cache,
-        );
+        let result =
+            build_include_index("#include <first>\n", &main_path, options(&root), &mut cache);
 
         assert_eq!(result.file_count(), 3);
         assert!(result.lookup_external_symbol("FirstFunction").is_some());
@@ -1407,17 +1358,13 @@ mod tests {
             &mut cache,
         );
 
-        let get_speed = result
-            .lookup_external_symbol("GetPlayerSpeed")
-            .unwrap();
+        let get_speed = result.lookup_external_symbol("GetPlayerSpeed").unwrap();
 
         assert_eq!(get_speed.kind, super::SymbolKind::Native);
         assert_eq!(get_speed.tag.as_deref(), Some("Float"));
         assert_eq!(get_speed.parameters.len(), 1);
 
-        let set_speed = result
-            .lookup_external_symbol("SetPlayerSpeed")
-            .unwrap();
+        let set_speed = result.lookup_external_symbol("SetPlayerSpeed").unwrap();
 
         assert_eq!(set_speed.parameters.len(), 2);
         assert_eq!(set_speed.parameters[1].tag.as_deref(), Some("Float"));
@@ -1517,11 +1464,7 @@ mod tests {
         let include_dir = root.join("include");
         fs::create_dir_all(&include_dir).unwrap();
 
-        fs::write(
-            include_dir.join("common.inc"),
-            "native CommonFunction();\n",
-        )
-        .unwrap();
+        fs::write(include_dir.join("common.inc"), "native CommonFunction();\n").unwrap();
 
         let mut cache = IncludeIndexCache::new();
 
@@ -1588,11 +1531,7 @@ mod tests {
 
         let include_file = include_dir.join("cached.inc");
 
-        fs::write(
-            &include_file,
-            "native CachedFunction();\n",
-        )
-        .unwrap();
+        fs::write(&include_file, "native CachedFunction();\n").unwrap();
 
         let mut cache = IncludeIndexCache::new();
 
@@ -1619,11 +1558,7 @@ mod tests {
 
         let include_file = include_dir.join("cached.inc");
 
-        fs::write(
-            &include_file,
-            "native OldFunction();\n",
-        )
-        .unwrap();
+        fs::write(&include_file, "native OldFunction();\n").unwrap();
 
         let mut cache = IncludeIndexCache::new();
 
@@ -1638,11 +1573,7 @@ mod tests {
 
         cache.invalidate(&include_file);
 
-        fs::write(
-            &include_file,
-            "native NewFunctionWithLongerName();\n",
-        )
-        .unwrap();
+        fs::write(&include_file, "native NewFunctionWithLongerName();\n").unwrap();
 
         let second = build_include_index(
             "#include <cached>\n",
@@ -1669,11 +1600,7 @@ mod tests {
 
         let include_file = include_dir.join("cached.inc");
 
-        fs::write(
-            &include_file,
-            "native Old();\n",
-        )
-        .unwrap();
+        fs::write(&include_file, "native Old();\n").unwrap();
 
         let mut cache = IncludeIndexCache::new();
 
@@ -1684,11 +1611,7 @@ mod tests {
             &mut cache,
         );
 
-        fs::write(
-            &include_file,
-            "native NewFunctionWithLongerName();\n",
-        )
-        .unwrap();
+        fs::write(&include_file, "native NewFunctionWithLongerName();\n").unwrap();
 
         let second = build_include_index(
             "#include <cached>\n",
@@ -1711,11 +1634,7 @@ mod tests {
         let include_dir = root.join("include");
         fs::create_dir_all(&include_dir).unwrap();
 
-        fs::write(
-            include_dir.join("common.inc"),
-            "native CommonFunction();\n",
-        )
-        .unwrap();
+        fs::write(include_dir.join("common.inc"), "native CommonFunction();\n").unwrap();
 
         let mut cache = IncludeIndexCache::new();
 
@@ -1748,11 +1667,7 @@ mod tests {
         )
         .unwrap();
 
-        fs::write(
-            include_dir.join("second.inc"),
-            "native SecondFunction();\n",
-        )
-        .unwrap();
+        fs::write(include_dir.join("second.inc"), "native SecondFunction();\n").unwrap();
 
         let mut cache = IncludeIndexCache::new();
 

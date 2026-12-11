@@ -13,9 +13,8 @@ use super::{
 
 use crate::pawn::ast::{
     BlockStatement, Declaration, EnumDeclaration, Expression, ExpressionKind, ForInitializer,
-    FunctionDeclaration, FunctionModifier, FunctionPrototype, FunctionPrototypeDeclaration,
-    Parameter, Program, PrototypeKind, Statement, StatementKind, VariableDeclaration,
-    VariableDeclarator,
+    FunctionDeclaration, FunctionModifier, FunctionPrototypeDeclaration, Parameter, Program,
+    PrototypeKind, Statement, StatementKind, VariableDeclaration, VariableDeclarator,
 };
 
 /// Результат построения Symbol Table.

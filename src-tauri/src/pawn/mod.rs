@@ -12,11 +12,11 @@
 //! Модуль не зависит от Tauri и Frontend.
 
 pub mod ast;
+pub mod include_index;
 pub mod lexer;
 pub mod parser;
 pub mod semantic;
 pub mod symbols;
-pub mod include_index;
 
 pub use lexer::{
     lex, LexResult, Lexer, OperatorKind, PawnKeyword, PreprocessorDirective, PunctuationKind,
@@ -36,17 +36,8 @@ pub use semantic::{
 };
 
 pub use include_index::{
-    build_include_index,
-    IncludeDependency,
-    IncludeDirective,
-    IncludeDirectiveKind,
-    IncludeIndexCache,
-    IncludeIndexOptions,
-    IncludeIndexResult,
-    IncludePathStyle,
-    IncludeResolutionStatus,
-    IndexedPawnFile,
-    IndexedPawnMacro,
-    IndexedPawnParameter,
+    build_include_index, IncludeDependency, IncludeDirective, IncludeDirectiveKind,
+    IncludeIndexCache, IncludeIndexOptions, IncludeIndexResult, IncludePathStyle,
+    IncludeResolutionStatus, IndexedPawnFile, IndexedPawnMacro, IndexedPawnParameter,
     IndexedPawnSymbol,
 };

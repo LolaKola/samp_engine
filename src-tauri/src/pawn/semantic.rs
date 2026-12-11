@@ -25,8 +25,8 @@ use crate::diagnostics::{
 
 use super::ast::{
     BinaryOperator, Declaration, EnumDeclaration, Expression, ExpressionKind, ForInitializer,
-    FunctionDeclaration, FunctionPrototype, LiteralKind, Parameter, Program, PrototypeKind,
-    Statement, StatementKind, UnaryOperator, VariableDeclaration,
+    FunctionDeclaration, FunctionPrototype, LiteralKind, Parameter, Program, Statement,
+    StatementKind, UnaryOperator, VariableDeclaration,
 };
 
 use super::symbols::{Symbol, SymbolId, SymbolKind, SymbolTable};
