@@ -321,6 +321,13 @@ fn validate_visual_graph_graph(
                     return Err(format!("Недопустимый ID в {node_context}.pinValues"));
                 }
 
+                // Значение может принадлежать только реально существующему пину.
+                if !pin_index.contains_key(pin_id) {
+                    return Err(format!(
+                        "Значение ссылается на неизвестный пин: {node_context}.pinValues"
+                    ));
+                }
+
                 let text = pin_value
                     .as_str()
                     .ok_or_else(|| format!("Значение пина должно быть строкой: {node_context}"))?;
@@ -348,6 +355,10 @@ fn validate_visual_graph_graph(
     }
 
     let mut connection_ids = std::collections::HashSet::new();
+
+    // Один входной пин может иметь только одно подключение.
+    // Это соответствует правилам Frontend tryConnect().
+    let mut connected_inputs = std::collections::HashSet::<(String, String)>::new();
 
     for (index, connection) in connections.iter().enumerate() {
         let connection_context = format!("{context}.connections[{index}]");
@@ -396,6 +407,13 @@ fn validate_visual_graph_graph(
             false,
         )?;
 
+        // Соединение узла с самим собой не поддерживается Visual Graph.
+        if from_node == to_node {
+            return Err(format!(
+                "Узел не может соединяться сам с собой: {connection_context}"
+            ));
+        }
+
         let source_pins = node_index
             .get(from_node)
             .ok_or_else(|| format!("Не найден исходный узел: {connection_context}"))?;
@@ -422,6 +440,172 @@ fn validate_visual_graph_graph(
             return Err(format!(
                 "Типы пинов связи не совпадают: {connection_context}"
             ));
+        }
+
+        // Каждый входной пин принимает максимум одно соединение.
+        // Иначе JSON сможет содержать состояние, которое Frontend
+        // не позволяет создать через tryConnect().
+        let input_key = (to_node.to_string(), to_pin.to_string());
+
+        if !connected_inputs.insert(input_key) {
+            return Err(format!(
+                "Входной пин имеет несколько соединений: {connection_context}"
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+// ============================================================================
+// GRAPH REFERENCES
+// ============================================================================
+
+/// Проверяет ссылки узлов на переменные и функции.
+///
+/// Правила:
+/// - Event Graph может обращаться только к глобальным переменным;
+/// - Function Graph может обращаться к глобальным и собственным локальным
+///   переменным;
+/// - локальные переменные другой функции недоступны;
+/// - var_get / var_set обязаны иметь varId;
+/// - functionId должен указывать на существующую функцию;
+/// - пользовательский Function Call обязан иметь functionId;
+/// - нативный вызов subtitle="native" может не иметь functionId.
+fn validate_graph_node_references(
+    graph: &serde_json::Value,
+    context: &str,
+    current_function_id: Option<&str>,
+    global_variable_ids: &std::collections::HashSet<String>,
+    local_variable_owners: &std::collections::HashMap<String, String>,
+    function_ids: &std::collections::HashSet<String>,
+) -> Result<(), String> {
+    let nodes = visual_graph_array_field(
+        graph,
+        "nodes",
+        context,
+        MAX_VISUAL_GRAPH_NODES,
+    )?;
+
+    for (index, node) in nodes.iter().enumerate() {
+        let node_context = format!("{context}.nodes[{index}]");
+
+        let kind = visual_graph_string_field(
+            node,
+            "kind",
+            &node_context,
+            128,
+            false,
+        )?;
+
+        // --------------------------------------------------------------------
+        // VARIABLE REFERENCES
+        // --------------------------------------------------------------------
+
+        match node.get("varId") {
+            Some(value) => {
+                let variable_id = value
+                    .as_str()
+                    .ok_or_else(|| {
+                        format!(
+                            "{node_context}.varId должен быть строкой"
+                        )
+                    })?;
+
+                if variable_id.trim().is_empty() {
+                    return Err(format!(
+                        "{node_context}.varId не может быть пустым"
+                    ));
+                }
+
+                if !matches!(kind, "var_get" | "var_set") {
+                    return Err(format!(
+                        "Узел {node_context} содержит varId, \
+                         но не является Get/Set Variable"
+                    ));
+                }
+
+                // Глобальные переменные доступны из любого графа.
+                if global_variable_ids.contains(variable_id) {
+                    // Ссылка корректна.
+                } else if let Some(owner_function_id) =
+                    local_variable_owners.get(variable_id)
+                {
+                    // Локальная переменная доступна только в своём графе.
+                    if current_function_id != Some(owner_function_id.as_str()) {
+                        return Err(format!(
+                            "Локальная переменная {variable_id} \
+                             недоступна из {node_context}"
+                        ));
+                    }
+                } else {
+                    return Err(format!(
+                        "Неизвестная переменная {variable_id}: {node_context}"
+                    ));
+                }
+            }
+
+            None if matches!(kind, "var_get" | "var_set") => {
+                return Err(format!(
+                    "Узел {node_context} не содержит обязательный varId"
+                ));
+            }
+
+            None => {}
+        }
+
+        // --------------------------------------------------------------------
+        // FUNCTION REFERENCES
+        // --------------------------------------------------------------------
+
+        match node.get("functionId") {
+            Some(value) => {
+                let function_id = value
+                    .as_str()
+                    .ok_or_else(|| {
+                        format!(
+                            "{node_context}.functionId должен быть строкой"
+                        )
+                    })?;
+
+                if function_id.trim().is_empty() {
+                    return Err(format!(
+                        "{node_context}.functionId не может быть пустым"
+                    ));
+                }
+
+                if kind != "call" {
+                    return Err(format!(
+                        "Узел {node_context} содержит functionId, \
+                         но не является Function Call"
+                    ));
+                }
+
+                if !function_ids.contains(function_id) {
+                    return Err(format!(
+                        "Неизвестная функция {function_id}: {node_context}"
+                    ));
+                }
+            }
+
+            // Нативный Pawn-вызов создаётся через addNativeCall()
+            // и имеет subtitle="native", но не имеет functionId.
+            //
+            // Обычный Function Call обязан ссылаться на функцию проекта.
+            None if kind == "call" => {
+                let subtitle = node
+                    .get("subtitle")
+                    .and_then(serde_json::Value::as_str);
+
+                if subtitle != Some("native") {
+                    return Err(format!(
+                        "Function Call {node_context} \
+                         не содержит обязательный functionId"
+                    ));
+                }
+            }
+
+            None => {}
         }
     }
 
@@ -516,6 +700,132 @@ pub fn validate_visual_graph_content(content: &str) -> Result<(), String> {
                 &mut variable_ids,
             )?;
         }
+    }
+
+    // ------------------------------------------------------------------------
+    // 7. BUILD VARIABLE OWNERSHIP INDEX
+    // ------------------------------------------------------------------------
+
+    // Глобальные переменные разрешены во всех графах.
+    let mut global_variable_ids =
+        std::collections::HashSet::<String>::new();
+
+    for (index, variable) in globals.iter().enumerate() {
+        let context = format!("project.globals[{index}]");
+
+        let variable_id = visual_graph_string_field(
+            variable,
+            "id",
+            &context,
+            MAX_VISUAL_GRAPH_ID_BYTES,
+            false,
+        )?;
+
+        global_variable_ids.insert(variable_id.to_string());
+    }
+
+    // Для каждой локальной переменной запоминаем владельца.
+    //
+    // variable_id -> function_id
+    //
+    // Это не позволяет обращаться к локальным переменным
+    // из Event Graph и других Function Graph.
+    let mut local_variable_owners =
+        std::collections::HashMap::<String, String>::new();
+
+    for (index, function) in functions.iter().enumerate() {
+        let context = format!("project.functions[{index}]");
+
+        let function_id = visual_graph_string_field(
+            function,
+            "id",
+            &context,
+            MAX_VISUAL_GRAPH_ID_BYTES,
+            false,
+        )?;
+
+        let local_variables = visual_graph_array_field(
+            function,
+            "localVariables",
+            &context,
+            MAX_VISUAL_GRAPH_VARIABLES,
+        )?;
+
+        for (variable_index, variable) in local_variables.iter().enumerate() {
+            let variable_context =
+                format!("{context}.localVariables[{variable_index}]");
+
+            let variable_id = visual_graph_string_field(
+                variable,
+                "id",
+                &variable_context,
+                MAX_VISUAL_GRAPH_ID_BYTES,
+                false,
+            )?;
+
+            // functionId у локальной переменной необязателен
+            // для старой JSON-схемы, но если присутствует,
+            // обязан совпадать с реальным владельцем.
+            if let Some(owner_value) = variable.get("functionId") {
+                let owner_id = owner_value
+                    .as_str()
+                    .ok_or_else(|| {
+                        format!(
+                            "{variable_context}.functionId должен быть строкой"
+                        )
+                    })?;
+
+                if owner_id != function_id {
+                    return Err(format!(
+                        "Локальная переменная {variable_id} \
+                         ссылается на другую функцию: {variable_context}"
+                    ));
+                }
+            }
+
+            local_variable_owners.insert(
+                variable_id.to_string(),
+                function_id.to_string(),
+            );
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // 8. VALIDATE EVENT GRAPH REFERENCES
+    // ------------------------------------------------------------------------
+
+    validate_graph_node_references(
+        event_graph,
+        "project.eventGraph",
+        None,
+        &global_variable_ids,
+        &local_variable_owners,
+        &function_ids,
+    )?;
+
+    // ------------------------------------------------------------------------
+    // 9. VALIDATE FUNCTION GRAPH REFERENCES
+    // ------------------------------------------------------------------------
+
+    for (index, function) in functions.iter().enumerate() {
+        let context = format!("project.functions[{index}]");
+
+        let function_id = visual_graph_string_field(
+            function,
+            "id",
+            &context,
+            MAX_VISUAL_GRAPH_ID_BYTES,
+            false,
+        )?;
+
+        validate_graph_node_references(
+            function,
+            &context,
+            Some(function_id),
+            &global_variable_ids,
+            &local_variable_owners,
+            &function_ids,
+        )?;
     }
 
     Ok(())
@@ -638,6 +948,54 @@ mod visual_graph_io_tests {
         .to_string()
     }
 
+    /// Валидный проект с одной функцией и локальной переменной.
+    fn graph_with_local_variable() -> serde_json::Value {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        value["functions"] = serde_json::json!([
+            {
+                "id": "fn_test",
+                "name": "TestFunction",
+                "inputs": [],
+                "outputs": [],
+                "nodes": [
+                    {
+                        "id": "node_local_get",
+                        "kind": "var_get",
+                        "title": "Get",
+                        "subtitle": "score",
+                        "x": 240.0,
+                        "y": 80.0,
+                        "varId": "var_score",
+                        "pins": [
+                            {
+                                "id": "pin_score",
+                                "name": "score",
+                                "type": "integer",
+                                "direction": "output"
+                            }
+                        ],
+                        "pinValues": {}
+                    }
+                ],
+                "connections": [],
+                "localVariables": [
+                    {
+                        "id": "var_score",
+                        "name": "score",
+                        "type": "integer",
+                        "scope": "local",
+                        "functionId": "fn_test",
+                        "defaultValue": "0"
+                    }
+                ]
+            }
+        ]);
+
+        value
+    }
+
     #[test]
     fn accepts_json_graph_extension_case_insensitive() {
         assert!(validate_visual_graph_extension(Path::new("graph.json")).is_ok());
@@ -692,6 +1050,54 @@ mod visual_graph_io_tests {
     }
 
     #[test]
+    fn rejects_self_connected_nodes() {
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        value["eventGraph"]["connections"][0]["toNode"] = serde_json::json!("node_out");
+
+        let result = validate_visual_graph_content(&value.to_string());
+
+        assert!(result.is_err(), "Узел не должен соединяться сам с собой");
+    }
+
+    #[test]
+    fn rejects_multiple_connections_to_same_input_pin() {
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        let mut duplicate = value["eventGraph"]["connections"][0].clone();
+
+        duplicate["id"] = serde_json::json!("connection_2");
+
+        value["eventGraph"]["connections"]
+            .as_array_mut()
+            .unwrap()
+            .push(duplicate);
+
+        let result = validate_visual_graph_content(&value.to_string());
+
+        assert!(
+            result.is_err(),
+            "Один входной пин не должен принимать несколько соединений"
+        );
+    }
+
+    #[test]
+    fn rejects_pin_values_referencing_unknown_pins() {
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        value["eventGraph"]["nodes"][0]["pinValues"] = serde_json::json!({
+            "missing_pin": "123"
+        });
+
+        let result = validate_visual_graph_content(&value.to_string());
+
+        assert!(
+            result.is_err(),
+            "pinValues не должен ссылаться на отсутствующие пины"
+        );
+    }
+
+    #[test]
     fn rejects_connections_with_wrong_pin_direction() {
         let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
 
@@ -735,6 +1141,250 @@ mod visual_graph_io_tests {
         let content = " ".repeat(MAX_VISUAL_GRAPH_BYTES + 1);
 
         assert!(validate_visual_graph_content(&content).is_err());
+    }
+
+    // ---------------------------------------------------------
+    // Graph reference integrity tests
+    // ---------------------------------------------------------
+
+    #[test]
+    fn accepts_local_variable_reference_inside_owner_function() {
+        let value = graph_with_local_variable();
+
+        assert!(
+            validate_visual_graph_content(&value.to_string()).is_ok(),
+            "Функция должна иметь доступ к собственной локальной переменной"
+        );
+    }
+
+    #[test]
+    fn rejects_local_variable_reference_from_event_graph() {
+        let mut value = graph_with_local_variable();
+
+        value["eventGraph"]["nodes"][0]["kind"] =
+            serde_json::json!("var_get");
+
+        value["eventGraph"]["nodes"][0]["varId"] =
+            serde_json::json!("var_score");
+
+        let result = validate_visual_graph_content(&value.to_string());
+
+        assert!(
+            result.is_err(),
+            "Event Graph не должен иметь доступ к локальным переменным"
+        );
+    }
+
+    #[test]
+    fn rejects_local_variable_reference_from_another_function() {
+        let mut value = graph_with_local_variable();
+
+        value["functions"].as_array_mut().unwrap().push(
+            serde_json::json!({
+                "id": "fn_second",
+                "name": "SecondFunction",
+                "inputs": [],
+                "outputs": [],
+                "nodes": [
+                    {
+                        "id": "node_foreign_get",
+                        "kind": "var_get",
+                        "title": "Get",
+                        "subtitle": "score",
+                        "x": 240.0,
+                        "y": 80.0,
+                        "varId": "var_score",
+                        "pins": [
+                            {
+                                "id": "pin_foreign_score",
+                                "name": "score",
+                                "type": "integer",
+                                "direction": "output"
+                            }
+                        ],
+                        "pinValues": {}
+                    }
+                ],
+                "connections": [],
+                "localVariables": []
+            }),
+        );
+
+        let result = validate_visual_graph_content(&value.to_string());
+
+        assert!(
+            result.is_err(),
+            "Одна функция не должна использовать локальную переменную другой функции"
+        );
+    }
+
+    #[test]
+    fn accepts_global_variable_reference_from_event_graph() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        value["globals"] = serde_json::json!([
+            {
+                "id": "var_global",
+                "name": "globalScore",
+                "type": "integer",
+                "scope": "global",
+                "defaultValue": "0"
+            }
+        ]);
+
+        value["eventGraph"]["nodes"][0]["kind"] =
+            serde_json::json!("var_get");
+
+        value["eventGraph"]["nodes"][0]["varId"] =
+            serde_json::json!("var_global");
+
+        assert!(
+            validate_visual_graph_content(&value.to_string()).is_ok(),
+            "Event Graph должен иметь доступ к глобальным переменным"
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_variable_reference() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        value["eventGraph"]["nodes"][0]["kind"] =
+            serde_json::json!("var_get");
+
+        value["eventGraph"]["nodes"][0]["varId"] =
+            serde_json::json!("missing_variable");
+
+        let result = validate_visual_graph_content(&value.to_string());
+
+        assert!(
+            result.is_err(),
+            "Нельзя ссылаться на несуществующую переменную"
+        );
+    }
+
+    #[test]
+    fn rejects_variable_node_without_variable_id() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        value["eventGraph"]["nodes"][0]["kind"] =
+            serde_json::json!("var_get");
+
+        let result = validate_visual_graph_content(&value.to_string());
+
+        assert!(
+            result.is_err(),
+            "Get Variable обязан содержать varId"
+        );
+    }
+
+    #[test]
+    fn rejects_local_variable_with_foreign_owner_id() {
+        let mut value = graph_with_local_variable();
+
+        value["functions"][0]["localVariables"][0]["functionId"] =
+            serde_json::json!("fn_somewhere_else");
+
+        let result = validate_visual_graph_content(&value.to_string());
+
+        assert!(
+            result.is_err(),
+            "functionId локальной переменной должен совпадать с владельцем"
+        );
+    }
+
+    #[test]
+    fn accepts_valid_function_reference() {
+        let mut value = graph_with_local_variable();
+
+        value["eventGraph"]["nodes"][0]["kind"] =
+            serde_json::json!("call");
+
+        value["eventGraph"]["nodes"][0]["subtitle"] =
+            serde_json::json!("Function");
+
+        value["eventGraph"]["nodes"][0]["functionId"] =
+            serde_json::json!("fn_test");
+
+        assert!(
+            validate_visual_graph_content(&value.to_string()).is_ok(),
+            "Function Call должен принимать ссылку на существующую функцию"
+        );
+    }
+
+    #[test]
+    fn rejects_unknown_function_reference() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        value["eventGraph"]["nodes"][0]["kind"] =
+            serde_json::json!("call");
+
+        value["eventGraph"]["nodes"][0]["subtitle"] =
+            serde_json::json!("Function");
+
+        value["eventGraph"]["nodes"][0]["functionId"] =
+            serde_json::json!("missing_function");
+
+        let result = validate_visual_graph_content(&value.to_string());
+
+        assert!(
+            result.is_err(),
+            "Нельзя вызывать функцию, которой нет в проекте"
+        );
+    }
+
+    #[test]
+    fn rejects_function_call_without_function_id() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        value["eventGraph"]["nodes"][0]["kind"] =
+            serde_json::json!("call");
+
+        value["eventGraph"]["nodes"][0]["subtitle"] =
+            serde_json::json!("Function");
+
+        let result = validate_visual_graph_content(&value.to_string());
+
+        assert!(
+            result.is_err(),
+            "Обычный Function Call обязан иметь functionId"
+        );
+    }
+
+    #[test]
+    fn accepts_native_call_without_function_id() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        value["eventGraph"]["nodes"][0]["kind"] =
+            serde_json::json!("call");
+
+        value["eventGraph"]["nodes"][0]["subtitle"] =
+            serde_json::json!("native");
+
+        assert!(
+            validate_visual_graph_content(&value.to_string()).is_ok(),
+            "Нативные Pawn-вызовы не обязаны иметь functionId"
+        );
+    }
+
+    #[test]
+    fn rejects_function_reference_on_non_call_node() {
+        let mut value = graph_with_local_variable();
+
+        value["eventGraph"]["nodes"][0]["functionId"] =
+            serde_json::json!("fn_test");
+
+        let result = validate_visual_graph_content(&value.to_string());
+
+        assert!(
+            result.is_err(),
+            "functionId разрешён только для Function Call"
+        );
     }
 
     // ---------------------------------------------------------

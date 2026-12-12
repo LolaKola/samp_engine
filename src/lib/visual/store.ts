@@ -215,6 +215,504 @@ export function updateActiveGraph(
   });
 }
 
+// ============================================================================
+// VISUAL GRAPH INTEGRITY
+// ============================================================================
+
+type VisualGraphState = {
+  nodes: GraphNode[];
+  connections: Connection[];
+};
+
+/**
+ * Удаляет соединения, которые больше не соответствуют графу.
+ *
+ * Проверяет:
+ * - существование обоих узлов;
+ * - существование обоих пинов;
+ * - отсутствие соединения узла с самим собой;
+ * - направление output -> input;
+ * - совпадение типов пинов;
+ * - только одно соединение на входной пин.
+ *
+ * Используем после операций, которые могут изменить структуру узлов.
+ */
+function pruneGraphConnections(
+  graph: VisualGraphState
+): VisualGraphState {
+  const nodesById = new Map(
+    graph.nodes.map((node) => [node.id, node])
+  );
+
+  const connectedInputs = new Map<string, Set<string>>();
+
+  const connections = graph.connections.filter((connection) => {
+    if (connection.fromNode === connection.toNode) {
+      return false;
+    }
+
+    const sourceNode = nodesById.get(connection.fromNode);
+    const targetNode = nodesById.get(connection.toNode);
+
+    if (!sourceNode || !targetNode) {
+      return false;
+    }
+
+    const sourcePin = sourceNode.pins.find(
+      (pin) => pin.id === connection.fromPin
+    );
+
+    const targetPin = targetNode.pins.find(
+      (pin) => pin.id === connection.toPin
+    );
+
+    if (!sourcePin || !targetPin) {
+      return false;
+    }
+
+    if (
+      sourcePin.direction !== 'output' ||
+      targetPin.direction !== 'input'
+    ) {
+      return false;
+    }
+
+    if (sourcePin.type !== targetPin.type) {
+      return false;
+    }
+
+    let targetPins = connectedInputs.get(connection.toNode);
+
+    if (!targetPins) {
+      targetPins = new Set<string>();
+      connectedInputs.set(connection.toNode, targetPins);
+    }
+
+    if (targetPins.has(connection.toPin)) {
+      return false;
+    }
+
+    targetPins.add(connection.toPin);
+
+    return true;
+  });
+
+  return {
+    ...graph,
+    connections
+  };
+}
+
+/**
+ * Удаляет узлы по условию вместе со всеми связанными соединениями.
+ */
+function removeGraphNodes(
+  graph: VisualGraphState,
+  predicate: (node: GraphNode) => boolean
+): {
+  graph: VisualGraphState;
+  removedNodeIds: Set<string>;
+} {
+  const removedNodeIds = new Set(
+    graph.nodes
+      .filter(predicate)
+      .map((node) => node.id)
+  );
+
+  if (removedNodeIds.size === 0) {
+    return {
+      graph,
+      removedNodeIds
+    };
+  }
+
+  const nextGraph = pruneGraphConnections({
+    nodes: graph.nodes.filter(
+      (node) => !removedNodeIds.has(node.id)
+    ),
+    connections: graph.connections.filter(
+      (connection) =>
+        !removedNodeIds.has(connection.fromNode) &&
+        !removedNodeIds.has(connection.toNode)
+    )
+  });
+
+  return {
+    graph: nextGraph,
+    removedNodeIds
+  };
+}
+
+/**
+ * Сохраняет значения только для существующих пинов узла.
+ */
+function withReconciledPins(
+  node: GraphNode,
+  pins: Pin[]
+): GraphNode {
+  if (!node.pinValues) {
+    return {
+      ...node,
+      pins
+    };
+  }
+
+  const validPinIds = new Set(
+    pins.map((pin) => pin.id)
+  );
+
+  const pinValues = Object.fromEntries(
+    Object.entries(node.pinValues).filter(
+      ([pinId]) => validPinIds.has(pinId)
+    )
+  );
+
+  return {
+    ...node,
+    pins,
+    pinValues
+  };
+}
+
+/**
+ * Сопоставляет старые пины узла с пинами интерфейса функции.
+ *
+ * Важно:
+ * ID узловых пинов не совпадают с ID интерфейсных пинов функции.
+ * Поэтому связь восстанавливается через соответствие:
+ *
+ * previousSignature[index] -> existingNodePins[index]
+ *
+ * После переименования или изменения типа ID существующего
+ * узлового пина сохраняется, а его соединения остаются рабочими.
+ *
+ * При удалении параметра соответствующий пин исчезает.
+ * При добавлении нового параметра создаётся новый ID.
+ */
+function reconcileSignaturePins(
+  node: GraphNode,
+  previousSignature: Pin[],
+  nextSignature: Pin[],
+  direction: Pin['direction'],
+  executionPin: Pin
+): Pin[] {
+  const previousNodePins = node.pins.filter(
+    (pin) =>
+      pin !== executionPin &&
+      pin.direction === direction
+  );
+
+  const previousPinsBySignatureId = new Map<string, Pin>();
+
+  previousSignature.forEach((signaturePin, index) => {
+    const nodePin = previousNodePins[index];
+
+    if (nodePin) {
+      previousPinsBySignatureId.set(
+        signaturePin.id,
+        nodePin
+      );
+    }
+  });
+
+  return nextSignature.map((signaturePin) => {
+    const previousNodePin = previousPinsBySignatureId.get(
+      signaturePin.id
+    );
+
+    return {
+      id: previousNodePin?.id ?? uid('pin'),
+      name: signaturePin.name,
+      type: signaturePin.type,
+      direction
+    };
+  });
+}
+
+/**
+ * Обновляет Entry node функции.
+ */
+function syncFunctionEntryNode(
+  node: GraphNode,
+  previousFunction: GraphFunction,
+  nextFunction: GraphFunction
+): GraphNode {
+  const executionPin =
+    node.pins.find(
+      (pin) =>
+        pin.type === 'exec' &&
+        pin.direction === 'output'
+    ) ?? makeExecPin('output', 'Then');
+
+  const dataPins = reconcileSignaturePins(
+    node,
+    previousFunction.inputs,
+    nextFunction.inputs,
+    'output',
+    executionPin
+  );
+
+  return withReconciledPins(
+    {
+      ...node,
+      title: nextFunction.name,
+      subtitle: 'Entry'
+    },
+    [
+      executionPin,
+      ...dataPins
+    ]
+  );
+}
+
+/**
+ * Обновляет Return node функции.
+ */
+function syncFunctionReturnNode(
+  node: GraphNode,
+  previousFunction: GraphFunction,
+  nextFunction: GraphFunction
+): GraphNode {
+  const executionPin =
+    node.pins.find(
+      (pin) =>
+        pin.type === 'exec' &&
+        pin.direction === 'input'
+    ) ?? makeExecPin('input', 'In');
+
+  const dataPins = reconcileSignaturePins(
+    node,
+    previousFunction.outputs,
+    nextFunction.outputs,
+    'input',
+    executionPin
+  );
+
+  return withReconciledPins(
+    {
+      ...node,
+      title: 'Return',
+      subtitle: nextFunction.name
+    },
+    [
+      executionPin,
+      ...dataPins
+    ]
+  );
+}
+
+/**
+ * Обновляет Call node, ссылающийся на функцию.
+ */
+function syncFunctionCallNode(
+  node: GraphNode,
+  previousFunction: GraphFunction,
+  nextFunction: GraphFunction
+): GraphNode {
+  const inputExecutionPin =
+    node.pins.find(
+      (pin) =>
+        pin.type === 'exec' &&
+        pin.direction === 'input'
+    ) ?? makeExecPin('input', 'In');
+
+  const outputExecutionPin =
+    node.pins.find(
+      (pin) =>
+        pin.type === 'exec' &&
+        pin.direction === 'output'
+    ) ?? makeExecPin('output', 'Then');
+
+  const inputPins = reconcileSignaturePins(
+    node,
+    previousFunction.inputs,
+    nextFunction.inputs,
+    'input',
+    inputExecutionPin
+  );
+
+  const outputPins = reconcileSignaturePins(
+    node,
+    previousFunction.outputs,
+    nextFunction.outputs,
+    'output',
+    outputExecutionPin
+  );
+
+  return withReconciledPins(
+    {
+      ...node,
+      title: nextFunction.name,
+      subtitle: 'Function'
+    },
+    [
+      inputExecutionPin,
+      ...inputPins,
+      outputExecutionPin,
+      ...outputPins
+    ]
+  );
+}
+
+/**
+ * Синхронизирует все ссылки на изменённую функцию в одном графе.
+ *
+ * definitionGraph означает, что граф принадлежит изменяемой функции.
+ * Только в нём обновляются Entry и Return.
+ *
+ * Call nodes обновляются во всех графах, включая Event Graph
+ * и графы остальных функций.
+ */
+function syncFunctionNodesInGraph(
+  graph: VisualGraphState,
+  previousFunction: GraphFunction,
+  nextFunction: GraphFunction,
+  definitionGraph: boolean
+): VisualGraphState {
+  const nodes = graph.nodes.map((node) => {
+    if (definitionGraph && node.kind === 'entry') {
+      return syncFunctionEntryNode(
+        node,
+        previousFunction,
+        nextFunction
+      );
+    }
+
+    if (definitionGraph && node.kind === 'return') {
+      return syncFunctionReturnNode(
+        node,
+        previousFunction,
+        nextFunction
+      );
+    }
+
+    if (
+      node.kind === 'call' &&
+      node.functionId === previousFunction.id
+    ) {
+      return syncFunctionCallNode(
+        node,
+        previousFunction,
+        nextFunction
+      );
+    }
+
+    return node;
+  });
+
+  return pruneGraphConnections({
+    nodes,
+    connections: graph.connections
+  });
+}
+
+/**
+ * Синхронизирует var_get / var_set со свежим описанием переменной.
+ */
+function syncVariableNodesInGraph(
+  graph: VisualGraphState,
+  variable: GraphVariable,
+  resetDefaultValue: boolean
+): VisualGraphState {
+  const dataType: PinType =
+    variable.type === 'exec'
+      ? 'integer'
+      : variable.type;
+
+  const nodes = graph.nodes.map((node) => {
+    if (
+      node.varId !== variable.id ||
+      (node.kind !== 'var_get' && node.kind !== 'var_set')
+    ) {
+      return node;
+    }
+
+    const direction: Pin['direction'] =
+      node.kind === 'var_get'
+        ? 'output'
+        : 'input';
+
+    const pinIndex = node.pins.findIndex(
+      (pin) =>
+        pin.direction === direction &&
+        pin.type !== 'exec'
+    );
+
+    if (pinIndex === -1) {
+      return {
+        ...node,
+        subtitle: variable.name
+      };
+    }
+
+    const previousPin = node.pins[pinIndex];
+
+    const nextPin: Pin = {
+      ...previousPin,
+      name: variable.name,
+      type: dataType
+    };
+
+    const pins = [...node.pins];
+    pins[pinIndex] = nextPin;
+
+    let pinValues = node.pinValues;
+
+    // Если тип переменной изменился, старое значение может
+    // не соответствовать новому типу. Сбрасываем default value
+    // только у Set node и только у соответствующего пина.
+    if (
+      resetDefaultValue &&
+      node.kind === 'var_set'
+    ) {
+      pinValues = {
+        ...(pinValues ?? {}),
+        [nextPin.id]: defaultValueFor(dataType)
+      };
+    }
+
+    return {
+      ...node,
+      subtitle: variable.name,
+      pins,
+      ...(pinValues ? { pinValues } : {})
+    };
+  });
+
+  return pruneGraphConnections({
+    nodes,
+    connections: graph.connections
+  });
+}
+
+/**
+ * Убирает ссылки на узлы, удалённые из текущего выделения.
+ */
+function removeDeletedNodesFromSelection(
+  removedNodeIds: Set<string>
+) {
+  if (removedNodeIds.size === 0) {
+    return;
+  }
+
+  selectedNodeIds.update((current) => {
+    const next = new Set(current);
+
+    for (const id of removedNodeIds) {
+      next.delete(id);
+    }
+
+    return next;
+  });
+
+  if (
+    get(selectedNodeIds).size === 0 &&
+    get(detailsFocus) === 'node'
+  ) {
+    detailsFocus.set(null);
+  }
+}
+
 export function selectNodes(ids: Set<string>, additive = false) {
   if (additive) {
     const next = new Set(get(selectedNodeIds));
@@ -490,31 +988,136 @@ export function addLocalVariable(fnId: string, name: string, type: PinType) {
 }
 
 export function removeVariable(id: string) {
-  project.update((p) => ({
-    ...p,
-    globals: p.globals.filter((g) => g.id !== id),
-    functions: p.functions.map((f) => ({
-      ...f,
-      localVariables: f.localVariables.filter((l) => l.id !== id)
-    }))
-  }));
+  let removedNodeIds = new Set<string>();
+
+  project.update((p) => {
+    // Удаляем Get / Set узлы из Event Graph.
+    const eventResult = removeGraphNodes(
+      p.eventGraph,
+      (node) =>
+        node.varId === id &&
+        (node.kind === 'var_get' || node.kind === 'var_set')
+    );
+
+    for (const nodeId of eventResult.removedNodeIds) {
+      removedNodeIds.add(nodeId);
+    }
+
+    // Удаляем ссылки из каждого Function Graph.
+    const functions = p.functions.map((fn) => {
+      const result = removeGraphNodes(
+        fn,
+        (node) =>
+          node.varId === id &&
+          (node.kind === 'var_get' || node.kind === 'var_set')
+      );
+
+      for (const nodeId of result.removedNodeIds) {
+        removedNodeIds.add(nodeId);
+      }
+
+      return {
+        ...fn,
+        localVariables: fn.localVariables.filter(
+          (variable) => variable.id !== id
+        ),
+        nodes: result.graph.nodes,
+        connections: result.graph.connections
+      };
+    });
+
+    return {
+      ...p,
+      globals: p.globals.filter(
+        (variable) => variable.id !== id
+      ),
+      eventGraph: eventResult.graph,
+      functions
+    };
+  });
+
+  // Удалённые узлы больше не должны оставаться выделенными.
+  removeDeletedNodesFromSelection(removedNodeIds);
+
   if (get(selectedVarId) === id) {
     selectedVarId.set(null);
     detailsFocus.set(null);
   }
 }
 
-export function updateVariable(id: string, patch: Partial<GraphVariable>) {
-  project.update((p) => ({
-    ...p,
-    globals: p.globals.map((g) => (g.id === id ? { ...g, ...patch } : g)),
-    functions: p.functions.map((f) => ({
-      ...f,
-      localVariables: f.localVariables.map((l) =>
-        l.id === id ? { ...l, ...patch } : l
-      )
-    }))
-  }));
+export function updateVariable(
+  id: string,
+  patch: Partial<GraphVariable>
+) {
+  const currentProject = get(project);
+
+  const previousVariable =
+    currentProject.globals.find(
+      (variable) => variable.id === id
+    ) ??
+    currentProject.functions
+      .flatMap((fn) => fn.localVariables)
+      .find((variable) => variable.id === id);
+
+  if (!previousVariable) {
+    return;
+  }
+
+  // ID, scope и functionId принадлежат структуре проекта.
+  // Редактирование обычных полей не должно менять их случайно.
+  const nextVariable: GraphVariable = {
+    ...previousVariable,
+    ...patch,
+    id: previousVariable.id,
+    scope: previousVariable.scope,
+    functionId: previousVariable.functionId
+  };
+
+  const typeChanged =
+    previousVariable.type !== nextVariable.type;
+
+  project.update((p) => {
+    const globals = p.globals.map((variable) =>
+      variable.id === id
+        ? nextVariable
+        : variable
+    );
+
+    const eventGraph = syncVariableNodesInGraph(
+      p.eventGraph,
+      nextVariable,
+      typeChanged
+    );
+
+    const functions = p.functions.map((fn) => {
+      const localVariables = fn.localVariables.map(
+        (variable) =>
+          variable.id === id
+            ? nextVariable
+            : variable
+      );
+
+      const graph = syncVariableNodesInGraph(
+        fn,
+        nextVariable,
+        typeChanged
+      );
+
+      return {
+        ...fn,
+        localVariables,
+        nodes: graph.nodes,
+        connections: graph.connections
+      };
+    });
+
+    return {
+      ...p,
+      globals,
+      eventGraph,
+      functions
+    };
+  });
 }
 
 export function addFunction(name: string) {
@@ -537,13 +1140,93 @@ export function addFunction(name: string) {
 }
 
 export function removeFunction(id: string) {
-  project.update((p) => ({
-    ...p,
-    functions: p.functions.filter((f) => f.id !== id)
-  }));
-  if (get(currentView) === id) currentView.set('event');
+  const currentProject = get(project);
+
+  const removedFunction = currentProject.functions.find(
+    (fn) => fn.id === id
+  );
+
+  if (!removedFunction) {
+    return;
+  }
+
+  const removedLocalVariableIds = new Set(
+    removedFunction.localVariables.map(
+      (variable) => variable.id
+    )
+  );
+
+  let removedCallNodeIds = new Set<string>();
+
+  project.update((p) => {
+    // Удаляем вызовы удаляемой функции из Event Graph.
+    const eventResult = removeGraphNodes(
+      p.eventGraph,
+      (node) =>
+        node.kind === 'call' &&
+        node.functionId === id
+    );
+
+    for (const nodeId of eventResult.removedNodeIds) {
+      removedCallNodeIds.add(nodeId);
+    }
+
+    // Удаляем вызовы из остальных Function Graph.
+    const functions = p.functions
+      .filter((fn) => fn.id !== id)
+      .map((fn) => {
+        const result = removeGraphNodes(
+          fn,
+          (node) =>
+            node.kind === 'call' &&
+            node.functionId === id
+        );
+
+        for (const nodeId of result.removedNodeIds) {
+          removedCallNodeIds.add(nodeId);
+        }
+
+        return {
+          ...fn,
+          nodes: result.graph.nodes,
+          connections: result.graph.connections
+        };
+      });
+
+    return {
+      ...p,
+      eventGraph: eventResult.graph,
+      functions
+    };
+  });
+
+  removeDeletedNodesFromSelection(removedCallNodeIds);
+
+  // Если удалили открытую функцию, возвращаемся в Event Graph.
+  if (get(currentView) === id) {
+    currentView.set('event');
+    selectedNodeIds.set(new Set());
+
+    if (get(detailsFocus) === 'node') {
+      detailsFocus.set(null);
+    }
+  }
+
+  // Очищаем состояние панели деталей.
   if (get(selectedFnId) === id) {
     selectedFnId.set(null);
+    detailsFocus.set(null);
+  }
+
+  // Если была выбрана локальная переменная удалённой функции,
+  // она также больше не должна отображаться в DetailsPanel.
+  const selectedVariable = get(selectedVarId);
+
+  if (
+    selectedVariable &&
+    removedLocalVariableIds.has(selectedVariable)
+  ) {
+    selectedVarId.set(null);
     detailsFocus.set(null);
   }
 }
@@ -552,45 +1235,61 @@ export function updateFunctionMeta(
   id: string,
   patch: Partial<Pick<GraphFunction, 'name' | 'inputs' | 'outputs'>>
 ) {
-  project.update((p) => ({
-    ...p,
-    functions: p.functions.map((f) => {
-      if (f.id !== id) return f;
-      const next = { ...f, ...patch };
-      if (patch.inputs || patch.outputs || patch.name) {
-        next.nodes = next.nodes.map((n) => {
-          if (n.kind === 'entry') {
-            return {
-              ...n,
-              title: next.name,
-              subtitle: 'Entry',
-              pins: [
-                makeExecPin('output', 'Then'),
-                ...(next.inputs || f.inputs).map((ip) =>
-                  makeDataPin('output', ip.type, ip.name)
-                )
-              ]
-            };
-          }
-          if (n.kind === 'return') {
-            return {
-              ...n,
-              title: 'Return',
-              subtitle: next.name,
-              pins: [
-                makeExecPin('input', 'In'),
-                ...(next.outputs || f.outputs).map((op) =>
-                  makeDataPin('input', op.type, op.name)
-                )
-              ]
-            };
-          }
-          return n;
-        });
-      }
-      return next;
-    })
-  }));
+  project.update((p) => {
+    const previousFunction = p.functions.find(
+      (fn) => fn.id === id
+    );
+
+    if (!previousFunction) {
+      return p;
+    }
+
+    // Создаём новую сигнатуру, сохраняя ID функции.
+    const nextFunction: GraphFunction = {
+      ...previousFunction,
+      ...patch,
+      id: previousFunction.id
+    };
+
+    // Синхронизируем ссылки в Event Graph.
+    const eventGraph = syncFunctionNodesInGraph(
+      p.eventGraph,
+      previousFunction,
+      nextFunction,
+      false
+    );
+
+    // Обновляем все Function Graph:
+    // - Entry node целевой функции;
+    // - Return node целевой функции;
+    // - Call nodes во всех функциях, включая рекурсивные вызовы.
+    const functions = p.functions.map((fn) => {
+      const isDefinitionGraph = fn.id === id;
+
+      const graph = syncFunctionNodesInGraph(
+        fn,
+        previousFunction,
+        nextFunction,
+        isDefinitionGraph
+      );
+
+      const updatedFunction = isDefinitionGraph
+        ? nextFunction
+        : fn;
+
+      return {
+        ...updatedFunction,
+        nodes: graph.nodes,
+        connections: graph.connections
+      };
+    });
+
+    return {
+      ...p,
+      eventGraph,
+      functions
+    };
+  });
 }
 
 export function loadProject(data: VisualProject) {
