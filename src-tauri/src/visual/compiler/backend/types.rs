@@ -1,0 +1,863 @@
+
+use super::super::ir::{
+    IrFunction,
+    IrPin,
+    IrPinDirection,
+    IrType,
+    IrVariable,
+};
+
+use super::backend_diagnostic;
+
+use crate::diagnostics::Diagnostic;
+
+/// Стандартный размер строкового буфера старого Codegen.
+///
+/// Пока сохраняем совместимость с существующим генератором.
+/// В будущем размер можно будет вынести в настройки Backend.
+pub const PAWN_STRING_CAPACITY: usize = 144;
+
+/// Тип значения в Pawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PawnType {
+    Cell,
+    Boolean,
+    Float,
+    String,
+    Vector3,
+    Vector2,
+}
+
+impl PawnType {
+    /// Преобразует тип Visual IR в Pawn Type.
+    ///
+    /// Execution не является типом значения Pawn.
+    pub fn from_ir(data_type: IrType) -> Option<Self> {
+        match data_type {
+            IrType::Execution => None,
+            IrType::Boolean => Some(Self::Boolean),
+            IrType::Integer => Some(Self::Cell),
+            IrType::Float => Some(Self::Float),
+            IrType::String => Some(Self::String),
+            IrType::Vector3 => Some(Self::Vector3),
+            IrType::Vector2 => Some(Self::Vector2),
+        }
+    }
+
+    /// Pawn tag для скалярного значения.
+    pub fn tag_prefix(self) -> &'static str {
+        match self {
+            Self::Cell => "",
+            Self::Boolean => "bool:",
+            Self::Float => "Float:",
+            Self::String | Self::Vector3 | Self::Vector2 => "",
+        }
+    }
+
+    /// Является ли тип массивом в Pawn.
+    pub fn is_array(self) -> bool {
+        matches!(
+            self,
+            Self::String | Self::Vector3 | Self::Vector2
+        )
+    }
+
+    /// Длина массива, если тип является массивом.
+    pub fn array_length(self) -> Option<usize> {
+        match self {
+            Self::String => Some(PAWN_STRING_CAPACITY),
+            Self::Vector3 => Some(3),
+            Self::Vector2 => Some(2),
+            _ => None,
+        }
+    }
+}
+
+/// Проверяет Pawn identifier.
+///
+/// Это дополнительная защита Backend:
+/// Visual IR может поступить не только из JSON Lowering,
+/// но и быть создан вручную другим Rust-модулем.
+///
+/// Pawn регистронезависим для идентификаторов.
+pub fn validate_pawn_identifier(
+    identifier: &str,
+) -> Result<(), Diagnostic> {
+    let mut chars = identifier.chars();
+
+    let valid_start = chars
+        .next()
+        .is_some_and(|character| {
+            character.is_ascii_alphabetic() || character == '_'
+        });
+
+    let valid_rest = chars.all(|character| {
+        character.is_ascii_alphanumeric() || character == '_'
+    });
+
+    if !valid_start || !valid_rest {
+        return Err(backend_diagnostic(
+            "VISUAL_BACKEND_INVALID_IDENTIFIER",
+            format!(
+                "Недопустимый Pawn identifier: {}",
+                identifier
+            ),
+        ));
+    }
+
+    let normalized = identifier.to_ascii_lowercase();
+
+    let reserved = matches!(
+        normalized.as_str(),
+        "and"
+            | "assert"
+            | "break"
+            | "case"
+            | "char"
+            | "const"
+            | "continue"
+            | "default"
+            | "defined"
+            | "do"
+            | "else"
+            | "enum"
+            | "exit"
+            | "for"
+            | "forward"
+            | "goto"
+            | "if"
+            | "ifnot"
+            | "include"
+            | "native"
+            | "new"
+            | "not"
+            | "operator"
+            | "or"
+            | "public"
+            | "return"
+            | "sizeof"
+            | "sleep"
+            | "state"
+            | "static"
+            | "stock"
+            | "switch"
+            | "tagof"
+            | "while"
+            | "xor"
+    );
+
+    if reserved {
+        return Err(backend_diagnostic(
+            "VISUAL_BACKEND_RESERVED_IDENTIFIER",
+            format!(
+                "Имя {} является зарезервированным словом Pawn",
+                identifier
+            ),
+        ));
+    }
+
+    Ok(())
+}
+
+/// Проверяет, является ли строка уже корректной заключённой в кавычки
+/// Pawn-строковой константой.
+///
+/// Если значение не является готовой константой, оно будет безопасно
+/// экранировано как обычный текст.
+fn is_quoted_pawn_string(value: &str) -> bool {
+    let bytes = value.as_bytes();
+
+    if bytes.len() < 2
+        || bytes.first() != Some(&b'"')
+        || bytes.last() != Some(&b'"')
+    {
+        return false;
+    }
+
+    let mut index = 1;
+
+    while index < bytes.len() - 1 {
+        match bytes[index] {
+            b'\\' => {
+                index += 1;
+
+                if index >= bytes.len() - 1 {
+                    return false;
+                }
+
+                index += 1;
+            }
+
+            b'"' | b'\n' | b'\r' => {
+                return false;
+            }
+
+            _ => {
+                index += 1;
+            }
+        }
+    }
+
+    true
+}
+
+/// Форматирует строку как Pawn string literal.
+fn format_string_literal(raw: &str) -> String {
+    if is_quoted_pawn_string(raw) {
+        return raw.to_string();
+    }
+
+    let mut result = String::with_capacity(raw.len() + 2);
+
+    result.push('"');
+
+    for character in raw.chars() {
+        match character {
+            '\\' => result.push_str("\\\\"),
+            '"' => result.push_str("\\\""),
+            '\n' => result.push_str("\\n"),
+            '\r' => result.push_str("\\r"),
+            '\t' => result.push_str("\\t"),
+            '\0' => result.push_str("\\0"),
+            _ => result.push(character),
+        }
+    }
+
+    result.push('"');
+
+    result
+}
+
+/// Проверяет и нормализует Pawn integer literal.
+fn normalize_integer_literal(raw: &str) -> Result<String, Diagnostic> {
+    let value = raw.trim();
+
+    if value.is_empty() {
+        return Err(backend_diagnostic(
+            "VISUAL_BACKEND_INVALID_LITERAL",
+            "Integer literal не может быть пустым",
+        ));
+    }
+
+    let hexadecimal = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"));
+
+    if let Some(digits) = hexadecimal {
+        let valid = !digits.is_empty()
+            && digits.bytes().all(|byte| byte.is_ascii_hexdigit());
+
+        if valid {
+            return Ok(value.to_string());
+        }
+    }
+
+    if value.parse::<i32>().is_ok() {
+        return Ok(value.to_string());
+    }
+
+    Err(backend_diagnostic(
+        "VISUAL_BACKEND_INVALID_LITERAL",
+        format!(
+            "Недопустимый Pawn Integer literal: {}",
+            value
+        ),
+    ))
+}
+
+/// Проверяет и нормализует Pawn float literal.
+fn normalize_float_literal(raw: &str) -> Result<String, Diagnostic> {
+    let value = raw.trim();
+
+    if value.is_empty() {
+        return Err(backend_diagnostic(
+            "VISUAL_BACKEND_INVALID_LITERAL",
+            "Float literal не может быть пустым",
+        ));
+    }
+
+    let parsed = value.parse::<f64>().map_err(|_| {
+        backend_diagnostic(
+            "VISUAL_BACKEND_INVALID_LITERAL",
+            format!(
+                "Недопустимый Pawn Float literal: {}",
+                value
+            ),
+        )
+    })?;
+
+    if !parsed.is_finite() {
+        return Err(backend_diagnostic(
+            "VISUAL_BACKEND_INVALID_LITERAL",
+            format!(
+                "Pawn Float literal должен быть конечным числом: {}",
+                value
+            ),
+        ));
+    }
+
+    let mut normalized = value.to_string();
+
+    if normalized.starts_with("-.") {
+        normalized.insert(1, '0');
+    } else if normalized.starts_with("+.") {
+        normalized.insert(1, '0');
+    } else if normalized.starts_with('.') {
+        normalized.insert(0, '0');
+    }
+
+    if normalized.ends_with('.') {
+        normalized.push('0');
+    } else if !normalized.contains('.')
+        && !normalized.contains('e')
+        && !normalized.contains('E')
+    {
+        normalized.push_str(".0");
+    }
+
+    Ok(normalized)
+}
+
+/// Форматирует Vector literal.
+///
+/// Недостающие компоненты дополняются нулями,
+/// но лишние или пустые компоненты запрещены.
+fn format_vector_literal(
+    raw: &str,
+    components: usize,
+) -> Result<String, Diagnostic> {
+    let value = raw.trim();
+
+    let mut parts = if value.is_empty() {
+        Vec::new()
+    } else {
+        value.split(',').collect::<Vec<_>>()
+    };
+
+    if parts.len() > components {
+        return Err(backend_diagnostic(
+            "VISUAL_BACKEND_INVALID_LITERAL",
+            format!(
+                "Вектор ожидает {} компонента, получено {}",
+                components,
+                parts.len()
+            ),
+        ));
+    }
+
+    let mut normalized = Vec::with_capacity(components);
+
+    for part in parts.drain(..) {
+        let component = normalize_float_literal(part)?;
+
+        normalized.push(component);
+    }
+
+    while normalized.len() < components {
+        normalized.push("0.0".to_string());
+    }
+
+    Ok(format!(
+        "{{{}}}",
+        normalized.join(", ")
+    ))
+}
+
+/// Форматирует типизированный операнд в Pawn literal.
+///
+/// Эта функция не генерирует выражения и не выполняет
+/// преобразования типов между разными IR-типами.
+pub fn format_pawn_literal(
+    data_type: IrType,
+    raw: &str,
+) -> Result<String, Diagnostic> {
+    match data_type {
+        IrType::Execution => {
+            Err(backend_diagnostic(
+                "VISUAL_BACKEND_UNSUPPORTED_TYPE",
+                "Execution не может использоваться как Pawn value literal",
+            ))
+        }
+
+        IrType::Boolean => {
+            match raw.trim().to_ascii_lowercase().as_str() {
+                "true" | "1" => Ok("true".to_string()),
+                "false" | "0" => Ok("false".to_string()),
+
+                value => Err(backend_diagnostic(
+                    "VISUAL_BACKEND_INVALID_LITERAL",
+                    format!(
+                        "Недопустимый Boolean literal: {}",
+                        value
+                    ),
+                )),
+            }
+        }
+
+        IrType::Integer => normalize_integer_literal(raw),
+
+        IrType::Float => normalize_float_literal(raw),
+
+        IrType::String => Ok(format_string_literal(raw)),
+
+        IrType::Vector3 => format_vector_literal(raw, 3),
+
+        IrType::Vector2 => format_vector_literal(raw, 2),
+    }
+}
+
+/// Формирует Pawn parameter declaration.
+///
+/// Массивы Pawn передаются через ref автоматически,
+/// поэтому перед ними не добавляется символ &.
+fn pawn_parameter_declaration(
+    pin: &IrPin,
+    by_reference: bool,
+) -> Result<String, Diagnostic> {
+    validate_pawn_identifier(&pin.name)?;
+
+    let pawn_type = PawnType::from_ir(pin.data_type)
+        .ok_or_else(|| {
+            backend_diagnostic(
+                "VISUAL_BACKEND_UNSUPPORTED_TYPE",
+                format!(
+                    "Пин {} не может иметь тип Execution в параметрах Pawn",
+                    pin.name
+                ),
+            )
+        })?;
+
+    let declaration = match pawn_type {
+        PawnType::String => format!("{}[]", pin.name),
+
+        PawnType::Vector3 => {
+            format!("Float:{}[3]", pin.name)
+        }
+
+        PawnType::Vector2 => {
+            format!("Float:{}[2]", pin.name)
+        }
+
+        PawnType::Cell | PawnType::Boolean | PawnType::Float => {
+            let reference = if by_reference { "&" } else { "" };
+
+            format!(
+                "{}{}{}",
+                reference,
+                pawn_type.tag_prefix(),
+                pin.name
+            )
+        }
+    };
+
+    Ok(declaration)
+}
+
+/// Создаёт Pawn signature для Visual Function.
+///
+/// Соглашение:
+/// - outputs[0] — обычный return value;
+/// - outputs[1..] — ref/out параметры.
+///
+/// Строки и векторы не могут быть обычным return value Pawn.
+pub fn emit_function_signature(
+    function: &IrFunction,
+) -> Result<String, Diagnostic> {
+    validate_pawn_identifier(&function.name)?;
+
+    let mut params = Vec::new();
+
+    for pin in &function.inputs {
+        if pin.direction != IrPinDirection::Input {
+            return Err(backend_diagnostic(
+                "VISUAL_BACKEND_INVALID_FUNCTION_ABI",
+                format!(
+                    "Входной параметр {} функции {} имеет неправильное направление",
+                    pin.name,
+                    function.name
+                ),
+            ));
+        }
+
+        params.push(
+            pawn_parameter_declaration(pin, false)?
+        );
+    }
+
+    let return_pin = function.outputs.first();
+
+    let return_tag = if let Some(pin) = return_pin {
+        if pin.direction != IrPinDirection::Output {
+            return Err(backend_diagnostic(
+                "VISUAL_BACKEND_INVALID_FUNCTION_ABI",
+                format!(
+                    "Return Pin функции {} имеет неправильное направление",
+                    function.name
+                ),
+            ));
+        }
+
+        let pawn_type = PawnType::from_ir(pin.data_type)
+            .ok_or_else(|| {
+                backend_diagnostic(
+                    "VISUAL_BACKEND_UNSUPPORTED_TYPE",
+                    format!(
+                        "Функция {} не может возвращать Execution",
+                        function.name
+                    ),
+                )
+            })?;
+
+        if pawn_type.is_array() {
+            return Err(backend_diagnostic(
+                "VISUAL_BACKEND_INVALID_RETURN_ABI",
+                format!(
+                    "Pawn не поддерживает массивный return type {:?} функции {}. \
+                     Используй ref/out-параметр.",
+                    pawn_type,
+                    function.name
+                ),
+            ));
+        }
+
+        pawn_type.tag_prefix()
+    } else {
+        ""
+    };
+
+    for pin in function.outputs.iter().skip(1) {
+        if pin.direction != IrPinDirection::Output {
+            return Err(backend_diagnostic(
+                "VISUAL_BACKEND_INVALID_FUNCTION_ABI",
+                format!(
+                    "Ref/out параметр {} функции {} имеет неправильное направление",
+                    pin.name,
+                    function.name
+                ),
+            ));
+        }
+
+        params.push(
+            pawn_parameter_declaration(pin, true)?
+        );
+    }
+
+    Ok(format!(
+        "stock {}{}({})",
+        return_tag,
+        function.name,
+        params.join(", ")
+    ))
+}
+
+/// Генерирует объявление Pawn переменной.
+///
+/// Используется для Globals и Local Variables.
+pub fn emit_variable_declaration(
+    variable: &IrVariable,
+) -> Result<String, Diagnostic> {
+    validate_pawn_identifier(&variable.name)?;
+
+    let pawn_type = PawnType::from_ir(variable.data_type)
+        .ok_or_else(|| {
+            backend_diagnostic(
+                "VISUAL_BACKEND_UNSUPPORTED_TYPE",
+                format!(
+                    "Переменная {} не может иметь тип Execution",
+                    variable.name
+                ),
+            )
+        })?;
+
+    let default_value = variable.default_value.as_deref().unwrap_or(
+        match pawn_type {
+            PawnType::Cell => "0",
+            PawnType::Boolean => "false",
+            PawnType::Float => "0.0",
+            PawnType::String => "",
+            PawnType::Vector3 => "0.0, 0.0, 0.0",
+            PawnType::Vector2 => "0.0, 0.0",
+        },
+    );
+
+    let initializer = format_pawn_literal(
+        variable.data_type,
+        default_value,
+    )?;
+
+    let declaration = match pawn_type {
+        PawnType::Cell => {
+            format!(
+                "new {} = {};",
+                variable.name,
+                initializer
+            )
+        }
+
+        PawnType::Boolean => {
+            format!(
+                "new bool:{} = {};",
+                variable.name,
+                initializer
+            )
+        }
+
+        PawnType::Float => {
+            format!(
+                "new Float:{} = {};",
+                variable.name,
+                initializer
+            )
+        }
+
+        PawnType::String => {
+            format!(
+                "new {}[{}] = {};",
+                variable.name,
+                PAWN_STRING_CAPACITY,
+                initializer
+            )
+        }
+
+        PawnType::Vector3 => {
+            format!(
+                "new Float:{}[3] = {};",
+                variable.name,
+                initializer
+            )
+        }
+
+        PawnType::Vector2 => {
+            format!(
+                "new Float:{}[2] = {};",
+                variable.name,
+                initializer
+            )
+        }
+    };
+
+    Ok(declaration)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        emit_function_signature,
+        emit_variable_declaration,
+        format_pawn_literal,
+        validate_pawn_identifier,
+    };
+
+    use crate::visual::compiler::ir::{
+        IrFunction,
+        IrPin,
+        IrPinDirection,
+        IrType,
+        IrVariable,
+        IrVariableScope,
+    };
+
+    #[test]
+    fn formats_boolean_literals() {
+        assert_eq!(
+            format_pawn_literal(IrType::Boolean, "true").unwrap(),
+            "true"
+        );
+
+        assert_eq!(
+            format_pawn_literal(IrType::Boolean, "0").unwrap(),
+            "false"
+        );
+
+        assert!(format_pawn_literal(
+            IrType::Boolean,
+            "yes"
+        ).is_err());
+    }
+
+    #[test]
+    fn formats_integer_and_float_literals() {
+        assert_eq!(
+            format_pawn_literal(IrType::Integer, "42").unwrap(),
+            "42"
+        );
+
+        assert_eq!(
+            format_pawn_literal(IrType::Integer, "0xFF").unwrap(),
+            "0xFF"
+        );
+
+        assert_eq!(
+            format_pawn_literal(IrType::Float, "12").unwrap(),
+            "12.0"
+        );
+
+        assert_eq!(
+            format_pawn_literal(IrType::Float, "-0.5").unwrap(),
+            "-0.5"
+        );
+
+        assert!(format_pawn_literal(
+            IrType::Float,
+            "NaN"
+        ).is_err());
+    }
+
+    #[test]
+    fn safely_formats_string_literals() {
+        assert_eq!(
+            format_pawn_literal(
+                IrType::String,
+                "Welcome to \"Samp Engine\""
+            ).unwrap(),
+            r#""Welcome to \"Samp Engine\"""#
+        );
+
+        assert_eq!(
+            format_pawn_literal(
+                IrType::String,
+                r#""Already escaped\" text""#
+            ).unwrap(),
+            r#""Already escaped\" text""#
+        );
+    }
+
+    #[test]
+    fn formats_vector_literals() {
+        assert_eq!(
+            format_pawn_literal(
+                IrType::Vector3,
+                "1, 2, 3"
+            ).unwrap(),
+            "{1.0, 2.0, 3.0}"
+        );
+
+        assert_eq!(
+            format_pawn_literal(
+                IrType::Vector3,
+                "1.5, 2"
+            ).unwrap(),
+            "{1.5, 2.0, 0.0}"
+        );
+
+        assert_eq!(
+            format_pawn_literal(
+                IrType::Vector2,
+                "5, 7"
+            ).unwrap(),
+            "{5.0, 7.0}"
+        );
+
+        assert!(
+            format_pawn_literal(
+                IrType::Vector2,
+                "1, 2, 3"
+            ).is_err()
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_and_reserved_identifiers() {
+        assert!(validate_pawn_identifier("player_score").is_ok());
+        assert!(validate_pawn_identifier("_temp42").is_ok());
+
+        assert!(validate_pawn_identifier("player-score").is_err());
+        assert!(validate_pawn_identifier("42player").is_err());
+        assert!(validate_pawn_identifier("return").is_err());
+    }
+
+    #[test]
+    fn emits_scalar_and_array_variable_declarations() {
+        let integer = IrVariable {
+            id: "var_score".to_string(),
+            name: "score".to_string(),
+            data_type: IrType::Integer,
+            scope: IrVariableScope::Global,
+            owner_function_id: None,
+            default_value: Some("5".to_string()),
+        };
+
+        assert_eq!(
+            emit_variable_declaration(&integer).unwrap(),
+            "new score = 5;"
+        );
+
+        let vector = IrVariable {
+            id: "var_position".to_string(),
+            name: "position".to_string(),
+            data_type: IrType::Vector3,
+            scope: IrVariableScope::Global,
+            owner_function_id: None,
+            default_value: Some("1, 2, 3".to_string()),
+        };
+
+        assert_eq!(
+            emit_variable_declaration(&vector).unwrap(),
+            "new Float:position[3] = {1.0, 2.0, 3.0};"
+        );
+    }
+
+    #[test]
+    fn emits_function_signature_with_ref_outputs() {
+        let function = IrFunction {
+            id: "fn_calculate".to_string(),
+            name: "CalculateScore".to_string(),
+
+            inputs: vec![
+                IrPin {
+                    id: "input_base".to_string(),
+                    name: "base".to_string(),
+                    data_type: IrType::Integer,
+                    direction: IrPinDirection::Input,
+                },
+            ],
+
+            outputs: vec![
+                IrPin {
+                    id: "output_result".to_string(),
+                    name: "result".to_string(),
+                    data_type: IrType::Integer,
+                    direction: IrPinDirection::Output,
+                },
+                IrPin {
+                    id: "output_bonus".to_string(),
+                    name: "bonus".to_string(),
+                    data_type: IrType::Integer,
+                    direction: IrPinDirection::Output,
+                },
+            ],
+
+            local_variables: Vec::new(),
+        };
+
+        assert_eq!(
+            emit_function_signature(&function).unwrap(),
+            "stock CalculateScore(base, &bonus)"
+        );
+    }
+
+    #[test]
+    fn rejects_array_return_type() {
+        let function = IrFunction {
+            id: "fn_invalid".to_string(),
+            name: "InvalidReturn".to_string(),
+            inputs: Vec::new(),
+
+            outputs: vec![
+                IrPin {
+                    id: "return_string".to_string(),
+                    name: "result".to_string(),
+                    data_type: IrType::String,
+                    direction: IrPinDirection::Output,
+                },
+            ],
+
+            local_variables: Vec::new(),
+        };
+
+        assert!(
+            emit_function_signature(&function).is_err(),
+            "Pawn не должен возвращать массив как scalar return value"
+        );
+    }
+}

@@ -1,0 +1,356 @@
+
+mod types;
+mod writer;
+
+pub use types::{
+    emit_function_signature,
+    emit_variable_declaration,
+    format_pawn_literal,
+    validate_pawn_identifier,
+    PawnType,
+    PAWN_STRING_CAPACITY,
+};
+
+pub use writer::{
+    PawnGeneratedSource,
+    PawnSourceMapping,
+    PawnWriter,
+};
+
+use super::ir::{
+    IrOpcode,
+    IrTerminator,
+    VisualIr,
+};
+
+use super::source_map::SourceMap;
+
+use super::validation::validate_visual_ir;
+
+use crate::diagnostics::{
+    Diagnostic,
+    DiagnosticCode,
+    DiagnosticSeverity,
+    DiagnosticSource,
+};
+
+/// Создаёт структурированную ошибку Rust Pawn Backend.
+fn backend_diagnostic(
+    code: &str,
+    message: impl Into<String>,
+) -> Diagnostic {
+    let code = DiagnosticCode::new(code)
+        .expect("static Pawn Backend diagnostic code must be valid");
+
+    Diagnostic::new(
+        DiagnosticSeverity::Error,
+        DiagnosticSource::Compiler,
+        code,
+        message,
+    )
+}
+
+/// Проверяет, поддерживается ли событие текущим Pawn Backend.
+///
+/// Контракты соответствуют EVENT_MAP старого TypeScript Codegen.
+/// Неизвестные события не должны молча исчезать из результата.
+fn is_supported_event(kind: &str) -> bool {
+    matches!(
+        kind,
+        "event_init"
+            | "event_exit"
+            | "event_request_class"
+            | "event_connect"
+            | "event_disconnect"
+            | "event_spawn"
+            | "event_death"
+            | "event_text"
+            | "event_command"
+            | "event_state"
+            | "event_enter_vehicle"
+            | "event_dialog"
+            | "event_key"
+            | "event_update"
+            | "event_vehicle_spawn"
+            | "event_vehicle_death"
+            | "event_exit_vehicle"
+            | "event_checkpoint"
+            | "event_leave_cp"
+            | "event_rcon"
+            | "event_request_spawn"
+            | "event_click_player"
+    )
+}
+
+/// Привязывает диагностику к исходному Visual Graph.
+fn with_operation_context(
+    diagnostic: Diagnostic,
+    graph_id: &str,
+    node_id: &str,
+) -> Diagnostic {
+    diagnostic.with_graph_context(
+        graph_id.to_string(),
+        Some(node_id.to_string()),
+    )
+}
+
+/// Выполняет предварительную проверку готовности Visual IR к Pawn Backend.
+///
+/// Проверяет:
+/// - полную целостность Visual IR;
+/// - корректность Pawn-идентификаторов;
+/// - типы и значения переменных;
+/// - Pawn ABI пользовательских функций;
+/// - поддерживаемые события;
+/// - поддерживаемые операции;
+/// - неоднозначные Dispatch Terminators.
+///
+/// Функция ничего не генерирует и не изменяет IR.
+/// Её можно вызывать перед каждым следующим этапом компиляции.
+pub fn validate_backend_input(
+    ir: &VisualIr,
+    source_map: &SourceMap,
+) -> Result<(), Vec<Diagnostic>> {
+    if let Err(error) = validate_visual_ir(ir, source_map) {
+        return Err(vec![
+            backend_diagnostic(
+                "VISUAL_BACKEND_INVALID_IR",
+                error,
+            )
+            .with_graph_context("VisualProject", None),
+        ]);
+    }
+
+    let mut diagnostics = Vec::new();
+
+    // ---------------------------------------------------------------------
+    // GLOBAL VARIABLES
+    // ---------------------------------------------------------------------
+
+    for variable in &ir.globals {
+        if let Err(diagnostic) = emit_variable_declaration(variable) {
+            diagnostics.push(
+                diagnostic.with_graph_context("project", None),
+            );
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // FUNCTION SIGNATURES AND LOCAL VARIABLES
+    // ---------------------------------------------------------------------
+
+    for function in &ir.functions {
+        let graph_id = format!("function:{}", function.id);
+
+        if let Err(diagnostic) = emit_function_signature(function) {
+            diagnostics.push(
+                diagnostic.with_graph_context(graph_id.clone(), None),
+            );
+        }
+
+        for variable in &function.local_variables {
+            if let Err(diagnostic) = emit_variable_declaration(variable) {
+                diagnostics.push(
+                    diagnostic.with_graph_context(graph_id.clone(), None),
+                );
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // OPERATIONS
+    // ---------------------------------------------------------------------
+
+    for graph in &ir.graphs {
+        for operation in &graph.operations {
+            let diagnostic = match &operation.opcode {
+                IrOpcode::Event { kind } if !is_supported_event(kind) => {
+                    Some(backend_diagnostic(
+                        "VISUAL_BACKEND_UNSUPPORTED_EVENT",
+                        format!(
+                            "Событие {} пока не поддерживается Pawn Backend",
+                            kind
+                        ),
+                    ))
+                }
+
+                IrOpcode::NativeCall { symbol } => {
+                    validate_pawn_identifier(symbol).err()
+                }
+
+                IrOpcode::FunctionCall { symbol, .. } => {
+                    validate_pawn_identifier(symbol).err()
+                }
+
+                IrOpcode::Delay => {
+                    Some(backend_diagnostic(
+                        "VISUAL_BACKEND_UNSUPPORTED_OPERATION",
+                        format!(
+                            "Delay Node {} пока не поддерживается Rust Pawn Backend. \
+                             Для него требуется отдельная асинхронная реализация через SetTimerEx.",
+                            operation.source_node_id
+                        ),
+                    ))
+                }
+
+                IrOpcode::Custom { kind } => {
+                    Some(backend_diagnostic(
+                        "VISUAL_BACKEND_UNSUPPORTED_OPERATION",
+                        format!(
+                            "Узел {} имеет неподдерживаемый тип {}",
+                            operation.source_node_id,
+                            kind
+                        ),
+                    ))
+                }
+
+                _ => None,
+            };
+
+            if let Some(diagnostic) = diagnostic {
+                diagnostics.push(
+                    with_operation_context(
+                        diagnostic,
+                        &graph.id,
+                        &operation.source_node_id,
+                    ),
+                );
+            }
+        }
+
+        // -----------------------------------------------------------------
+        // CONTROL FLOW SEMANTICS
+        // -----------------------------------------------------------------
+
+        for block in &graph.control_flow.blocks {
+            if !matches!(
+                &block.terminator,
+                IrTerminator::Dispatch { .. }
+            ) {
+                continue;
+            }
+
+            let operation = graph.operations.iter().find(|operation| {
+                operation.id == block.operation_id
+            });
+
+            let Some(operation) = operation else {
+                // Проверка Visual IR уже должна была отклонить
+                // отсутствующую Operation.
+                continue;
+            };
+
+            diagnostics.push(
+                with_operation_context(
+                    backend_diagnostic(
+                        "VISUAL_BACKEND_AMBIGUOUS_CONTROL_FLOW",
+                        format!(
+                            "Узел {} содержит несколько независимых Exec Outputs. \
+                             Их семантика пока не определена для Pawn Backend.",
+                            operation.source_node_id
+                        ),
+                    ),
+                    &graph.id,
+                    &operation.source_node_id,
+                ),
+            );
+        }
+    }
+
+    if diagnostics.is_empty() {
+        Ok(())
+    } else {
+        Err(diagnostics)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_backend_input;
+
+    use crate::visual::compiler::ir::IrOpcode;
+    use crate::visual::compiler::lowering::lower_visual_project_json;
+
+    const FIXTURE: &str =
+        include_str!("../../../../../tests/fixtures/visual-codegen-integration.json");
+
+    #[test]
+    fn backend_preflight_accepts_supported_integration_fixture() {
+        let lowered = lower_visual_project_json(FIXTURE)
+            .expect("Fixture должен успешно преобразовываться в IR");
+
+        validate_backend_input(
+            &lowered.ir,
+            &lowered.source_map,
+        )
+        .unwrap_or_else(|diagnostics| {
+            panic!(
+                "Backend Preflight отклонил корректный fixture: {diagnostics:#?}"
+            );
+        });
+    }
+
+    #[test]
+    fn backend_preflight_rejects_delay_operation() {
+        let mut lowered = lower_visual_project_json(FIXTURE)
+            .expect("Fixture должен успешно преобразовываться в IR");
+
+        let operation = lowered
+            .ir
+            .graphs
+            .iter_mut()
+            .flat_map(|graph| graph.operations.iter_mut())
+            .find(|operation| operation.source_node_id == "print_0")
+            .expect("Fixture должен содержать print_0");
+
+        operation.opcode = IrOpcode::Delay;
+
+        let diagnostics = validate_backend_input(
+            &lowered.ir,
+            &lowered.source_map,
+        )
+        .expect_err("Delay пока не должен поддерживаться");
+
+        assert!(
+            diagnostics.iter().any(|diagnostic| {
+                diagnostic.code.as_str()
+                    == "VISUAL_BACKEND_UNSUPPORTED_OPERATION"
+            }),
+            "Нужна точная диагностика неподдерживаемого узла"
+        );
+    }
+
+    #[test]
+    fn backend_preflight_rejects_invalid_native_symbol() {
+        let mut lowered = lower_visual_project_json(FIXTURE)
+            .expect("Fixture должен успешно преобразовываться в IR");
+
+        let operation = lowered
+            .ir
+            .graphs
+            .iter_mut()
+            .flat_map(|graph| graph.operations.iter_mut())
+            .find(|operation| operation.source_node_id == "native_set_score")
+            .expect("Fixture должен содержать Native Call");
+
+        let IrOpcode::NativeCall { symbol } = &mut operation.opcode else {
+            panic!("Ожидался NativeCall");
+        };
+
+        *symbol = "SetPlayerScore;main".to_string();
+
+        let diagnostics = validate_backend_input(
+            &lowered.ir,
+            &lowered.source_map,
+        )
+        .expect_err("Недопустимый Pawn symbol не должен проходить");
+
+        assert!(
+            diagnostics.iter().any(|diagnostic| {
+                diagnostic.code.as_str()
+                    == "VISUAL_BACKEND_INVALID_IDENTIFIER"
+            }),
+            "Нужна диагностика неправильного Pawn identifier"
+        );
+    }
+}
