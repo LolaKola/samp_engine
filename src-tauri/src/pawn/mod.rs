@@ -31,8 +31,9 @@ pub use symbols::{
 };
 
 pub use semantic::{
-    analyze_semantics, analyze_semantics_with_options, InferredPawnType, SemanticAnalysisOptions,
-    SemanticAnalysisResult,
+    analyze_semantics, analyze_semantics_with_include_index,
+    analyze_semantics_with_include_index_and_options, analyze_semantics_with_options,
+    ExternalSymbolResolution, InferredPawnType, SemanticAnalysisOptions, SemanticAnalysisResult,
 };
 
 pub use include_index::{

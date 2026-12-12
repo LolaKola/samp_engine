@@ -16,7 +16,9 @@
 //! Неизвестные символы по умолчанию не считаются ошибкой,
 //! поскольку они могут объявляться во внешних .inc-файлах.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+
+use super::include_index::{IncludeIndexResult, IndexedPawnParameter, IndexedPawnSymbol};
 
 use crate::diagnostics::{
     Diagnostic, DiagnosticCode, DiagnosticSeverity, DiagnosticSource, RelatedInformation,
@@ -110,6 +112,18 @@ pub struct SemanticAnalysisResult {
     /// SourceRange используется как ключ, чтобы позднее
     /// можно было связывать типы с позициями курсора в редакторе.
     pub expression_types: HashMap<SourceRange, InferredPawnType>,
+
+    /// Ссылки текущего документа, разрешённые через Include Index.
+    ///
+    /// Эти ссылки не получают SymbolId из локальной SymbolTable,
+    /// но содержат точную информацию о внешнем объявлении.
+    ///
+    /// Используется для:
+    /// - Go to Definition;
+    /// - Find References;
+    /// - IntelliSense;
+    /// - подсветки внешних символов.
+    pub external_resolutions: Vec<ExternalSymbolResolution>,
 }
 
 impl SemanticAnalysisResult {
@@ -136,6 +150,46 @@ impl SemanticAnalysisResult {
     pub fn expression_type(&self, range: SourceRange) -> Option<&InferredPawnType> {
         self.expression_types.get(&range)
     }
+
+    /// Ищет внешнее разрешение по диапазону ссылки.
+    pub fn external_resolution(&self, range: SourceRange) -> Option<&ExternalSymbolResolution> {
+        self.external_resolutions
+            .iter()
+            .find(|resolution| resolution.reference_range == range)
+    }
+
+    /// Ищет внешнее разрешение по имени и диапазону.
+    pub fn external_resolution_by_name(
+        &self,
+        name: &str,
+        range: SourceRange,
+    ) -> Option<&ExternalSymbolResolution> {
+        self.external_resolutions
+            .iter()
+            .find(|resolution| resolution.name == name && resolution.reference_range == range)
+    }
+}
+
+/// Информация о внешнем символе, на который ссылается текущий документ.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalSymbolResolution {
+    /// Имя символа.
+    pub name: String,
+
+    /// Диапазон ссылки в текущем документе.
+    pub reference_range: SourceRange,
+
+    /// Путь к файлу, в котором объявлен символ.
+    ///
+    /// Формат соответствует пути, используемому Include Index
+    /// при построении SourceLocation.
+    pub definition_uri: String,
+
+    /// Диапазон объявления во внешнем файле.
+    pub definition_range: SourceRange,
+
+    /// Категория внешнего символа.
+    pub kind: SymbolKind,
 }
 
 /// Запускает семантический анализ с настройками по умолчанию.
@@ -159,7 +213,47 @@ pub fn analyze_semantics_with_options(
     uri: impl Into<String>,
     options: SemanticAnalysisOptions,
 ) -> SemanticAnalysisResult {
-    SemanticAnalyzer::new(symbol_table, uri, options).analyze(program)
+    SemanticAnalyzer::new(symbol_table, None, uri, options).analyze(program)
+}
+
+/// Запускает семантический анализ с подключённым Include Index.
+///
+/// В отличие от обычного analyze_semantics:
+/// - разрешает ссылки на символы из .inc;
+/// - загружает сигнатуры внешних функций;
+/// - проверяет количество аргументов;
+/// - проверяет Pawn tags аргументов;
+/// - определяет типы внешних переменных;
+/// - учитывает внешние константы;
+/// - сохраняет информацию для Go to Definition.
+///
+/// Строгая проверка неразрешённых символов включена автоматически.
+pub fn analyze_semantics_with_include_index(
+    program: &Program,
+    symbol_table: &SymbolTable,
+    include_index: &IncludeIndexResult,
+    uri: impl Into<String>,
+) -> SemanticAnalysisResult {
+    analyze_semantics_with_include_index_and_options(
+        program,
+        symbol_table,
+        include_index,
+        uri,
+        SemanticAnalysisOptions {
+            report_unresolved_symbols: true,
+        },
+    )
+}
+
+/// Запускает семантический анализ с Include Index и пользовательскими настройками.
+pub fn analyze_semantics_with_include_index_and_options(
+    program: &Program,
+    symbol_table: &SymbolTable,
+    include_index: &IncludeIndexResult,
+    uri: impl Into<String>,
+    options: SemanticAnalysisOptions,
+) -> SemanticAnalysisResult {
+    SemanticAnalyzer::new(symbol_table, Some(include_index), uri, options).analyze(program)
 }
 
 // ============================================================================
@@ -185,6 +279,17 @@ impl ParameterSignature {
             has_default: parameter.default_value.is_some(),
         }
     }
+
+    /// Создаёт сигнатуру параметра из Include Index.
+    fn from_indexed_parameter(parameter: &IndexedPawnParameter) -> Self {
+        Self {
+            tag: parameter.tag.clone(),
+            dimensions: parameter.dimensions,
+            is_reference: parameter.is_reference,
+            is_variadic: parameter.is_variadic,
+            has_default: parameter.has_default,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -204,6 +309,19 @@ impl FunctionSignature {
                 .map(ParameterSignature::from_parameter)
                 .collect(),
             range: prototype.range,
+        }
+    }
+
+    /// Создаёт сигнатуру из внешнего объявления Include Index.
+    fn from_indexed_symbol(symbol: &IndexedPawnSymbol) -> Self {
+        Self {
+            return_tag: symbol.tag.clone(),
+            parameters: symbol
+                .parameters
+                .iter()
+                .map(ParameterSignature::from_indexed_parameter)
+                .collect(),
+            range: symbol.range,
         }
     }
 
@@ -251,7 +369,13 @@ impl FunctionSignature {
 // ============================================================================
 
 struct SemanticAnalyzer<'a> {
+    /// Локальная таблица символов текущего документа.
     symbol_table: &'a SymbolTable,
+
+    /// Индекс внешних .inc-файлов.
+    ///
+    /// None означает обычный анализ без Include Index.
+    include_index: Option<&'a IncludeIndexResult>,
 
     uri: String,
 
@@ -260,12 +384,20 @@ struct SemanticAnalyzer<'a> {
     diagnostics: Vec<Diagnostic>,
 
     /// (Имя символа, диапазон ссылки) -> Symbol ID.
-    ///
-    /// Symbol Table уже разрешил ссылки. Повторно обходить
-    /// иерархию Scope для каждого выражения не требуется.
     resolved_references: HashMap<(String, SourceRange), SymbolId>,
 
+    /// Неразрешённые локальной таблицей ссылки.
+    ///
+    /// Используются для поиска во внешнем Include Index.
+    unresolved_references: HashSet<(String, SourceRange)>,
+
+    /// Внешние ссылки, разрешённые через Include Index.
+    external_resolutions: Vec<ExternalSymbolResolution>,
+
     /// Имя функции -> её сигнатура.
+    ///
+    /// Сюда попадают как локальные функции, так и внешние
+    /// native / forward / function из include-файлов.
     function_signatures: HashMap<String, FunctionSignature>,
 
     /// Диапазон выражения -> определённый тип.
@@ -279,6 +411,7 @@ struct SemanticAnalyzer<'a> {
 impl<'a> SemanticAnalyzer<'a> {
     fn new(
         symbol_table: &'a SymbolTable,
+        include_index: Option<&'a IncludeIndexResult>,
         uri: impl Into<String>,
         options: SemanticAnalysisOptions,
     ) -> Self {
@@ -291,19 +424,27 @@ impl<'a> SemanticAnalyzer<'a> {
         };
 
         let mut resolved_references = HashMap::new();
+        let mut unresolved_references = HashSet::new();
 
         for reference in symbol_table.references() {
+            let key = (reference.name.clone(), reference.range);
+
             if let Some(symbol_id) = reference.resolved {
-                resolved_references.insert((reference.name.clone(), reference.range), symbol_id);
+                resolved_references.insert(key, symbol_id);
+            } else {
+                unresolved_references.insert(key);
             }
         }
 
         Self {
             symbol_table,
+            include_index,
             uri,
             options,
             diagnostics: Vec::new(),
             resolved_references,
+            unresolved_references,
+            external_resolutions: Vec::new(),
             function_signatures: HashMap::new(),
             expression_types: HashMap::new(),
             loop_depth: 0,
@@ -312,17 +453,15 @@ impl<'a> SemanticAnalyzer<'a> {
     }
 
     fn analyze(mut self, program: &Program) -> SemanticAnalysisResult {
-        // Сначала собираем все сигнатуры.
-        //
-        // Благодаря этому вызов функции может находиться
-        // раньше её определения в исходном файле.
+        // Сначала собираем локальные и внешние сигнатуры.
         self.collect_function_signatures(program);
 
-        // Неизвестные символы проверяются только при включённом
-        // строгом режиме. До Include Index это должно быть отключено.
-        if self.options.report_unresolved_symbols {
-            self.check_unresolved_symbols();
-        }
+        // Разрешаем ссылки через Include Index.
+        //
+        // Это выполняется независимо от report_unresolved_symbols:
+        // даже в нестрогом режиме результат содержит external_resolutions
+        // для IntelliSense и Go to Definition.
+        self.resolve_external_references();
 
         for declaration in &program.declarations {
             self.analyze_declaration(declaration);
@@ -331,6 +470,7 @@ impl<'a> SemanticAnalyzer<'a> {
         SemanticAnalysisResult {
             diagnostics: self.diagnostics,
             expression_types: self.expression_types,
+            external_resolutions: self.external_resolutions,
         }
     }
 
@@ -417,6 +557,40 @@ impl<'a> SemanticAnalyzer<'a> {
         self.symbol_table.symbol(symbol_id)
     }
 
+    /// Ищет внешний символ, если локальная SymbolTable
+    /// не смогла разрешить соответствующую ссылку.
+    ///
+    /// Локальные объявления всегда имеют приоритет.
+    fn external_symbol_for_identifier(
+        &self,
+        name: &str,
+        range: SourceRange,
+    ) -> Option<&IndexedPawnSymbol> {
+        let key = (name.to_string(), range);
+
+        if !self.unresolved_references.contains(&key) {
+            return None;
+        }
+
+        self.include_index
+            .and_then(|index| index.lookup_external_symbol(name))
+    }
+
+    /// Ищет внешний символ для lvalue.
+    ///
+    /// Поддерживает как обычные идентификаторы, так и элементы массивов.
+    fn external_symbol_for_lvalue(&self, expression: &Expression) -> Option<&IndexedPawnSymbol> {
+        match &expression.kind {
+            ExpressionKind::Identifier(name) => {
+                self.external_symbol_for_identifier(name, expression.range)
+            }
+
+            ExpressionKind::Index { target, .. } => self.external_symbol_for_lvalue(target),
+
+            _ => None,
+        }
+    }
+
     fn symbol_for_lvalue(&self, expression: &Expression) -> Option<&Symbol> {
         match &expression.kind {
             ExpressionKind::Identifier(name) => self.symbol_for_identifier(name, expression.range),
@@ -427,7 +601,19 @@ impl<'a> SemanticAnalyzer<'a> {
         }
     }
 
-    fn check_unresolved_symbols(&mut self) {
+    /// Разрешает не найденные локальной таблицей ссылки
+    /// через Include Index.
+    ///
+    /// Если внешний символ найден:
+    /// - сохраняет расположение объявления;
+    /// - не создаёт PAWN_UNDEFINED_SYMBOL.
+    ///
+    /// Если найден #define:
+    /// - не создаёт ложную ошибку неразрешённого символа.
+    ///
+    /// Если символ не найден нигде:
+    /// - выдаёт диагностику только в строгом режиме.
+    fn resolve_external_references(&mut self) {
         let unresolved: Vec<_> = self
             .symbol_table
             .unresolved_references()
@@ -435,11 +621,43 @@ impl<'a> SemanticAnalyzer<'a> {
             .collect();
 
         for (name, range) in unresolved {
-            self.report_error(
-                "PAWN_UNDEFINED_SYMBOL",
-                format!("Символ `{name}` не объявлен и не найден в доступной области видимости"),
-                range,
-            );
+            let external_symbol = self
+                .include_index
+                .and_then(|index| index.lookup_external_symbol(&name))
+                .cloned();
+
+            if let Some(symbol) = external_symbol {
+                self.external_resolutions.push(ExternalSymbolResolution {
+                    name,
+                    reference_range: range,
+                    definition_uri: symbol.source_file.to_string_lossy().to_string(),
+                    definition_range: symbol.range,
+                    kind: symbol.kind,
+                });
+
+                continue;
+            }
+
+            // Макросы хранятся отдельно от обычных Symbol.
+            // Они не должны ошибочно объявляться неизвестными символами.
+            let is_known_macro = self
+                .include_index
+                .and_then(|index| index.lookup_macro(&name))
+                .is_some();
+
+            if is_known_macro {
+                continue;
+            }
+
+            if self.options.report_unresolved_symbols {
+                self.report_error(
+                    "PAWN_UNDEFINED_SYMBOL",
+                    format!(
+                        "Символ `{name}` не объявлен и не найден в доступной области видимости"
+                    ),
+                    range,
+                );
+            }
         }
     }
 
@@ -448,6 +666,10 @@ impl<'a> SemanticAnalyzer<'a> {
     // ========================================================================
 
     fn collect_function_signatures(&mut self, program: &Program) {
+        // ------------------------------------------------------------
+        // 1. Локальные функции текущего документа.
+        // ------------------------------------------------------------
+
         for declaration in &program.declarations {
             match declaration {
                 Declaration::Function(function) => {
@@ -460,6 +682,35 @@ impl<'a> SemanticAnalyzer<'a> {
 
                 Declaration::Variable(_) | Declaration::Enum(_) => {}
             }
+        }
+
+        // ------------------------------------------------------------
+        // 2. Внешние функции из Include Index.
+        // ------------------------------------------------------------
+
+        let external_functions: Vec<IndexedPawnSymbol> = self
+            .include_index
+            .into_iter()
+            .flat_map(|index| index.files.iter())
+            .filter(|file| !file.is_root)
+            .flat_map(|file| file.symbols.iter())
+            .filter(|symbol| {
+                matches!(
+                    symbol.kind,
+                    SymbolKind::Function | SymbolKind::Native | SymbolKind::Forward
+                )
+            })
+            .cloned()
+            .collect();
+
+        for symbol in external_functions {
+            // Локальное объявление имеет приоритет.
+            //
+            // Если сигнатура уже зарегистрирована из текущего файла,
+            // внешняя декларация её не перезаписывает.
+            self.function_signatures
+                .entry(symbol.name.clone())
+                .or_insert_with(|| FunctionSignature::from_indexed_symbol(&symbol));
         }
     }
 
@@ -744,10 +995,21 @@ impl<'a> SemanticAnalyzer<'a> {
 
     fn analyze_expression(&mut self, expression: &Expression) -> InferredPawnType {
         let inferred = match &expression.kind {
-            ExpressionKind::Identifier(name) => self
-                .symbol_for_identifier(name, expression.range)
-                .map(Self::type_from_symbol)
-                .unwrap_or_else(InferredPawnType::unknown),
+            ExpressionKind::Identifier(name) => {
+                if let Some(symbol) = self.symbol_for_identifier(name, expression.range) {
+                    Self::type_from_symbol(symbol)
+                } else if let Some(symbol) =
+                    self.external_symbol_for_identifier(name, expression.range)
+                {
+                    InferredPawnType {
+                        tag: symbol.tag.clone(),
+                        dimensions: symbol.dimensions,
+                        is_known: true,
+                    }
+                } else {
+                    InferredPawnType::unknown()
+                }
+            }
 
             ExpressionKind::Literal { kind, .. } => match kind {
                 LiteralKind::Integer | LiteralKind::Character => InferredPawnType::scalar(None),
@@ -992,9 +1254,35 @@ impl<'a> SemanticAnalyzer<'a> {
             _ => return InferredPawnType::unknown(),
         };
 
-        let symbol = self.symbol_for_identifier(&name, callee.range).cloned();
+        // Сначала проверяем локальный Symbol Table.
+        let local_symbol = self.symbol_for_identifier(&name, callee.range).cloned();
 
-        if let Some(symbol) = &symbol {
+        // Если локального символа нет, ищем внешний.
+        let external_symbol = if local_symbol.is_none() {
+            self.external_symbol_for_identifier(&name, callee.range)
+                .cloned()
+        } else {
+            None
+        };
+
+        // ------------------------------------------------------------
+        // Проверяем, что вызываемый символ действительно является функцией.
+        // ------------------------------------------------------------
+
+        if let Some(symbol) = &local_symbol {
+            if !matches!(
+                symbol.kind,
+                SymbolKind::Function | SymbolKind::Native | SymbolKind::Forward
+            ) {
+                self.report_error(
+                    "PAWN_CALL_NON_FUNCTION",
+                    format!("`{name}` не является функцией и не может быть вызвана"),
+                    callee.range,
+                );
+
+                return InferredPawnType::unknown();
+            }
+        } else if let Some(symbol) = &external_symbol {
             if !matches!(
                 symbol.kind,
                 SymbolKind::Function | SymbolKind::Native | SymbolKind::Forward
@@ -1008,6 +1296,12 @@ impl<'a> SemanticAnalyzer<'a> {
                 return InferredPawnType::unknown();
             }
         }
+
+        // ------------------------------------------------------------
+        // Проверяем сигнатуру.
+        //
+        // Сюда уже входят локальные и внешние функции.
+        // ------------------------------------------------------------
 
         let signature = self.function_signatures.get(&name).cloned();
 
@@ -1023,9 +1317,19 @@ impl<'a> SemanticAnalyzer<'a> {
             return InferredPawnType::scalar(signature.return_tag);
         }
 
-        symbol
-            .map(|symbol| InferredPawnType::scalar(symbol.tag.clone()))
-            .unwrap_or_else(InferredPawnType::unknown)
+        // ------------------------------------------------------------
+        // Если сигнатура отсутствует, используем доступный Pawn tag.
+        // ------------------------------------------------------------
+
+        if let Some(symbol) = local_symbol {
+            return InferredPawnType::scalar(symbol.tag);
+        }
+
+        if let Some(symbol) = external_symbol {
+            return InferredPawnType::scalar(symbol.tag);
+        }
+
+        InferredPawnType::unknown()
     }
 
     fn validate_call_arguments(
@@ -1172,18 +1476,38 @@ impl<'a> SemanticAnalyzer<'a> {
     }
 
     fn check_const_write(&mut self, target: &Expression) {
-        let symbol = self.symbol_for_lvalue(target).cloned();
+        let local_symbol = self.symbol_for_lvalue(target).cloned();
 
-        let Some(symbol) = symbol else {
-            return;
+        let external_symbol = if local_symbol.is_none() {
+            self.external_symbol_for_lvalue(target).cloned()
+        } else {
+            None
         };
 
-        if symbol.modifiers.is_const
-            || matches!(symbol.kind, SymbolKind::Constant | SymbolKind::EnumMember)
-        {
+        let is_const = local_symbol
+            .as_ref()
+            .map(|symbol| {
+                symbol.modifiers.is_const
+                    || matches!(symbol.kind, SymbolKind::Constant | SymbolKind::EnumMember)
+            })
+            .or_else(|| {
+                external_symbol.as_ref().map(|symbol| {
+                    symbol.modifiers.is_const
+                        || matches!(symbol.kind, SymbolKind::Constant | SymbolKind::EnumMember)
+                })
+            })
+            .unwrap_or(false);
+
+        if is_const {
+            let name = local_symbol
+                .as_ref()
+                .map(|symbol| symbol.name.as_str())
+                .or_else(|| external_symbol.as_ref().map(|symbol| symbol.name.as_str()))
+                .unwrap_or("unknown");
+
             self.report_error(
                 "PAWN_ASSIGN_TO_CONST",
-                format!("Нельзя изменить константу `{}`", symbol.name),
+                format!("Нельзя изменить константу `{name}`"),
                 target.range,
             );
         }
@@ -1196,14 +1520,83 @@ impl<'a> SemanticAnalyzer<'a> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
     use crate::pawn::{
-        analyze_semantics, analyze_semantics_with_options, build_symbol_table, parse_source,
-        SemanticAnalysisOptions,
+        analyze_semantics, analyze_semantics_with_include_index, analyze_semantics_with_options,
+        build_include_index, build_symbol_table, parse_source, IncludeIndexCache,
+        IncludeIndexOptions, SemanticAnalysisOptions,
     };
 
-    use super::SemanticAnalysisResult;
+    use super::{SemanticAnalysisResult, SymbolKind};
 
     const TEST_URI: &str = "file:///test/semantic.pwn";
+
+    /// Строит временный Pawn-проект с одним внешним include-файлом
+    /// и запускает полный Semantic Analysis.
+    ///
+    /// Файлы создаются в системной временной директории,
+    /// поэтому тесты не зависят от структуры репозитория.
+    fn analyze_with_include(source: &str, include_source: &str) -> SemanticAnalysisResult {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+
+        let unique_id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+
+        let project_root = std::env::temp_dir().join(format!(
+            "samp_engine_pawn_semantic_{}_{}_{}",
+            std::process::id(),
+            timestamp,
+            unique_id
+        ));
+
+        let include_dir = project_root.join("include");
+        let include_file = include_dir.join("api.inc");
+        let root_file = project_root.join("main.pwn");
+
+        fs::create_dir_all(&include_dir).unwrap();
+
+        fs::write(&include_file, include_source).unwrap();
+
+        let root_source = format!("#include <api>\n{source}");
+
+        let uri = root_file.to_string_lossy().to_string();
+
+        let parsed = parse_source(&root_source, uri.clone());
+
+        let symbol_result = build_symbol_table(&parsed.program, uri.clone());
+
+        let mut include_cache = IncludeIndexCache::new();
+
+        let include_index = build_include_index(
+            &root_source,
+            &root_file,
+            IncludeIndexOptions {
+                project_root: Some(project_root.clone()),
+                include_dirs: vec![include_dir],
+                ..IncludeIndexOptions::default()
+            },
+            &mut include_cache,
+        );
+
+        let result = analyze_semantics_with_include_index(
+            &parsed.program,
+            &symbol_result.table,
+            &include_index,
+            uri,
+        );
+
+        // После построения Include Index содержимое файлов больше не нужно.
+        let _ = fs::remove_dir_all(&project_root);
+
+        result
+    }
 
     fn analyze(source: &str) -> SemanticAnalysisResult {
         let parsed = parse_source(source, TEST_URI);
@@ -1501,5 +1894,248 @@ mod tests {
         );
 
         assert!(!has_code(&result, "PAWN_CONTINUE_OUTSIDE_LOOP"));
+    }
+
+    #[test]
+    fn resolves_external_native_from_include_index() {
+        let result = analyze_with_include(
+            r#"
+            public OnGameModeInit()
+            {
+                GivePlayerMoney(0, 100);
+
+                return 1;
+            }
+            "#,
+            r#"
+            native GivePlayerMoney(playerid, money);
+            "#,
+        );
+
+        assert!(
+            !has_code(&result, "PAWN_UNDEFINED_SYMBOL"),
+            "Внешний native должен разрешаться через Include Index"
+        );
+
+        assert!(
+            !has_code(&result, "PAWN_ARGUMENT_COUNT_MISMATCH"),
+            "Вызов должен соответствовать внешней сигнатуре"
+        );
+
+        assert!(
+            result
+                .external_resolutions
+                .iter()
+                .any(|resolution| resolution.name == "GivePlayerMoney"),
+            "Результат должен содержать разрешённую внешнюю ссылку"
+        );
+    }
+
+    #[test]
+    fn validates_external_function_argument_count() {
+        let result = analyze_with_include(
+            r#"
+            public OnGameModeInit()
+            {
+                SetHealth(0);
+
+                return 1;
+            }
+            "#,
+            r#"
+            native SetHealth(playerid, Float:amount);
+            "#,
+        );
+
+        assert!(
+            has_code(&result, "PAWN_ARGUMENT_COUNT_MISMATCH"),
+            "Semantic Analyzer должен проверять число аргументов внешней функции"
+        );
+
+        assert!(
+            !has_code(&result, "PAWN_UNDEFINED_SYMBOL"),
+            "Известная внешняя функция не должна считаться неопределённой"
+        );
+    }
+
+    #[test]
+    fn validates_external_function_argument_tags() {
+        let result = analyze_with_include(
+            r#"
+            public OnGameModeInit()
+            {
+                SetHealth(0, true);
+
+                return 1;
+            }
+            "#,
+            r#"
+            native SetHealth(playerid, Float:amount);
+            "#,
+        );
+
+        assert!(
+            has_code(&result, "PAWN_ARGUMENT_TAG_MISMATCH"),
+            "Должна проверяться совместимость tag аргумента с внешней сигнатурой"
+        );
+
+        assert!(!has_code(&result, "PAWN_UNDEFINED_SYMBOL"));
+    }
+
+    #[test]
+    fn infers_external_variable_types() {
+        let result = analyze_with_include(
+            r#"
+            public OnGameModeInit()
+            {
+                new bool:enabled = includedSpeed;
+
+                return 1;
+            }
+            "#,
+            r#"
+            new Float:includedSpeed;
+            "#,
+        );
+
+        assert!(
+            has_code(&result, "PAWN_TAG_MISMATCH"),
+            "Внешняя переменная должна передавать свой Pawn tag в Semantic Analyzer"
+        );
+
+        assert!(!has_code(&result, "PAWN_UNDEFINED_SYMBOL"));
+    }
+
+    #[test]
+    fn prevents_modification_of_external_constants() {
+        let result = analyze_with_include(
+            r#"
+            public OnGameModeInit()
+            {
+                MAX_HEALTH = 50;
+
+                return 1;
+            }
+            "#,
+            r#"
+            const MAX_HEALTH = 100;
+            "#,
+        );
+
+        assert!(
+            has_code(&result, "PAWN_ASSIGN_TO_CONST"),
+            "Внешняя константа должна быть защищена от изменения"
+        );
+
+        assert!(!has_code(&result, "PAWN_UNDEFINED_SYMBOL"));
+    }
+
+    #[test]
+    fn resolves_external_array_dimensions() {
+        let result = analyze_with_include(
+            r#"
+            public OnGameModeInit()
+            {
+                return playerScores[0];
+            }
+            "#,
+            r#"
+            new playerScores[100];
+            "#,
+        );
+
+        assert!(
+            !has_code(&result, "PAWN_UNDEFINED_SYMBOL"),
+            "Внешний массив должен разрешаться"
+        );
+
+        assert!(
+            !has_code(&result, "PAWN_INDEX_NON_ARRAY"),
+            "Semantic Analyzer должен знать размерность внешнего массива"
+        );
+    }
+
+    #[test]
+    fn resolves_external_macros_without_undefined_symbol_errors() {
+        let result = analyze_with_include(
+            r#"
+            public OnGameModeInit()
+            {
+                return MAX_PLAYERS;
+            }
+            "#,
+            r#"
+            #define MAX_PLAYERS 100
+            "#,
+        );
+
+        assert!(
+            !has_code(&result, "PAWN_UNDEFINED_SYMBOL"),
+            "Макрос из Include Index не должен считаться неизвестным символом"
+        );
+    }
+
+    #[test]
+    fn local_symbol_has_priority_over_external_symbol() {
+        let result = analyze_with_include(
+            r#"
+            new bool:includedSpeed;
+
+            public OnGameModeInit()
+            {
+                new bool:includedSpeed = true;
+
+                new bool:enabled = includedSpeed;
+
+                return 1;
+            }
+            "#,
+            r#"
+            new Float:includedSpeed;
+            "#,
+        );
+
+        assert!(
+            !has_code(&result, "PAWN_TAG_MISMATCH"),
+            "Локальное объявление должно перекрывать одноимённый внешний символ"
+        );
+
+        assert!(
+            result
+                .external_resolutions
+                .iter()
+                .all(|resolution| resolution.name != "includedSpeed"),
+            "Локально разрешённая ссылка не должна попадать во внешние разрешения"
+        );
+    }
+
+    #[test]
+    fn external_resolution_contains_definition_location() {
+        let result = analyze_with_include(
+            r#"
+            public OnGameModeInit()
+            {
+                GivePlayerMoney(0, 100);
+
+                return 1;
+            }
+            "#,
+            r#"
+            native GivePlayerMoney(playerid, money);
+            "#,
+        );
+
+        let resolution = result
+            .external_resolutions
+            .iter()
+            .find(|resolution| resolution.name == "GivePlayerMoney")
+            .expect("Внешнее разрешение должно присутствовать");
+
+        assert!(
+            resolution.definition_uri.ends_with("api.inc"),
+            "Путь определения должен указывать на внешний include"
+        );
+
+        assert_eq!(resolution.kind, SymbolKind::Native);
     }
 }
