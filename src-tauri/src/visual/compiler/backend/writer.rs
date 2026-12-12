@@ -1,12 +1,17 @@
 use super::super::ir::{IrOperation, OperationId};
 
+use crate::diagnostics::{Diagnostic, SourcePosition};
+
+use serde::{Deserialize, Serialize};
+
 use super::super::source_map::{SourceMap, SourceOrigin};
 
 /// Привязка диапазона сгенерированного Pawn-кода к Visual Node.
 ///
 /// Номера строк начинаются с 1.
 /// generated_line_end является включительной границей.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PawnSourceMapping {
     pub generated_line_start: usize,
     pub generated_line_end: usize,
@@ -18,10 +23,137 @@ pub struct PawnSourceMapping {
 }
 
 /// Результат построения Pawn source.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PawnGeneratedSource {
+    /// Полный Pawn Source.
     pub code: String,
+
+    /// Привязка сгенерированных строк к Visual Nodes.
     pub source_map: Vec<PawnSourceMapping>,
+}
+
+// ============================================================================
+// SOURCE MAP LOOKUP
+// ============================================================================
+
+impl PawnSourceMapping {
+    /// Проверяет, относится ли LSP-строка к этому mapping range.
+    ///
+    /// PawnSourceMapping:
+    /// - generated_line_start — 1-based;
+    /// - generated_line_end — 1-based inclusive.
+    ///
+    /// LSP:
+    /// - position.line — 0-based.
+    ///
+    /// Поэтому перед сравнением LSP line преобразуется
+    /// в 1-based Pawn line.
+    pub fn contains_lsp_line(&self, line: u32) -> bool {
+        let Some(generated_line) = usize::try_from(line)
+            .ok()
+            .and_then(|line| line.checked_add(1))
+        else {
+            return false;
+        };
+
+        generated_line >= self.generated_line_start
+            && generated_line <= self.generated_line_end
+    }
+}
+
+impl PawnGeneratedSource {
+    /// Находит Visual Node по позиции в сгенерированном Pawn-файле.
+    ///
+    /// Используется для:
+    /// - диагностики pawncc;
+    /// - перехода от compiler error к Visual Node;
+    /// - подсветки исходного узла;
+    /// - будущей синхронизации Debugger и Blueprint Editor.
+    ///
+    /// Column пока намеренно не используется:
+    /// текущий SourceMap отслеживает диапазоны строк целиком.
+    pub fn mapping_at_lsp_position(
+        &self,
+        position: SourcePosition,
+    ) -> Option<&PawnSourceMapping> {
+        self.source_map
+            .iter()
+            .find(|mapping| mapping.contains_lsp_line(position.line))
+    }
+
+    /// Возвращает все сгенерированные диапазоны конкретного Visual Node.
+    ///
+    /// Один Node может создавать несколько раздельных участков кода.
+    ///
+    /// Например:
+    /// - Branch создаёт if и else;
+    /// - Sequence создаёт несколько участков;
+    /// - сложная операция может создавать несколько выражений.
+    ///
+    /// Поэтому здесь используется Iterator, а не Option.
+    pub fn mappings_for_source_node<'a>(
+        &'a self,
+        graph_id: &'a str,
+        node_id: &'a str,
+    ) -> impl Iterator<Item = &'a PawnSourceMapping> + 'a {
+        self.source_map.iter().filter(move |mapping| {
+            mapping.source_graph_id == graph_id
+                && mapping.source_node_id == node_id
+        })
+    }
+
+    /// Добавляет Visual Graph context к диагностике Pawn Compiler.
+    ///
+    /// Важно:
+    /// - diagnostic.location остаётся привязанным к .pwn;
+    /// - graph_id и node_id указывают на Visual Node;
+    /// - чужие документы не обрабатываются;
+    /// - если строка не имеет mapping, диагностика остаётся неизменной.
+    ///
+    /// generated_uri должен совпадать с URI файла, который компилировался.
+    pub fn map_diagnostic_to_visual(
+        &self,
+        diagnostic: Diagnostic,
+        generated_uri: &str,
+    ) -> Diagnostic {
+        let mapping = diagnostic
+            .location
+            .as_ref()
+            .filter(|location| location.uri == generated_uri)
+            .and_then(|location| {
+                self.mapping_at_lsp_position(location.range.start)
+            });
+
+        let Some(mapping) = mapping else {
+            return diagnostic;
+        };
+
+        diagnostic.with_graph_context(
+            mapping.source_graph_id.clone(),
+            Some(mapping.source_node_id.clone()),
+        )
+    }
+
+    /// Обогащает набор диагностик данными Visual Graph.
+    ///
+    /// Диагностики без SourceMap сохраняются.
+    /// Порядок сообщений не изменяется.
+    pub fn map_diagnostics_to_visual(
+        &self,
+        diagnostics: impl IntoIterator<Item = Diagnostic>,
+        generated_uri: &str,
+    ) -> Vec<Diagnostic> {
+        diagnostics
+            .into_iter()
+            .map(|diagnostic| {
+                self.map_diagnostic_to_visual(
+                    diagnostic,
+                    generated_uri,
+                )
+            })
+            .collect()
+    }
 }
 
 /// Единая точка записи Pawn-кода.
@@ -177,7 +309,20 @@ impl PawnWriter {
 
 #[cfg(test)]
 mod tests {
-    use super::PawnWriter;
+    use super::{
+        PawnGeneratedSource,
+        PawnWriter,
+    };
+
+    use crate::diagnostics::{
+        Diagnostic,
+        DiagnosticCode,
+        DiagnosticSeverity,
+        DiagnosticSource,
+        SourceLocation,
+        SourcePosition,
+        SourceRange,
+    };
 
     use crate::visual::compiler::ir::OperationId;
     use crate::visual::compiler::source_map::SourceOrigin;
@@ -342,6 +487,283 @@ mod tests {
         assert_eq!(
             generated.source_map[0].generated_line_end,
             2,
+        );
+    }
+
+    // ========================================================================
+    // SOURCE MAP LOOKUP
+    // ========================================================================
+
+    fn generated_source_with_multiple_ranges() -> PawnGeneratedSource {
+        let mut writer = PawnWriter::new();
+
+        let operation_id = operation_id();
+        let origin = source_origin();
+
+        writer.push_line("#include <a_samp>");
+
+        writer.push_mapped_line(
+            "if (playerid == INVALID_PLAYER_ID)",
+            &operation_id,
+            &origin,
+        );
+
+        writer.push_blank_line();
+
+        writer.push_line("// Unmapped generated helper");
+
+        writer.push_mapped_line(
+            "SendClientMessage(playerid, -1, \"Hello\");",
+            &operation_id,
+            &origin,
+        );
+
+        writer.finish()
+    }
+
+    fn compiler_diagnostic(
+        uri: &str,
+        line: u32,
+        character: u32,
+    ) -> Diagnostic {
+        let position = SourcePosition::new(line, character);
+
+        let location = SourceLocation::new(
+            uri,
+            SourceRange::empty(position),
+        )
+        .expect("Compiler diagnostic должен иметь корректный URI");
+
+        Diagnostic::new(
+            DiagnosticSeverity::Error,
+            DiagnosticSource::Compiler,
+            DiagnosticCode::new("PAWNCC_ERROR").unwrap(),
+            "Invalid expression",
+        )
+        .with_location(location)
+    }
+
+    #[test]
+    fn resolves_visual_node_from_zero_based_lsp_line() {
+        let generated = generated_source_with_multiple_ranges();
+
+        // Pawn line 2 = LSP line 1.
+        let mapping = generated
+            .mapping_at_lsp_position(SourcePosition::new(1, 0))
+            .expect("LSP line 1 должна находить Pawn mapping");
+
+        assert_eq!(
+            mapping.source_graph_id,
+            "eventGraph",
+        );
+
+        assert_eq!(
+            mapping.source_node_id,
+            "print_0",
+        );
+
+        assert_eq!(
+            mapping.generated_line_start,
+            2,
+        );
+    }
+
+    #[test]
+    fn returns_none_for_unmapped_generated_lines() {
+        let generated = generated_source_with_multiple_ranges();
+
+        // LSP line 2 = пустая строка Pawn.
+        assert!(
+            generated
+                .mapping_at_lsp_position(SourcePosition::new(2, 0))
+                .is_none(),
+            "Пустая строка не должна привязываться к Visual Node"
+        );
+
+        // LSP line 3 = обычный helper comment.
+        assert!(
+            generated
+                .mapping_at_lsp_position(SourcePosition::new(3, 0))
+                .is_none(),
+            "Непривязанная строка не должна создавать ложный mapping"
+        );
+    }
+
+    #[test]
+    fn finds_all_disjoint_ranges_for_same_visual_node() {
+        let generated = generated_source_with_multiple_ranges();
+
+        let mappings = generated
+            .mappings_for_source_node(
+                "eventGraph",
+                "print_0",
+            )
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            mappings.len(),
+            2,
+            "Один Visual Node может создавать несколько диапазонов"
+        );
+
+        assert_eq!(
+            mappings[0].generated_line_start,
+            2,
+        );
+
+        assert_eq!(
+            mappings[0].generated_line_end,
+            2,
+        );
+
+        assert_eq!(
+            mappings[1].generated_line_start,
+            5,
+        );
+
+        assert_eq!(
+            mappings[1].generated_line_end,
+            5,
+        );
+    }
+
+    #[test]
+    fn maps_compiler_diagnostic_to_visual_node() {
+        let generated = generated_source_with_multiple_ranges();
+
+        let uri = "file:///gamemodes/test.pwn";
+
+        let diagnostic = compiler_diagnostic(
+            uri,
+            1,
+            5,
+        );
+
+        let mapped = generated.map_diagnostic_to_visual(
+            diagnostic,
+            uri,
+        );
+
+        assert_eq!(
+            mapped.graph_id.as_deref(),
+            Some("eventGraph"),
+        );
+
+        assert_eq!(
+            mapped.node_id.as_deref(),
+            Some("print_0"),
+        );
+
+        assert_eq!(
+            mapped.code.as_str(),
+            "PAWNCC_ERROR",
+        );
+
+        assert_eq!(
+            mapped.message,
+            "Invalid expression",
+        );
+
+        assert_eq!(
+            mapped.location
+                .as_ref()
+                .map(|location| location.uri.as_str()),
+            Some(uri),
+            "Исходная Pawn location должна сохраняться"
+        );
+    }
+
+    #[test]
+    fn does_not_map_diagnostics_from_another_document() {
+        let generated = generated_source_with_multiple_ranges();
+
+        let diagnostic = compiler_diagnostic(
+            "file:///gamemodes/another.pwn",
+            1,
+            0,
+        );
+
+        let mapped = generated.map_diagnostic_to_visual(
+            diagnostic,
+            "file:///gamemodes/test.pwn",
+        );
+
+        assert!(
+            mapped.graph_id.is_none(),
+            "Чужой документ не должен привязываться к Visual Graph"
+        );
+
+        assert!(
+            mapped.node_id.is_none(),
+            "Чужой документ не должен привязываться к Visual Node"
+        );
+    }
+
+    #[test]
+    fn maps_diagnostic_batches_without_changing_order() {
+        let generated = generated_source_with_multiple_ranges();
+
+        let uri = "file:///gamemodes/test.pwn";
+
+        let diagnostics = vec![
+            compiler_diagnostic(uri, 1, 0),
+            compiler_diagnostic(uri, 2, 0),
+            compiler_diagnostic(uri, 4, 0),
+        ];
+
+        let mapped = generated.map_diagnostics_to_visual(
+            diagnostics,
+            uri,
+        );
+
+        assert_eq!(mapped.len(), 3);
+
+        assert_eq!(
+            mapped[0].node_id.as_deref(),
+            Some("print_0"),
+        );
+
+        assert!(
+            mapped[1].node_id.is_none(),
+            "Диагностика на незамапленной строке должна остаться без Node"
+        );
+
+        assert_eq!(
+            mapped[2].node_id.as_deref(),
+            Some("print_0"),
+        );
+    }
+
+    #[test]
+    fn serializes_and_deserializes_generated_source_with_source_map() {
+        let generated = generated_source_with_multiple_ranges();
+
+        let serialized = serde_json::to_string(&generated)
+            .expect("Generated Source должен сериализоваться");
+
+        assert!(
+            serialized.contains("\"sourceMap\""),
+            "JSON должен использовать camelCase"
+        );
+
+        assert!(
+            serialized.contains("\"generatedLineStart\""),
+            "Mapping должен сериализовать номера строк"
+        );
+
+        assert!(
+            serialized.contains("\"operationId\""),
+            "OperationId должен сериализоваться"
+        );
+
+        let deserialized: PawnGeneratedSource =
+            serde_json::from_str(&serialized)
+                .expect("Generated Source должен десериализоваться");
+
+        assert_eq!(
+            deserialized,
+            generated,
+            "После сериализации Source и SourceMap должны сохраняться"
         );
     }
 }

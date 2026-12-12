@@ -1,8 +1,28 @@
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 use crate::visual::model::{PinDirection, PinType, VisualNode};
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+/// Уникальная идентичность операции Visual IR.
+///
+/// OperationId используется для:
+/// - идентификации операции в IR;
+/// - связывания SourceMap;
+/// - трассировки сгенерированного Pawn-кода;
+/// - передачи mapping-информации через Tauri.
+#[derive(
+    Debug,
+    Clone,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    Serialize,
+    Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
 pub struct OperationId {
     pub graph_id: String,
     pub node_id: String,

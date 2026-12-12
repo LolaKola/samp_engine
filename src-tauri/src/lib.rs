@@ -130,6 +130,7 @@ pub fn run() {
             commands::server::get_server_metrics,
             commands::server::get_server_log,
             commands::visual::generate_pawn_from_json,
+            commands::visual::generate_pawn_with_source_map_from_json,
             commands::app::open_path_native,
             commands::assets::gta_asset_lists,
             commands::assets::scan_asset_catalog,
