@@ -7,10 +7,12 @@
 //! - Semantic Analysis;
 //! - References и Diagnostics;
 //! - Include Index;
+//! - Unified Analysis Pipeline;
 //! - Language Server features.
 //!
 //! Модуль не зависит от Tauri и Frontend.
 
+pub mod analysis;
 pub mod ast;
 pub mod include_index;
 pub mod lexer;
@@ -41,4 +43,9 @@ pub use include_index::{
     IncludeIndexCache, IncludeIndexOptions, IncludeIndexResult, IncludePathStyle,
     IncludeResolutionStatus, IndexedPawnFile, IndexedPawnMacro, IndexedPawnParameter,
     IndexedPawnSymbol,
+};
+
+pub use analysis::{
+    analyze_pawn_document, PawnAnalysisOptions, PawnAnalysisResult, PawnAnalysisSession,
+    PawnAnalysisStats,
 };
