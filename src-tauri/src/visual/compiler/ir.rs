@@ -210,7 +210,6 @@ pub struct IrDataInput {
     pub source: IrDataInputSource,
 }
 
-
 /// Стабильный идентификатор значения, произведённого выходным Data Pin.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct IrValueId {
@@ -224,14 +223,9 @@ pub struct IrValueId {
 pub enum IrExpressionOperand {
     Value(IrValueId),
 
-    Literal {
-        data_type: IrType,
-        value: String,
-    },
+    Literal { data_type: IrType, value: String },
 
-    Unbound {
-        data_type: IrType,
-    },
+    Unbound { data_type: IrType },
 }
 
 /// Семантика выражения.
@@ -243,10 +237,20 @@ pub enum IrExpressionKind {
         parameter_name: String,
     },
 
-    /// Чтение переменной.
-    VariableRead {
-        variable_id: Option<String>,
+    /// Входной параметр пользовательской Pawn-функции.
+    ///
+    /// Значение параметра доступно в теле функции как обычная
+    /// Pawn-переменная с тем же именем.
+    ///
+    /// function_id фиксирует владельца значения и не позволяет
+    /// случайно использовать параметр другой функции.
+    EntryParameter {
+        function_id: String,
+        parameter_name: String,
     },
+
+    /// Чтение переменной.
+    VariableRead { variable_id: Option<String> },
 
     /// Вычисляемая операция.
     Operation {
@@ -269,7 +273,6 @@ pub struct IrExpressionGraph {
     pub expressions: Vec<IrExpression>,
 }
 
-
 /// Идентификатор Basic Block.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct IrBlockId {
@@ -288,9 +291,7 @@ pub struct IrBlockTarget {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IrTerminator {
     /// Безусловный переход.
-    Jump {
-        target: IrBlockTarget,
-    },
+    Jump { target: IrBlockTarget },
 
     /// Условный переход.
     Branch {
@@ -302,9 +303,7 @@ pub enum IrTerminator {
     /// Последовательное выполнение нескольких выходов.
     ///
     /// Порядок targets соответствует порядку выходных Exec Pins.
-    Sequence {
-        targets: Vec<IrBlockTarget>,
-    },
+    Sequence { targets: Vec<IrBlockTarget> },
 
     /// Возврат из функции.
     Return,
@@ -313,9 +312,7 @@ pub enum IrTerminator {
     Exit,
 
     /// Несколько независимых выходов.
-    Dispatch {
-        targets: Vec<IrBlockTarget>,
-    },
+    Dispatch { targets: Vec<IrBlockTarget> },
 }
 
 /// Basic Block, связанный с исходной операцией.

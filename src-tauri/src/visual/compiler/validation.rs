@@ -1,22 +1,16 @@
-
 use std::collections::{HashMap, HashSet};
 
 use super::ir::{
-    IrBlockId, IrBlockTarget, IrDataInput, IrDataInputSource, IrEdgeKind,
-    IrExpression, IrExpressionKind, IrExpressionOperand, IrFunction,
-    IrGraph, IrGraphKind, IrOpcode, IrOperation, IrPin, IrPinDirection,
-    IrTerminator, IrType, IrValueId, IrVariable, IrVariableScope,
+    IrBlockId, IrBlockTarget, IrDataInput, IrDataInputSource, IrEdgeKind, IrExpression,
+    IrExpressionKind, IrExpressionOperand, IrFunction, IrGraph, IrGraphKind, IrOpcode, IrOperation,
+    IrPin, IrPinDirection, IrTerminator, IrType, IrValueId, IrVariable, IrVariableScope,
     OperationId, VisualIr,
 };
 
 use super::source_map::SourceMap;
 
 fn fail<T>(graph: &IrGraph, message: impl Into<String>) -> Result<T, String> {
-    Err(format!(
-        "IR Validation [{}]: {}",
-        graph.id,
-        message.into()
-    ))
+    Err(format!("IR Validation [{}]: {}", graph.id, message.into()))
 }
 
 fn operand_from_input(graph_id: &str, input: &IrDataInput) -> IrExpressionOperand {
@@ -67,8 +61,7 @@ fn validate_block_target(
             graph,
             format!(
                 "Переход из узла {} ведёт в отсутствующий Basic Block {}",
-                source_operation.source_node_id,
-                target.block_id.node_id
+                source_operation.source_node_id, target.block_id.node_id
             ),
         );
     }
@@ -82,8 +75,7 @@ fn validate_block_target(
             graph,
             format!(
                 "Переход из узла {} ссылается на отсутствующий пин {}",
-                source_operation.source_node_id,
-                target.source_pin_id
+                source_operation.source_node_id, target.source_pin_id
             ),
         );
     };
@@ -95,8 +87,7 @@ fn validate_block_target(
             graph,
             format!(
                 "Переход из узла {} использует не Exec Output Pin {}",
-                source_operation.source_node_id,
-                pin.id
+                source_operation.source_node_id, pin.id
             ),
         );
     }
@@ -107,14 +98,11 @@ fn validate_block_target(
                 graph,
                 format!(
                     "Переход {} узла {} должен исходить из пина {}",
-                    pin.id,
-                    source_operation.source_node_id,
-                    expected_name
+                    pin.id, source_operation.source_node_id, expected_name
                 ),
             );
         }
     }
-
 
     // CFG Target обязан соответствовать реальному Execution Edge.
     //
@@ -132,8 +120,7 @@ fn validate_block_target(
             graph,
             format!(
                 "CFG Target {} узла {} не соответствует Execution Edge",
-                target.block_id.node_id,
-                source_operation.source_node_id
+                target.block_id.node_id, source_operation.source_node_id
             ),
         );
     }
@@ -145,8 +132,7 @@ fn validate_block_target(
             graph,
             format!(
                 "CFG Target {} узла {} соответствует нескольким Execution Edges",
-                target.block_id.node_id,
-                source_operation.source_node_id
+                target.block_id.node_id, source_operation.source_node_id
             ),
         );
     }
@@ -174,8 +160,7 @@ fn validate_operand_type(
                     graph,
                     format!(
                         "{context}: не найдено значение {} / {}",
-                        value_id.node_id,
-                        value_id.pin_id
+                        value_id.node_id, value_id.pin_id
                     ),
                 );
             };
@@ -189,7 +174,6 @@ fn validate_operand_type(
 
     Ok(data_type)
 }
-
 
 /// Проверяет, что Branch использует именно значение входного Condition Pin.
 ///
@@ -206,8 +190,7 @@ fn validate_branch_condition(
     value_types: &HashMap<IrValueId, IrType>,
 ) -> Result<(), String> {
     let mut condition_pins = operation.pins.iter().filter(|pin| {
-        pin.direction == IrPinDirection::Input
-            && pin.name.eq_ignore_ascii_case("condition")
+        pin.direction == IrPinDirection::Input && pin.name.eq_ignore_ascii_case("condition")
     });
 
     let Some(condition_pin) = condition_pins.next() else {
@@ -336,10 +319,7 @@ pub fn validate_ir_graph(graph: &IrGraph) -> Result<(), String> {
         {
             return fail(
                 graph,
-                format!(
-                    "Повторяющийся Source Node ID {}",
-                    operation.source_node_id
-                ),
+                format!("Повторяющийся Source Node ID {}", operation.source_node_id),
             );
         }
 
@@ -366,10 +346,7 @@ pub fn validate_ir_graph(graph: &IrGraph) -> Result<(), String> {
 
     for edge in &graph.edges {
         if !edge_ids.insert(edge.id.as_str()) {
-            return fail(
-                graph,
-                format!("Повторяющийся Edge ID {}", edge.id),
-            );
+            return fail(graph, format!("Повторяющийся Edge ID {}", edge.id));
         }
 
         let Some(source_operation) = operations_by_node.get(&edge.from_node) else {
@@ -480,15 +457,12 @@ pub fn validate_ir_graph(graph: &IrGraph) -> Result<(), String> {
                 graph,
                 format!(
                     "Expression ссылается на отсутствующий пин {} узла {}",
-                    expression.id.pin_id,
-                    expression.id.node_id
+                    expression.id.pin_id, expression.id.node_id
                 ),
             );
         };
 
-        if pin.direction != IrPinDirection::Output
-            || pin.data_type == IrType::Execution
-        {
+        if pin.direction != IrPinDirection::Output || pin.data_type == IrType::Execution {
             return fail(
                 graph,
                 format!(
@@ -516,8 +490,7 @@ pub fn validate_ir_graph(graph: &IrGraph) -> Result<(), String> {
                 graph,
                 format!(
                     "Повторяющийся Expression ID {} / {}",
-                    expression.id.node_id,
-                    expression.id.pin_id
+                    expression.id.node_id, expression.id.pin_id
                 ),
             );
         }
@@ -528,9 +501,7 @@ pub fn validate_ir_graph(graph: &IrGraph) -> Result<(), String> {
     // Каждый выходной Data Pin обязан иметь ровно одно определение.
     for operation in &graph.operations {
         for pin in &operation.pins {
-            if pin.direction != IrPinDirection::Output
-                || pin.data_type == IrType::Execution
-            {
+            if pin.direction != IrPinDirection::Output || pin.data_type == IrType::Execution {
                 continue;
             }
 
@@ -585,9 +556,54 @@ pub fn validate_ir_graph(graph: &IrGraph) -> Result<(), String> {
             }
 
             (
-                IrExpressionKind::VariableRead { variable_id },
-                IrOpcode::GetVariable,
+                IrExpressionKind::EntryParameter {
+                    function_id,
+                    parameter_name,
+                },
+                IrOpcode::Entry,
             ) => {
+                let IrGraphKind::Function {
+                    function_id: graph_function_id,
+                } = &graph.kind
+                else {
+                    return fail(
+                        graph,
+                        format!(
+                            "Entry Parameter {} находится вне Function Graph",
+                            parameter_name
+                        ),
+                    );
+                };
+
+                let Some(pin) = find_pin(operation, &expression.id.pin_id) else {
+                    return fail(
+                        graph,
+                        format!("Entry Parameter {} потерял исходный Pin", parameter_name),
+                    );
+                };
+
+                if function_id != graph_function_id {
+                    return fail(
+                        graph,
+                        format!(
+                            "Entry Parameter {} принадлежит другой функции",
+                            parameter_name
+                        ),
+                    );
+                }
+
+                if parameter_name != &pin.name {
+                    return fail(
+                        graph,
+                        format!(
+                            "Entry Parameter {} не соответствует исходному пину {}",
+                            parameter_name, pin.name
+                        ),
+                    );
+                }
+            }
+
+            (IrExpressionKind::VariableRead { variable_id }, IrOpcode::GetVariable) => {
                 if variable_id != &operation.variable_id {
                     return fail(
                         graph,
@@ -599,10 +615,7 @@ pub fn validate_ir_graph(graph: &IrGraph) -> Result<(), String> {
                 }
             }
 
-            (
-                IrExpressionKind::Operation { opcode, operands },
-                actual_opcode,
-            ) => {
+            (IrExpressionKind::Operation { opcode, operands }, actual_opcode) => {
                 if opcode != actual_opcode {
                     return fail(
                         graph,
@@ -895,8 +908,7 @@ pub fn validate_ir_graph(graph: &IrGraph) -> Result<(), String> {
             .edges
             .iter()
             .filter(|edge| {
-                edge.kind == IrEdgeKind::Execution
-                    && edge.from_node == operation.source_node_id
+                edge.kind == IrEdgeKind::Execution && edge.from_node == operation.source_node_id
             })
             .collect::<Vec<_>>();
 
@@ -921,24 +933,13 @@ pub fn validate_ir_graph(graph: &IrGraph) -> Result<(), String> {
                     else_target,
                 },
             ) => {
-                validate_branch_condition(
-                    graph,
-                    operation,
-                    condition,
-                    &value_types,
-                )?;
+                validate_branch_condition(graph, operation, condition, &value_types)?;
 
                 let mut target_pin_ids = HashSet::new();
                 let mut target_count = 0usize;
 
                 if let Some(target) = then_target {
-                    validate_block_target(
-                        graph,
-                        operation,
-                        target,
-                        &block_ids,
-                        Some("true"),
-                    )?;
+                    validate_block_target(graph, operation, target, &block_ids, Some("true"))?;
 
                     if !target_pin_ids.insert(target.source_pin_id.as_str()) {
                         return fail(graph, "Branch повторно использует Exec Output");
@@ -948,13 +949,7 @@ pub fn validate_ir_graph(graph: &IrGraph) -> Result<(), String> {
                 }
 
                 if let Some(target) = else_target {
-                    validate_block_target(
-                        graph,
-                        operation,
-                        target,
-                        &block_ids,
-                        Some("false"),
-                    )?;
+                    validate_block_target(graph, operation, target, &block_ids, Some("false"))?;
 
                     if !target_pin_ids.insert(target.source_pin_id.as_str()) {
                         return fail(graph, "Branch повторно использует Exec Output");
@@ -989,13 +984,8 @@ pub fn validate_ir_graph(graph: &IrGraph) -> Result<(), String> {
                 let mut target_pin_ids = HashSet::new();
 
                 for target in targets {
-                    let pin_index = validate_block_target(
-                        graph,
-                        operation,
-                        target,
-                        &block_ids,
-                        None,
-                    )?;
+                    let pin_index =
+                        validate_block_target(graph, operation, target, &block_ids, None)?;
 
                     if !target_pin_ids.insert(target.source_pin_id.as_str()) {
                         return fail(graph, "Sequence повторно использует Exec Output");
@@ -1031,13 +1021,7 @@ pub fn validate_ir_graph(graph: &IrGraph) -> Result<(), String> {
                     );
                 }
 
-                validate_block_target(
-                    graph,
-                    operation,
-                    target,
-                    &block_ids,
-                    None,
-                )?;
+                validate_block_target(graph, operation, target, &block_ids, None)?;
 
                 if outgoing.len() != 1 {
                     return fail(
@@ -1077,13 +1061,7 @@ pub fn validate_ir_graph(graph: &IrGraph) -> Result<(), String> {
                 let mut target_pin_ids = HashSet::new();
 
                 for target in targets {
-                    validate_block_target(
-                        graph,
-                        operation,
-                        target,
-                        &block_ids,
-                        None,
-                    )?;
+                    validate_block_target(graph, operation, target, &block_ids, None)?;
 
                     if !target_pin_ids.insert(target.source_pin_id.as_str()) {
                         return fail(graph, "Dispatch повторно использует Exec Output");
@@ -1134,16 +1112,12 @@ pub fn validate_ir_graph(graph: &IrGraph) -> Result<(), String> {
     Ok(())
 }
 
-
 // ============================================================================
 // COMPLETE VISUAL IR VALIDATION
 // ============================================================================
 
 fn fail_project<T>(message: impl Into<String>) -> Result<T, String> {
-    Err(format!(
-        "Visual IR Validation: {}",
-        message.into()
-    ))
+    Err(format!("Visual IR Validation: {}", message.into()))
 }
 
 /// Проверяет сигнатуру функции.
@@ -1163,22 +1137,15 @@ fn validate_ir_signature_pins(
 
     for pin in pins {
         if pin.id.trim().is_empty() {
-            return fail_project(format!(
-                "{context}: обнаружен пустой Pin ID"
-            ));
+            return fail_project(format!("{context}: обнаружен пустой Pin ID"));
         }
 
         if !ids.insert(pin.id.as_str()) {
-            return fail_project(format!(
-                "{context}: повторяющийся Pin ID {}",
-                pin.id
-            ));
+            return fail_project(format!("{context}: повторяющийся Pin ID {}", pin.id));
         }
 
         if pin.name.trim().is_empty() {
-            return fail_project(format!(
-                "{context}: обнаружено пустое имя параметра"
-            ));
+            return fail_project(format!("{context}: обнаружено пустое имя параметра"));
         }
 
         if !names.insert(pin.name.to_ascii_lowercase()) {
@@ -1222,11 +1189,8 @@ fn validate_ir_operation_pin_contract(
         ));
     }
 
-    for (index, (actual, (name, data_type, direction))) in operation
-        .pins
-        .iter()
-        .zip(expected.iter())
-        .enumerate()
+    for (index, (actual, (name, data_type, direction))) in
+        operation.pins.iter().zip(expected.iter()).enumerate()
     {
         if !actual.name.eq_ignore_ascii_case(name)
             || actual.data_type != *data_type
@@ -1234,9 +1198,7 @@ fn validate_ir_operation_pin_contract(
         {
             return Err(format!(
                 "Visual IR Validation: неправильный пин {} узла {} (позиция {})",
-                actual.name,
-                operation.source_node_id,
-                index
+                actual.name, operation.source_node_id, index
             ));
         }
     }
@@ -1251,18 +1213,12 @@ fn append_ir_signature_contract(
     direction: IrPinDirection,
 ) {
     for pin in pins {
-        expected.push((
-            pin.name.clone(),
-            pin.data_type,
-            direction,
-        ));
+        expected.push((pin.name.clone(), pin.data_type, direction));
     }
 }
 
 /// Проверяет структуру Event Operation.
-fn validate_ir_event_layout(
-    operation: &IrOperation,
-) -> Result<(), String> {
+fn validate_ir_event_layout(operation: &IrOperation) -> Result<(), String> {
     let Some(exec_pin) = operation.pins.first() else {
         return Err(format!(
             "Visual IR Validation: Event {} не содержит Exec Output",
@@ -1281,9 +1237,7 @@ fn validate_ir_event_layout(
     }
 
     for pin in operation.pins.iter().skip(1) {
-        if pin.direction != IrPinDirection::Output
-            || pin.data_type == IrType::Execution
-        {
+        if pin.direction != IrPinDirection::Output || pin.data_type == IrType::Execution {
             return Err(format!(
                 "Visual IR Validation: неправильный параметр Event {}",
                 operation.source_node_id
@@ -1308,10 +1262,7 @@ fn validate_ir_event_layout(
 /// Также самостоятельно запускает проверку каждого графа,
 /// поэтому функцию можно использовать как публичную границу
 /// доверия перед запуском Backend.
-pub fn validate_visual_ir(
-    ir: &VisualIr,
-    source_map: &SourceMap,
-) -> Result<(), String> {
+pub fn validate_visual_ir(ir: &VisualIr, source_map: &SourceMap) -> Result<(), String> {
     if ir.source_version != 1 {
         return fail_project(format!(
             "неподдерживаемая версия Visual IR {}",
@@ -1335,21 +1286,16 @@ pub fn validate_visual_ir(
     // GLOBAL VARIABLES
     // ---------------------------------------------------------------------
 
-    let mut variables_by_id =
-        HashMap::<String, (&IrVariable, Option<String>)>::new();
+    let mut variables_by_id = HashMap::<String, (&IrVariable, Option<String>)>::new();
 
     let mut global_symbol_names = HashSet::<String>::new();
 
     for variable in &ir.globals {
         if variable.id.trim().is_empty() || variable.name.trim().is_empty() {
-            return fail_project(
-                "глобальная переменная содержит пустой ID или имя"
-            );
+            return fail_project("глобальная переменная содержит пустой ID или имя");
         }
 
-        if variable.scope != IrVariableScope::Global
-            || variable.owner_function_id.is_some()
-        {
+        if variable.scope != IrVariableScope::Global || variable.owner_function_id.is_some() {
             return fail_project(format!(
                 "глобальная переменная {} имеет неправильное владение",
                 variable.name
@@ -1374,10 +1320,7 @@ pub fn validate_visual_ir(
             .insert(variable.id.clone(), (variable, None))
             .is_some()
         {
-            return fail_project(format!(
-                "повторяющийся Variable ID {}",
-                variable.id
-            ));
+            return fail_project(format!("повторяющийся Variable ID {}", variable.id));
         }
     }
 
@@ -1389,9 +1332,7 @@ pub fn validate_visual_ir(
 
     for function in &ir.functions {
         if function.id.trim().is_empty() || function.name.trim().is_empty() {
-            return fail_project(
-                "Function содержит пустой ID или имя"
-            );
+            return fail_project("Function содержит пустой ID или имя");
         }
 
         if !global_symbol_names.insert(function.name.to_ascii_lowercase()) {
@@ -1405,10 +1346,7 @@ pub fn validate_visual_ir(
             .insert(function.id.clone(), function)
             .is_some()
         {
-            return fail_project(format!(
-                "повторяющийся Function ID {}",
-                function.id
-            ));
+            return fail_project(format!("повторяющийся Function ID {}", function.id));
         }
 
         validate_ir_signature_pins(
@@ -1439,8 +1377,7 @@ pub fn validate_visual_ir(
             if !local_names.insert(pin.name.to_ascii_lowercase()) {
                 return fail_project(format!(
                     "Function {} содержит конфликт параметров {}",
-                    function.name,
-                    pin.name
+                    function.name, pin.name
                 ));
             }
         }
@@ -1456,8 +1393,7 @@ pub fn validate_visual_ir(
             if variable.scope != IrVariableScope::Local {
                 return fail_project(format!(
                     "Variable {} внутри Function {} должна быть Local",
-                    variable.name,
-                    function.name
+                    variable.name, function.name
                 ));
             }
 
@@ -1482,22 +1418,15 @@ pub fn validate_visual_ir(
             if !local_names.insert(variable.name.to_ascii_lowercase()) {
                 return fail_project(format!(
                     "Function {} содержит конфликт локального символа {}",
-                    function.name,
-                    variable.name
+                    function.name, variable.name
                 ));
             }
 
             if variables_by_id
-                .insert(
-                    variable.id.clone(),
-                    (variable, Some(function.id.clone())),
-                )
+                .insert(variable.id.clone(), (variable, Some(function.id.clone())))
                 .is_some()
             {
-                return fail_project(format!(
-                    "повторяющийся Variable ID {}",
-                    variable.id
-                ));
+                return fail_project(format!("повторяющийся Variable ID {}", variable.id));
             }
         }
     }
@@ -1517,24 +1446,17 @@ pub fn validate_visual_ir(
     let mut graph_ids = HashSet::new();
     let mut event_graph_count = 0usize;
 
-    let mut function_graphs =
-        HashMap::<String, &IrGraph>::new();
+    let mut function_graphs = HashMap::<String, &IrGraph>::new();
 
     for graph in &ir.graphs {
         if !graph_ids.insert(graph.id.as_str()) {
-            return fail_project(format!(
-                "повторяющийся Graph ID {}",
-                graph.id
-            ));
+            return fail_project(format!("повторяющийся Graph ID {}", graph.id));
         }
 
         match &graph.kind {
             IrGraphKind::Event => {
                 if graph.id != "eventGraph" {
-                    return fail_project(format!(
-                        "Event Graph имеет неправильный ID {}",
-                        graph.id
-                    ));
+                    return fail_project(format!("Event Graph имеет неправильный ID {}", graph.id));
                 }
 
                 event_graph_count += 1;
@@ -1553,15 +1475,11 @@ pub fn validate_visual_ir(
                 if graph.id != expected_graph_id {
                     return fail_project(format!(
                         "Function Graph {} имеет неправильный ID; ожидался {}",
-                        graph.id,
-                        expected_graph_id
+                        graph.id, expected_graph_id
                     ));
                 }
 
-                if function_graphs
-                    .insert(function_id.clone(), graph)
-                    .is_some()
-                {
+                if function_graphs.insert(function_id.clone(), graph).is_some() {
                     return fail_project(format!(
                         "для функции {} существует несколько графов",
                         function_id
@@ -1579,9 +1497,7 @@ pub fn validate_visual_ir(
     }
 
     if function_graphs.len() != ir.functions.len() {
-        return fail_project(
-            "не все функции имеют соответствующий Function Graph"
-        );
+        return fail_project("не все функции имеют соответствующий Function Graph");
     }
 
     // ---------------------------------------------------------------------
@@ -1591,14 +1507,11 @@ pub fn validate_visual_ir(
     for graph in &ir.graphs {
         let current_function_id = match &graph.kind {
             IrGraphKind::Event => None,
-            IrGraphKind::Function { function_id } => {
-                Some(function_id.as_str())
-            }
+            IrGraphKind::Function { function_id } => Some(function_id.as_str()),
         };
 
         for operation in &graph.operations {
-            let is_function_call =
-                matches!(&operation.opcode, IrOpcode::FunctionCall { .. });
+            let is_function_call = matches!(&operation.opcode, IrOpcode::FunctionCall { .. });
 
             let is_variable_operation = matches!(
                 &operation.opcode,
@@ -1623,7 +1536,6 @@ pub fn validate_visual_ir(
                 // ---------------------------------------------------------
                 // EVENT
                 // ---------------------------------------------------------
-
                 IrOpcode::Event { kind } => {
                     if current_function_id.is_some() {
                         return fail_project(format!(
@@ -1633,10 +1545,7 @@ pub fn validate_visual_ir(
                     }
 
                     if !kind.starts_with("event_") {
-                        return fail_project(format!(
-                            "неправильный Event Kind {}",
-                            kind
-                        ));
+                        return fail_project(format!("неправильный Event Kind {}", kind));
                     }
 
                     validate_ir_event_layout(operation)?;
@@ -1645,7 +1554,6 @@ pub fn validate_visual_ir(
                 // ---------------------------------------------------------
                 // ENTRY
                 // ---------------------------------------------------------
-
                 IrOpcode::Entry => {
                     let Some(function_id) = current_function_id else {
                         return fail_project(format!(
@@ -1671,22 +1579,15 @@ pub fn validate_visual_ir(
                         IrPinDirection::Output,
                     );
 
-                    validate_ir_operation_pin_contract(
-                        operation,
-                        &expected,
-                    )?;
+                    validate_ir_operation_pin_contract(operation, &expected)?;
                 }
 
                 // ---------------------------------------------------------
                 // RETURN
                 // ---------------------------------------------------------
-
                 IrOpcode::Return => {
-                    let mut expected = vec![(
-                        "In".to_string(),
-                        IrType::Execution,
-                        IrPinDirection::Input,
-                    )];
+                    let mut expected =
+                        vec![("In".to_string(), IrType::Execution, IrPinDirection::Input)];
 
                     if let Some(function_id) = current_function_id {
                         let function = functions_by_id
@@ -1701,16 +1602,12 @@ pub fn validate_visual_ir(
                         );
                     }
 
-                    validate_ir_operation_pin_contract(
-                        operation,
-                        &expected,
-                    )?;
+                    validate_ir_operation_pin_contract(operation, &expected)?;
                 }
 
                 // ---------------------------------------------------------
                 // VARIABLES
                 // ---------------------------------------------------------
-
                 IrOpcode::GetVariable | IrOpcode::SetVariable => {
                     let Some(variable_id) = operation.variable_id.as_ref() else {
                         return fail_project(format!(
@@ -1719,13 +1616,11 @@ pub fn validate_visual_ir(
                         ));
                     };
 
-                    let Some((variable, owner_function_id)) =
-                        variables_by_id.get(variable_id)
+                    let Some((variable, owner_function_id)) = variables_by_id.get(variable_id)
                     else {
                         return fail_project(format!(
                             "узел {} ссылается на неизвестную переменную {}",
-                            operation.source_node_id,
-                            variable_id
+                            operation.source_node_id, variable_id
                         ));
                     };
 
@@ -1746,17 +1641,10 @@ pub fn validate_visual_ir(
                             IrPinDirection::Output,
                         )];
 
-                        validate_ir_operation_pin_contract(
-                            operation,
-                            &expected,
-                        )?;
+                        validate_ir_operation_pin_contract(operation, &expected)?;
                     } else {
                         let expected = vec![
-                            (
-                                "In".to_string(),
-                                IrType::Execution,
-                                IrPinDirection::Input,
-                            ),
+                            ("In".to_string(), IrType::Execution, IrPinDirection::Input),
                             (
                                 variable.name.clone(),
                                 variable.data_type,
@@ -1769,17 +1657,13 @@ pub fn validate_visual_ir(
                             ),
                         ];
 
-                        validate_ir_operation_pin_contract(
-                            operation,
-                            &expected,
-                        )?;
+                        validate_ir_operation_pin_contract(operation, &expected)?;
                     }
                 }
 
                 // ---------------------------------------------------------
                 // USER FUNCTION CALL
                 // ---------------------------------------------------------
-
                 IrOpcode::FunctionCall {
                     function_id,
                     symbol,
@@ -1801,24 +1685,19 @@ pub fn validate_visual_ir(
                     let Some(function) = functions_by_id.get(function_id).copied() else {
                         return fail_project(format!(
                             "Function Call {} ссылается на неизвестную функцию {}",
-                            operation.source_node_id,
-                            function_id
+                            operation.source_node_id, function_id
                         ));
                     };
 
                     if symbol != &function.name {
                         return fail_project(format!(
                             "Function Call {} содержит устаревшее имя функции: {}",
-                            operation.source_node_id,
-                            symbol
+                            operation.source_node_id, symbol
                         ));
                     }
 
-                    let mut expected = vec![(
-                        "In".to_string(),
-                        IrType::Execution,
-                        IrPinDirection::Input,
-                    )];
+                    let mut expected =
+                        vec![("In".to_string(), IrType::Execution, IrPinDirection::Input)];
 
                     append_ir_signature_contract(
                         &mut expected,
@@ -1838,10 +1717,7 @@ pub fn validate_visual_ir(
                         IrPinDirection::Output,
                     );
 
-                    validate_ir_operation_pin_contract(
-                        operation,
-                        &expected,
-                    )?;
+                    validate_ir_operation_pin_contract(operation, &expected)?;
                 }
 
                 _ => {}
@@ -1853,8 +1729,7 @@ pub fn validate_visual_ir(
     // SOURCE MAP INTEGRITY
     // ---------------------------------------------------------------------
 
-    let mut operations_by_id =
-        HashMap::<OperationId, (&IrGraph, &IrOperation)>::new();
+    let mut operations_by_id = HashMap::<OperationId, (&IrGraph, &IrOperation)>::new();
 
     for graph in &ir.graphs {
         for operation in &graph.operations {
@@ -1875,9 +1750,7 @@ pub fn validate_visual_ir(
                 ));
             };
 
-            if origin.graph_id != graph.id
-                || origin.node_id != operation.source_node_id
-            {
+            if origin.graph_id != graph.id || origin.node_id != operation.source_node_id {
                 return fail_project(format!(
                     "Source Map не соответствует Operation {}",
                     operation.source_node_id
@@ -1902,9 +1775,7 @@ pub fn validate_visual_ir(
             ));
         };
 
-        if origin.graph_id != graph.id
-            || origin.node_id != operation.source_node_id
-        {
+        if origin.graph_id != graph.id || origin.node_id != operation.source_node_id {
             return fail_project(format!(
                 "Source Map содержит неправильный Source Origin для {}",
                 operation_id.node_id
@@ -1920,12 +1791,7 @@ mod tests {
     use super::{validate_ir_graph, validate_visual_ir};
 
     use crate::visual::compiler::ir::{
-        IrExpressionKind,
-        IrExpressionOperand,
-        IrOpcode,
-        IrTerminator,
-        IrType,
-        IrVariableScope,
+        IrExpressionKind, IrExpressionOperand, IrOpcode, IrTerminator, IrType, IrVariableScope,
     };
 
     use crate::visual::compiler::lowering::lower_visual_project_json;
@@ -1936,19 +1802,76 @@ mod tests {
 
     #[test]
     fn validates_all_graphs_from_integration_fixture() {
-        let lowered =
-            lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
+        let lowered = lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
 
         for graph in &lowered.ir.graphs {
-            validate_ir_graph(graph)
-                .expect("Все графы fixture должны проходить IR Validation");
+            validate_ir_graph(graph).expect("Все графы fixture должны проходить IR Validation");
         }
     }
 
     #[test]
+    fn rejects_function_entry_parameter_owned_by_another_function() {
+        let mut lowered = lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
+
+        let graph = lowered
+            .ir
+            .graphs
+            .iter_mut()
+            .find(|graph| graph.id.starts_with("function:"))
+            .expect("Fixture должен содержать Function Graph");
+
+        let expression = graph
+            .expressions
+            .expressions
+            .iter_mut()
+            .find(|expression| matches!(&expression.kind, IrExpressionKind::EntryParameter { .. }))
+            .expect("Fixture должен содержать EntryParameter");
+
+        let IrExpressionKind::EntryParameter { function_id, .. } = &mut expression.kind else {
+            unreachable!();
+        };
+
+        *function_id = "__foreign_function__".to_string();
+
+        assert!(
+            validate_ir_graph(graph).is_err(),
+            "IR Validation должен запрещать использование Entry Parameter другой функции"
+        );
+    }
+
+    #[test]
+    fn rejects_function_entry_parameter_with_wrong_name() {
+        let mut lowered = lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
+
+        let graph = lowered
+            .ir
+            .graphs
+            .iter_mut()
+            .find(|graph| graph.id.starts_with("function:"))
+            .expect("Fixture должен содержать Function Graph");
+
+        let expression = graph
+            .expressions
+            .expressions
+            .iter_mut()
+            .find(|expression| matches!(&expression.kind, IrExpressionKind::EntryParameter { .. }))
+            .expect("Fixture должен содержать EntryParameter");
+
+        let IrExpressionKind::EntryParameter { parameter_name, .. } = &mut expression.kind else {
+            unreachable!();
+        };
+
+        *parameter_name = "__wrong_parameter__".to_string();
+
+        assert!(
+            validate_ir_graph(graph).is_err(),
+            "IR Validation должен запрещать несовпадение имени Entry Parameter и исходного Pin"
+        );
+    }
+
+    #[test]
     fn rejects_dangling_expression_value_reference() {
-        let mut lowered =
-            lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
+        let mut lowered = lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
 
         let graph_index = lowered
             .ir
@@ -1993,8 +1916,7 @@ mod tests {
 
     #[test]
     fn rejects_dangling_control_flow_target() {
-        let mut lowered =
-            lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
+        let mut lowered = lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
 
         let graph_index = lowered
             .ir
@@ -2035,11 +1957,9 @@ mod tests {
         );
     }
 
-
     #[test]
     fn rejects_cfg_target_redirected_to_another_existing_block() {
-        let mut lowered =
-            lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
+        let mut lowered = lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
 
         let graph_index = lowered
             .ir
@@ -2088,23 +2008,20 @@ mod tests {
         );
     }
 
-
     #[test]
     fn rejects_branch_condition_not_matching_data_input() {
-        let mut lowered =
-            lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
+        let mut lowered = lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
 
         let graph_index = lowered
             .ir
             .graphs
             .iter()
             .position(|graph| {
-                graph.control_flow.blocks.iter().any(|block| {
-                    matches!(
-                        &block.terminator,
-                        IrTerminator::Branch { .. }
-                    )
-                })
+                graph
+                    .control_flow
+                    .blocks
+                    .iter()
+                    .any(|block| matches!(&block.terminator, IrTerminator::Branch { .. }))
             })
             .expect("Fixture должен содержать Branch");
 
@@ -2135,44 +2052,33 @@ mod tests {
         );
     }
 
-
     #[test]
     fn validates_complete_visual_ir_and_source_map() {
-        let lowered =
-            lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
+        let lowered = lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
 
-        validate_visual_ir(
-            &lowered.ir,
-            &lowered.source_map,
-        )
-        .expect("Полный Visual IR должен проходить проверку");
+        validate_visual_ir(&lowered.ir, &lowered.source_map)
+            .expect("Полный Visual IR должен проходить проверку");
     }
 
     #[test]
     fn rejects_function_call_to_unknown_function() {
-        let mut lowered =
-            lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
+        let mut lowered = lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
 
         let operation = lowered
             .ir
             .graphs
             .iter_mut()
             .flat_map(|graph| graph.operations.iter_mut())
-            .find(|operation| {
-                operation.source_node_id == "user_call_calculate"
-            })
+            .find(|operation| operation.source_node_id == "user_call_calculate")
             .expect("Fixture должен содержать Function Call");
 
-        let IrOpcode::FunctionCall { function_id, .. } =
-            &mut operation.opcode
-        else {
+        let IrOpcode::FunctionCall { function_id, .. } = &mut operation.opcode else {
             panic!("Ожидался FunctionCall Opcode");
         };
 
         *function_id = Some("__missing_function__".to_string());
 
-        operation.function_id =
-            Some("__missing_function__".to_string());
+        operation.function_id = Some("__missing_function__".to_string());
 
         assert!(
             validate_visual_ir(&lowered.ir, &lowered.source_map).is_err(),
@@ -2182,8 +2088,7 @@ mod tests {
 
     #[test]
     fn rejects_event_graph_access_to_local_variable() {
-        let mut lowered =
-            lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
+        let mut lowered = lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
 
         // Переносим существующую переменную score из Globals
         // в Local Variables функции CalculateScore.
@@ -2203,8 +2108,7 @@ mod tests {
             .retain(|candidate| candidate.id != "global_score");
 
         variable.scope = IrVariableScope::Local;
-        variable.owner_function_id =
-            Some("fn_calculate_score".to_string());
+        variable.owner_function_id = Some("fn_calculate_score".to_string());
 
         let function = lowered
             .ir
@@ -2223,25 +2127,19 @@ mod tests {
 
     #[test]
     fn rejects_missing_operation_source_map_entry() {
-        let lowered =
-            lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
+        let lowered = lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
 
         let incomplete_source_map = SourceMap::new();
 
         assert!(
-            validate_visual_ir(
-                &lowered.ir,
-                &incomplete_source_map,
-            )
-            .is_err(),
+            validate_visual_ir(&lowered.ir, &incomplete_source_map,).is_err(),
             "Visual IR должен отклонять отсутствующие Source Map Entries"
         );
     }
 
     #[test]
     fn rejects_function_graph_with_wrong_function_identity() {
-        let mut lowered =
-            lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
+        let mut lowered = lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
 
         let function_graph = lowered
             .ir
@@ -2250,15 +2148,13 @@ mod tests {
             .find(|graph| graph.id == "function:fn_calculate_score")
             .expect("Function Graph должен существовать");
 
-        function_graph.kind =
-            super::super::ir::IrGraphKind::Function {
-                function_id: "__wrong_function__".to_string(),
-            };
+        function_graph.kind = super::super::ir::IrGraphKind::Function {
+            function_id: "__wrong_function__".to_string(),
+        };
 
         assert!(
             validate_visual_ir(&lowered.ir, &lowered.source_map).is_err(),
             "Function Graph не должен принадлежать неизвестной функции"
         );
     }
-
 }

@@ -1,13 +1,6 @@
+use super::super::ir::{IrOperation, OperationId};
 
-use super::super::ir::{
-    IrOperation,
-    OperationId,
-};
-
-use super::super::source_map::{
-    SourceMap,
-    SourceOrigin,
-};
+use super::super::source_map::{SourceMap, SourceOrigin};
 
 /// Привязка диапазона сгенерированного Pawn-кода к Visual Node.
 ///
@@ -81,13 +74,11 @@ impl PawnWriter {
         self.lines.push(line.into());
 
         if let Some(previous) = self.source_map.last_mut() {
-            let is_same_operation =
-                previous.operation_id == *operation_id
-                    && previous.source_graph_id == origin.graph_id
-                    && previous.source_node_id == origin.node_id;
+            let is_same_operation = previous.operation_id == *operation_id
+                && previous.source_graph_id == origin.graph_id
+                && previous.source_node_id == origin.node_id;
 
-            let is_contiguous =
-                previous.generated_line_end + 1 == line_number;
+            let is_contiguous = previous.generated_line_end + 1 == line_number;
 
             if is_same_operation && is_contiguous {
                 previous.generated_line_end = line_number;
@@ -114,20 +105,14 @@ impl PawnWriter {
         operation: &IrOperation,
         source_map: &SourceMap,
     ) -> Result<(), String> {
-        let origin = source_map
-            .get(&operation.id)
-            .ok_or_else(|| {
-                format!(
-                    "Pawn Writer: отсутствует Source Origin для Operation {}",
-                    operation.source_node_id
-                )
-            })?;
+        let origin = source_map.get(&operation.id).ok_or_else(|| {
+            format!(
+                "Pawn Writer: отсутствует Source Origin для Operation {}",
+                operation.source_node_id
+            )
+        })?;
 
-        self.push_mapped_line(
-            line,
-            &operation.id,
-            origin,
-        );
+        self.push_mapped_line(line, &operation.id, origin);
 
         Ok(())
     }
@@ -181,10 +166,7 @@ mod tests {
 
         let generated = writer.finish();
 
-        assert_eq!(
-            generated.code,
-            "#include <a_samp>\n\nmain() {}\n"
-        );
+        assert_eq!(generated.code, "#include <a_samp>\n\nmain() {}\n");
 
         assert!(generated.source_map.is_empty());
     }
@@ -196,17 +178,9 @@ mod tests {
         let operation_id = operation_id();
         let origin = source_origin();
 
-        writer.push_mapped_line(
-            "print(\"First\");",
-            &operation_id,
-            &origin,
-        );
+        writer.push_mapped_line("print(\"First\");", &operation_id, &origin);
 
-        writer.push_mapped_line(
-            "print(\"Second\");",
-            &operation_id,
-            &origin,
-        );
+        writer.push_mapped_line("print(\"Second\");", &operation_id, &origin);
 
         let generated = writer.finish();
 
@@ -227,44 +201,24 @@ mod tests {
         let operation_id = operation_id();
         let origin = source_origin();
 
-        writer.push_mapped_line(
-            "print(\"First\");",
-            &operation_id,
-            &origin,
-        );
+        writer.push_mapped_line("print(\"First\");", &operation_id, &origin);
 
         writer.push_blank_line();
 
         writer.push_line("// Unmapped");
 
-        writer.push_mapped_line(
-            "print(\"Second\");",
-            &operation_id,
-            &origin,
-        );
+        writer.push_mapped_line("print(\"Second\");", &operation_id, &origin);
 
         let generated = writer.finish();
 
         assert_eq!(generated.source_map.len(), 2);
 
-        assert_eq!(
-            generated.source_map[0].generated_line_start,
-            1
-        );
+        assert_eq!(generated.source_map[0].generated_line_start, 1);
 
-        assert_eq!(
-            generated.source_map[0].generated_line_end,
-            1
-        );
+        assert_eq!(generated.source_map[0].generated_line_end, 1);
 
-        assert_eq!(
-            generated.source_map[1].generated_line_start,
-            4
-        );
+        assert_eq!(generated.source_map[1].generated_line_start, 4);
 
-        assert_eq!(
-            generated.source_map[1].generated_line_end,
-            4
-        );
+        assert_eq!(generated.source_map[1].generated_line_end, 4);
     }
 }
