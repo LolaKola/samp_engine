@@ -559,6 +559,9 @@ mod tests {
     const PAWN_LITERAL_FIXTURE: &str =
         include_str!("../../../../../tests/fixtures/pawn-literal-parity.json");
 
+    const PAWN_FUNCTION_ABI_FIXTURE: &str =
+        include_str!("../../../../../tests/fixtures/pawn-function-abi-parity.json");
+
     fn parse_fixture_type(type_name: &str) -> IrType {
         match type_name {
             "exec" => IrType::Execution,
@@ -572,6 +575,183 @@ mod tests {
             unknown => {
                 panic!("Неизвестный тип в Pawn literal fixture: {}", unknown);
             }
+        }
+    }
+
+    fn parse_abi_pins(value: &serde_json::Value, default_direction: IrPinDirection) -> Vec<IrPin> {
+        value
+            .as_array()
+            .expect("ABI pins должны быть JSON array")
+            .iter()
+            .enumerate()
+            .map(|(index, pin)| {
+                let name = pin["name"]
+                    .as_str()
+                    .expect("ABI pin должен содержать name")
+                    .to_string();
+
+                let type_name = pin["type"].as_str().expect("ABI pin должен содержать type");
+
+                let direction = match pin.get("direction").and_then(|value| value.as_str()) {
+                    Some("input") => IrPinDirection::Input,
+                    Some("output") => IrPinDirection::Output,
+                    None => default_direction,
+
+                    Some(unknown) => {
+                        panic!("Неизвестное направление ABI pin: {}", unknown);
+                    }
+                };
+
+                let id = pin["id"]
+                    .as_str()
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("pin_{}", index));
+
+                IrPin {
+                    id,
+                    name,
+                    data_type: parse_fixture_type(type_name),
+                    direction,
+                }
+            })
+            .collect()
+    }
+
+    fn parse_abi_function(value: &serde_json::Value) -> IrFunction {
+        let name = value["name"]
+            .as_str()
+            .expect("ABI function должен содержать name")
+            .to_string();
+
+        IrFunction {
+            id: format!("fixture_{}", name),
+            name,
+            inputs: parse_abi_pins(&value["inputs"], IrPinDirection::Input),
+            outputs: parse_abi_pins(&value["outputs"], IrPinDirection::Output),
+            local_variables: Vec::new(),
+        }
+    }
+
+    fn parse_abi_variable(value: &serde_json::Value) -> IrVariable {
+        let name = value["name"]
+            .as_str()
+            .expect("ABI variable должен содержать name")
+            .to_string();
+
+        let type_name = value["type"]
+            .as_str()
+            .expect("ABI variable должен содержать type");
+
+        IrVariable {
+            id: format!("fixture_{}", name),
+            name,
+            data_type: parse_fixture_type(type_name),
+            scope: IrVariableScope::Local,
+            owner_function_id: Some("fixture_function".to_string()),
+            default_value: value
+                .get("defaultValue")
+                .and_then(|value| value.as_str())
+                .map(str::to_string),
+        }
+    }
+
+    // =========================================================================
+    // SHARED RUST / TYPESCRIPT FUNCTION ABI PARITY
+    // =========================================================================
+
+    #[test]
+    fn matches_shared_pawn_function_abi_fixture() {
+        let fixture: serde_json::Value = serde_json::from_str(PAWN_FUNCTION_ABI_FIXTURE)
+            .expect("Pawn Function ABI fixture должен быть корректным JSON");
+
+        let valid_functions = fixture["validFunctions"]
+            .as_array()
+            .expect("Fixture должен содержать validFunctions");
+
+        for (index, sample) in valid_functions.iter().enumerate() {
+            let function = parse_abi_function(sample);
+
+            let expected = sample["expected"]
+                .as_str()
+                .expect("Valid function должен содержать expected");
+
+            let actual = emit_function_signature(&function).unwrap_or_else(|diagnostic| {
+                panic!(
+                    "Valid Function ABI #{} отклонён Rust Backend: {:?}",
+                    index, diagnostic
+                );
+            });
+
+            assert_eq!(
+                actual, expected,
+                "Rust Function ABI mismatch: {}",
+                function.name
+            );
+        }
+
+        let invalid_functions = fixture["invalidFunctions"]
+            .as_array()
+            .expect("Fixture должен содержать invalidFunctions");
+
+        for (index, sample) in invalid_functions.iter().enumerate() {
+            let function = parse_abi_function(sample);
+
+            assert!(
+                emit_function_signature(&function).is_err(),
+                "Invalid Function ABI #{} должна отклоняться: {}",
+                index,
+                function.name
+            );
+        }
+    }
+
+    // =========================================================================
+    // SHARED RUST / TYPESCRIPT VARIABLE ABI PARITY
+    // =========================================================================
+
+    #[test]
+    fn matches_shared_pawn_variable_declaration_fixture() {
+        let fixture: serde_json::Value = serde_json::from_str(PAWN_FUNCTION_ABI_FIXTURE)
+            .expect("Pawn Function ABI fixture должен быть корректным JSON");
+
+        let valid_variables = fixture["validVariables"]
+            .as_array()
+            .expect("Fixture должен содержать validVariables");
+
+        for (index, sample) in valid_variables.iter().enumerate() {
+            let variable = parse_abi_variable(sample);
+
+            let expected = sample["expected"]
+                .as_str()
+                .expect("Valid variable должен содержать expected");
+
+            let actual = emit_variable_declaration(&variable).unwrap_or_else(|diagnostic| {
+                panic!(
+                    "Valid Variable ABI #{} отклонён Rust Backend: {:?}",
+                    index, diagnostic
+                );
+            });
+
+            assert_eq!(
+                actual, expected,
+                "Rust Variable ABI mismatch: {}",
+                variable.name
+            );
+        }
+
+        let invalid_variables = fixture["invalidVariables"]
+            .as_array()
+            .expect("Fixture должен содержать invalidVariables");
+
+        for (index, sample) in invalid_variables.iter().enumerate() {
+            let variable = parse_abi_variable(sample);
+
+            assert!(
+                emit_variable_declaration(&variable).is_err(),
+                "Invalid Variable ABI #{} должна отклоняться: {}",
+                index,
+                variable.name
+            );
         }
     }
 

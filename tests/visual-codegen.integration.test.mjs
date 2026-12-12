@@ -12,6 +12,8 @@ import { createServer } from 'vite';
 let vite;
 let generatePawnCode;
 let formatPawnLiteral;
+let formatPawnFunctionSignature;
+let formatPawnVariableDeclaration;
 
 const fixtureContent = await readFile(
   new URL(
@@ -35,6 +37,18 @@ const pawnLiteralFixture = JSON.parse(
   pawnLiteralFixtureContent
 );
 
+const pawnFunctionAbiFixtureContent = await readFile(
+  new URL(
+    './fixtures/pawn-function-abi-parity.json',
+    import.meta.url
+  ),
+  'utf8'
+);
+
+const pawnFunctionAbiFixture = JSON.parse(
+  pawnFunctionAbiFixtureContent
+);
+
 before(async () => {
   vite = await createServer({
     configFile: false,
@@ -51,11 +65,18 @@ before(async () => {
 
   generatePawnCode = codegenModule.generatePawnCode;
   formatPawnLiteral = codegenModule.formatPawnLiteral;
+
+  formatPawnFunctionSignature =
+    codegenModule.formatPawnFunctionSignature;
+
+  formatPawnVariableDeclaration =
+    codegenModule.formatPawnVariableDeclaration;
 });
 
 after(async () => {
   if (vite) {
     await vite.close();
+    vite = undefined;
   }
 });
 
@@ -98,28 +119,100 @@ test(
   }
 );
 
-before(async () => {
-  vite = await createServer({
-    configFile: false,
-    root: process.cwd(),
-    server: {
-      middlewareMode: true
-    },
-    appType: 'custom'
-  });
+// ============================================================================
+// SHARED RUST / TYPESCRIPT PAWN FUNCTION ABI PARITY
+// ============================================================================
 
-  const codegenModule = await vite.ssrLoadModule(
-    '/src/lib/visual/codegen.ts'
-  );
+test(
+  'matches shared Pawn function ABI fixture',
+  () => {
+    assert.equal(
+      typeof formatPawnFunctionSignature,
+      'function',
+      'TypeScript Codegen должен экспортировать formatPawnFunctionSignature'
+    );
 
-  generatePawnCode = codegenModule.generatePawnCode;
-});
+    for (const sample of pawnFunctionAbiFixture.validFunctions) {
+      const actual = abiFunctionSignature(sample);
 
-after(async () => {
-  if (vite) {
-    await vite.close();
+      assert.equal(
+        actual,
+        sample.expected,
+        `Function ABI mismatch: ${sample.name}`
+      );
+    }
+
+    for (const sample of pawnFunctionAbiFixture.invalidFunctions) {
+      assert.throws(
+        () => abiFunctionSignature(sample),
+        /Pawn Codegen/,
+        `Некорректная Pawn Function ABI должна отклоняться: ${sample.name}`
+      );
+    }
   }
-});
+);
+
+// ============================================================================
+// SHARED RUST / TYPESCRIPT LOCAL VARIABLE ABI PARITY
+// ============================================================================
+
+test(
+  'matches shared Pawn variable declaration fixture',
+  () => {
+    assert.equal(
+      typeof formatPawnVariableDeclaration,
+      'function',
+      'TypeScript Codegen должен экспортировать formatPawnVariableDeclaration'
+    );
+
+    for (const sample of pawnFunctionAbiFixture.validVariables) {
+      const actual = formatPawnVariableDeclaration({
+        name: sample.name,
+        type: sample.type,
+        defaultValue: sample.defaultValue
+      });
+
+      assert.equal(
+        actual,
+        sample.expected,
+        `Variable ABI mismatch: ${sample.name}`
+      );
+    }
+
+    for (const sample of pawnFunctionAbiFixture.invalidVariables) {
+      assert.throws(
+        () => formatPawnVariableDeclaration({
+          name: sample.name,
+          type: sample.type,
+          defaultValue: sample.defaultValue
+        }),
+        /Pawn Codegen/,
+        `Некорректная Pawn Variable должна отклоняться: ${sample.name}`
+      );
+    }
+  }
+);
+
+// ============================================================================
+// PAWN FUNCTION ABI TEST HELPERS
+// ============================================================================
+
+function abiPins(pins, defaultDirection) {
+  return pins.map((pin, index) => ({
+    id: pin.id ?? `${defaultDirection}_${index}`,
+    name: pin.name,
+    type: pin.type,
+    direction: pin.direction ?? defaultDirection
+  }));
+}
+
+function abiFunctionSignature(sample) {
+  return formatPawnFunctionSignature(
+    sample.name,
+    abiPins(sample.inputs, 'input'),
+    abiPins(sample.outputs, 'output')
+  );
+}
 
 // ============================================================================
 // HELPERS

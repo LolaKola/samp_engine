@@ -1,0 +1,178 @@
+{
+  "validFunctions": [
+    {
+      "name": "CalculatePlayerState",
+      "inputs": [
+        { "name": "playerid", "type": "integer" },
+        { "name": "enabled", "type": "boolean" },
+        { "name": "multiplier", "type": "float" },
+        { "name": "message", "type": "string" },
+        { "name": "position", "type": "vector" },
+        { "name": "offset", "type": "vector2d" }
+      ],
+      "outputs": [
+        { "name": "result", "type": "float" },
+        { "name": "bonus", "type": "integer" },
+        { "name": "accepted", "type": "boolean" },
+        { "name": "ratio", "type": "float" },
+        { "name": "buffer", "type": "string" },
+        { "name": "direction", "type": "vector" },
+        { "name": "screen_offset", "type": "vector2d" }
+      ],
+      "expected": "stock Float:CalculatePlayerState(playerid, bool:enabled, Float:multiplier, message[], Float:position[3], Float:offset[2], &bonus, &bool:accepted, &Float:ratio, buffer[], Float:direction[3], Float:screen_offset[2])"
+    },
+    {
+      "name": "ResetPlayer",
+      "inputs": [],
+      "outputs": [],
+      "expected": "stock ResetPlayer()"
+    },
+    {
+      "name": "IsPlayerReady",
+      "inputs": [
+        { "name": "playerid", "type": "integer" }
+      ],
+      "outputs": [
+        { "name": "ready", "type": "boolean" }
+      ],
+      "expected": "stock bool:IsPlayerReady(playerid)"
+    }
+  ],
+  "invalidFunctions": [
+    {
+      "name": "bad-name",
+      "inputs": [],
+      "outputs": []
+    },
+    {
+      "name": "return",
+      "inputs": [],
+      "outputs": []
+    },
+    {
+      "name": "Calculate",
+      "inputs": [
+        { "name": "player-id", "type": "integer" }
+      ],
+      "outputs": []
+    },
+    {
+      "name": "Calculate",
+      "inputs": [
+        {
+          "name": "playerid",
+          "type": "integer",
+          "direction": "output"
+        }
+      ],
+      "outputs": []
+    },
+    {
+      "name": "Calculate",
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "result",
+          "type": "integer",
+          "direction": "input"
+        }
+      ]
+    },
+    {
+      "name": "Calculate",
+      "inputs": [
+        { "name": "then", "type": "exec" }
+      ],
+      "outputs": []
+    },
+    {
+      "name": "Calculate",
+      "inputs": [],
+      "outputs": [
+        { "name": "result", "type": "string" }
+      ]
+    },
+    {
+      "name": "Calculate",
+      "inputs": [],
+      "outputs": [
+        { "name": "result", "type": "vector" }
+      ]
+    },
+    {
+      "name": "Calculate",
+      "inputs": [],
+      "outputs": [
+        { "name": "result", "type": "vector2d" }
+      ]
+    },
+    {
+      "name": "Calculate",
+      "inputs": [],
+      "outputs": [
+        { "name": "result", "type": "integer" },
+        { "name": "return", "type": "integer" }
+      ]
+    }
+  ],
+  "validVariables": [
+    {
+      "name": "score",
+      "type": "integer",
+      "defaultValue": "5",
+      "expected": "new score = 5;"
+    },
+    {
+      "name": "enabled",
+      "type": "boolean",
+      "defaultValue": "TRUE",
+      "expected": "new bool:enabled = true;"
+    },
+    {
+      "name": "height",
+      "type": "float",
+      "defaultValue": "1e-3",
+      "expected": "new Float:height = 0.001;"
+    },
+    {
+      "name": "message",
+      "type": "string",
+      "defaultValue": "hello",
+      "expected": "new message[144] = \"hello\";"
+    },
+    {
+      "name": "position",
+      "type": "vector",
+      "defaultValue": "1, 2",
+      "expected": "new Float:position[3] = {1.0, 2.0, 0.0};"
+    },
+    {
+      "name": "offset",
+      "type": "vector2d",
+      "defaultValue": "",
+      "expected": "new Float:offset[2] = {0.0, 0.0};"
+    }
+  ],
+  "invalidVariables": [
+    {
+      "name": "1score",
+      "type": "integer",
+      "defaultValue": "0"
+    },
+    {
+      "name": "return",
+      "type": "integer",
+      "defaultValue": "0"
+    },
+    {
+      "name": "bad-name",
+      "type": "integer",
+      "defaultValue": "0"
+    },
+    {
+      "name": "unsupported",
+      "type": "exec",
+      "defaultValue": "0"
+    }
+  ]
+}

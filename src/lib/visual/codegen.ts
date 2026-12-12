@@ -1059,22 +1059,186 @@ const retExpr = resolveInput(g, retNode, retPin.name, pinDefaults, ctx);
 ctx.lines.push(`${ctx.indent}return ${retExpr};`);
 }
 
+const PAWN_RESERVED_IDENTIFIERS = new Set([
+  'and',
+  'assert',
+  'break',
+  'case',
+  'char',
+  'const',
+  'continue',
+  'default',
+  'defined',
+  'do',
+  'else',
+  'enum',
+  'exit',
+  'for',
+  'forward',
+  'goto',
+  'if',
+  'ifnot',
+  'include',
+  'native',
+  'new',
+  'not',
+  'operator',
+  'or',
+  'public',
+  'return',
+  'sizeof',
+  'sleep',
+  'state',
+  'static',
+  'stock',
+  'switch',
+  'tagof',
+  'while',
+  'xor'
+]);
+
+/**
+ * Повторяет контракт Rust validate_pawn_identifier().
+ */
+function validatePawnIdentifier(identifier: string): void {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(identifier)) {
+    throw new Error(
+      `Pawn Codegen: недопустимый Pawn identifier: ${identifier}`
+    );
+  }
+
+  if (PAWN_RESERVED_IDENTIFIERS.has(identifier.toLowerCase())) {
+    throw new Error(
+      `Pawn Codegen: имя "${identifier}" является зарезервированным словом Pawn.`
+    );
+  }
+}
+
 function pawnTag(type: PinType): string {
   if (type === 'boolean') return 'bool:';
   if (type === 'float') return 'Float:';
   return '';
 }
 
+/**
+ * Формирует Pawn parameter declaration.
+ *
+ * Pawn arrays:
+ * - string[] — без дополнительного &
+ * - Float:vector[3] — без дополнительного &
+ * - Float:vector2d[2] — без дополнительного &
+ *
+ * Scalar ref/out:
+ * - &value
+ * - &bool:enabled
+ * - &Float:amount
+ */
 function paramDecl(p: Pin, asRef = false): string {
-  // Pawn arrays are always by reference — no &
-  if (p.type === 'string') return `${p.name}[]`;
-  if (p.type === 'vector') return `Float:${p.name}[3]`;
-  if (p.type === 'vector2d') return `Float:${p.name}[2]`;
-  const ref = asRef ? '&' : '';
-  return `${ref}${pawnTag(p.type)}${p.name}`;
+  validatePawnIdentifier(p.name);
+
+  switch (p.type) {
+    case 'string':
+      return `${p.name}[]`;
+
+    case 'vector':
+      return `Float:${p.name}[3]`;
+
+    case 'vector2d':
+      return `Float:${p.name}[2]`;
+
+    case 'integer':
+    case 'boolean':
+    case 'float': {
+      const ref = asRef ? '&' : '';
+      return `${ref}${pawnTag(p.type)}${p.name}`;
+    }
+
+    case 'exec':
+      throw new Error(
+        `Pawn Codegen: Execution pin "${p.name}" нельзя использовать в Pawn Function ABI.`
+      );
+
+    default:
+      throw new Error(
+        `Pawn Codegen: неизвестный тип параметра "${p.name}".`
+      );
+  }
 }
 
-function pawnVarDecl(v: GraphVariable): string {
+/**
+ * Общий контракт Pawn Function Signature.
+ *
+ * Соглашение:
+ * - inputs — входные параметры;
+ * - outputs[0] — scalar return value;
+ * - outputs[1..] — ref/out parameters.
+ *
+ * Массивные return values Pawn запрещены.
+ */
+export function formatPawnFunctionSignature(
+  functionName: string,
+  inputs: Pin[],
+  outputs: Pin[]
+): string {
+  validatePawnIdentifier(functionName);
+
+  const params: string[] = [];
+
+  for (const pin of inputs) {
+    if (pin.direction !== 'input') {
+      throw new Error(
+        `Pawn Codegen: входной параметр "${pin.name}" функции "${functionName}" имеет неправильное направление.`
+      );
+    }
+
+    params.push(paramDecl(pin, false));
+  }
+
+  const returnPin = outputs[0];
+
+  let returnTag = '';
+
+  if (returnPin) {
+    if (returnPin.direction !== 'output') {
+      throw new Error(
+        `Pawn Codegen: Return Pin функции "${functionName}" имеет неправильное направление.`
+      );
+    }
+
+    if (
+      returnPin.type === 'exec' ||
+      returnPin.type === 'string' ||
+      returnPin.type === 'vector' ||
+      returnPin.type === 'vector2d'
+    ) {
+      throw new Error(
+        `Pawn Codegen: функция "${functionName}" не может возвращать массивный или Execution тип "${returnPin.type}". Используй ref/out.`
+      );
+    }
+
+    validatePawnIdentifier(returnPin.name);
+
+    returnTag = pawnTag(returnPin.type);
+  }
+
+  for (const pin of outputs.slice(1)) {
+    if (pin.direction !== 'output') {
+      throw new Error(
+        `Pawn Codegen: ref/out параметр "${pin.name}" функции "${functionName}" имеет неправильное направление.`
+      );
+    }
+
+    params.push(paramDecl(pin, true));
+  }
+
+  return `stock ${returnTag}${functionName}(${params.join(', ')})`;
+}
+
+function pawnVarDecl(
+  v: Pick<GraphVariable, 'name' | 'type' | 'defaultValue'>
+): string {
+  validatePawnIdentifier(v.name);
+
   const def = v.defaultValue ?? defaultValueFor(v.type);
 
   if (v.type === 'exec') {
@@ -1087,9 +1251,7 @@ function pawnVarDecl(v: GraphVariable): string {
 
   switch (v.type) {
     case 'string':
-      return (
-        `new ${v.name}[${PAWN_STRING_CAPACITY}] = ${initializer};`
-      );
+      return `new ${v.name}[${PAWN_STRING_CAPACITY}] = ${initializer};`;
 
     case 'vector':
       return `new Float:${v.name}[3] = ${initializer};`;
@@ -1113,19 +1275,36 @@ function pawnVarDecl(v: GraphVariable): string {
   }
 }
 
-function generateFunction(fn: GraphFunction, pinDefaults: Record<string, string>): string[] {
-  const g: Graph = { nodes: fn.nodes, connections: fn.connections };
-  const dataOutputs = fn.outputs.filter((p) => p.type !== 'exec');
-  const retOut = dataOutputs[0];
-  const refOuts = dataOutputs.slice(1);
+/**
+ * Публичная точка проверки Pawn Variable Declaration.
+ * Используется общими Rust / TypeScript parity tests.
+ */
+export function formatPawnVariableDeclaration(
+  variable: Pick<GraphVariable, 'name' | 'type' | 'defaultValue'>
+): string {
+  return pawnVarDecl(variable);
+}
 
-  const params = [
-    ...fn.inputs.map((p) => paramDecl(p, false)),
-    ...refOuts.map((p) => paramDecl(p, true))
-  ];
-  const retTag = retOut ? pawnTag(retOut.type) : '';
+function generateFunction(
+  fn: GraphFunction,
+  pinDefaults: Record<string, string>
+): string[] {
+  const g: Graph = {
+    nodes: fn.nodes,
+    connections: fn.connections
+  };
+
+  const signature = formatPawnFunctionSignature(
+    fn.name,
+    fn.inputs,
+    fn.outputs
+  );
+
+  const retOut = fn.outputs[0];
+
   const lines: string[] = [];
-  lines.push(`stock ${retTag}${fn.name}(${params.join(', ')})`);
+
+  lines.push(signature);
   lines.push('{');
 
   for (const loc of fn.localVariables) lines.push(`    ${pawnVarDecl(loc)}`);
