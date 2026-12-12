@@ -6,8 +6,15 @@ import {
   loadProject,
   resetVisualProject,
   toJSON,
-  generatePawnCode
+  generatePawnSource
 } from '$lib/visual/store';
+import {
+  generatePawnWithSourceMap
+} from '$lib/visual/api';
+
+import type {
+  VisualProject
+} from '$lib/visual/contracts';
 import { resetWorkspaceState } from '$lib/stores/app';
 
 export type ProjectSettings = {
@@ -438,6 +445,7 @@ export async function saveProjectFiles() {
   const graphJson = toJSON();
 
   const generatedScript = info.manifest.generated_script;
+  const generatedSourceMap = info.manifest.generated_source_map;
 
   if (!generatedScript?.trim()) {
     throw new Error(
@@ -445,11 +453,29 @@ export async function saveProjectFiles() {
     );
   }
 
+  if (!generatedSourceMap?.trim()) {
+    throw new Error(
+      'В Project Manifest отсутствует generated_source_map'
+    );
+  }
+
   // --------------------------------------------------------------------------
   // RUST CODE GENERATION
   // --------------------------------------------------------------------------
+  //
+  // Используем один GeneratedSource для кода и SourceMap.
+  // Нельзя генерировать их отдельно: они должны описывать одну версию Graph.
+  //
 
-  const code = await generatePawnCode();
+  const generated = await generatePawnSource();
+
+  const generatedSourceJson = generated.code;
+
+  const sourceMapJson = JSON.stringify(
+    generated.sourceMap,
+    null,
+    2
+  );
 
   if (!isActiveProject(info)) {
     throw new Error(
@@ -482,20 +508,33 @@ export async function saveProjectFiles() {
   // --------------------------------------------------------------------------
   // SAVE GENERATED PAWN SOURCE
   // --------------------------------------------------------------------------
-  //
-  // Важно:
-  // main_script принадлежит пользовательскому Pawn Editor.
-  // Visual Codegen сохраняет результат только в generated_script.
-  //
 
   await invoke('write_project_file', {
     root: info.root,
     relativePath: generatedScript,
-    content: code
+    content: generatedSourceJson
   });
 
-  if (!isActiveProject(info)) {
-    return;
+  if (!isActiveProject(info) || toJSON() !== graphJson) {
+    throw new Error(
+      'Visual Graph изменился во время сохранения Generated Pawn'
+    );
+  }
+
+  // --------------------------------------------------------------------------
+  // SAVE GENERATED SOURCE MAP
+  // --------------------------------------------------------------------------
+
+  await invoke('write_project_file', {
+    root: info.root,
+    relativePath: generatedSourceMap,
+    content: sourceMapJson
+  });
+
+  if (!isActiveProject(info) || toJSON() !== graphJson) {
+    throw new Error(
+      'Visual Graph изменился во время сохранения SourceMap'
+    );
   }
 
   // --------------------------------------------------------------------------
@@ -505,11 +544,15 @@ export async function saveProjectFiles() {
   await invoke('log_message', {
     root: info.root,
     file: 'engine.log',
-    message: `Saved Visual Graph + generated Pawn (${generatedScript})`
+    message:
+      `Saved Visual Graph + generated Pawn (${generatedScript}) ` +
+      `+ SourceMap (${generatedSourceMap})`
   });
 
-  if (!isActiveProject(info)) {
-    return;
+  if (!isActiveProject(info) || toJSON() !== graphJson) {
+    throw new Error(
+      'Visual Graph изменился во время обновления журнала сохранения'
+    );
   }
 
   saveStatus.set(
@@ -565,30 +608,6 @@ export async function compileMain() {
 // ============================================================================
 
 /**
- * Создаёт отдельный путь для Rust-generated Pawn Source.
- *
- * Пример:
- * gamemodes/main.pwn
- * ->
- * gamemodes/main.rust-generated.pwn
- *
- * Основной пользовательский main_script не перезаписывается.
- */
-function getRustGeneratedSourcePath(mainScript: string): string {
-  const normalized = mainScript.replace(/\\/g, '/');
-
-  const separatorIndex = normalized.lastIndexOf('/');
-  const extensionIndex = normalized.lastIndexOf('.');
-
-  const stem =
-    extensionIndex > separatorIndex
-      ? normalized.slice(0, extensionIndex)
-      : normalized;
-
-  return `${stem}.rust-generated.pwn`;
-}
-
-/**
  * Генерирует и компилирует Visual Graph через Rust Backend.
  *
  * Pipeline:
@@ -626,11 +645,12 @@ export async function compileVisualMain(): Promise<CompileResult> {
   // RUST SOURCE GENERATION
   // --------------------------------------------------------------------------
 
-  const generatedSource = await invoke<PawnGeneratedSource>(
-    'generate_pawn_with_source_map_from_json',
-    {
-      json: graphJson
-    }
+  const graphSnapshot = JSON.parse(
+    graphJson
+  ) as VisualProject;
+
+  const generatedSource = await generatePawnWithSourceMap(
+    graphSnapshot
   );
 
   if (!isActiveProject(info)) {
@@ -650,6 +670,15 @@ export async function compileVisualMain(): Promise<CompileResult> {
   // --------------------------------------------------------------------------
 
   const generatedSourceRel = info.manifest.generated_script;
+
+  const generatedSourceMapRel =
+    info.manifest.generated_source_map;
+
+  if (!generatedSourceMapRel?.trim()) {
+    throw new Error(
+      'Project Manifest не содержит generated_source_map'
+    );
+  }
 
   if (!generatedSourceRel?.trim()) {
     throw new Error(
@@ -683,15 +712,29 @@ export async function compileVisualMain(): Promise<CompileResult> {
     content: generatedSource.code
   });
 
-  if (!isActiveProject(info)) {
+  if (!isActiveProject(info) || toJSON() !== graphJson) {
     throw new Error(
-      'Активный проект изменился перед компиляцией'
+      'Visual Graph изменился при сохранении Generated Pawn'
     );
   }
 
-  if (toJSON() !== graphJson) {
+  // --------------------------------------------------------------------------
+  // SAVE SOURCE MAP SIDE-CAR
+  // --------------------------------------------------------------------------
+
+  await invoke<void>('write_project_file', {
+    root: info.root,
+    relativePath: generatedSourceMapRel,
+    content: JSON.stringify(
+      generatedSource.sourceMap,
+      null,
+      2
+    )
+  });
+
+  if (!isActiveProject(info) || toJSON() !== graphJson) {
     throw new Error(
-      'Visual Graph изменился перед pawncc. Повтори компиляцию.'
+      'Visual Graph изменился при сохранении SourceMap'
     );
   }
 

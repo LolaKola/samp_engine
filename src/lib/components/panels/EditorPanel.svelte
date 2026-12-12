@@ -32,6 +32,8 @@
   import FolderOpen from '@lucide/svelte/icons/folder-open';
 
   let mode = $state<EditorMode>('code');
+  // Сообщение о сохранении / загрузке Visual Graph.
+  let saveMsg = $state('');
   editorMode.subscribe((value) => {
     mode = value;
   });

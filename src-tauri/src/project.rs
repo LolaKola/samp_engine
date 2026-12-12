@@ -45,6 +45,13 @@ pub struct ProjectManifest {
     #[serde(default)]
     pub generated_script: String,
 
+    /// SourceMap для Pawn Source, созданного Visual Compiler.
+    ///
+    /// Отдельный JSON-файл рядом с Generated Pawn.
+    /// При отсутствии в старом manifest восстанавливается автоматически.
+    #[serde(default)]
+    pub generated_source_map: String,
+
     /// JSON VisualProject.
     pub visual_graph: String,
 
@@ -87,6 +94,91 @@ fn default_generated_script_path(main_script: &str) -> String {
     );
 
     format!("{stem}.rust-generated.pwn")
+}
+
+// ============================================================================
+// GENERATED SOURCE MAP PATH
+// ============================================================================
+
+/// Создаёт путь для SourceMap на основании Generated Pawn.
+///
+/// gamemodes/main.rust-generated.pwn
+/// ->
+/// gamemodes/main.rust-generated.source-map.json
+fn default_generated_source_map_path(generated_script: &str) -> String {
+    let normalized = generated_script.replace('\\', "/");
+
+    let separator_index = normalized.rfind('/');
+
+    let extension_index = normalized.rfind('.').filter(|index| {
+        separator_index.map_or(true, |separator| *index > separator)
+    });
+
+    let stem = extension_index.map_or(
+        normalized.as_str(),
+        |index| &normalized[..index],
+    );
+
+    format!("{stem}.source-map.json")
+}
+
+/// Проверяет и восстанавливает путь Generated SourceMap.
+///
+/// SourceMap не может перезаписывать:
+/// - main_script;
+/// - generated_script;
+/// - visual_graph;
+/// - root manifest;
+/// - internal manifest.
+fn normalize_manifest_generated_source_map(
+    manifest: &mut ProjectManifest,
+) -> Result<(), String> {
+    if manifest.generated_source_map.trim().is_empty() {
+        manifest.generated_source_map =
+            default_generated_source_map_path(&manifest.generated_script);
+    }
+
+    let map_identity = project_path_identity(
+        &manifest.generated_source_map,
+    );
+
+    let protected_paths = [
+        manifest.main_script.as_str(),
+        manifest.generated_script.as_str(),
+        manifest.visual_graph.as_str(),
+        PROJECT_FILE,
+        ".samp_engine/project.json",
+    ];
+
+    for protected_path in protected_paths {
+        if map_identity == project_path_identity(protected_path) {
+            return Err(format!(
+                "Generated SourceMap не может перезаписывать защищённый файл: {}",
+                protected_path
+            ));
+        }
+    }
+
+    let normalized = manifest.generated_source_map.replace('\\', "/");
+    let path = Path::new(&normalized);
+
+    if normalized.trim().is_empty()
+        || normalized.contains(':')
+        || path.is_absolute()
+        || path.components().any(|component| {
+            !matches!(
+                component,
+                std::path::Component::Normal(_)
+            )
+        })
+    {
+        return Err(format!(
+            "Недопустимый Generated SourceMap path: {}",
+            manifest.generated_source_map
+        ));
+    }
+
+    Ok(())
 }
 
 /// Нормализует путь для сравнения.
@@ -169,7 +261,7 @@ fn normalize_manifest_generated_script(
         ));
     }
 
-    Ok(())
+    normalize_manifest_generated_source_map(manifest)
 }
 
 fn now_iso() -> String {
@@ -336,6 +428,9 @@ pub fn create_project(
 
     let main_script = "gamemodes/main.pwn".to_string();
 
+    let generated_script =
+        default_generated_script_path(&main_script);
+
     let mut manifest = ProjectManifest {
         version: 1,
         name: name.into(),
@@ -343,9 +438,10 @@ pub fn create_project(
 
         main_script: main_script.clone(),
 
-        generated_script: default_generated_script_path(
-            &main_script
-        ),
+        generated_script: generated_script.clone(),
+
+        generated_source_map:
+            default_generated_source_map_path(&generated_script),
 
         visual_graph: "gamemodes/main.graph.json".into(),
 
@@ -904,7 +1000,49 @@ mod manifest_path_tests {
             visual_graph: "gamemodes/main.graph.json".into(),
             settings: ProjectSettings::default(),
             generated_script: "gamemodes/main.rust-generated.pwn".into(),
+            generated_source_map: "gamemodes/main.rust-generated.source-map.json".into(),
         }
+    }
+
+    #[test]
+    fn rejects_generated_source_map_path_collisions() {
+        let root = temp_project_root();
+
+        for invalid_path in [
+            "gamemodes/main.pwn",
+            "gamemodes/main.graph.json",
+            "gamemodes/main.rust-generated.pwn",
+            "samp_engine.project.json",
+            ".samp_engine/project.json",
+        ] {
+            let mut manifest = sample_manifest();
+
+            manifest.generated_source_map = invalid_path.into();
+
+            assert!(
+                save_manifest(&root, &manifest).is_err(),
+                "SourceMap не должен перезаписывать {invalid_path}"
+            );
+        }
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_generated_source_map_parent_traversal() {
+        let root = temp_project_root();
+
+        let mut manifest = sample_manifest();
+
+        manifest.generated_source_map =
+            "../outside.source-map.json".into();
+
+        assert!(
+            save_manifest(&root, &manifest).is_err(),
+            "SourceMap path не должен выходить за корень проекта"
+        );
+
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -920,6 +1058,11 @@ mod manifest_path_tests {
             .as_object_mut()
             .unwrap()
             .remove("generated_script");
+
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("generated_source_map");
 
         fs::write(
             root.join(".samp_engine/project.json"),
@@ -938,6 +1081,11 @@ mod manifest_path_tests {
         assert_ne!(
             opened.manifest.generated_script,
             opened.manifest.main_script
+        );
+
+        assert_eq!(
+            opened.manifest.generated_source_map,
+            "gamemodes/main.rust-generated.source-map.json"
         );
 
         fs::remove_dir_all(root).unwrap();
