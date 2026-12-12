@@ -131,14 +131,11 @@ fn default_generated_script_path(main_script: &str) -> String {
 
     let separator_index = normalized.rfind('/');
 
-    let extension_index = normalized.rfind('.').filter(|index| {
-        separator_index.map_or(true, |separator| *index > separator)
-    });
+    let extension_index = normalized
+        .rfind('.')
+        .filter(|index| separator_index.map_or(true, |separator| *index > separator));
 
-    let stem = extension_index.map_or(
-        normalized.as_str(),
-        |index| &normalized[..index]
-    );
+    let stem = extension_index.map_or(normalized.as_str(), |index| &normalized[..index]);
 
     format!("{stem}.rust-generated.pwn")
 }
@@ -157,14 +154,11 @@ fn default_generated_source_map_path(generated_script: &str) -> String {
 
     let separator_index = normalized.rfind('/');
 
-    let extension_index = normalized.rfind('.').filter(|index| {
-        separator_index.map_or(true, |separator| *index > separator)
-    });
+    let extension_index = normalized
+        .rfind('.')
+        .filter(|index| separator_index.map_or(true, |separator| *index > separator));
 
-    let stem = extension_index.map_or(
-        normalized.as_str(),
-        |index| &normalized[..index],
-    );
+    let stem = extension_index.map_or(normalized.as_str(), |index| &normalized[..index]);
 
     format!("{stem}.source-map.json")
 }
@@ -177,17 +171,13 @@ fn default_generated_source_map_path(generated_script: &str) -> String {
 /// - visual_graph;
 /// - root manifest;
 /// - internal manifest.
-fn normalize_manifest_generated_source_map(
-    manifest: &mut ProjectManifest,
-) -> Result<(), String> {
+fn normalize_manifest_generated_source_map(manifest: &mut ProjectManifest) -> Result<(), String> {
     if manifest.generated_source_map.trim().is_empty() {
         manifest.generated_source_map =
             default_generated_source_map_path(&manifest.generated_script);
     }
 
-    let map_identity = project_path_identity(
-        &manifest.generated_source_map,
-    );
+    let map_identity = project_path_identity(&manifest.generated_source_map);
 
     let protected_paths = [
         manifest.main_script.as_str(),
@@ -212,12 +202,9 @@ fn normalize_manifest_generated_source_map(
     if normalized.trim().is_empty()
         || normalized.contains(':')
         || path.is_absolute()
-        || path.components().any(|component| {
-            !matches!(
-                component,
-                std::path::Component::Normal(_)
-            )
-        })
+        || path
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
     {
         return Err(format!(
             "Недопустимый Generated SourceMap path: {}",
@@ -250,28 +237,17 @@ fn project_path_identity(path: &str) -> String {
 /// - internal manifest.
 ///
 /// Абсолютные пути, traversal и Windows drive-prefix отклоняются.
-fn normalize_manifest_generated_script(
-    manifest: &mut ProjectManifest,
-) -> Result<(), String> {
-    let generated_identity = project_path_identity(
-        &manifest.generated_script
-    );
+fn normalize_manifest_generated_script(manifest: &mut ProjectManifest) -> Result<(), String> {
+    let generated_identity = project_path_identity(&manifest.generated_script);
 
-    let main_identity = project_path_identity(
-        &manifest.main_script
-    );
+    let main_identity = project_path_identity(&manifest.main_script);
 
     // Миграция старого manifest или исправление совпадающего пути.
-    if generated_identity.is_empty()
-        || generated_identity == main_identity
-    {
-        manifest.generated_script =
-            default_generated_script_path(&manifest.main_script);
+    if generated_identity.is_empty() || generated_identity == main_identity {
+        manifest.generated_script = default_generated_script_path(&manifest.main_script);
     }
 
-    let generated_identity = project_path_identity(
-        &manifest.generated_script
-    );
+    let generated_identity = project_path_identity(&manifest.generated_script);
 
     let protected_paths = [
         manifest.main_script.as_str(),
@@ -295,12 +271,9 @@ fn normalize_manifest_generated_script(
     if normalized.trim().is_empty()
         || normalized.contains(':')
         || path.is_absolute()
-        || path.components().any(|component| {
-            !matches!(
-                component,
-                std::path::Component::Normal(_)
-            )
-        })
+        || path
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
     {
         return Err(format!(
             "Недопустимый Generated Pawn Source path: {}",
@@ -501,8 +474,7 @@ pub fn create_project(
 
     let main_script = "gamemodes/main.pwn".to_string();
 
-    let generated_script =
-        default_generated_script_path(&main_script);
+    let generated_script = default_generated_script_path(&main_script);
 
     let mut manifest = ProjectManifest {
         version: 1,
@@ -513,8 +485,9 @@ pub fn create_project(
 
         generated_script: generated_script.clone(),
 
-        generated_source_map:
-            default_generated_source_map_path(&generated_script),
+        generated_source_map: default_generated_source_map_path(&generated_script),
+
+        generated_artifacts: None,
 
         visual_graph: "gamemodes/main.graph.json".into(),
 
@@ -645,22 +618,15 @@ pub fn open_project(root: &Path) -> Result<ProjectInfo, String> {
     })
 }
 
-pub fn save_manifest(
-    root: &Path,
-    manifest: &ProjectManifest,
-) -> Result<(), String> {
+pub fn save_manifest(root: &Path, manifest: &ProjectManifest) -> Result<(), String> {
     let canonical_root = canonical_project_root(root)?;
 
     let mut manifest = manifest.clone();
 
     normalize_manifest_generated_script(&mut manifest)?;
 
-    let metadata_dir = resolve_project_directory_path(
-        &canonical_root,
-        ".samp_engine",
-        true,
-    )?;
-    
+    let metadata_dir = resolve_project_directory_path(&canonical_root, ".samp_engine", true)?;
+
     match fs::symlink_metadata(&metadata_dir) {
         Ok(metadata) => {
             if metadata.file_type().is_symlink() {
@@ -684,21 +650,12 @@ pub fn save_manifest(
 
     let compatibility_manifest = resolve_project_file_path(&canonical_root, PROJECT_FILE, true)?;
 
-    let serialized_manifest =
-        serde_json::to_vec_pretty(&manifest)
-            .map_err(|error| {
-                format!("Не удалось сериализовать Project Manifest: {error}")
-            })?;
+    let serialized_manifest = serde_json::to_vec_pretty(&manifest)
+        .map_err(|error| format!("Не удалось сериализовать Project Manifest: {error}"))?;
 
-    atomic_write_resolved_file(
-        &internal_manifest,
-        &serialized_manifest,
-    )?;
+    atomic_write_resolved_file(&internal_manifest, &serialized_manifest)?;
 
-    atomic_write_resolved_file(
-        &compatibility_manifest,
-        &serialized_manifest,
-    )
+    atomic_write_resolved_file(&compatibility_manifest, &serialized_manifest)
 }
 
 fn validate_log_file_name(file: &str) -> Result<(), String> {
@@ -824,18 +781,13 @@ static NEXT_ATOMIC_WRITE_ID: AtomicU64 = AtomicU64::new(1);
 ///
 /// Это атомарная замена отдельного файла. Согласованность всего
 /// набора обеспечивается дополнительными fingerprint в Manifest.
-fn atomic_write_resolved_file(
-    destination: &Path,
-    content: &[u8],
-) -> Result<(), String> {
-    let parent = destination
-        .parent()
-        .ok_or_else(|| {
-            format!(
-                "Не удалось определить директорию файла: {}",
-                destination.display()
-            )
-        })?;
+fn atomic_write_resolved_file(destination: &Path, content: &[u8]) -> Result<(), String> {
+    let parent = destination.parent().ok_or_else(|| {
+        format!(
+            "Не удалось определить директорию файла: {}",
+            destination.display()
+        )
+    })?;
 
     if !parent.is_dir() {
         return Err(format!(
@@ -903,11 +855,7 @@ fn atomic_write_resolved_file(
             true
         }
 
-        Err(error)
-            if error.kind() == std::io::ErrorKind::NotFound =>
-        {
-            false
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
 
         Err(error) => {
             let _ = fs::remove_file(&temporary);
@@ -966,6 +914,22 @@ fn atomic_write_resolved_file(
 }
 
 // ============================================================================
+// SAFE PROJECT FILE WRITE
+// ============================================================================
+
+/// Разрешает относительный путь внутри проекта
+/// и выполняет атомарную замену файла.
+fn atomic_write_project_file(
+    root: &Path,
+    relative_path: &str,
+    content: &[u8],
+) -> Result<(), String> {
+    let destination = resolve_project_file_path(root, relative_path, true)?;
+
+    atomic_write_resolved_file(&destination, content)
+}
+
+// ============================================================================
 // GENERATED ARTIFACT BUNDLE SAVE
 // ============================================================================
 
@@ -994,23 +958,15 @@ pub fn save_generated_artifact_bundle(
     // SERIALIZE SOURCE MAP
     // ------------------------------------------------------------------------
 
-    let source_map_content =
-        serde_json::to_string_pretty(&generated_source.source_map)
-            .map_err(|error| {
-                format!("Не удалось сериализовать SourceMap: {error}")
-            })?;
+    let source_map_content = serde_json::to_string_pretty(&generated_source.source_map)
+        .map_err(|error| format!("Не удалось сериализовать SourceMap: {error}"))?;
 
     // Дополнительная проверка сериализованного контракта.
-    let parsed_source_map: serde_json::Value =
-        serde_json::from_str(&source_map_content)
-            .map_err(|error| {
-                format!("Некорректный SourceMap JSON: {error}")
-            })?;
+    let parsed_source_map: serde_json::Value = serde_json::from_str(&source_map_content)
+        .map_err(|error| format!("Некорректный SourceMap JSON: {error}"))?;
 
     if !parsed_source_map.is_array() {
-        return Err(
-            "Generated SourceMap должен содержать JSON Array".into()
-        );
+        return Err("Generated SourceMap должен содержать JSON Array".into());
     }
 
     // ------------------------------------------------------------------------
@@ -1061,10 +1017,7 @@ pub fn save_generated_artifact_bundle(
     let artifact_state = GeneratedArtifactsState {
         revision,
 
-        graph_fingerprint: artifact_fingerprint(
-            "visual-graph",
-            graph_content.as_bytes(),
-        ),
+        graph_fingerprint: artifact_fingerprint("visual-graph", graph_content.as_bytes()),
 
         source_fingerprint: artifact_fingerprint(
             "generated-pawn",
@@ -1087,8 +1040,7 @@ pub fn save_generated_artifact_bundle(
     // VERIFY COMMITTED STATE
     // ------------------------------------------------------------------------
 
-    let validation =
-        validate_generated_artifacts(&canonical_root, None, None)?;
+    let validation = validate_generated_artifacts(&canonical_root, None, None)?;
 
     if validation.status != "current" {
         return Err(format!(
@@ -1132,10 +1084,7 @@ pub fn validate_generated_artifacts(
 
     let mut mismatches = Vec::new();
 
-    let graph_content = match read_project_text(
-        &canonical_root,
-        &info.manifest.visual_graph,
-    ) {
+    let graph_content = match read_project_text(&canonical_root, &info.manifest.visual_graph) {
         Ok(content) => Some(content),
 
         Err(_) => {
@@ -1144,10 +1093,7 @@ pub fn validate_generated_artifacts(
         }
     };
 
-    let source_content = match read_project_text(
-        &canonical_root,
-        &info.manifest.generated_script,
-    ) {
+    let source_content = match read_project_text(&canonical_root, &info.manifest.generated_script) {
         Ok(content) => Some(content),
 
         Err(_) => {
@@ -1156,22 +1102,17 @@ pub fn validate_generated_artifacts(
         }
     };
 
-    let source_map_content = match read_project_text(
-        &canonical_root,
-        &info.manifest.generated_source_map,
-    ) {
-        Ok(content) => Some(content),
+    let source_map_content =
+        match read_project_text(&canonical_root, &info.manifest.generated_source_map) {
+            Ok(content) => Some(content),
 
-        Err(_) => {
-            mismatches.push("sourceMap".into());
-            None
-        }
-    };
+            Err(_) => {
+                mismatches.push("sourceMap".into());
+                None
+            }
+        };
 
-    if graph_content.is_none()
-        || source_content.is_none()
-        || source_map_content.is_none()
-    {
+    if graph_content.is_none() || source_content.is_none() || source_map_content.is_none() {
         return Ok(GeneratedArtifactsValidation {
             status: "missing".into(),
             revision: Some(state.revision),
@@ -1182,33 +1123,23 @@ pub fn validate_generated_artifacts(
 
     let graph_content = graph_content.expect("Проверено выше");
     let source_content = source_content.expect("Проверено выше");
-    let source_map_content =
-        source_map_content.expect("Проверено выше");
+    let source_map_content = source_map_content.expect("Проверено выше");
 
     // ------------------------------------------------------------------------
     // FINGERPRINT VALIDATION
     // ------------------------------------------------------------------------
 
-    if artifact_fingerprint(
-        "visual-graph",
-        graph_content.as_bytes(),
-    ) != state.graph_fingerprint
-    {
+    if artifact_fingerprint("visual-graph", graph_content.as_bytes()) != state.graph_fingerprint {
         mismatches.push("visualGraph".into());
     }
 
-    if artifact_fingerprint(
-        "generated-pawn",
-        source_content.as_bytes(),
-    ) != state.source_fingerprint
+    if artifact_fingerprint("generated-pawn", source_content.as_bytes()) != state.source_fingerprint
     {
         mismatches.push("generatedScript".into());
     }
 
-    if artifact_fingerprint(
-        "generated-source-map",
-        source_map_content.as_bytes(),
-    ) != state.source_map_fingerprint
+    if artifact_fingerprint("generated-source-map", source_map_content.as_bytes())
+        != state.source_map_fingerprint
     {
         mismatches.push("sourceMap".into());
     }
@@ -1244,11 +1175,8 @@ pub fn validate_generated_artifacts(
             mismatches.push("generatedScript.payload".into());
         }
 
-        let expected_map =
-            serde_json::to_value(&expected_source.source_map)
-                .map_err(|error| {
-                    format!("Не удалось проверить SourceMap payload: {error}")
-                })?;
+        let expected_map = serde_json::to_value(&expected_source.source_map)
+            .map_err(|error| format!("Не удалось проверить SourceMap payload: {error}"))?;
 
         if source_map_value.as_ref() != Some(&expected_map) {
             mismatches.push("sourceMap.payload".into());
@@ -1553,8 +1481,12 @@ mod manifest_path_tests {
             main_script: "gamemodes/main.pwn".into(),
             visual_graph: "gamemodes/main.graph.json".into(),
             settings: ProjectSettings::default(),
+
             generated_script: "gamemodes/main.rust-generated.pwn".into(),
+
             generated_source_map: "gamemodes/main.rust-generated.source-map.json".into(),
+
+            generated_artifacts: None,
         }
     }
 
@@ -1588,8 +1520,7 @@ mod manifest_path_tests {
 
         let mut manifest = sample_manifest();
 
-        manifest.generated_source_map =
-            "../outside.source-map.json".into();
+        manifest.generated_source_map = "../outside.source-map.json".into();
 
         assert!(
             save_manifest(&root, &manifest).is_err(),
@@ -1608,10 +1539,7 @@ mod manifest_path_tests {
 
         let mut value = serde_json::to_value(sample_manifest()).unwrap();
 
-        value
-            .as_object_mut()
-            .unwrap()
-            .remove("generated_script");
+        value.as_object_mut().unwrap().remove("generated_script");
 
         value
             .as_object_mut()
@@ -1624,8 +1552,7 @@ mod manifest_path_tests {
         )
         .unwrap();
 
-        let opened = open_project(&root)
-            .expect("Старый manifest должен открываться");
+        let opened = open_project(&root).expect("Старый manifest должен открываться");
 
         assert_eq!(
             opened.manifest.generated_script,
