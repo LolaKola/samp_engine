@@ -562,7 +562,47 @@ pub fn lower_visual_project_json(content: &str) -> Result<LoweredVisualProject, 
 
 #[cfg(test)]
 mod tests {
-    use super::lower_visual_project_json;
+    use super::{lower_expression_graph, lower_visual_project_json};
+
+    use crate::visual::compiler::ir::{
+        ArithmeticOperation, IrDataInput, IrDataInputSource, IrGraphKind, IrOpcode, IrOperation,
+        IrPin, IrPinDirection, IrType, OperationId,
+    };
+
+    const FIXTURE: &str =
+        include_str!("../../../../tests/fixtures/visual-codegen-integration.json");
+
+    fn test_pin(id: &str, name: &str, data_type: IrType, direction: IrPinDirection) -> IrPin {
+        IrPin {
+            id: id.to_string(),
+            name: name.to_string(),
+            data_type,
+            direction,
+        }
+    }
+
+    fn test_operation(
+        node_id: &str,
+        opcode: IrOpcode,
+        pins: Vec<IrPin>,
+        data_inputs: Vec<IrDataInput>,
+    ) -> IrOperation {
+        IrOperation {
+            id: OperationId {
+                graph_id: "testGraph".to_string(),
+                node_id: node_id.to_string(),
+                ordinal: 0,
+            },
+            source_node_id: node_id.to_string(),
+            opcode,
+            title: "Test".to_string(),
+            pins,
+            data_inputs,
+            pin_values: Default::default(),
+            variable_id: None,
+            function_id: None,
+        }
+    }
 
     #[test]
     fn lowers_codegen_integration_fixture_to_typed_ir() {
@@ -609,58 +649,99 @@ mod tests {
 
     #[test]
     fn lowers_expression_graph_for_math_nodes() {
-        let content = include_str!("../../../../tests/fixtures/visual-codegen-integration.json");
+        let operation = test_operation(
+            "math_add",
+            IrOpcode::Arithmetic(ArithmeticOperation::Add),
+            vec![
+                test_pin("input_a", "A", IrType::Integer, IrPinDirection::Input),
+                test_pin("input_b", "B", IrType::Integer, IrPinDirection::Input),
+                test_pin(
+                    "output_result",
+                    "Result",
+                    IrType::Integer,
+                    IrPinDirection::Output,
+                ),
+            ],
+            vec![
+                IrDataInput {
+                    target_pin_id: "input_a".to_string(),
+                    data_type: IrType::Integer,
+                    source: IrDataInputSource::Literal {
+                        value: "10".to_string(),
+                    },
+                },
+                IrDataInput {
+                    target_pin_id: "input_b".to_string(),
+                    data_type: IrType::Integer,
+                    source: IrDataInputSource::Literal {
+                        value: "20".to_string(),
+                    },
+                },
+            ],
+        );
 
-        let lowered =
-            lower_visual_project_json(content).expect("Fixture должен успешно lower-иться");
+        let graph = lower_expression_graph("testGraph", &IrGraphKind::Event, &[operation]);
 
-        let expressions = lowered
-            .ir
-            .graphs
-            .iter()
-            .flat_map(|graph| graph.expressions.expressions.iter())
-            .collect::<Vec<_>>();
-
-        assert!(
-            !expressions.is_empty(),
-            "Expression IR должен содержать выражения"
+        assert_eq!(
+            graph.expressions.len(),
+            1,
+            "Arithmetic Node должен создать одно выражение"
         );
 
         assert!(
-            expressions.iter().any(|expression| {
-                matches!(
-                    expression.kind,
-                    super::super::ir::IrExpressionKind::Operation {
-                        opcode: super::super::ir::IrOpcode::Arithmetic(_),
-                        ..
-                    }
-                )
-            }),
-            "Математические узлы должны становиться выражениями"
+            matches!(
+                &graph.expressions[0].kind,
+                super::super::ir::IrExpressionKind::Operation {
+                    opcode: IrOpcode::Arithmetic(ArithmeticOperation::Add),
+                    operands,
+                } if operands.len() == 2
+            ),
+            "Add должен создать Expression с двумя операндами"
         );
     }
 
     #[test]
     fn lowers_event_parameters_to_expression_values() {
-        let content = include_str!("../../../../tests/fixtures/visual-codegen-integration.json");
+        let operation = test_operation(
+            "event_connect",
+            IrOpcode::Event {
+                kind: "event_connect".to_string(),
+            },
+            vec![
+                test_pin(
+                    "event_then",
+                    "Then",
+                    IrType::Execution,
+                    IrPinDirection::Output,
+                ),
+                test_pin(
+                    "event_playerid",
+                    "playerid",
+                    IrType::Integer,
+                    IrPinDirection::Output,
+                ),
+            ],
+            Vec::new(),
+        );
 
-        let lowered =
-            lower_visual_project_json(content).expect("Fixture должен успешно lower-иться");
+        let graph = lower_expression_graph("testGraph", &IrGraphKind::Event, &[operation]);
 
-        let event_graph = &lowered.ir.graphs[0];
+        assert_eq!(
+            graph.expressions.len(),
+            1,
+            "Event Data Output должен создать одно выражение"
+        );
 
         assert!(
-            event_graph
-                .expressions
-                .expressions
-                .iter()
-                .any(|expression| {
-                    matches!(
-                        &expression.kind,
-                        super::super::ir::IrExpressionKind::EventParameter { .. }
-                    )
-                }),
-            "Параметры событий должны попадать в Expression IR"
+            matches!(
+                &graph.expressions[0].kind,
+                super::super::ir::IrExpressionKind::EventParameter {
+                    event_kind,
+                    parameter_name,
+                } if event_kind == "event_connect"
+                    && parameter_name == "playerid"
+            ),
+            "Event Output должен стать EventParameter"
         );
     }
 

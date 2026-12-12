@@ -1,5 +1,8 @@
+mod expressions;
 mod types;
 mod writer;
+
+pub use expressions::{PawnExpression, PawnExpressionEmitter, PawnExpressionStatement};
 
 pub use types::{
     emit_function_signature, emit_variable_declaration, format_pawn_literal,
@@ -209,7 +212,7 @@ pub fn validate_backend_input(
 mod tests {
     use super::validate_backend_input;
 
-    use crate::visual::compiler::ir::IrOpcode;
+    use crate::visual::compiler::ir::{IrExpressionKind, IrOpcode};
     use crate::visual::compiler::lowering::lower_visual_project_json;
 
     const FIXTURE: &str =
@@ -256,19 +259,65 @@ mod tests {
         let mut lowered = lower_visual_project_json(FIXTURE)
             .expect("Fixture должен успешно преобразовываться в IR");
 
-        let operation = lowered
+        let graph_index = lowered
             .ir
             .graphs
-            .iter_mut()
-            .flat_map(|graph| graph.operations.iter_mut())
-            .find(|operation| operation.source_node_id == "native_set_score")
-            .expect("Fixture должен содержать Native Call");
+            .iter()
+            .position(|graph| {
+                graph
+                    .operations
+                    .iter()
+                    .any(|operation| operation.source_node_id == "native_set_score")
+            })
+            .expect("Fixture должен содержать Event Graph с Native Call");
 
-        let IrOpcode::NativeCall { symbol } = &mut operation.opcode else {
-            panic!("Ожидался NativeCall");
+        let invalid_symbol = "SetPlayerScore;main".to_string();
+
+        let node_id = {
+            let graph = &mut lowered.ir.graphs[graph_index];
+
+            let operation = graph
+                .operations
+                .iter_mut()
+                .find(|operation| operation.source_node_id == "native_set_score")
+                .expect("Fixture должен содержать Native Call");
+
+            let IrOpcode::NativeCall { symbol } = &mut operation.opcode else {
+                panic!("Ожидался NativeCall");
+            };
+
+            *symbol = invalid_symbol.clone();
+
+            operation.source_node_id.clone()
         };
 
-        *symbol = "SetPlayerScore;main".to_string();
+        // Expression IR хранит копию Opcode.
+        // Синхронизируем её, чтобы тест проверял именно Pawn Identifier,
+        // а не повреждение целостности Visual IR.
+        let graph = &mut lowered.ir.graphs[graph_index];
+        let mut synchronized_expressions = 0usize;
+
+        for expression in &mut graph.expressions.expressions {
+            if expression.id.node_id != node_id {
+                continue;
+            }
+
+            let IrExpressionKind::Operation { opcode, .. } = &mut expression.kind else {
+                continue;
+            };
+
+            let IrOpcode::NativeCall { symbol } = opcode else {
+                continue;
+            };
+
+            *symbol = invalid_symbol.clone();
+            synchronized_expressions += 1;
+        }
+
+        assert!(
+            synchronized_expressions > 0,
+            "NativeCall должен иметь Expression IR"
+        );
 
         let diagnostics = validate_backend_input(&lowered.ir, &lowered.source_map)
             .expect_err("Недопустимый Pawn symbol не должен проходить");
@@ -277,7 +326,7 @@ mod tests {
             diagnostics.iter().any(|diagnostic| {
                 diagnostic.code.as_str() == "VISUAL_BACKEND_INVALID_IDENTIFIER"
             }),
-            "Нужна диагностика неправильного Pawn identifier"
+            "Нужна диагностика неправильного Pawn identifier: {diagnostics:#?}"
         );
     }
 }

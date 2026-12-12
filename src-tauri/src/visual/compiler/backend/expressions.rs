@@ -1,0 +1,1446 @@
+use std::collections::{HashMap, HashSet};
+
+use super::super::ir::{
+    ArithmeticOperation, ComparisonOperation, IrDataInput, IrDataInputSource, IrExpressionKind,
+    IrExpressionOperand, IrFunction, IrGraphKind, IrOpcode, IrOperation, IrPin, IrPinDirection,
+    IrType, IrValueId, IrVariable, OperationId, VisualIr,
+};
+
+use super::{
+    backend_diagnostic, format_pawn_literal, validate_pawn_identifier, PawnType,
+    PAWN_STRING_CAPACITY,
+};
+
+use crate::diagnostics::Diagnostic;
+
+/// Подготовительная инструкция для вычисления выражения.
+///
+/// Каждая инструкция связана с исходной Visual Operation.
+/// Это позволяет PawnWriter создать точную Source Map.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PawnExpressionStatement {
+    pub code: String,
+    pub operation_id: OperationId,
+}
+
+/// Результат генерации одного Pawn-выражения.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PawnExpression {
+    /// Pawn expression или имя временной переменной.
+    pub value: String,
+
+    /// Тип результата.
+    pub data_type: IrType,
+
+    /// Инструкции, которые должны выполниться перед использованием value.
+    pub prelude: Vec<PawnExpressionStatement>,
+}
+
+/// Генератор выражений одного Visual Graph.
+///
+/// Один экземпляр соответствует одному Event Graph
+/// или одному Function Graph.
+///
+/// Emitter не записывает готовый файл самостоятельно.
+/// Он возвращает выражение и подготовительные инструкции,
+/// которые позднее записываются через PawnWriter.
+pub struct PawnExpressionEmitter {
+    graph_id: String,
+    graph_kind: IrGraphKind,
+
+    operations: HashMap<String, IrOperation>,
+    expressions: HashMap<IrValueId, super::super::ir::IrExpression>,
+
+    variables: HashMap<String, IrVariable>,
+    functions: HashMap<String, IrFunction>,
+
+    emitted_operations: HashSet<String>,
+    emitting_operations: HashSet<String>,
+
+    resolved_values: HashMap<IrValueId, String>,
+    resolving_values: HashSet<IrValueId>,
+
+    reserved_names: HashSet<String>,
+    next_temp: usize,
+}
+
+impl PawnExpressionEmitter {
+    /// Создаёт Emitter для конкретного графа.
+    ///
+    /// Visual IR должен предварительно пройти validate_visual_ir
+    /// и validate_backend_input.
+    pub fn new(ir: &VisualIr, graph_id: &str) -> Result<Self, Diagnostic> {
+        let graph = ir
+            .graphs
+            .iter()
+            .find(|graph| graph.id == graph_id)
+            .ok_or_else(|| {
+                backend_diagnostic(
+                    "VISUAL_BACKEND_GRAPH_NOT_FOUND",
+                    format!("Pawn Expression Emitter: Graph {} не найден", graph_id),
+                )
+            })?;
+
+        let graph_kind = graph.kind.clone();
+
+        let mut operations = HashMap::new();
+
+        for operation in &graph.operations {
+            if operations
+                .insert(operation.source_node_id.clone(), operation.clone())
+                .is_some()
+            {
+                return Err(backend_diagnostic(
+                    "VISUAL_BACKEND_DUPLICATE_OPERATION",
+                    format!("Повторяющаяся Operation {}", operation.source_node_id),
+                )
+                .with_graph_context(graph_id.to_string(), Some(operation.source_node_id.clone())));
+            }
+        }
+
+        let mut expressions = HashMap::new();
+
+        for expression in &graph.expressions.expressions {
+            if expressions
+                .insert(expression.id.clone(), expression.clone())
+                .is_some()
+            {
+                return Err(backend_diagnostic(
+                    "VISUAL_BACKEND_DUPLICATE_EXPRESSION",
+                    format!(
+                        "Повторяющийся Expression {} / {}",
+                        expression.id.node_id, expression.id.pin_id
+                    ),
+                )
+                .with_graph_context(graph_id.to_string(), Some(expression.id.node_id.clone())));
+            }
+        }
+
+        let functions = ir
+            .functions
+            .iter()
+            .cloned()
+            .map(|function| (function.id.clone(), function))
+            .collect::<HashMap<_, _>>();
+
+        let mut variables = ir
+            .globals
+            .iter()
+            .cloned()
+            .map(|variable| (variable.id.clone(), variable))
+            .collect::<HashMap<_, _>>();
+
+        if let IrGraphKind::Function { function_id } = &graph_kind {
+            let function = functions.get(function_id).ok_or_else(|| {
+                backend_diagnostic(
+                    "VISUAL_BACKEND_FUNCTION_NOT_FOUND",
+                    format!(
+                        "Function Graph {} ссылается на отсутствующую функцию {}",
+                        graph_id, function_id
+                    ),
+                )
+            })?;
+
+            for variable in &function.local_variables {
+                variables.insert(variable.id.clone(), variable.clone());
+            }
+        }
+
+        // Резервируем пользовательские имена.
+        // Временные переменные не должны перекрывать параметры,
+        // функции или пользовательские переменные.
+        let mut reserved_names = HashSet::new();
+
+        for variable in &ir.globals {
+            reserved_names.insert(variable.name.to_ascii_lowercase());
+        }
+
+        for function in &ir.functions {
+            reserved_names.insert(function.name.to_ascii_lowercase());
+
+            for pin in function.inputs.iter().chain(&function.outputs) {
+                reserved_names.insert(pin.name.to_ascii_lowercase());
+            }
+
+            for variable in &function.local_variables {
+                reserved_names.insert(variable.name.to_ascii_lowercase());
+            }
+        }
+
+        for operation in &graph.operations {
+            for pin in &operation.pins {
+                if pin.data_type != IrType::Execution {
+                    reserved_names.insert(pin.name.to_ascii_lowercase());
+                }
+            }
+        }
+
+        Ok(Self {
+            graph_id: graph_id.to_string(),
+            graph_kind,
+
+            operations,
+            expressions,
+
+            variables,
+            functions,
+
+            emitted_operations: HashSet::new(),
+            emitting_operations: HashSet::new(),
+
+            resolved_values: HashMap::new(),
+            resolving_values: HashSet::new(),
+
+            reserved_names,
+            next_temp: 0,
+        })
+    }
+
+    fn diagnostic(
+        &self,
+        code: &str,
+        message: impl Into<String>,
+        node_id: Option<&str>,
+    ) -> Diagnostic {
+        backend_diagnostic(code, message)
+            .with_graph_context(self.graph_id.clone(), node_id.map(str::to_string))
+    }
+
+    fn operation_diagnostic(
+        &self,
+        operation: &IrOperation,
+        code: &str,
+        message: impl Into<String>,
+    ) -> Diagnostic {
+        self.diagnostic(code, message, Some(&operation.source_node_id))
+    }
+
+    /// Преобразует типизированный Data Input в Expression Operand.
+    fn operand_from_input(&self, input: &IrDataInput) -> IrExpressionOperand {
+        match &input.source {
+            IrDataInputSource::Connection {
+                source_node_id,
+                source_pin_id,
+            } => IrExpressionOperand::Value(IrValueId {
+                graph_id: self.graph_id.clone(),
+                node_id: source_node_id.clone(),
+                pin_id: source_pin_id.clone(),
+            }),
+
+            IrDataInputSource::Literal { value } => IrExpressionOperand::Literal {
+                data_type: input.data_type,
+                value: value.clone(),
+            },
+
+            IrDataInputSource::Unbound => IrExpressionOperand::Unbound {
+                data_type: input.data_type,
+            },
+        }
+    }
+
+    /// Разрешает произвольный Expression Operand.
+    pub fn resolve(&mut self, operand: &IrExpressionOperand) -> Result<PawnExpression, Diagnostic> {
+        match operand {
+            IrExpressionOperand::Value(value_id) => self.resolve_value(value_id),
+
+            IrExpressionOperand::Literal { data_type, value } => {
+                let value = format_pawn_literal(*data_type, value).map_err(|diagnostic| {
+                    diagnostic.with_graph_context(self.graph_id.clone(), None)
+                })?;
+
+                Ok(PawnExpression {
+                    value,
+                    data_type: *data_type,
+                    prelude: Vec::new(),
+                })
+            }
+
+            IrExpressionOperand::Unbound { data_type } => Err(self.diagnostic(
+                "VISUAL_BACKEND_UNBOUND_OPERAND",
+                format!(
+                    "Невозможно сгенерировать неподключённый Operand типа {:?}",
+                    data_type
+                ),
+                None,
+            )),
+        }
+    }
+
+    /// Разрешает Expression Value по стабильному Value ID.
+    pub fn resolve_value(&mut self, value_id: &IrValueId) -> Result<PawnExpression, Diagnostic> {
+        if value_id.graph_id != self.graph_id {
+            return Err(self.diagnostic(
+                "VISUAL_BACKEND_CROSS_GRAPH_VALUE",
+                format!(
+                    "Expression Value {} принадлежит другому Graph",
+                    value_id.node_id
+                ),
+                Some(&value_id.node_id),
+            ));
+        }
+
+        let expression = self.expressions.get(value_id).cloned().ok_or_else(|| {
+            self.diagnostic(
+                "VISUAL_BACKEND_EXPRESSION_NOT_FOUND",
+                format!(
+                    "Expression {} / {} не найден",
+                    value_id.node_id, value_id.pin_id
+                ),
+                Some(&value_id.node_id),
+            )
+        })?;
+
+        if let Some(value) = self.resolved_values.get(value_id) {
+            return Ok(PawnExpression {
+                value: value.clone(),
+                data_type: expression.data_type,
+                prelude: Vec::new(),
+            });
+        }
+
+        if !self.resolving_values.insert(value_id.clone()) {
+            return Err(self.diagnostic(
+                "VISUAL_BACKEND_EXPRESSION_CYCLE",
+                format!(
+                    "Обнаружена циклическая зависимость Expression {} / {}",
+                    value_id.node_id, value_id.pin_id
+                ),
+                Some(&value_id.node_id),
+            ));
+        }
+
+        let result = self.resolve_expression(&expression);
+
+        self.resolving_values.remove(value_id);
+
+        if let Ok(value) = &result {
+            self.resolved_values
+                .insert(value_id.clone(), value.value.clone());
+        }
+
+        result
+    }
+
+    fn resolve_expression(
+        &mut self,
+        expression: &super::super::ir::IrExpression,
+    ) -> Result<PawnExpression, Diagnostic> {
+        match &expression.kind {
+            IrExpressionKind::EventParameter {
+                event_kind: _,
+                parameter_name,
+            } => {
+                if self.graph_kind != IrGraphKind::Event {
+                    return Err(self.diagnostic(
+                        "VISUAL_BACKEND_INVALID_EVENT_PARAMETER",
+                        "EventParameter находится вне Event Graph",
+                        Some(&expression.id.node_id),
+                    ));
+                }
+
+                validate_pawn_identifier(parameter_name).map_err(|diagnostic| {
+                    diagnostic.with_graph_context(
+                        self.graph_id.clone(),
+                        Some(expression.id.node_id.clone()),
+                    )
+                })?;
+
+                Ok(PawnExpression {
+                    value: parameter_name.clone(),
+                    data_type: expression.data_type,
+                    prelude: Vec::new(),
+                })
+            }
+
+            IrExpressionKind::EntryParameter {
+                function_id,
+                parameter_name,
+            } => {
+                let IrGraphKind::Function {
+                    function_id: current_function_id,
+                } = &self.graph_kind
+                else {
+                    return Err(self.diagnostic(
+                        "VISUAL_BACKEND_INVALID_ENTRY_PARAMETER",
+                        "EntryParameter находится вне Function Graph",
+                        Some(&expression.id.node_id),
+                    ));
+                };
+
+                if function_id != current_function_id {
+                    return Err(self.diagnostic(
+                        "VISUAL_BACKEND_FOREIGN_ENTRY_PARAMETER",
+                        format!("Параметр {} принадлежит другой функции", parameter_name),
+                        Some(&expression.id.node_id),
+                    ));
+                }
+
+                validate_pawn_identifier(parameter_name).map_err(|diagnostic| {
+                    diagnostic.with_graph_context(
+                        self.graph_id.clone(),
+                        Some(expression.id.node_id.clone()),
+                    )
+                })?;
+
+                Ok(PawnExpression {
+                    value: parameter_name.clone(),
+                    data_type: expression.data_type,
+                    prelude: Vec::new(),
+                })
+            }
+
+            IrExpressionKind::VariableRead { variable_id } => {
+                let variable_id = variable_id.as_ref().ok_or_else(|| {
+                    self.diagnostic(
+                        "VISUAL_BACKEND_MISSING_VARIABLE_ID",
+                        "VariableRead не содержит Variable ID",
+                        Some(&expression.id.node_id),
+                    )
+                })?;
+
+                let variable = self.variables.get(variable_id).cloned().ok_or_else(|| {
+                    self.diagnostic(
+                        "VISUAL_BACKEND_VARIABLE_NOT_FOUND",
+                        format!("Переменная {} не найдена в текущем контексте", variable_id),
+                        Some(&expression.id.node_id),
+                    )
+                })?;
+
+                validate_pawn_identifier(&variable.name).map_err(|diagnostic| {
+                    diagnostic.with_graph_context(
+                        self.graph_id.clone(),
+                        Some(expression.id.node_id.clone()),
+                    )
+                })?;
+
+                Ok(PawnExpression {
+                    value: variable.name,
+                    data_type: expression.data_type,
+                    prelude: Vec::new(),
+                })
+            }
+
+            IrExpressionKind::Operation { opcode, .. } => {
+                let operation = self
+                    .operations
+                    .get(&expression.id.node_id)
+                    .cloned()
+                    .ok_or_else(|| {
+                        self.diagnostic(
+                            "VISUAL_BACKEND_OPERATION_NOT_FOUND",
+                            format!("Operation {} не найдена", expression.id.node_id),
+                            Some(&expression.id.node_id),
+                        )
+                    })?;
+
+                self.resolve_operation(&operation, opcode, &expression.id, expression.data_type)
+            }
+        }
+    }
+
+    fn resolve_operation(
+        &mut self,
+        operation: &IrOperation,
+        opcode: &IrOpcode,
+        value_id: &IrValueId,
+        output_type: IrType,
+    ) -> Result<PawnExpression, Diagnostic> {
+        match opcode {
+            IrOpcode::Arithmetic(arithmetic) => {
+                self.resolve_binary(operation, output_type, arithmetic.operator(), false)
+            }
+
+            IrOpcode::Compare(comparison) => {
+                self.resolve_binary(operation, output_type, comparison.operator(), true)
+            }
+
+            IrOpcode::MakeVector3 => {
+                self.resolve_make_vector(operation, output_type, &["X", "Y", "Z"], IrType::Vector3)
+            }
+
+            IrOpcode::MakeVector2 => {
+                self.resolve_make_vector(operation, output_type, &["X", "Y"], IrType::Vector2)
+            }
+
+            IrOpcode::BreakVector3 => self.resolve_break_vector(
+                operation,
+                value_id,
+                output_type,
+                IrType::Vector3,
+                "Vector",
+            ),
+
+            IrOpcode::BreakVector2 => self.resolve_break_vector(
+                operation,
+                value_id,
+                output_type,
+                IrType::Vector2,
+                "Vector2D",
+            ),
+
+            IrOpcode::NativeCall { .. }
+            | IrOpcode::FunctionCall { .. }
+            | IrOpcode::GetPlayerName => {
+                let prelude = self.emit_call_operation(&operation.id)?;
+
+                let value = self.resolved_values.get(value_id).cloned().ok_or_else(|| {
+                    self.operation_diagnostic(
+                        operation,
+                        "VISUAL_BACKEND_MISSING_CALL_OUTPUT",
+                        format!(
+                            "Вызов {} не создал значение выходного пина {}",
+                            operation.title, value_id.pin_id
+                        ),
+                    )
+                })?;
+
+                Ok(PawnExpression {
+                    value,
+                    data_type: output_type,
+                    prelude,
+                })
+            }
+
+            _ => Err(self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_UNSUPPORTED_EXPRESSION",
+                format!(
+                    "Операция {:?} пока не может использоваться как Data Expression",
+                    opcode
+                ),
+            )),
+        }
+    }
+
+    fn resolve_named_input(
+        &mut self,
+        operation: &IrOperation,
+        pin_name: &str,
+    ) -> Result<PawnExpression, Diagnostic> {
+        let pin_id = operation
+            .pins
+            .iter()
+            .find(|pin| {
+                pin.direction == IrPinDirection::Input
+                    && pin.name.eq_ignore_ascii_case(pin_name)
+                    && pin.data_type != IrType::Execution
+            })
+            .map(|pin| pin.id.clone())
+            .ok_or_else(|| {
+                self.operation_diagnostic(
+                    operation,
+                    "VISUAL_BACKEND_MISSING_INPUT_PIN",
+                    format!(
+                        "Операция {} не содержит входной пин {}",
+                        operation.source_node_id, pin_name
+                    ),
+                )
+            })?;
+
+        let input = operation
+            .data_inputs
+            .iter()
+            .find(|input| input.target_pin_id == pin_id)
+            .cloned()
+            .ok_or_else(|| {
+                self.operation_diagnostic(
+                    operation,
+                    "VISUAL_BACKEND_MISSING_DATA_INPUT",
+                    format!("Для входного пина {} отсутствует Data Input", pin_name),
+                )
+            })?;
+
+        let operand = self.operand_from_input(&input);
+
+        self.resolve(&operand)
+    }
+
+    fn resolve_all_inputs(
+        &mut self,
+        operation: &IrOperation,
+    ) -> Result<(Vec<String>, Vec<PawnExpressionStatement>), Diagnostic> {
+        let inputs = operation.data_inputs.clone();
+
+        let mut values = Vec::with_capacity(inputs.len());
+        let mut prelude = Vec::new();
+
+        for input in &inputs {
+            let operand = self.operand_from_input(input);
+            let expression = self.resolve(&operand)?;
+
+            prelude.extend(expression.prelude);
+            values.push(expression.value);
+        }
+
+        Ok((values, prelude))
+    }
+
+    /// Генерирует бинарную операцию A/B.
+    fn resolve_binary(
+        &mut self,
+        operation: &IrOperation,
+        output_type: IrType,
+        operator: &str,
+        comparison: bool,
+    ) -> Result<PawnExpression, Diagnostic> {
+        let left = self.resolve_named_input(operation, "A")?;
+        let right = self.resolve_named_input(operation, "B")?;
+
+        if left.data_type != right.data_type {
+            return Err(self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_BINARY_TYPE_MISMATCH",
+                "Левый и правый операнды имеют разные типы",
+            ));
+        }
+
+        if comparison {
+            if output_type != IrType::Boolean {
+                return Err(self.operation_diagnostic(
+                    operation,
+                    "VISUAL_BACKEND_INVALID_COMPARISON_OUTPUT",
+                    "Результат Compare должен иметь Boolean-тип",
+                ));
+            }
+
+            if !matches!(
+                left.data_type,
+                IrType::Integer | IrType::Float | IrType::Boolean
+            ) {
+                return Err(self.operation_diagnostic(
+                    operation,
+                    "VISUAL_BACKEND_UNSUPPORTED_COMPARISON_TYPE",
+                    format!(
+                        "Тип {:?} пока не поддерживается для Compare",
+                        left.data_type
+                    ),
+                ));
+            }
+        } else {
+            if !matches!(left.data_type, IrType::Integer | IrType::Float) {
+                return Err(self.operation_diagnostic(
+                    operation,
+                    "VISUAL_BACKEND_UNSUPPORTED_ARITHMETIC_TYPE",
+                    format!("Тип {:?} не поддерживается для Arithmetic", left.data_type),
+                ));
+            }
+
+            if output_type != left.data_type {
+                return Err(self.operation_diagnostic(
+                    operation,
+                    "VISUAL_BACKEND_INVALID_ARITHMETIC_OUTPUT",
+                    "Тип результата Arithmetic не совпадает с типом операндов",
+                ));
+            }
+        }
+
+        let mut prelude = left.prelude;
+        prelude.extend(right.prelude);
+
+        Ok(PawnExpression {
+            value: format!("({} {} {})", left.value, operator, right.value),
+            data_type: output_type,
+            prelude,
+        })
+    }
+
+    /// Генерирует MakeVector через временный Pawn array.
+    ///
+    /// Pawn array не является обычным scalar expression.
+    /// Поэтому создаём временный массив и заполняем его компоненты.
+    fn resolve_make_vector(
+        &mut self,
+        operation: &IrOperation,
+        output_type: IrType,
+        components: &[&str],
+        expected_type: IrType,
+    ) -> Result<PawnExpression, Diagnostic> {
+        if output_type != expected_type {
+            return Err(self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_INVALID_VECTOR_OUTPUT",
+                "Тип Vector Output не соответствует MakeVector Operation",
+            ));
+        }
+
+        let mut values = Vec::with_capacity(components.len());
+        let mut prelude = Vec::new();
+
+        for component_name in components {
+            let component = self.resolve_named_input(operation, component_name)?;
+
+            if component.data_type != IrType::Float {
+                return Err(self.operation_diagnostic(
+                    operation,
+                    "VISUAL_BACKEND_INVALID_VECTOR_COMPONENT",
+                    format!("Компонент {} должен иметь Float-тип", component_name),
+                ));
+            }
+
+            prelude.extend(component.prelude);
+            values.push(component.value);
+        }
+
+        let temp_name = self.allocate_temp_name();
+
+        let declaration = self.temporary_declaration(operation, &temp_name, output_type)?;
+
+        prelude.push(self.statement(operation, declaration));
+
+        for (index, value) in values.iter().enumerate() {
+            prelude
+                .push(self.statement(operation, format!("{}[{}] = {};", temp_name, index, value)));
+        }
+
+        Ok(PawnExpression {
+            value: temp_name,
+            data_type: output_type,
+            prelude,
+        })
+    }
+
+    /// Генерирует BreakVector через индексирование Pawn array.
+    fn resolve_break_vector(
+        &mut self,
+        operation: &IrOperation,
+        value_id: &IrValueId,
+        output_type: IrType,
+        expected_vector_type: IrType,
+        input_name: &str,
+    ) -> Result<PawnExpression, Diagnostic> {
+        let vector = self.resolve_named_input(operation, input_name)?;
+
+        if vector.data_type != expected_vector_type {
+            return Err(self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_INVALID_VECTOR_INPUT",
+                format!(
+                    "Вход {} должен иметь тип {:?}",
+                    input_name, expected_vector_type
+                ),
+            ));
+        }
+
+        if output_type != IrType::Float {
+            return Err(self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_INVALID_VECTOR_COMPONENT_TYPE",
+                "Компонент BreakVector должен иметь Float-тип",
+            ));
+        }
+
+        let output_pin = operation
+            .pins
+            .iter()
+            .find(|pin| pin.id == value_id.pin_id && pin.direction == IrPinDirection::Output)
+            .ok_or_else(|| {
+                self.operation_diagnostic(
+                    operation,
+                    "VISUAL_BACKEND_OUTPUT_PIN_NOT_FOUND",
+                    "Не найден выходной пин BreakVector",
+                )
+            })?;
+
+        let index = match output_pin.name.to_ascii_lowercase().as_str() {
+            "x" => 0,
+            "y" => 1,
+            "z" if expected_vector_type == IrType::Vector3 => 2,
+
+            _ => {
+                return Err(self.operation_diagnostic(
+                    operation,
+                    "VISUAL_BACKEND_INVALID_VECTOR_COMPONENT",
+                    format!("Неизвестный компонент вектора {}", output_pin.name),
+                ));
+            }
+        };
+
+        Ok(PawnExpression {
+            value: format!("{}[{}]", vector.value, index),
+            data_type: output_type,
+            prelude: vector.prelude,
+        })
+    }
+
+    /// Создаёт уникальное имя временной переменной.
+    fn allocate_temp_name(&mut self) -> String {
+        loop {
+            let name = format!("_visual_tmp_{}", self.next_temp);
+
+            self.next_temp += 1;
+
+            if self.reserved_names.insert(name.to_ascii_lowercase()) {
+                return name;
+            }
+        }
+    }
+
+    fn temporary_declaration(
+        &self,
+        operation: &IrOperation,
+        name: &str,
+        data_type: IrType,
+    ) -> Result<String, Diagnostic> {
+        let pawn_type = PawnType::from_ir(data_type).ok_or_else(|| {
+            self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_UNSUPPORTED_TEMP_TYPE",
+                "Нельзя создать временную переменную Execution-типа",
+            )
+        })?;
+
+        Ok(match pawn_type {
+            PawnType::Cell => format!("new {};", name),
+            PawnType::Boolean => format!("new bool:{};", name),
+            PawnType::Float => format!("new Float:{};", name),
+            PawnType::String => {
+                format!("new {}[{}];", name, PAWN_STRING_CAPACITY)
+            }
+            PawnType::Vector3 => {
+                format!("new Float:{}[3];", name)
+            }
+            PawnType::Vector2 => {
+                format!("new Float:{}[2];", name)
+            }
+        })
+    }
+
+    fn statement(
+        &self,
+        operation: &IrOperation,
+        code: impl Into<String>,
+    ) -> PawnExpressionStatement {
+        PawnExpressionStatement {
+            code: code.into(),
+            operation_id: operation.id.clone(),
+        }
+    }
+
+    fn cache_output(&mut self, operation: &IrOperation, pin: &IrPin, value: &str) {
+        self.resolved_values.insert(
+            IrValueId {
+                graph_id: self.graph_id.clone(),
+                node_id: operation.source_node_id.clone(),
+                pin_id: pin.id.clone(),
+            },
+            value.to_string(),
+        );
+    }
+
+    /// Генерирует вызов, связанный с Execution Operation.
+    ///
+    /// Метод можно вызывать из будущего Control Flow Emitter,
+    /// даже если у операции нет Data Outputs.
+    ///
+    /// Повторный вызов не дублирует уже сгенерированный Pawn Call.
+    pub fn emit_call_operation(
+        &mut self,
+        operation_id: &OperationId,
+    ) -> Result<Vec<PawnExpressionStatement>, Diagnostic> {
+        if operation_id.graph_id != self.graph_id {
+            return Err(self.diagnostic(
+                "VISUAL_BACKEND_CROSS_GRAPH_OPERATION",
+                "Call Operation принадлежит другому Graph",
+                Some(&operation_id.node_id),
+            ));
+        }
+
+        let operation = self
+            .operations
+            .get(&operation_id.node_id)
+            .cloned()
+            .ok_or_else(|| {
+                self.diagnostic(
+                    "VISUAL_BACKEND_OPERATION_NOT_FOUND",
+                    format!("Operation {} не найдена", operation_id.node_id),
+                    Some(&operation_id.node_id),
+                )
+            })?;
+
+        if operation.id != operation_id.clone() {
+            return Err(self.operation_diagnostic(
+                &operation,
+                "VISUAL_BACKEND_INVALID_OPERATION_ID",
+                "Operation ID не совпадает с исходным Graph",
+            ));
+        }
+
+        if self.emitted_operations.contains(&operation.source_node_id) {
+            return Ok(Vec::new());
+        }
+
+        if !self
+            .emitting_operations
+            .insert(operation.source_node_id.clone())
+        {
+            return Err(self.operation_diagnostic(
+                &operation,
+                "VISUAL_BACKEND_CALL_CYCLE",
+                "Обнаружена циклическая зависимость между Pawn Calls",
+            ));
+        }
+
+        let result = match &operation.opcode {
+            IrOpcode::NativeCall { symbol } => self.emit_native_call(&operation, symbol),
+
+            IrOpcode::FunctionCall {
+                function_id,
+                symbol,
+            } => self.emit_function_call(&operation, function_id.as_deref(), symbol),
+
+            IrOpcode::GetPlayerName => self.emit_get_player_name(&operation),
+
+            _ => Err(self.operation_diagnostic(
+                &operation,
+                "VISUAL_BACKEND_NOT_A_CALL",
+                "Операция не является NativeCall, FunctionCall или GetPlayerName",
+            )),
+        };
+
+        self.emitting_operations.remove(&operation.source_node_id);
+
+        if result.is_ok() {
+            self.emitted_operations.insert(operation.source_node_id);
+        }
+
+        result
+    }
+
+    /// Генерирует Native Pawn Call.
+    ///
+    /// Все выходные Data Pins являются ref/out,
+    /// кроме последнего Success/ReturnValue.
+    fn emit_native_call(
+        &mut self,
+        operation: &IrOperation,
+        symbol: &str,
+    ) -> Result<Vec<PawnExpressionStatement>, Diagnostic> {
+        validate_pawn_identifier(symbol).map_err(|diagnostic| {
+            diagnostic.with_graph_context(
+                self.graph_id.clone(),
+                Some(operation.source_node_id.clone()),
+            )
+        })?;
+
+        let output_pins = operation
+            .pins
+            .iter()
+            .filter(|pin| {
+                pin.direction == IrPinDirection::Output && pin.data_type != IrType::Execution
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+
+        let result_indices = output_pins
+            .iter()
+            .enumerate()
+            .filter(|(_, pin)| {
+                pin.name.eq_ignore_ascii_case("ReturnValue")
+                    || pin.name.eq_ignore_ascii_case("Success")
+            })
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+
+        if result_indices.len() > 1 {
+            return Err(self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_MULTIPLE_NATIVE_RESULTS",
+                "NativeCall содержит несколько ReturnValue/Success Pins",
+            ));
+        }
+
+        let result_index = result_indices.first().copied();
+
+        if result_index.is_some_and(|index| index + 1 != output_pins.len()) {
+            return Err(self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_NATIVE_RESULT_ORDER",
+                "Success/ReturnValue должен быть последним Output Pin NativeCall",
+            ));
+        }
+
+        let (input_values, mut prelude) = self.resolve_all_inputs(operation)?;
+
+        let mut ref_out_arguments = Vec::new();
+
+        for (index, pin) in output_pins.iter().enumerate() {
+            if Some(index) == result_index {
+                continue;
+            }
+
+            let temp_name = self.allocate_temp_name();
+
+            let declaration = self.temporary_declaration(operation, &temp_name, pin.data_type)?;
+
+            prelude.push(self.statement(operation, declaration));
+
+            ref_out_arguments.push(temp_name.clone());
+
+            self.cache_output(operation, pin, &temp_name);
+        }
+
+        let result_temp = if let Some(index) = result_index {
+            let pin = &output_pins[index];
+
+            let pawn_type = PawnType::from_ir(pin.data_type).ok_or_else(|| {
+                self.operation_diagnostic(
+                    operation,
+                    "VISUAL_BACKEND_INVALID_NATIVE_RESULT",
+                    "NativeCall ReturnValue не может иметь Execution-тип",
+                )
+            })?;
+
+            if pawn_type.is_array() {
+                return Err(self.operation_diagnostic(
+                    operation,
+                    "VISUAL_BACKEND_INVALID_NATIVE_RESULT",
+                    "Pawn Native ReturnValue не может быть массивом",
+                ));
+            }
+
+            let temp_name = self.allocate_temp_name();
+
+            let declaration = self.temporary_declaration(operation, &temp_name, pin.data_type)?;
+
+            prelude.push(self.statement(operation, declaration));
+
+            self.cache_output(operation, pin, &temp_name);
+
+            Some(temp_name)
+        } else {
+            None
+        };
+
+        let mut arguments = input_values;
+        arguments.extend(ref_out_arguments);
+
+        let call = format!("{}({})", symbol, arguments.join(", "));
+
+        if let Some(result_temp) = result_temp {
+            prelude.push(self.statement(operation, format!("{} = {};", result_temp, call)));
+        } else {
+            prelude.push(self.statement(operation, format!("{};", call)));
+        }
+
+        Ok(prelude)
+    }
+
+    /// Генерирует пользовательский Function Call.
+    ///
+    /// outputs[0] — scalar return.
+    /// outputs[1..] — ref/out.
+    fn emit_function_call(
+        &mut self,
+        operation: &IrOperation,
+        function_id: Option<&str>,
+        symbol: &str,
+    ) -> Result<Vec<PawnExpressionStatement>, Diagnostic> {
+        validate_pawn_identifier(symbol).map_err(|diagnostic| {
+            diagnostic.with_graph_context(
+                self.graph_id.clone(),
+                Some(operation.source_node_id.clone()),
+            )
+        })?;
+
+        let function_id = function_id
+            .or(operation.function_id.as_deref())
+            .ok_or_else(|| {
+                self.operation_diagnostic(
+                    operation,
+                    "VISUAL_BACKEND_MISSING_FUNCTION_ID",
+                    "FunctionCall не содержит Function ID",
+                )
+            })?;
+
+        let function = self.functions.get(function_id).cloned().ok_or_else(|| {
+            self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_FUNCTION_NOT_FOUND",
+                format!("Функция {} не найдена", function_id),
+            )
+        })?;
+
+        if function.name != symbol {
+            return Err(self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_FUNCTION_SYMBOL_MISMATCH",
+                "Имя FunctionCall не совпадает с Function Definition",
+            ));
+        }
+
+        let output_pins = operation
+            .pins
+            .iter()
+            .filter(|pin| {
+                pin.direction == IrPinDirection::Output && pin.data_type != IrType::Execution
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+
+        if output_pins.len() != function.outputs.len() {
+            return Err(self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_FUNCTION_OUTPUT_MISMATCH",
+                "Количество Output Pins не совпадает с Function Signature",
+            ));
+        }
+
+        let (input_values, mut prelude) = self.resolve_all_inputs(operation)?;
+
+        if input_values.len() != function.inputs.len() {
+            return Err(self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_FUNCTION_INPUT_MISMATCH",
+                "Количество входных аргументов не совпадает с Function Signature",
+            ));
+        }
+
+        let mut ref_out_arguments = Vec::new();
+
+        for pin in output_pins.iter().skip(1) {
+            let temp_name = self.allocate_temp_name();
+
+            let declaration = self.temporary_declaration(operation, &temp_name, pin.data_type)?;
+
+            prelude.push(self.statement(operation, declaration));
+
+            ref_out_arguments.push(temp_name.clone());
+
+            self.cache_output(operation, pin, &temp_name);
+        }
+
+        let result_temp = if let Some(return_pin) = output_pins.first() {
+            let pawn_type = PawnType::from_ir(return_pin.data_type).ok_or_else(|| {
+                self.operation_diagnostic(
+                    operation,
+                    "VISUAL_BACKEND_INVALID_FUNCTION_RESULT",
+                    "Function Return не может иметь Execution-тип",
+                )
+            })?;
+
+            if pawn_type.is_array() {
+                return Err(self.operation_diagnostic(
+                    operation,
+                    "VISUAL_BACKEND_INVALID_FUNCTION_RESULT",
+                    "Pawn Function Return не может быть массивом",
+                ));
+            }
+
+            let temp_name = self.allocate_temp_name();
+
+            let declaration =
+                self.temporary_declaration(operation, &temp_name, return_pin.data_type)?;
+
+            prelude.push(self.statement(operation, declaration));
+
+            self.cache_output(operation, return_pin, &temp_name);
+
+            Some(temp_name)
+        } else {
+            None
+        };
+
+        let mut arguments = input_values;
+        arguments.extend(ref_out_arguments);
+
+        let call = format!("{}({})", symbol, arguments.join(", "));
+
+        if let Some(result_temp) = result_temp {
+            prelude.push(self.statement(operation, format!("{} = {};", result_temp, call)));
+        } else {
+            prelude.push(self.statement(operation, format!("{};", call)));
+        }
+
+        Ok(prelude)
+    }
+
+    /// Специальная реализация GetPlayerName.
+    fn emit_get_player_name(
+        &mut self,
+        operation: &IrOperation,
+    ) -> Result<Vec<PawnExpressionStatement>, Diagnostic> {
+        let player_id = self.resolve_named_input(operation, "playerid")?;
+
+        let output_pins = operation
+            .pins
+            .iter()
+            .filter(|pin| {
+                pin.direction == IrPinDirection::Output && pin.data_type != IrType::Execution
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+
+        if output_pins.len() != 1 || output_pins[0].data_type != IrType::String {
+            return Err(self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_INVALID_GET_PLAYER_NAME",
+                "GetPlayerName ожидает один String Output",
+            ));
+        }
+
+        let temp_name = self.allocate_temp_name();
+
+        let mut prelude = player_id.prelude;
+
+        prelude.push(self.statement(operation, format!("new {}[MAX_PLAYER_NAME];", temp_name)));
+
+        prelude.push(self.statement(
+            operation,
+            format!(
+                "GetPlayerName({}, {}, sizeof {});",
+                player_id.value, temp_name, temp_name
+            ),
+        ));
+
+        self.cache_output(operation, &output_pins[0], &temp_name);
+
+        Ok(prelude)
+    }
+}
+
+impl ArithmeticOperation {
+    fn operator(self) -> &'static str {
+        match self {
+            Self::Add => "+",
+            Self::Subtract => "-",
+            Self::Multiply => "*",
+            Self::Divide => "/",
+        }
+    }
+}
+
+impl ComparisonOperation {
+    fn operator(self) -> &'static str {
+        match self {
+            Self::Equal => "==",
+            Self::NotEqual => "!=",
+            Self::Less => "<",
+            Self::LessOrEqual => "<=",
+            Self::Greater => ">",
+            Self::GreaterOrEqual => ">=",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PawnExpressionEmitter;
+
+    use crate::visual::compiler::ir::{IrExpressionKind, IrExpressionOperand, IrOpcode};
+
+    use crate::visual::compiler::lowering::lower_visual_project_json;
+
+    const FIXTURE: &str =
+        include_str!("../../../../../tests/fixtures/visual-codegen-integration.json");
+
+    #[test]
+    fn resolves_function_entry_parameter() {
+        let lowered =
+            lower_visual_project_json(FIXTURE).expect("Fixture должен успешно lower-иться");
+
+        let graph = lowered
+            .ir
+            .graphs
+            .iter()
+            .find(|graph| graph.id == "function:fn_calculate_score")
+            .expect("Function Graph должен существовать");
+
+        let value_id = graph
+            .expressions
+            .expressions
+            .iter()
+            .find(|expression| {
+                matches!(
+                    &expression.kind,
+                    IrExpressionKind::EntryParameter {
+                        parameter_name,
+                        ..
+                    } if parameter_name == "base"
+                )
+            })
+            .expect("Entry Parameter base должен существовать")
+            .id
+            .clone();
+
+        let mut emitter = PawnExpressionEmitter::new(&lowered.ir, "function:fn_calculate_score")
+            .expect("Expression Emitter должен создаться");
+
+        let result = emitter
+            .resolve(&IrExpressionOperand::Value(value_id))
+            .expect("Entry Parameter должен разрешаться");
+
+        assert_eq!(result.value, "base");
+        assert!(result.prelude.is_empty());
+    }
+
+    #[test]
+    fn resolves_global_variable_read() {
+        let lowered =
+            lower_visual_project_json(FIXTURE).expect("Fixture должен успешно lower-иться");
+
+        let graph = lowered
+            .ir
+            .graphs
+            .iter()
+            .find(|graph| graph.id == "eventGraph")
+            .expect("Event Graph должен существовать");
+
+        let value_id = graph
+            .expressions
+            .expressions
+            .iter()
+            .find(|expression| {
+                expression.id.node_id == "score_get"
+                    && matches!(&expression.kind, IrExpressionKind::VariableRead { .. })
+            })
+            .expect("VariableRead score должен существовать")
+            .id
+            .clone();
+
+        let mut emitter = PawnExpressionEmitter::new(&lowered.ir, "eventGraph")
+            .expect("Expression Emitter должен создаться");
+
+        let result = emitter
+            .resolve(&IrExpressionOperand::Value(value_id))
+            .expect("Global Variable должен разрешаться");
+
+        assert_eq!(result.value, "score");
+        assert!(result.prelude.is_empty());
+    }
+
+    #[test]
+    fn emits_native_call_and_caches_its_outputs() {
+        let lowered =
+            lower_visual_project_json(FIXTURE).expect("Fixture должен успешно lower-иться");
+
+        let graph = lowered
+            .ir
+            .graphs
+            .iter()
+            .find(|graph| graph.id == "eventGraph")
+            .expect("Event Graph должен существовать");
+
+        let value_id = graph
+            .expressions
+            .expressions
+            .iter()
+            .find(|expression| {
+                expression.id.node_id == "native_set_score"
+                    && matches!(
+                        &expression.kind,
+                        IrExpressionKind::Operation {
+                            opcode: IrOpcode::NativeCall { .. },
+                            ..
+                        }
+                    )
+            })
+            .expect("NativeCall должен иметь Data Output")
+            .id
+            .clone();
+
+        let mut emitter = PawnExpressionEmitter::new(&lowered.ir, "eventGraph")
+            .expect("Expression Emitter должен создаться");
+
+        let result = emitter
+            .resolve(&IrExpressionOperand::Value(value_id.clone()))
+            .expect("NativeCall должен генерироваться");
+
+        let generated_code = result
+            .prelude
+            .iter()
+            .map(|statement| statement.code.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(
+            generated_code.contains("SetPlayerScore(0, score);"),
+            "NativeCall должен использовать аргументы из Expression IR: {generated_code}"
+        );
+
+        assert!(
+            result.value.starts_with("_visual_tmp_"),
+            "ReturnValue должен сохраняться во временную переменную"
+        );
+
+        assert!(
+            result
+                .prelude
+                .iter()
+                .all(|statement| { statement.operation_id.node_id == "native_set_score" }),
+            "Каждая инструкция NativeCall должна иметь Source Operation ID"
+        );
+
+        let cached = emitter
+            .resolve(&IrExpressionOperand::Value(value_id))
+            .expect("Повторное разрешение должно использовать cache");
+
+        assert_eq!(cached.value, result.value);
+        assert!(
+            cached.prelude.is_empty(),
+            "NativeCall не должен генерироваться повторно"
+        );
+    }
+
+    #[test]
+    fn emits_function_call_with_ref_out_arguments() {
+        let lowered =
+            lower_visual_project_json(FIXTURE).expect("Fixture должен успешно lower-иться");
+
+        let graph = lowered
+            .ir
+            .graphs
+            .iter()
+            .find(|graph| graph.id == "eventGraph")
+            .expect("Event Graph должен существовать");
+
+        let value_id = graph
+            .expressions
+            .expressions
+            .iter()
+            .find(|expression| {
+                expression.id.node_id == "user_call_calculate"
+                    && matches!(
+                        &expression.kind,
+                        IrExpressionKind::Operation {
+                            opcode: IrOpcode::FunctionCall { .. },
+                            ..
+                        }
+                    )
+            })
+            .expect("FunctionCall должен иметь Data Output")
+            .id
+            .clone();
+
+        let mut emitter = PawnExpressionEmitter::new(&lowered.ir, "eventGraph")
+            .expect("Expression Emitter должен создаться");
+
+        let result = emitter
+            .resolve(&IrExpressionOperand::Value(value_id))
+            .expect("FunctionCall должен генерироваться");
+
+        let generated_code = result
+            .prelude
+            .iter()
+            .map(|statement| statement.code.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(
+            generated_code.contains("CalculateScore(7, _visual_tmp_"),
+            "FunctionCall должен передавать ref/out временную переменную: {generated_code}"
+        );
+
+        assert!(
+            result.value.starts_with("_visual_tmp_"),
+            "Scalar Return должен сохраняться во временную переменную"
+        );
+
+        assert!(
+            result
+                .prelude
+                .iter()
+                .all(|statement| { statement.operation_id.node_id == "user_call_calculate" }),
+            "Инструкции FunctionCall должны иметь Source Operation ID"
+        );
+    }
+}
