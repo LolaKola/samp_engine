@@ -11,6 +11,7 @@ import { createServer } from 'vite';
 
 let vite;
 let generatePawnCode;
+let getPawnEventContract;
 let formatPawnLiteral;
 let formatPawnFunctionSignature;
 let formatPawnVariableDeclaration;
@@ -45,6 +46,18 @@ const pawnFunctionAbiFixtureContent = await readFile(
   'utf8'
 );
 
+const pawnEventFixtureContent = await readFile(
+  new URL(
+    './fixtures/pawn-event-callback-parity.json',
+    import.meta.url
+  ),
+  'utf8'
+);
+
+const pawnEventFixture = JSON.parse(
+  pawnEventFixtureContent
+);
+
 const pawnFunctionAbiFixture = JSON.parse(
   pawnFunctionAbiFixtureContent
 );
@@ -71,6 +84,9 @@ before(async () => {
 
   formatPawnVariableDeclaration =
     codegenModule.formatPawnVariableDeclaration;
+
+  getPawnEventContract =
+    codegenModule.getPawnEventContract;
 });
 
 after(async () => {
@@ -188,6 +204,54 @@ test(
         }),
         /Pawn Codegen/,
         `Некорректная Pawn Variable должна отклоняться: ${sample.name}`
+      );
+    }
+  }
+);
+
+// ============================================================================
+// SHARED RUST / TYPESCRIPT EVENT CALLBACK ABI PARITY
+// ============================================================================
+
+test(
+  'matches shared SA-MP Event Callback ABI fixture',
+  () => {
+    assert.equal(
+      typeof getPawnEventContract,
+      'function',
+      'TypeScript Codegen должен экспортировать getPawnEventContract'
+    );
+
+    assert.equal(
+      pawnEventFixture.events.length,
+      22,
+      'Fixture должен содержать все 22 SA-MP callbacks'
+    );
+
+    for (const expected of pawnEventFixture.events) {
+      const actual = getPawnEventContract(expected.kind);
+
+      assert.ok(
+        actual,
+        `TypeScript не зарегистрировал Event ${expected.kind}`
+      );
+
+      assert.equal(
+        actual.signature,
+        expected.signature,
+        `Event signature mismatch: ${expected.kind}`
+      );
+
+      assert.equal(
+        actual.defaultReturn,
+        expected.defaultReturn,
+        `Event default return mismatch: ${expected.kind}`
+      );
+
+      assert.deepEqual(
+        actual.parameters,
+        expected.parameters,
+        `Event parameters mismatch: ${expected.kind}`
       );
     }
   }
@@ -327,7 +391,12 @@ test(
 
     assert.match(
       pawn,
-      /new _ReturnValue_\d+ = SetPlayerScore\(0, score\);/
+      /new _ReturnValue_\d+;/
+    );
+
+    assert.match(
+      pawn,
+      /_ReturnValue_\d+ = SetPlayerScore\(0, score\);/
     );
 
     // ----------------------------------------------------------------------
@@ -351,7 +420,12 @@ test(
 
     assert.match(
       pawn,
-      /new _Success_\d+ = GetPlayerPos\(0, _X_\d+, _Y_\d+, _Z_\d+\);/
+      /new _Success_\d+;/
+    );
+
+    assert.match(
+      pawn,
+      /_Success_\d+ = GetPlayerPos\(0, _X_\d+, _Y_\d+, _Z_\d+\);/
     );
 
     // ----------------------------------------------------------------------
@@ -420,6 +494,353 @@ test(
     assert.match(
       pawn,
       /main\(\) \{\}/
+    );
+  }
+);
+
+test(
+  'recognizes Native Call Success pin case-insensitively',
+  () => {
+    const project = JSON.parse(fixtureContent);
+
+    const nativeCall = project.eventGraph.nodes.find(
+      (node) => node.id === 'native_get_pos'
+    );
+
+    assert.ok(nativeCall);
+
+    const successPin = nativeCall.pins.find(
+      (pin) =>
+        pin.direction === 'output' &&
+        pin.name === 'Success'
+    );
+
+    assert.ok(successPin);
+
+    successPin.name = 'success';
+
+    const pawn = generatePawnCode(project);
+
+    assert.match(
+      pawn,
+      /new _success_\d+;/
+    );
+
+    assert.match(
+      pawn,
+      /_success_\d+ = GetPlayerPos\(0, _X_\d+, _Y_\d+, _Z_\d+\);/
+    );
+  }
+);
+
+test(
+  'materializes MakeVector as Pawn array before Native Call',
+  () => {
+    const project = JSON.parse(fixtureContent);
+
+    project.eventGraph.nodes.push(
+      makeNode(
+        'event_vector_init',
+        'event_init',
+        'OnGameModeInit',
+        [
+          makePin(
+            'event_vector_then',
+            'Then',
+            'exec',
+            'output'
+          )
+        ]
+      ),
+
+      makeNode(
+        'make_vector_parity',
+        'make_vector',
+        'Make Vector',
+        [
+          makePin('vector_x', 'X', 'float', 'input'),
+          makePin('vector_y', 'Y', 'float', 'input'),
+          makePin('vector_z', 'Z', 'float', 'input'),
+          makePin('vector_out', 'Vector', 'vector', 'output')
+        ],
+        {
+          pinValues: {
+            vector_x: '1',
+            vector_y: '2',
+            vector_z: '3'
+          }
+        }
+      ),
+
+      makeNode(
+        'native_vector_consumer',
+        'call',
+        'ConsumeVector',
+        [
+          makePin('native_vector_in', 'In', 'exec', 'input'),
+          makePin('native_vector_value', 'value', 'vector', 'input'),
+          makePin('native_vector_then', 'Then', 'exec', 'output')
+        ],
+        {
+          subtitle: 'native'
+        }
+      )
+    );
+
+    project.eventGraph.connections.push(
+      makeConnection(
+        'vector_event_to_native',
+        'event_vector_init',
+        'event_vector_then',
+        'native_vector_consumer',
+        'native_vector_in'
+      ),
+
+      makeConnection(
+        'vector_data_to_native',
+        'make_vector_parity',
+        'vector_out',
+        'native_vector_consumer',
+        'native_vector_value'
+      )
+    );
+
+    const pawn = generatePawnCode(project);
+
+    assert.match(
+      pawn,
+      /new Float:_Vector_\d+\[3\];/
+    );
+
+    assert.match(
+      pawn,
+      /_Vector_\d+\[0\] = 1\.0;/
+    );
+
+    assert.match(
+      pawn,
+      /_Vector_\d+\[1\] = 2\.0;/
+    );
+
+    assert.match(
+      pawn,
+      /_Vector_\d+\[2\] = 3\.0;/
+    );
+
+    assert.match(
+      pawn,
+      /ConsumeVector\(_Vector_\d+\);/
+    );
+  }
+);
+
+test(
+  'copies Vector ref/out values and passes array buffer to User Function',
+  () => {
+    const project = JSON.parse(fixtureContent);
+
+    const fn = project.functions.find(
+      (candidate) => candidate.id === 'fn_calculate_score'
+    );
+
+    assert.ok(fn);
+
+    const bonusOutput = fn.outputs.find(
+      (pin) => pin.name === 'bonus'
+    );
+
+    assert.ok(bonusOutput);
+
+    bonusOutput.type = 'vector';
+
+    for (const node of fn.nodes) {
+      if (node.kind !== 'return') {
+        continue;
+      }
+
+      const bonusInput = node.pins.find(
+        (pin) =>
+          pin.direction === 'input' &&
+          pin.name === 'bonus'
+      );
+
+      assert.ok(bonusInput);
+
+      bonusInput.type = 'vector';
+
+      node.pinValues[bonusInput.id] =
+        node.id === 'function_return_true'
+          ? '1, 2, 3'
+          : '4, 5, 6';
+    }
+
+    const call = project.eventGraph.nodes.find(
+      (node) => node.functionId === fn.id
+    );
+
+    assert.ok(call);
+
+    const callBonusOutput = call.pins.find(
+      (pin) =>
+        pin.direction === 'output' &&
+        pin.name === 'bonus'
+    );
+
+    assert.ok(callBonusOutput);
+
+    callBonusOutput.type = 'vector';
+
+    const pawn = generatePawnCode(project);
+
+    assert.match(
+      pawn,
+      /stock CalculateScore\(base, Float:bonus\[3\]\)/
+    );
+
+    assert.match(
+      pawn,
+      /new Float:_bonus_\d+\[3\];/
+    );
+
+    assert.match(
+      pawn,
+      /CalculateScore\(7, _bonus_\d+\);/
+    );
+
+    assert.match(
+      pawn,
+      /bonus\[0\] = 1\.0;/
+    );
+
+    assert.match(
+      pawn,
+      /bonus\[1\] = 2\.0;/
+    );
+
+    assert.match(
+      pawn,
+      /bonus\[2\] = 3\.0;/
+    );
+
+    assert.match(
+      pawn,
+      /bonus\[0\] = 4\.0;/
+    );
+
+    assert.match(
+      pawn,
+      /bonus\[1\] = 5\.0;/
+    );
+
+    assert.match(
+      pawn,
+      /bonus\[2\] = 6\.0;/
+    );
+  }
+);
+
+test(
+  'generates fallback Return when only one Branch path returns',
+  () => {
+    const project = JSON.parse(fixtureContent);
+
+    const fn = project.functions.find(
+      (candidate) => candidate.id === 'fn_calculate_score'
+    );
+
+    assert.ok(fn);
+
+    // Удаляем False -> Return.
+    // True по-прежнему заканчивается Return.
+    fn.connections = fn.connections.filter(
+      (connection) =>
+        connection.id !== 'function_branch_false_return'
+    );
+
+    const pawn = generatePawnCode(project);
+
+    const start = pawn.indexOf(
+      'stock CalculateScore'
+    );
+
+    assert.notEqual(start, -1);
+
+    const end = pawn.indexOf('\n}', start);
+
+    assert.notEqual(end, -1);
+
+    const body = pawn.slice(start, end + 2);
+
+    assert.match(
+      body,
+      /return 10;/
+    );
+
+    assert.match(
+      body,
+      /return 0;/
+    );
+  }
+);
+
+test(
+  'rejects cyclic Execution Flow even in detached graph components',
+  () => {
+    const project = JSON.parse(fixtureContent);
+
+    project.eventGraph.nodes.push(
+      makeNode(
+        'detached_exec_cycle',
+        'sequence',
+        'Sequence',
+        [
+          makePin('cycle_in', 'In', 'exec', 'input'),
+          makePin('cycle_out', 'Then 0', 'exec', 'output')
+        ]
+      )
+    );
+
+    project.eventGraph.connections.push(
+      makeConnection(
+        'detached_exec_cycle_self',
+        'detached_exec_cycle',
+        'cycle_out',
+        'detached_exec_cycle',
+        'cycle_in'
+      )
+    );
+
+    assert.throws(
+      () => generatePawnCode(project),
+      /циклический Execution Flow/
+    );
+  }
+);
+
+test(
+  'rejects User Function Call with mismatched output ABI',
+  () => {
+    const project = JSON.parse(fixtureContent);
+
+    const call = project.eventGraph.nodes.find(
+      (node) => node.functionId === 'fn_calculate_score'
+    );
+
+    assert.ok(call);
+
+    const bonusPin = call.pins.find(
+      (pin) =>
+        pin.direction === 'output' &&
+        pin.name === 'bonus'
+    );
+
+    assert.ok(bonusPin);
+
+    bonusPin.type = 'float';
+
+    assert.throws(
+      () => generatePawnCode(project),
+      /FunctionCall.*Output ABI/
     );
   }
 );
@@ -915,6 +1336,34 @@ test(
     assert.throws(
       () => generatePawnCode(project),
       /массивный тип/i
+    );
+  }
+);
+
+test(
+  'rejects Event Node with incorrect callback parameter ABI',
+  () => {
+    const project = JSON.parse(fixtureContent);
+
+    const event = project.eventGraph.nodes.find(
+      (node) => node.kind === 'event_connect'
+    );
+
+    assert.ok(event);
+
+    const playerId = event.pins.find(
+      (pin) =>
+        pin.direction === 'output' &&
+        pin.name === 'playerid'
+    );
+
+    assert.ok(playerId);
+
+    playerId.type = 'float';
+
+    assert.throws(
+      () => generatePawnCode(project),
+      /Event "event_connect".*Callback ABI/
     );
   }
 );

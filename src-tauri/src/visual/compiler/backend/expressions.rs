@@ -1443,4 +1443,285 @@ mod tests {
             "Инструкции FunctionCall должны иметь Source Operation ID"
         );
     }
+
+    #[test]
+    fn materializes_vector_expression_before_native_call() {
+        let mut project: serde_json::Value =
+            serde_json::from_str(FIXTURE).expect("Fixture должен быть корректным JSON");
+
+        project["eventGraph"]["nodes"]
+            .as_array_mut()
+            .expect("Event Graph должен содержать nodes")
+            .extend([
+                serde_json::json!({
+                    "id": "event_vector_init",
+                    "kind": "event_init",
+                    "title": "OnGameModeInit",
+                    "x": 0,
+                    "y": 0,
+                    "pins": [
+                        {
+                            "id": "event_vector_then",
+                            "name": "Then",
+                            "type": "exec",
+                            "direction": "output"
+                        }
+                    ],
+                    "pinValues": {}
+                }),
+                serde_json::json!({
+                    "id": "make_vector_parity",
+                    "kind": "make_vector",
+                    "title": "Make Vector",
+                    "x": 200,
+                    "y": 0,
+                    "pins": [
+                        {
+                            "id": "vector_x",
+                            "name": "X",
+                            "type": "float",
+                            "direction": "input"
+                        },
+                        {
+                            "id": "vector_y",
+                            "name": "Y",
+                            "type": "float",
+                            "direction": "input"
+                        },
+                        {
+                            "id": "vector_z",
+                            "name": "Z",
+                            "type": "float",
+                            "direction": "input"
+                        },
+                        {
+                            "id": "vector_out",
+                            "name": "Vector",
+                            "type": "vector",
+                            "direction": "output"
+                        }
+                    ],
+                    "pinValues": {
+                        "vector_x": "1",
+                        "vector_y": "2",
+                        "vector_z": "3"
+                    }
+                }),
+                serde_json::json!({
+                    "id": "native_vector_consumer",
+                    "kind": "call",
+                    "title": "ConsumeVector",
+                    "subtitle": "native",
+                    "x": 500,
+                    "y": 0,
+                    "pins": [
+                        {
+                            "id": "native_vector_in",
+                            "name": "In",
+                            "type": "exec",
+                            "direction": "input"
+                        },
+                        {
+                            "id": "native_vector_value",
+                            "name": "value",
+                            "type": "vector",
+                            "direction": "input"
+                        },
+                        {
+                            "id": "native_vector_then",
+                            "name": "Then",
+                            "type": "exec",
+                            "direction": "output"
+                        }
+                    ],
+                    "pinValues": {}
+                }),
+            ]);
+
+        project["eventGraph"]["connections"]
+            .as_array_mut()
+            .expect("Event Graph должен содержать connections")
+            .extend([
+                serde_json::json!({
+                    "id": "vector_event_to_native",
+                    "fromNode": "event_vector_init",
+                    "fromPin": "event_vector_then",
+                    "toNode": "native_vector_consumer",
+                    "toPin": "native_vector_in"
+                }),
+                serde_json::json!({
+                    "id": "vector_data_to_native",
+                    "fromNode": "make_vector_parity",
+                    "fromPin": "vector_out",
+                    "toNode": "native_vector_consumer",
+                    "toPin": "native_vector_value"
+                }),
+            ]);
+
+        let json = serde_json::to_string(&project)
+            .expect("Тестовый Visual Project должен сериализоваться");
+
+        let lowered =
+            lower_visual_project_json(&json).expect("Vector Call Project должен lower-иться");
+
+        let graph = lowered
+            .ir
+            .graphs
+            .iter()
+            .find(|graph| graph.id == "eventGraph")
+            .expect("Event Graph должен существовать");
+
+        let operation = graph
+            .operations
+            .iter()
+            .find(|operation| operation.source_node_id == "native_vector_consumer")
+            .expect("Native Vector Call должен существовать")
+            .clone();
+
+        let mut emitter = PawnExpressionEmitter::new(&lowered.ir, "eventGraph")
+            .expect("Expression Emitter должен создаться");
+
+        let statements = emitter
+            .emit_call_operation(&operation.id)
+            .expect("Native Vector Call должен генерироваться");
+
+        let generated = statements
+            .iter()
+            .map(|statement| statement.code.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(
+            generated.contains("new Float:_visual_tmp_0[3];"),
+            "MakeVector должен создавать Pawn array: {generated}"
+        );
+
+        assert!(
+            generated.contains("_visual_tmp_0[0] = 1.0;"),
+            "Первый компонент должен записываться во временный массив"
+        );
+
+        assert!(
+            generated.contains("_visual_tmp_0[1] = 2.0;"),
+            "Второй компонент должен записываться во временный массив"
+        );
+
+        assert!(
+            generated.contains("_visual_tmp_0[2] = 3.0;"),
+            "Третий компонент должен записываться во временный массив"
+        );
+
+        assert!(
+            generated.contains("ConsumeVector(_visual_tmp_0);"),
+            "Native Call должен принимать массив, а не анонимный Vector literal"
+        );
+    }
+
+    #[test]
+    fn emits_array_ref_out_for_user_function_call() {
+        let mut project: serde_json::Value =
+            serde_json::from_str(FIXTURE).expect("Fixture должен быть корректным JSON");
+
+        project["functions"][0]["outputs"][1]["type"] =
+            serde_json::Value::String("vector".to_string());
+
+        for node in project["functions"][0]["nodes"]
+            .as_array_mut()
+            .expect("Function должен содержать nodes")
+        {
+            if node["kind"] != "return" {
+                continue;
+            }
+
+            let bonus_pin = node["pins"]
+                .as_array()
+                .expect("Return должен содержать pins")
+                .iter()
+                .find(|pin| pin["name"] == "bonus")
+                .expect("Return должен содержать bonus");
+
+            let pin_id = bonus_pin["id"]
+                .as_str()
+                .expect("Bonus Pin должен иметь ID")
+                .to_string();
+
+            let values = if node["id"] == "function_return_true" {
+                "1, 2, 3"
+            } else {
+                "4, 5, 6"
+            };
+
+            for pin in node["pins"]
+                .as_array_mut()
+                .expect("Return должен содержать pins")
+            {
+                if pin["name"] == "bonus" {
+                    pin["type"] = serde_json::Value::String("vector".to_string());
+                }
+            }
+
+            node["pinValues"][pin_id.as_str()] = serde_json::Value::String(values.to_string());
+        }
+
+        for node in project["eventGraph"]["nodes"]
+            .as_array_mut()
+            .expect("Event Graph должен содержать nodes")
+        {
+            if node["functionId"] != "fn_calculate_score" {
+                continue;
+            }
+
+            for pin in node["pins"]
+                .as_array_mut()
+                .expect("FunctionCall должен содержать pins")
+            {
+                if pin["name"] == "bonus" && pin["direction"] == "output" {
+                    pin["type"] = serde_json::Value::String("vector".to_string());
+                }
+            }
+        }
+
+        let json = serde_json::to_string(&project)
+            .expect("Тестовый Visual Project должен сериализоваться");
+
+        let lowered = lower_visual_project_json(&json)
+            .expect("Array FunctionCall Project должен lower-иться");
+
+        let graph = lowered
+            .ir
+            .graphs
+            .iter()
+            .find(|graph| graph.id == "eventGraph")
+            .expect("Event Graph должен существовать");
+
+        let operation = graph
+            .operations
+            .iter()
+            .find(|operation| operation.source_node_id == "user_call_calculate")
+            .expect("User Function Call должен существовать")
+            .clone();
+
+        let mut emitter = PawnExpressionEmitter::new(&lowered.ir, "eventGraph")
+            .expect("Expression Emitter должен создаться");
+
+        let statements = emitter
+            .emit_call_operation(&operation.id)
+            .expect("Array ref/out FunctionCall должен генерироваться");
+
+        let generated = statements
+            .iter()
+            .map(|statement| statement.code.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(
+            generated.contains("new Float:_visual_tmp_0[3];"),
+            "Array ref/out должен создавать Pawn array buffer: {generated}"
+        );
+
+        assert!(
+            generated.contains("CalculateScore(7, _visual_tmp_0);"),
+            "User Function Call должен передавать массив как ref/out"
+        );
+    }
 }

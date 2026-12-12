@@ -464,6 +464,9 @@ mod tests {
     const FIXTURE: &str =
         include_str!("../../../../../tests/fixtures/visual-codegen-integration.json");
 
+    const EVENT_PARITY_FIXTURE: &str =
+        include_str!("../../../../../tests/fixtures/pawn-event-callback-parity.json");
+
     #[test]
     fn emits_event_callback_with_public_signature_and_fallback() {
         let lowered = lower_visual_project_json(FIXTURE)
@@ -601,6 +604,91 @@ mod tests {
                 "Callback {} должен находиться в реестре",
                 callback.kind
             );
+        }
+    }
+
+    #[test]
+    fn matches_shared_event_callback_parity_fixture() {
+        let fixture: serde_json::Value = serde_json::from_str(EVENT_PARITY_FIXTURE)
+            .expect("Event parity fixture должен быть корректным JSON");
+
+        let events = fixture["events"]
+            .as_array()
+            .expect("Fixture должен содержать events array");
+
+        assert_eq!(
+            events.len(),
+            EVENT_CALLBACKS.len(),
+            "Количество Event Contracts Rust должно совпадать с Fixture"
+        );
+
+        for (index, event) in events.iter().enumerate() {
+            let kind = event["kind"].as_str().expect("Event должен содержать kind");
+
+            let signature = event["signature"]
+                .as_str()
+                .expect("Event должен содержать signature");
+
+            let default_return = event["defaultReturn"]
+                .as_str()
+                .expect("Event должен содержать defaultReturn");
+
+            let spec = event_callback_spec(kind).unwrap_or_else(|| {
+                panic!("Rust не зарегистрировал Event {}", kind);
+            });
+
+            assert_eq!(spec.signature, signature, "Signature mismatch для {}", kind);
+
+            assert_eq!(
+                spec.default_return, default_return,
+                "Fallback Return mismatch для {}",
+                kind
+            );
+
+            let parameters = event["parameters"]
+                .as_array()
+                .expect("Event должен содержать parameters");
+
+            assert_eq!(
+                parameters.len(),
+                spec.parameters.len(),
+                "Количество параметров не совпадает для {}",
+                kind
+            );
+
+            for (parameter_index, parameter) in parameters.iter().enumerate() {
+                let name = parameter["name"]
+                    .as_str()
+                    .expect("Parameter должен содержать name");
+
+                let type_name = parameter["type"]
+                    .as_str()
+                    .expect("Parameter должен содержать type");
+
+                let expected_type = match type_name {
+                    "integer" => IrType::Integer,
+                    "boolean" => IrType::Boolean,
+                    "string" => IrType::String,
+
+                    unknown => {
+                        panic!("Неизвестный Event parameter type: {}", unknown);
+                    }
+                };
+
+                let (actual_name, actual_type) = spec.parameters[parameter_index];
+
+                assert_eq!(
+                    actual_name, name,
+                    "Parameter name mismatch: {} / {}",
+                    kind, parameter_index
+                );
+
+                assert_eq!(
+                    actual_type, expected_type,
+                    "Parameter type mismatch: {} / {}",
+                    kind, parameter_index
+                );
+            }
         }
     }
 }

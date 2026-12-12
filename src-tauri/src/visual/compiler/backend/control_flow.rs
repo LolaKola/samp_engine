@@ -988,4 +988,86 @@ mod tests {
             "Return должен иметь Source Map"
         );
     }
+
+    #[test]
+    fn copies_vector_ref_out_values_on_function_return() {
+        let mut project: serde_json::Value =
+            serde_json::from_str(FIXTURE).expect("Fixture должен быть корректным JSON");
+
+        project["functions"][0]["outputs"][1]["type"] =
+            serde_json::Value::String("vector".to_string());
+
+        for node in project["functions"][0]["nodes"]
+            .as_array_mut()
+            .expect("Function должен содержать nodes")
+        {
+            if node["kind"] != "return" {
+                continue;
+            }
+
+            let bonus_pin = node["pins"]
+                .as_array()
+                .expect("Return должен содержать pins")
+                .iter()
+                .find(|pin| pin["name"] == "bonus")
+                .expect("Return должен содержать bonus");
+
+            let pin_id = bonus_pin["id"]
+                .as_str()
+                .expect("Bonus Pin должен иметь ID")
+                .to_string();
+
+            let values = if node["id"] == "function_return_true" {
+                "1, 2, 3"
+            } else {
+                "4, 5, 6"
+            };
+
+            for pin in node["pins"]
+                .as_array_mut()
+                .expect("Return должен содержать pins")
+            {
+                if pin["name"] == "bonus" {
+                    pin["type"] = serde_json::Value::String("vector".to_string());
+                }
+            }
+
+            node["pinValues"][pin_id] = serde_json::Value::String(values.to_string());
+        }
+
+        let json = serde_json::to_string(&project)
+            .expect("Тестовый Visual Project должен сериализоваться");
+
+        let lowered =
+            lower_visual_project_json(&json).expect("Vector Return Project должен lower-иться");
+
+        let mut emitter = PawnControlFlowEmitter::new(
+            &lowered.ir,
+            "function:fn_calculate_score",
+            &lowered.source_map,
+        )
+        .expect("Control Flow Emitter должен создаться");
+
+        let mut writer = PawnWriter::new();
+
+        emitter
+            .emit_entry("function_entry", &mut writer, "    ")
+            .expect("Function Control Flow должен генерироваться");
+
+        let generated = writer.finish().code;
+
+        for expected in [
+            "bonus[0] = 1.0;",
+            "bonus[1] = 2.0;",
+            "bonus[2] = 3.0;",
+            "bonus[0] = 4.0;",
+            "bonus[1] = 5.0;",
+            "bonus[2] = 6.0;",
+        ] {
+            assert!(
+                generated.contains(expected),
+                "Не найдено Vector ref/out assignment: {expected}\n{generated}"
+            );
+        }
+    }
 }

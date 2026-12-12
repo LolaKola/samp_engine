@@ -472,7 +472,7 @@ function resolveInput(
   const pin = node.pins.find(
     (candidate) =>
       candidate.direction === 'input' &&
-      candidate.name === pinName
+      candidate.name.toLowerCase() === pinName.toLowerCase()
   );
 
   if (!pin) {
@@ -537,9 +537,9 @@ function ensureCallEmitted(
 
   ctx.temps.set(marker, '1');
 
-  // ------------------------------------------------------------------------
+  // ========================================================================
   // GET PLAYER NAME
-  // ------------------------------------------------------------------------
+  // ========================================================================
 
   if (node.kind === 'get_name') {
     const playerId = resolveInput(
@@ -561,15 +561,21 @@ function ensureCallEmitted(
     );
 
     const namePin = node.pins.find(
-      (pin) => pin.direction === 'output' && pin.name === 'Name'
+      (pin) =>
+        pin.direction === 'output' &&
+        pin.name.toLowerCase() === 'name'
     );
 
-    if (namePin) {
-      ctx.temps.set(
-        tempKey(node.id, namePin.id),
-        bufferName
+    if (!namePin || namePin.type !== 'string') {
+      throw new Error(
+        `Pawn Codegen: GetPlayerName node "${node.id}" должен иметь String Output Name.`
       );
     }
+
+    ctx.temps.set(
+      tempKey(node.id, namePin.id),
+      bufferName
+    );
 
     return;
   }
@@ -578,41 +584,52 @@ function ensureCallEmitted(
     return;
   }
 
-  // ------------------------------------------------------------------------
-  // INPUT ARGUMENTS
-  // ------------------------------------------------------------------------
+  validatePawnIdentifier(node.title);
+
+  // ========================================================================
+  // INPUT / OUTPUT PINS
+  // ========================================================================
 
   const inputPins = node.pins.filter(
-    (pin) => pin.direction === 'input' && pin.type !== 'exec'
+    (pin) =>
+      pin.direction === 'input' &&
+      pin.type !== 'exec'
   );
 
   const outputPins = node.pins.filter(
-    (pin) => pin.direction === 'output' && pin.type !== 'exec'
+    (pin) =>
+      pin.direction === 'output' &&
+      pin.type !== 'exec'
   );
 
+  // Сохраняем исходный порядок Input Pins.
   const inputArguments = inputPins.map((pin) =>
-    resolveInput(g, node, pin.name, pinDefaults, ctx)
+    resolveInput(
+      g,
+      node,
+      pin.name,
+      pinDefaults,
+      ctx
+    )
   );
 
-  // ------------------------------------------------------------------------
-  // NATIVE PAWN CALL
-  //
-  // Layout:
-  // In
-  // Input arguments...
-  // Then
-  // Ref/out outputs...
-  // Success / ReturnValue
-  // ------------------------------------------------------------------------
+  // ========================================================================
+  // NATIVE CALL
+  // ========================================================================
 
   if (node.subtitle === 'native') {
-    const resultPins = outputPins.filter(
-      (pin) => pin.name === 'ReturnValue' || pin.name === 'Success'
-    );
+    const resultPins = outputPins.filter((pin) => {
+      const name = pin.name.toLowerCase();
+
+      return (
+        name === 'returnvalue' ||
+        name === 'success'
+      );
+    });
 
     if (resultPins.length > 1) {
       throw new Error(
-        `Native call "${node.title}" содержит несколько result-пинов.`
+        `Pawn Codegen: Native call "${node.title}" содержит несколько ReturnValue/Success Pins.`
       );
     }
 
@@ -623,20 +640,27 @@ function ensureCallEmitted(
       outputPins[outputPins.length - 1] !== resultPin
     ) {
       throw new Error(
-        `Native call "${node.title}" должен размещать Success/ReturnValue ` +
-        `последним выходным пином.`
+        `Pawn Codegen: Native call "${node.title}" должен размещать Success/ReturnValue последним Output Pin.`
       );
     }
 
-    // Все выходы, кроме синтетического ReturnValue/Success,
-    // являются настоящими Pawn ref/out параметрами.
-    const refOutPins = outputPins.filter(
-      (pin) => pin !== resultPin
-    );
+    if (
+      resultPin &&
+      ['string', 'vector', 'vector2d'].includes(resultPin.type)
+    ) {
+      throw new Error(
+        `Pawn Codegen: Native call "${node.title}" не может возвращать массивный тип "${resultPin.type}".`
+      );
+    }
 
+    // Сначала ref/out buffers.
     const refOutArguments: string[] = [];
 
-    for (const pin of refOutPins) {
+    for (const pin of outputPins) {
+      if (pin === resultPin) {
+        continue;
+      }
+
       const tempName = createCallTemp(pin, ctx);
 
       refOutArguments.push(tempName);
@@ -652,16 +676,20 @@ function ensureCallEmitted(
       ...refOutArguments
     ].join(', ');
 
+    // Затем scalar ReturnValue / Success.
     if (resultPin) {
       const resultName = createCallTemp(
         resultPin,
-        ctx,
-        `${node.title}(${callArguments})`
+        ctx
       );
 
       ctx.temps.set(
         tempKey(node.id, resultPin.id),
         resultName
+      );
+
+      ctx.lines.push(
+        `${ctx.indent}${resultName} = ${node.title}(${callArguments});`
       );
     } else {
       ctx.lines.push(
@@ -672,21 +700,15 @@ function ensureCallEmitted(
     return;
   }
 
-  // ------------------------------------------------------------------------
+  // ========================================================================
   // USER FUNCTION CALL
-  //
-  // Layout:
-  // In
-  // Input arguments...
-  // Then
-  // Return value
-  // Ref/out parameters...
-  // ------------------------------------------------------------------------
+  // ========================================================================
 
   const returnPin = outputPins[0];
 
   const refOutPins = outputPins.slice(1);
 
+  // Сначала ref/out buffers.
   const refOutArguments: string[] = [];
 
   for (const pin of refOutPins) {
@@ -705,16 +727,20 @@ function ensureCallEmitted(
     ...refOutArguments
   ].join(', ');
 
+  // Затем scalar return.
   if (returnPin) {
     const resultName = createCallTemp(
       returnPin,
-      ctx,
-      `${node.title}(${callArguments})`
+      ctx
     );
 
     ctx.temps.set(
       tempKey(node.id, returnPin.id),
       resultName
+    );
+
+    ctx.lines.push(
+      `${ctx.indent}${resultName} = ${node.title}(${callArguments});`
     );
   } else {
     ctx.lines.push(
@@ -796,11 +822,56 @@ function exprFromOutput(
       case 'gte_int':
         return `(${resolveInput(g, node, 'A', pinDefaults, ctx)} >= ${resolveInput(g, node, 'B', pinDefaults, ctx)})`;
 
-      case 'make_vector':
-        return `{${resolveInput(g, node, 'X', pinDefaults, ctx)}, ${resolveInput(g, node, 'Y', pinDefaults, ctx)}, ${resolveInput(g, node, 'Z', pinDefaults, ctx)}}`;
+      case 'make_vector': {
+        if (pin.type !== 'vector') {
+          throw new Error(
+            `Pawn Codegen: MakeVector node "${node.id}" должен иметь Vector Output.`
+          );
+        }
 
-      case 'make_vector2d':
-        return `{${resolveInput(g, node, 'X', pinDefaults, ctx)}, ${resolveInput(g, node, 'Y', pinDefaults, ctx)}}`;
+        const components = [
+          resolveInput(g, node, 'X', pinDefaults, ctx),
+          resolveInput(g, node, 'Y', pinDefaults, ctx),
+          resolveInput(g, node, 'Z', pinDefaults, ctx)
+        ];
+
+        const tempName = createCallTemp(pin, ctx);
+
+        ctx.temps.set(key, tempName);
+
+        for (let index = 0; index < components.length; index++) {
+          ctx.lines.push(
+            `${ctx.indent}${tempName}[${index}] = ${components[index]};`
+          );
+        }
+
+        return tempName;
+      }
+
+      case 'make_vector2d': {
+        if (pin.type !== 'vector2d') {
+          throw new Error(
+            `Pawn Codegen: MakeVector2D node "${node.id}" должен иметь Vector2D Output.`
+          );
+        }
+
+        const components = [
+          resolveInput(g, node, 'X', pinDefaults, ctx),
+          resolveInput(g, node, 'Y', pinDefaults, ctx)
+        ];
+
+        const tempName = createCallTemp(pin, ctx);
+
+        ctx.temps.set(key, tempName);
+
+        for (let index = 0; index < components.length; index++) {
+          ctx.lines.push(
+            `${ctx.indent}${tempName}[${index}] = ${components[index]};`
+          );
+        }
+
+        return tempName;
+      }
 
       case 'break_vector':
       case 'break_vector2d': {
@@ -812,15 +883,15 @@ function exprFromOutput(
           ctx
         );
 
-        if (pin.name === 'X') {
+        if (pin.name.toLowerCase() === 'x') {
           return `${source}[0]`;
         }
 
-        if (pin.name === 'Y') {
+        if (pin.name.toLowerCase() === 'y') {
           return `${source}[1]`;
         }
 
-        if (pin.name === 'Z') {
+        if (pin.name.toLowerCase() === 'z') {
           return `${source}[2]`;
         }
 
@@ -870,6 +941,272 @@ function execTargets(g: Graph, nodeId: string, outPinName?: string): string[] {
     }
   }
   return result;
+}
+
+// ============================================================================
+// PAWN ARRAY ASSIGNMENTS
+// ============================================================================
+
+/**
+ * Получает один компонент Pawn Vector.
+ *
+ * Поддерживает:
+ * - literal: {1.0, 2.0, 3.0}
+ * - Pawn array: position
+ * - временный массив: _visual_tmp_0
+ */
+function pawnVectorComponent(
+  value: string,
+  index: number
+): string {
+  const normalized = value.trim();
+
+  if (!normalized) {
+    throw new Error(
+      'Pawn Codegen: невозможно получить компонент пустого Vector.'
+    );
+  }
+
+  if (
+    normalized.startsWith('{') &&
+    normalized.endsWith('}')
+  ) {
+    const components = normalized
+      .slice(1, -1)
+      .split(',')
+      .map((component) => component.trim());
+
+    const component = components[index];
+
+    if (!component) {
+      throw new Error(
+        `Pawn Codegen: Vector Literal не содержит компонент ${index}.`
+      );
+    }
+
+    return component;
+  }
+
+  return `${normalized}[${index}]`;
+}
+
+/**
+ * Копирует Pawn value в переменную или ref/out parameter.
+ *
+ * Pawn не поддерживает обычное присваивание массивов через "=".
+ */
+function emitPawnAssignment(
+  ctx: EmitCtx,
+  destination: string,
+  type: PinType,
+  value: string
+): void {
+  validatePawnIdentifier(destination);
+
+  switch (type) {
+    case 'string':
+      ctx.lines.push(
+        `${ctx.indent}format(${destination}, sizeof ${destination}, "%s", ${value});`
+      );
+      return;
+
+    case 'vector':
+    case 'vector2d': {
+      const componentCount = type === 'vector' ? 3 : 2;
+
+      for (let index = 0; index < componentCount; index++) {
+        const component = pawnVectorComponent(
+          value,
+          index
+        );
+
+        ctx.lines.push(
+          `${ctx.indent}${destination}[${index}] = ${component};`
+        );
+      }
+
+      return;
+    }
+
+    case 'exec':
+      throw new Error(
+        'Pawn Codegen: нельзя присвоить значение Execution-типа.'
+      );
+
+    case 'integer':
+    case 'boolean':
+    case 'float':
+      ctx.lines.push(
+        `${ctx.indent}${destination} = ${value};`
+      );
+      return;
+
+    default:
+      throw new Error(
+        `Pawn Codegen: неизвестный тип присваивания "${type}".`
+      );
+  }
+}
+
+// ============================================================================
+// EXECUTION FLOW ANALYSIS
+// ============================================================================
+
+/**
+ * Проверяет достижимость завершения функции без Return.
+ *
+ * Семантика совпадает с Rust PawnFunctionModuleEmitter:
+ * - Return -> нет fallthrough;
+ * - Branch -> fallthrough, если хотя бы один путь достигает Exit;
+ * - Sequence -> fallthrough, если все последовательные пути могут завершиться;
+ * - обычная операция -> fallthrough, если нет следующего узла
+ *   или следующий узел может завершиться.
+ */
+function canReachFallthrough(
+  g: Graph,
+  nodeId: string,
+  activePath = new Set<string>()
+): boolean {
+  const node = findNode(g, nodeId);
+
+  if (!node) {
+    throw new Error(
+      `Pawn Codegen: Control Flow ссылается на отсутствующий Node "${nodeId}".`
+    );
+  }
+
+  if (node.kind === 'return') {
+    return false;
+  }
+
+  if (activePath.has(nodeId)) {
+    // Циклы дополнительно отклоняются отдельной проверкой.
+    return false;
+  }
+
+  activePath.add(nodeId);
+
+  try {
+    if (node.kind === 'branch') {
+      const trueTargets = execTargets(g, nodeId, 'True');
+      const falseTargets = execTargets(g, nodeId, 'False');
+
+      const trueFallsThrough =
+        trueTargets.length === 0 ||
+        trueTargets.some((target) =>
+          canReachFallthrough(g, target, activePath)
+        );
+
+      const falseFallsThrough =
+        falseTargets.length === 0 ||
+        falseTargets.some((target) =>
+          canReachFallthrough(g, target, activePath)
+        );
+
+      return trueFallsThrough || falseFallsThrough;
+    }
+
+    if (node.kind === 'sequence') {
+      const targets = [
+        'Then 0',
+        'Then 1',
+        'Then 2',
+        'Then 3'
+      ].flatMap((pinName) =>
+        execTargets(g, nodeId, pinName)
+      );
+
+      return targets.every((target) =>
+        canReachFallthrough(g, target, activePath)
+      );
+    }
+
+    const targets = execTargets(g, nodeId);
+
+    if (targets.length === 0) {
+      return true;
+    }
+
+    return targets.some((target) =>
+      canReachFallthrough(g, target, activePath)
+    );
+  } finally {
+    activePath.delete(nodeId);
+  }
+}
+
+/**
+ * Запрещает Execution Flow циклы.
+ *
+ * Проверяются также изолированные компоненты графа,
+ * а не только цепочки, достижимые из Event/Function Entry.
+ */
+function assertAcyclicExecutionFlow(
+  g: Graph,
+  graphId: string
+): void {
+  const outgoing = new Map<string, string[]>();
+
+  for (const connection of g.connections) {
+    const sourceNode = findNode(g, connection.fromNode);
+    const targetNode = findNode(g, connection.toNode);
+
+    if (!sourceNode || !targetNode) {
+      continue;
+    }
+
+    const sourcePin = pinById(
+      sourceNode,
+      connection.fromPin
+    );
+
+    const targetPin = pinById(
+      targetNode,
+      connection.toPin
+    );
+
+    if (
+      sourcePin?.direction !== 'output' ||
+      sourcePin.type !== 'exec' ||
+      targetPin?.direction !== 'input' ||
+      targetPin.type !== 'exec'
+    ) {
+      continue;
+    }
+
+    const targets = outgoing.get(sourceNode.id) ?? [];
+
+    targets.push(targetNode.id);
+    outgoing.set(sourceNode.id, targets);
+  }
+
+  const active = new Set<string>();
+  const completed = new Set<string>();
+
+  function visit(nodeId: string): void {
+    if (active.has(nodeId)) {
+      throw new Error(
+        `Pawn Codegen: обнаружен циклический Execution Flow: graph=${graphId}, node=${nodeId}.`
+      );
+    }
+
+    if (completed.has(nodeId)) {
+      return;
+    }
+
+    active.add(nodeId);
+
+    for (const target of outgoing.get(nodeId) ?? []) {
+      visit(target);
+    }
+
+    active.delete(nodeId);
+    completed.add(nodeId);
+  }
+
+  for (const node of g.nodes) {
+    visit(node.id);
+  }
 }
 
 const EXEC_CODEGEN_NODE_KINDS = new Set([
@@ -994,14 +1331,48 @@ function emitNode(
 			for (const t of execTargets(g, nodeId)) emitNode(g, t, pinDefaults, ctx, visited, stopAtReturn, isEvent);
 			break;
 		}
-		case 'var_set': {
-			const dataPin = node.pins.find((p) => p.direction === 'input' && p.type !== 'exec');
-			const name = node.subtitle || dataPin?.name || 'var';
-			const v = dataPin ? resolveInput(g, node, dataPin.name, pinDefaults, ctx) : '0';
-			ctx.lines.push(`${ctx.indent}${name} = ${v};`);
-			for (const t of execTargets(g, nodeId)) emitNode(g, t, pinDefaults, ctx, visited, stopAtReturn, isEvent);
-			break;
-		}
+    case 'var_set': {
+      const dataPin = node.pins.find(
+        (pin) =>
+          pin.direction === 'input' &&
+          pin.type !== 'exec'
+      );
+
+      const name = node.subtitle || dataPin?.name || 'var';
+
+      validatePawnIdentifier(name);
+
+      const value = dataPin
+        ? resolveInput(g, node, dataPin.name, pinDefaults, ctx)
+        : '0';
+
+      if (dataPin) {
+        emitPawnAssignment(
+          ctx,
+          name,
+          dataPin.type,
+          value
+        );
+      } else {
+        ctx.lines.push(
+          `${ctx.indent}${name} = ${value};`
+        );
+      }
+
+      for (const target of execTargets(g, nodeId)) {
+        emitNode(
+          g,
+          target,
+          pinDefaults,
+          ctx,
+          visited,
+          stopAtReturn,
+          isEvent
+        );
+      }
+
+      break;
+    }
 		case 'delay': {
 			ctx.lines.push(
 				`${ctx.indent}// TODO delay ${resolveInput(g, node, 'Duration', pinDefaults, ctx)} ms`
@@ -1021,42 +1392,60 @@ function emitNode(
 }
 
 function emitReturn(
-g: Graph,
-retNode: GraphNode,
-pinDefaults: Record<string, string>,
-ctx: EmitCtx,
-isEvent = false // true для public-колбэков: они обязаны возвращать значение
+  g: Graph,
+  retNode: GraphNode,
+  pinDefaults: Record<string, string>,
+  ctx: EmitCtx,
+  isEvent = false
 ) {
-// Assign ref outs then return first data pin if any
-const dataIns = retNode.pins.filter((p) => p.direction === 'input' && p.type !== 'exec');
-if (dataIns.length === 0) {
-	// В событии голый return; даёт warning 209 — возвращаем 1
-	ctx.lines.push(`${ctx.indent}${isEvent ? 'return 1;' : 'return;'}`);
-	return;
-}
-// Convention matching generateFunction signature:
-// first output of fn = return value; rest = by-ref params already named as pins
-const retPin = dataIns[0];
-for (let i = 1; i < dataIns.length; i++) {
-	const p = dataIns[i];
-	const expr = resolveInput(g, retNode, p.name, pinDefaults, ctx);
-	if (p.type === 'string') {
-		// string arrays: use format/copy
-		ctx.lines.push(`${ctx.indent}format(${p.name}, sizeof ${p.name}, "%s", ${expr});`);
-	} else if (p.type === 'vector' || p.type === 'vector2d') {
-		// присваивание массива литералом {..} в Pawn запрещено — только поэлементно
-		const n = p.type === 'vector' ? 3 : 2;
-		const parts = expr.replace(/^\{|\}$/g, '').split(',').map((s) => s.trim());
-		while (parts.length < n) parts.push('0.0');
-		for (let k = 0; k < n; k++) {
-			ctx.lines.push(`${ctx.indent}${p.name}[${k}] = ${parts[k]};`);
-		}
-	} else {
-		ctx.lines.push(`${ctx.indent}${p.name} = ${expr};`);
-	}
-}
-const retExpr = resolveInput(g, retNode, retPin.name, pinDefaults, ctx);
-ctx.lines.push(`${ctx.indent}return ${retExpr};`);
+  const dataInputs = retNode.pins.filter(
+    (pin) =>
+      pin.direction === 'input' &&
+      pin.type !== 'exec'
+  );
+
+  if (dataInputs.length === 0) {
+    ctx.lines.push(
+      `${ctx.indent}${isEvent ? 'return 1;' : 'return;'}`
+    );
+
+    return;
+  }
+
+  const returnPin = dataInputs[0];
+
+  // Сначала записываем ref/out параметры.
+  for (let index = 1; index < dataInputs.length; index++) {
+    const pin = dataInputs[index];
+
+    const value = resolveInput(
+      g,
+      retNode,
+      pin.name,
+      pinDefaults,
+      ctx
+    );
+
+    emitPawnAssignment(
+      ctx,
+      pin.name,
+      pin.type,
+      value
+    );
+  }
+
+  // Затем обычный scalar return.
+  const returnValue = resolveInput(
+    g,
+    retNode,
+    returnPin.name,
+    pinDefaults,
+    ctx
+  );
+
+  ctx.lines.push(
+    `${ctx.indent}return ${returnValue};`
+  );
 }
 
 const PAWN_RESERVED_IDENTIFIERS = new Set([
@@ -1300,109 +1689,387 @@ function generateFunction(
     fn.outputs
   );
 
-  const retOut = fn.outputs[0];
+  const returnPin = fn.outputs[0];
 
   const lines: string[] = [];
 
   lines.push(signature);
   lines.push('{');
 
-  for (const loc of fn.localVariables) lines.push(`    ${pawnVarDecl(loc)}`);
+  // ------------------------------------------------------------------------
+  // LOCAL VARIABLES
+  // ------------------------------------------------------------------------
 
-  const entry = fn.nodes.find((n) => n.kind === 'entry');
-  const retNode = fn.nodes.find((n) => n.kind === 'return');
-  const ctx: EmitCtx = { lines, indent: '    ', temps: new Map(), tempCount: 0 };
+  for (const variable of fn.localVariables) {
+    lines.push(
+      `    ${pawnVarDecl(variable)}`
+    );
+  }
 
-  if (entry) {
-    for (const t of execTargets(g, entry.id)) {
-      const n = findNode(g, t);
-      if (n?.kind === 'return') {
-        emitReturn(g, n, pinDefaults, ctx);
-      } else {
-        emitNode(g, t, pinDefaults, ctx, new Set());
-      }
+  if (fn.localVariables.length > 0) {
+    lines.push('');
+  }
+
+  // ------------------------------------------------------------------------
+  // FUNCTION ENTRY
+  // ------------------------------------------------------------------------
+
+  const entryNodes = fn.nodes.filter(
+    (node) => node.kind === 'entry'
+  );
+
+  if (entryNodes.length !== 1) {
+    throw new Error(
+      `Pawn Codegen: функция "${fn.name}" должна иметь ровно один Entry Node. Найдено: ${entryNodes.length}.`
+    );
+  }
+
+  const entry = entryNodes[0];
+
+  const ctx: EmitCtx = {
+    lines,
+    indent: '    ',
+    temps: new Map(),
+    tempCount: 0
+  };
+
+  for (const target of execTargets(g, entry.id)) {
+    const node = findNode(g, target);
+
+    if (node?.kind === 'return') {
+      emitReturn(
+        g,
+        node,
+        pinDefaults,
+        ctx
+      );
+    } else {
+      emitNode(
+        g,
+        target,
+        pinDefaults,
+        ctx,
+        new Set()
+      );
     }
   }
 
-  // If nothing returned yet, default return
-  if (!lines.some((l) => l.trim().startsWith('return'))) {
-    if (retNode) {
-      emitReturn(g, retNode, pinDefaults, ctx);
-    } else if (retOut) {
-      lines.push(`    return ${literal(retOut.type)};`);
+  // ------------------------------------------------------------------------
+  // CFG FALLTHROUGH
+  // ------------------------------------------------------------------------
+
+  const entryTargets = execTargets(g, entry.id);
+
+  const canFallThrough =
+    entryTargets.length === 0 ||
+    entryTargets.some((target) =>
+      canReachFallthrough(g, target)
+    );
+
+  if (canFallThrough) {
+    if (returnPin) {
+      lines.push(
+        `    return ${literal(returnPin.type)};`
+      );
+    } else {
+      lines.push('    return;');
     }
   }
 
   lines.push('}');
+
   return lines;
 }
 
-const EVENT_MAP: Record<string, { sig: string; footer?: string[] }> = {
-  event_init: { sig: 'public OnGameModeInit()', footer: ['    return 1;'] },
-  event_exit: { sig: 'public OnGameModeExit()', footer: ['    return 1;'] },
+// ============================================================================
+// SA-MP EVENT CALLBACK CONTRACTS
+// ============================================================================
+
+type EventParameterContract = {
+  name: string;
+  type: PinType;
+};
+
+type EventCallbackContract = {
+  sig: string;
+  defaultReturn: '0' | '1';
+  parameters: readonly EventParameterContract[];
+};
+
+const EVENT_MAP: Record<string, EventCallbackContract> = {
+  event_init: {
+    sig: 'public OnGameModeInit()',
+    defaultReturn: '1',
+    parameters: []
+  },
+
+  event_exit: {
+    sig: 'public OnGameModeExit()',
+    defaultReturn: '1',
+    parameters: []
+  },
+
   event_request_class: {
     sig: 'public OnPlayerRequestClass(playerid, classid)',
-    footer: ['    return 1;']
+    defaultReturn: '1',
+    parameters: [
+      { name: 'playerid', type: 'integer' },
+      { name: 'classid', type: 'integer' }
+    ]
   },
-  event_connect: { sig: 'public OnPlayerConnect(playerid)', footer: ['    return 1;'] },
+
+  event_connect: {
+    sig: 'public OnPlayerConnect(playerid)',
+    defaultReturn: '1',
+    parameters: [
+      { name: 'playerid', type: 'integer' }
+    ]
+  },
+
   event_disconnect: {
     sig: 'public OnPlayerDisconnect(playerid, reason)',
-    footer: ['    return 1;']
+    defaultReturn: '1',
+    parameters: [
+      { name: 'playerid', type: 'integer' },
+      { name: 'reason', type: 'integer' }
+    ]
   },
-  event_spawn: { sig: 'public OnPlayerSpawn(playerid)', footer: ['    return 1;'] },
+
+  event_spawn: {
+    sig: 'public OnPlayerSpawn(playerid)',
+    defaultReturn: '1',
+    parameters: [
+      { name: 'playerid', type: 'integer' }
+    ]
+  },
+
   event_death: {
     sig: 'public OnPlayerDeath(playerid, killerid, reason)',
-    footer: ['    return 1;']
+    defaultReturn: '1',
+    parameters: [
+      { name: 'playerid', type: 'integer' },
+      { name: 'killerid', type: 'integer' },
+      { name: 'reason', type: 'integer' }
+    ]
   },
+
   event_text: {
     sig: 'public OnPlayerText(playerid, text[])',
-    footer: ['    return 1;']
+    defaultReturn: '1',
+    parameters: [
+      { name: 'playerid', type: 'integer' },
+      { name: 'text', type: 'string' }
+    ]
   },
+
   event_command: {
     sig: 'public OnPlayerCommandText(playerid, cmdtext[])',
-    footer: ['    return 0;']
+    defaultReturn: '0',
+    parameters: [
+      { name: 'playerid', type: 'integer' },
+      { name: 'cmdtext', type: 'string' }
+    ]
   },
+
   event_state: {
     sig: 'public OnPlayerStateChange(playerid, newstate, oldstate)',
-    footer: ['    return 1;']
+    defaultReturn: '1',
+    parameters: [
+      { name: 'playerid', type: 'integer' },
+      { name: 'newstate', type: 'integer' },
+      { name: 'oldstate', type: 'integer' }
+    ]
   },
+
   event_enter_vehicle: {
     sig: 'public OnPlayerEnterVehicle(playerid, vehicleid, ispassenger)',
-    footer: ['    return 1;']
+    defaultReturn: '1',
+    parameters: [
+      { name: 'playerid', type: 'integer' },
+      { name: 'vehicleid', type: 'integer' },
+      { name: 'ispassenger', type: 'boolean' }
+    ]
   },
+
   event_dialog: {
     sig: 'public OnDialogResponse(playerid, dialogid, response, listitem, inputtext[])',
-    footer: ['    return 1;']
+    defaultReturn: '1',
+    parameters: [
+      { name: 'playerid', type: 'integer' },
+      { name: 'dialogid', type: 'integer' },
+      { name: 'response', type: 'boolean' },
+      { name: 'listitem', type: 'integer' },
+      { name: 'inputtext', type: 'string' }
+    ]
   },
+
   event_key: {
     sig: 'public OnPlayerKeyStateChange(playerid, newkeys, oldkeys)',
-    footer: ['    return 1;']
+    defaultReturn: '1',
+    parameters: [
+      { name: 'playerid', type: 'integer' },
+      { name: 'newkeys', type: 'integer' },
+      { name: 'oldkeys', type: 'integer' }
+    ]
   },
+
   event_update: {
     sig: 'public OnPlayerUpdate(playerid)',
-    footer: ['    return 1;']
+    defaultReturn: '1',
+    parameters: [
+      { name: 'playerid', type: 'integer' }
+    ]
   },
-  event_vehicle_spawn: { sig: 'public OnVehicleSpawn(vehicleid)', footer: ['    return 1;'] },
-  event_vehicle_death: { sig: 'public OnVehicleDeath(vehicleid, killerid)', footer: ['    return 1;'] },
-  event_exit_vehicle: { sig: 'public OnPlayerExitVehicle(playerid, vehicleid)', footer: ['    return 1;'] },
-  event_checkpoint: { sig: 'public OnPlayerEnterCheckpoint(playerid)', footer: ['    return 1;'] },
-  event_leave_cp: { sig: 'public OnPlayerLeaveCheckpoint(playerid)', footer: ['    return 1;'] },
-  event_rcon: { sig: 'public OnRconCommand(cmd[])', footer: ['    return 1;'] },
-  event_request_spawn: { sig: 'public OnPlayerRequestSpawn(playerid)', footer: ['    return 1;'] },
-  event_click_player: { sig: 'public OnPlayerClickPlayer(playerid, clickedplayerid, source)', footer: ['    return 1;'] }
+
+  event_vehicle_spawn: {
+    sig: 'public OnVehicleSpawn(vehicleid)',
+    defaultReturn: '1',
+    parameters: [
+      { name: 'vehicleid', type: 'integer' }
+    ]
+  },
+
+  event_vehicle_death: {
+    sig: 'public OnVehicleDeath(vehicleid, killerid)',
+    defaultReturn: '1',
+    parameters: [
+      { name: 'vehicleid', type: 'integer' },
+      { name: 'killerid', type: 'integer' }
+    ]
+  },
+
+  event_exit_vehicle: {
+    sig: 'public OnPlayerExitVehicle(playerid, vehicleid)',
+    defaultReturn: '1',
+    parameters: [
+      { name: 'playerid', type: 'integer' },
+      { name: 'vehicleid', type: 'integer' }
+    ]
+  },
+
+  event_checkpoint: {
+    sig: 'public OnPlayerEnterCheckpoint(playerid)',
+    defaultReturn: '1',
+    parameters: [
+      { name: 'playerid', type: 'integer' }
+    ]
+  },
+
+  event_leave_cp: {
+    sig: 'public OnPlayerLeaveCheckpoint(playerid)',
+    defaultReturn: '1',
+    parameters: [
+      { name: 'playerid', type: 'integer' }
+    ]
+  },
+
+  event_rcon: {
+    sig: 'public OnRconCommand(cmd[])',
+    defaultReturn: '1',
+    parameters: [
+      { name: 'cmd', type: 'string' }
+    ]
+  },
+
+  event_request_spawn: {
+    sig: 'public OnPlayerRequestSpawn(playerid)',
+    defaultReturn: '1',
+    parameters: [
+      { name: 'playerid', type: 'integer' }
+    ]
+  },
+
+  event_click_player: {
+    sig: 'public OnPlayerClickPlayer(playerid, clickedplayerid, source)',
+    defaultReturn: '1',
+    parameters: [
+      { name: 'playerid', type: 'integer' },
+      { name: 'clickedplayerid', type: 'integer' },
+      { name: 'source', type: 'integer' }
+    ]
+  }
 };
+
+/**
+ * Публичное представление Event ABI.
+ *
+ * Используется parity tests и инструментами редактора.
+ */
+export function getPawnEventContract(kind: string):
+  | {
+      signature: string;
+      defaultReturn: string;
+      parameters: EventParameterContract[];
+    }
+  | undefined {
+  const contract = EVENT_MAP[kind];
+
+  if (!contract) {
+    return undefined;
+  }
+
+  return {
+    signature: contract.sig,
+    defaultReturn: contract.defaultReturn,
+    parameters: contract.parameters.map((parameter) => ({
+      ...parameter
+    }))
+  };
+}
+
+/**
+ * Проверяет конкретный контракт Node Pin.
+ */
+function assertGraphPin(
+  node: GraphNode,
+  direction: Pin['direction'],
+  name: string,
+  type: PinType
+): void {
+  const pins = node.pins.filter(
+    (pin) =>
+      pin.direction === direction &&
+      pin.name.toLowerCase() === name.toLowerCase()
+  );
+
+  if (
+    pins.length !== 1 ||
+    pins[0].type !== type
+  ) {
+    throw new Error(
+      `Pawn Codegen: Node "${node.id}" (${node.kind}) ` +
+      `должен иметь один ${direction} Pin ${name}:${type}.`
+    );
+  }
+}
 
 function assertVisualCodegenContracts(project: VisualProject): void {
   const graphs = [
-    project.eventGraph,
-    ...project.functions
+    {
+      id: 'eventGraph',
+      graph: project.eventGraph
+    },
+    ...project.functions.map((fn) => ({
+      id: `function:${fn.id}`,
+      graph: fn
+    }))
   ];
 
-  const nodes = graphs.flatMap((graph) => graph.nodes);
+  const nodes = graphs.flatMap(
+    ({ graph }) => graph.nodes
+  );
 
-  // ------------------------------------------------------------------------
-  // DELAY
-  // ------------------------------------------------------------------------
+  // ========================================================================
+  // EXECUTION FLOW CYCLES
+  // ========================================================================
+
+  for (const { id, graph } of graphs) {
+    assertAcyclicExecutionFlow(graph, id);
+  }
+
+  // ========================================================================
+  // UNSUPPORTED DELAY
+  // ========================================================================
 
   const delayNode = nodes.find(
     (node) => node.kind === 'delay'
@@ -1411,73 +2078,447 @@ function assertVisualCodegenContracts(project: VisualProject): void {
   if (delayNode) {
     throw new Error(
       `Pawn Codegen: Delay node "${delayNode.id}" пока не поддерживается. ` +
-      `Асинхронная реализация через SetTimerEx ещё не подключена.`
+      'Асинхронная реализация через SetTimerEx ещё не подключена.'
     );
   }
 
-  // ------------------------------------------------------------------------
-  // PAWN FUNCTION RETURN ABI
-  //
-  // Pawn не возвращает массивы обычным return.
-  // Строки и векторы должны использовать ref/out.
-  // ------------------------------------------------------------------------
+  // ========================================================================
+  // FUNCTION ABI / ENTRY / RETURN
+  // ========================================================================
 
   for (const fn of project.functions) {
-    const returnPin = fn.outputs.find(
-      (pin) => pin.type !== 'exec'
+    // Проверяем Pawn Function Signature.
+    formatPawnFunctionSignature(
+      fn.name,
+      fn.inputs,
+      fn.outputs
     );
 
-    if (
-      returnPin &&
-      ['string', 'vector', 'vector2d'].includes(returnPin.type)
-    ) {
+    const entries = fn.nodes.filter(
+      (node) => node.kind === 'entry'
+    );
+
+    if (entries.length !== 1) {
       throw new Error(
-        `Pawn Codegen: функция "${fn.name}" не может возвращать ` +
-        `массивный тип "${returnPin.type}". Используй ref/out-параметр.`
+        `Pawn Codegen: функция "${fn.name}" должна иметь ровно один Entry Node. Найдено: ${entries.length}.`
       );
+    }
+
+    const entryDataOutputs = entries[0].pins.filter(
+      (pin) =>
+        pin.direction === 'output' &&
+        pin.type !== 'exec'
+    );
+
+    if (entryDataOutputs.length !== fn.inputs.length) {
+      throw new Error(
+        `Pawn Codegen: Function Entry "${fn.name}" имеет неправильное количество параметров.`
+      );
+    }
+
+    for (let index = 0; index < fn.inputs.length; index++) {
+      const actual = entryDataOutputs[index];
+      const expected = fn.inputs[index];
+
+      if (
+        actual.name.toLowerCase() !== expected.name.toLowerCase() ||
+        actual.type !== expected.type
+      ) {
+        throw new Error(
+          `Pawn Codegen: Function Entry "${fn.name}" не совпадает с ABI параметром "${expected.name}".`
+        );
+      }
+    }
+
+    // Каждый Return Node обязан соответствовать Function Outputs:
+    // outputs[0] — scalar return, outputs[1..] — ref/out.
+    for (const node of fn.nodes) {
+      if (node.kind !== 'return') {
+        continue;
+      }
+
+      const dataInputs = node.pins.filter(
+        (pin) =>
+          pin.direction === 'input' &&
+          pin.type !== 'exec'
+      );
+
+      if (dataInputs.length !== fn.outputs.length) {
+        throw new Error(
+          `Pawn Codegen: Return Node "${node.id}" функции "${fn.name}" ` +
+          `имеет ${dataInputs.length} Data Inputs, ожидалось ${fn.outputs.length}.`
+        );
+      }
+
+      for (let index = 0; index < fn.outputs.length; index++) {
+        const actual = dataInputs[index];
+        const expected = fn.outputs[index];
+
+        if (
+          actual.name.toLowerCase() !== expected.name.toLowerCase() ||
+          actual.type !== expected.type
+        ) {
+          throw new Error(
+            `Pawn Codegen: Return Node "${node.id}" не соответствует ` +
+            `Function Output "${expected.name}".`
+          );
+        }
+      }
+    }
+
+    // Проверяем Local Variables до начала генерации тела.
+    for (const variable of fn.localVariables) {
+      pawnVarDecl(variable);
     }
   }
 
-  // ------------------------------------------------------------------------
-  // NATIVE RETURN ABI
-  // ------------------------------------------------------------------------
+  // ========================================================================
+  // NATIVE / USER FUNCTION CALL ABI
+  // ========================================================================
 
   for (const node of nodes) {
-    if (
-      node.kind !== 'call' ||
-      node.subtitle !== 'native'
-    ) {
+    if (node.kind !== 'call') {
       continue;
     }
 
-    const resultPin = node.pins.find(
+    validatePawnIdentifier(node.title);
+
+    const inputPins = node.pins.filter(
+      (pin) =>
+        pin.direction === 'input' &&
+        pin.type !== 'exec'
+    );
+
+    const outputPins = node.pins.filter(
       (pin) =>
         pin.direction === 'output' &&
-        (pin.name === 'ReturnValue' || pin.name === 'Success')
+        pin.type !== 'exec'
+    );
+
+    // ----------------------------------------------------------------------
+    // NATIVE CALL
+    // ----------------------------------------------------------------------
+
+    if (node.subtitle === 'native') {
+      const resultPins = outputPins.filter((pin) => {
+        const name = pin.name.toLowerCase();
+
+        return (
+          name === 'returnvalue' ||
+          name === 'success'
+        );
+      });
+
+      if (resultPins.length > 1) {
+        throw new Error(
+          `Pawn Codegen: Native call "${node.title}" содержит несколько ReturnValue/Success Pins.`
+        );
+      }
+
+      const resultPin = resultPins[0];
+
+      if (
+        resultPin &&
+        outputPins[outputPins.length - 1] !== resultPin
+      ) {
+        throw new Error(
+          `Pawn Codegen: Native call "${node.title}" должен размещать Success/ReturnValue последним Output Pin.`
+        );
+      }
+
+      if (
+        resultPin &&
+        ['string', 'vector', 'vector2d'].includes(resultPin.type)
+      ) {
+        throw new Error(
+          `Pawn Codegen: Native call "${node.title}" содержит недопустимый массивный ReturnValue.`
+        );
+      }
+
+      continue;
+    }
+
+    // ----------------------------------------------------------------------
+    // USER FUNCTION CALL
+    // ----------------------------------------------------------------------
+
+    const functionId = node.functionId;
+
+    if (!functionId) {
+      throw new Error(
+        `Pawn Codegen: FunctionCall "${node.id}" не содержит Function ID.`
+      );
+    }
+
+    const fn = project.functions.find(
+      (candidate) => candidate.id === functionId
+    );
+
+    if (!fn) {
+      throw new Error(
+        `Pawn Codegen: FunctionCall "${node.id}" ссылается на отсутствующую функцию "${functionId}".`
+      );
+    }
+
+    if (node.title !== fn.name) {
+      throw new Error(
+        `Pawn Codegen: FunctionCall "${node.id}" имеет устаревшее имя "${node.title}", ожидалось "${fn.name}".`
+      );
+    }
+
+    if (inputPins.length !== fn.inputs.length) {
+      throw new Error(
+        `Pawn Codegen: FunctionCall "${fn.name}" имеет неправильное количество Input Pins.`
+      );
+    }
+
+    if (outputPins.length !== fn.outputs.length) {
+      throw new Error(
+        `Pawn Codegen: FunctionCall "${fn.name}" имеет неправильное количество Output Pins.`
+      );
+    }
+
+    for (let index = 0; index < fn.inputs.length; index++) {
+      const actual = inputPins[index];
+      const expected = fn.inputs[index];
+
+      if (
+        actual.name.toLowerCase() !== expected.name.toLowerCase() ||
+        actual.type !== expected.type
+      ) {
+        throw new Error(
+          `Pawn Codegen: FunctionCall "${fn.name}" Input ABI не совпадает с параметром "${expected.name}".`
+        );
+      }
+    }
+
+    for (let index = 0; index < fn.outputs.length; index++) {
+      const actual = outputPins[index];
+      const expected = fn.outputs[index];
+
+      if (
+        actual.name.toLowerCase() !== expected.name.toLowerCase() ||
+        actual.type !== expected.type
+      ) {
+        throw new Error(
+          `Pawn Codegen: FunctionCall "${fn.name}" Output ABI не совпадает с параметром "${expected.name}".`
+        );
+      }
+    }
+  }
+
+  // ========================================================================
+  // GET PLAYER NAME
+  // ========================================================================
+
+  for (const node of nodes) {
+    if (node.kind !== 'get_name') {
+      continue;
+    }
+
+    const inputs = node.pins.filter(
+      (pin) =>
+        pin.direction === 'input' &&
+        pin.type !== 'exec'
+    );
+
+    const outputs = node.pins.filter(
+      (pin) =>
+        pin.direction === 'output' &&
+        pin.type !== 'exec'
     );
 
     if (
-      resultPin &&
-      ['string', 'vector', 'vector2d'].includes(resultPin.type)
+      inputs.length !== 1 ||
+      inputs[0].name.toLowerCase() !== 'playerid' ||
+      inputs[0].type !== 'integer'
     ) {
       throw new Error(
-        `Pawn Codegen: native call "${node.title}" содержит ` +
-        `недопустимый массивный return type "${resultPin.type}".`
+        `Pawn Codegen: GetPlayerName "${node.id}" должен иметь Integer Input playerid.`
+      );
+    }
+
+    if (
+      outputs.length !== 1 ||
+      outputs[0].name.toLowerCase() !== 'name' ||
+      outputs[0].type !== 'string'
+    ) {
+      throw new Error(
+        `Pawn Codegen: GetPlayerName "${node.id}" должен иметь String Output Name.`
       );
     }
   }
 
-  // ------------------------------------------------------------------------
-  // EVENT MAP
-  // ------------------------------------------------------------------------
+  // ========================================================================
+  // EXPRESSION / DATA FLOW CONTRACTS
+  // ========================================================================
+
+  const binaryContracts: Record<
+    string,
+    {
+      inputType: PinType;
+      outputType: PinType;
+    }
+  > = {
+    add_int: {
+      inputType: 'integer',
+      outputType: 'integer'
+    },
+    sub_int: {
+      inputType: 'integer',
+      outputType: 'integer'
+    },
+    mul_int: {
+      inputType: 'integer',
+      outputType: 'integer'
+    },
+    div_int: {
+      inputType: 'integer',
+      outputType: 'integer'
+    },
+    add_float: {
+      inputType: 'float',
+      outputType: 'float'
+    },
+    eq_int: {
+      inputType: 'integer',
+      outputType: 'boolean'
+    },
+    neq_int: {
+      inputType: 'integer',
+      outputType: 'boolean'
+    },
+    lt_int: {
+      inputType: 'integer',
+      outputType: 'boolean'
+    },
+    lte_int: {
+      inputType: 'integer',
+      outputType: 'boolean'
+    },
+    gt_int: {
+      inputType: 'integer',
+      outputType: 'boolean'
+    },
+    gte_int: {
+      inputType: 'integer',
+      outputType: 'boolean'
+    }
+  };
+
+  for (const node of nodes) {
+    const binary = binaryContracts[node.kind];
+
+    if (binary) {
+      assertGraphPin(node, 'input', 'A', binary.inputType);
+      assertGraphPin(node, 'input', 'B', binary.inputType);
+      assertGraphPin(node, 'output', 'Result', binary.outputType);
+    }
+
+    switch (node.kind) {
+      case 'make_vector':
+        assertGraphPin(node, 'input', 'X', 'float');
+        assertGraphPin(node, 'input', 'Y', 'float');
+        assertGraphPin(node, 'input', 'Z', 'float');
+        assertGraphPin(node, 'output', 'Vector', 'vector');
+        break;
+
+      case 'break_vector':
+        assertGraphPin(node, 'input', 'Vector', 'vector');
+        assertGraphPin(node, 'output', 'X', 'float');
+        assertGraphPin(node, 'output', 'Y', 'float');
+        assertGraphPin(node, 'output', 'Z', 'float');
+        break;
+
+      case 'make_vector2d':
+        assertGraphPin(node, 'input', 'X', 'float');
+        assertGraphPin(node, 'input', 'Y', 'float');
+        assertGraphPin(node, 'output', 'Vector2D', 'vector2d');
+        break;
+
+      case 'break_vector2d':
+        assertGraphPin(node, 'input', 'Vector2D', 'vector2d');
+        assertGraphPin(node, 'output', 'X', 'float');
+        assertGraphPin(node, 'output', 'Y', 'float');
+        break;
+    }
+  }
+
+  // ========================================================================
+  // EVENT CALLBACK ABI
+  // ========================================================================
 
   for (const node of project.eventGraph.nodes) {
-    if (
-      node.kind.startsWith('event_') &&
-      !EVENT_MAP[node.kind]
-    ) {
+    if (!node.kind.startsWith('event_')) {
+      continue;
+    }
+
+    const contract = EVENT_MAP[node.kind];
+
+    if (!contract) {
       throw new Error(
         `Pawn Codegen: событие "${node.kind}" не имеет EVENT_MAP contract.`
+      );
+    }
+
+    const execOutputs = node.pins.filter(
+      (pin) =>
+        pin.direction === 'output' &&
+        pin.type === 'exec'
+    );
+
+    if (
+      execOutputs.length !== 1 ||
+      execOutputs[0].name !== 'Then'
+    ) {
+      throw new Error(
+        `Pawn Codegen: Event "${node.kind}" должен иметь ровно один Exec Output Then.`
+      );
+    }
+
+    const actualParameters = node.pins.filter(
+      (pin) =>
+        pin.direction === 'output' &&
+        pin.type !== 'exec'
+    );
+
+    if (actualParameters.length !== contract.parameters.length) {
+      throw new Error(
+        `Pawn Codegen: Event "${node.kind}" имеет неправильное количество параметров.`
+      );
+    }
+
+    for (let index = 0; index < contract.parameters.length; index++) {
+      const actual = actualParameters[index];
+      const expected = contract.parameters[index];
+
+      if (
+        actual.name !== expected.name ||
+        actual.type !== expected.type
+      ) {
+        throw new Error(
+          `Pawn Codegen: Event "${node.kind}" не соответствует ` +
+          `Callback ABI параметру "${expected.name}".`
+        );
+      }
+    }
+  }
+
+  // Event Return не имеет пользовательского Data Return ABI.
+  for (const node of project.eventGraph.nodes) {
+    if (node.kind !== 'return') {
+      continue;
+    }
+
+    const dataInputs = node.pins.filter(
+      (pin) =>
+        pin.direction === 'input' &&
+        pin.type !== 'exec'
+    );
+
+    if (dataInputs.length > 0) {
+      throw new Error(
+        `Pawn Codegen: Event Return Node "${node.id}" не может содержать Data Inputs.`
       );
     }
   }
@@ -1525,7 +2566,9 @@ export function generatePawnCode(
         }
       }
     }
-    if (meta.footer) lines.push(...meta.footer);
+    lines.push(
+      `    return ${meta.defaultReturn};`
+    );
     lines.push('}');
     lines.push('');
   }

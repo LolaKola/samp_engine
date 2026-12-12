@@ -1,0 +1,196 @@
+{
+  "events": [
+    {
+      "kind": "event_init",
+      "signature": "public OnGameModeInit()",
+      "defaultReturn": "1",
+      "parameters": []
+    },
+    {
+      "kind": "event_exit",
+      "signature": "public OnGameModeExit()",
+      "defaultReturn": "1",
+      "parameters": []
+    },
+    {
+      "kind": "event_request_class",
+      "signature": "public OnPlayerRequestClass(playerid, classid)",
+      "defaultReturn": "1",
+      "parameters": [
+        { "name": "playerid", "type": "integer" },
+        { "name": "classid", "type": "integer" }
+      ]
+    },
+    {
+      "kind": "event_connect",
+      "signature": "public OnPlayerConnect(playerid)",
+      "defaultReturn": "1",
+      "parameters": [
+        { "name": "playerid", "type": "integer" }
+      ]
+    },
+    {
+      "kind": "event_disconnect",
+      "signature": "public OnPlayerDisconnect(playerid, reason)",
+      "defaultReturn": "1",
+      "parameters": [
+        { "name": "playerid", "type": "integer" },
+        { "name": "reason", "type": "integer" }
+      ]
+    },
+    {
+      "kind": "event_spawn",
+      "signature": "public OnPlayerSpawn(playerid)",
+      "defaultReturn": "1",
+      "parameters": [
+        { "name": "playerid", "type": "integer" }
+      ]
+    },
+    {
+      "kind": "event_death",
+      "signature": "public OnPlayerDeath(playerid, killerid, reason)",
+      "defaultReturn": "1",
+      "parameters": [
+        { "name": "playerid", "type": "integer" },
+        { "name": "killerid", "type": "integer" },
+        { "name": "reason", "type": "integer" }
+      ]
+    },
+    {
+      "kind": "event_text",
+      "signature": "public OnPlayerText(playerid, text[])",
+      "defaultReturn": "1",
+      "parameters": [
+        { "name": "playerid", "type": "integer" },
+        { "name": "text", "type": "string" }
+      ]
+    },
+    {
+      "kind": "event_command",
+      "signature": "public OnPlayerCommandText(playerid, cmdtext[])",
+      "defaultReturn": "0",
+      "parameters": [
+        { "name": "playerid", "type": "integer" },
+        { "name": "cmdtext", "type": "string" }
+      ]
+    },
+    {
+      "kind": "event_state",
+      "signature": "public OnPlayerStateChange(playerid, newstate, oldstate)",
+      "defaultReturn": "1",
+      "parameters": [
+        { "name": "playerid", "type": "integer" },
+        { "name": "newstate", "type": "integer" },
+        { "name": "oldstate", "type": "integer" }
+      ]
+    },
+    {
+      "kind": "event_enter_vehicle",
+      "signature": "public OnPlayerEnterVehicle(playerid, vehicleid, ispassenger)",
+      "defaultReturn": "1",
+      "parameters": [
+        { "name": "playerid", "type": "integer" },
+        { "name": "vehicleid", "type": "integer" },
+        { "name": "ispassenger", "type": "boolean" }
+      ]
+    },
+    {
+      "kind": "event_dialog",
+      "signature": "public OnDialogResponse(playerid, dialogid, response, listitem, inputtext[])",
+      "defaultReturn": "1",
+      "parameters": [
+        { "name": "playerid", "type": "integer" },
+        { "name": "dialogid", "type": "integer" },
+        { "name": "response", "type": "boolean" },
+        { "name": "listitem", "type": "integer" },
+        { "name": "inputtext", "type": "string" }
+      ]
+    },
+    {
+      "kind": "event_key",
+      "signature": "public OnPlayerKeyStateChange(playerid, newkeys, oldkeys)",
+      "defaultReturn": "1",
+      "parameters": [
+        { "name": "playerid", "type": "integer" },
+        { "name": "newkeys", "type": "integer" },
+        { "name": "oldkeys", "type": "integer" }
+      ]
+    },
+    {
+      "kind": "event_update",
+      "signature": "public OnPlayerUpdate(playerid)",
+      "defaultReturn": "1",
+      "parameters": [
+        { "name": "playerid", "type": "integer" }
+      ]
+    },
+    {
+      "kind": "event_vehicle_spawn",
+      "signature": "public OnVehicleSpawn(vehicleid)",
+      "defaultReturn": "1",
+      "parameters": [
+        { "name": "vehicleid", "type": "integer" }
+      ]
+    },
+    {
+      "kind": "event_vehicle_death",
+      "signature": "public OnVehicleDeath(vehicleid, killerid)",
+      "defaultReturn": "1",
+      "parameters": [
+        { "name": "vehicleid", "type": "integer" },
+        { "name": "killerid", "type": "integer" }
+      ]
+    },
+    {
+      "kind": "event_exit_vehicle",
+      "signature": "public OnPlayerExitVehicle(playerid, vehicleid)",
+      "defaultReturn": "1",
+      "parameters": [
+        { "name": "playerid", "type": "integer" },
+        { "name": "vehicleid", "type": "integer" }
+      ]
+    },
+    {
+      "kind": "event_checkpoint",
+      "signature": "public OnPlayerEnterCheckpoint(playerid)",
+      "defaultReturn": "1",
+      "parameters": [
+        { "name": "playerid", "type": "integer" }
+      ]
+    },
+    {
+      "kind": "event_leave_cp",
+      "signature": "public OnPlayerLeaveCheckpoint(playerid)",
+      "defaultReturn": "1",
+      "parameters": [
+        { "name": "playerid", "type": "integer" }
+      ]
+    },
+    {
+      "kind": "event_rcon",
+      "signature": "public OnRconCommand(cmd[])",
+      "defaultReturn": "1",
+      "parameters": [
+        { "name": "cmd", "type": "string" }
+      ]
+    },
+    {
+      "kind": "event_request_spawn",
+      "signature": "public OnPlayerRequestSpawn(playerid)",
+      "defaultReturn": "1",
+      "parameters": [
+        { "name": "playerid", "type": "integer" }
+      ]
+    },
+    {
+      "kind": "event_click_player",
+      "signature": "public OnPlayerClickPlayer(playerid, clickedplayerid, source)",
+      "defaultReturn": "1",
+      "parameters": [
+        { "name": "playerid", "type": "integer" },
+        { "name": "clickedplayerid", "type": "integer" },
+        { "name": "source", "type": "integer" }
+      ]
+    }
+  ]
+}
