@@ -20,6 +20,7 @@ pub mod lexer;
 pub mod parser;
 pub mod semantic;
 pub mod symbols;
+pub mod workspace;
 
 pub use lexer::{
     lex, LexResult, Lexer, OperatorKind, PawnKeyword, PreprocessorDirective, PunctuationKind,
@@ -54,4 +55,11 @@ pub use analysis::{
 pub use language_services::{
     PawnCompletionItem, PawnCompletionKind, PawnDefinitionLocation, PawnDocumentSymbol,
     PawnHoverInfo, PawnReferenceLocation,
+};
+
+pub use workspace::{
+    PawnWorkspaceIndex, WorkspaceDependencyGraph, WorkspaceDocument, WorkspaceDocumentKind,
+    WorkspaceError, WorkspaceReference, WorkspaceReferenceIndex, WorkspaceReferenceLocation,
+    WorkspaceSymbol, WorkspaceSymbolId, WorkspaceSymbolIndex, WorkspaceSymbolKind,
+    WorkspaceSymbolLocation, WorkspaceUpdate,
 };

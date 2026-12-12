@@ -5,7 +5,7 @@ use crate::diagnostics::{SourcePosition, SourceRange};
 use super::analysis::PawnAnalysisResult;
 use super::ast::{Declaration, FunctionPrototype};
 use super::include_index::IndexedPawnSymbol;
-use super::symbols::{ScopeId, Symbol, SymbolId, SymbolKind};
+use super::symbols::{ScopeId, Symbol, SymbolKind};
 
 // ============================================================================
 // PUBLIC MODELS
@@ -173,7 +173,6 @@ impl PawnAnalysisResult {
         None
     }
 
-
     /// Ищет локальный символ по позиции объявления или ссылки.
     ///
     /// Важно:
@@ -206,8 +205,7 @@ impl PawnAnalysisResult {
         // Не используем диапазон объявления как область поиска курсора:
         // он может включать тело функции и вложенные выражения.
         let token = self.lex.tokens.iter().find(|token| {
-            token.kind == super::lexer::TokenKind::Identifier
-                && token.range.contains(position)
+            token.kind == super::lexer::TokenKind::Identifier && token.range.contains(position)
         })?;
 
         // 3. Ищем символ только по совпадающему имени и диапазону
@@ -234,7 +232,6 @@ impl PawnAnalysisResult {
             is_declaration || is_definition
         })
     }
-
 
     fn local_definition(&self, symbol: &Symbol) -> PawnDefinitionLocation {
         PawnDefinitionLocation {
