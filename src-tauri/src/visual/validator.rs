@@ -480,23 +480,12 @@ fn validate_graph_node_references(
     local_variable_owners: &std::collections::HashMap<String, String>,
     function_ids: &std::collections::HashSet<String>,
 ) -> Result<(), String> {
-    let nodes = visual_graph_array_field(
-        graph,
-        "nodes",
-        context,
-        MAX_VISUAL_GRAPH_NODES,
-    )?;
+    let nodes = visual_graph_array_field(graph, "nodes", context, MAX_VISUAL_GRAPH_NODES)?;
 
     for (index, node) in nodes.iter().enumerate() {
         let node_context = format!("{context}.nodes[{index}]");
 
-        let kind = visual_graph_string_field(
-            node,
-            "kind",
-            &node_context,
-            128,
-            false,
-        )?;
+        let kind = visual_graph_string_field(node, "kind", &node_context, 128, false)?;
 
         // --------------------------------------------------------------------
         // VARIABLE REFERENCES
@@ -506,16 +495,10 @@ fn validate_graph_node_references(
             Some(value) => {
                 let variable_id = value
                     .as_str()
-                    .ok_or_else(|| {
-                        format!(
-                            "{node_context}.varId должен быть строкой"
-                        )
-                    })?;
+                    .ok_or_else(|| format!("{node_context}.varId должен быть строкой"))?;
 
                 if variable_id.trim().is_empty() {
-                    return Err(format!(
-                        "{node_context}.varId не может быть пустым"
-                    ));
+                    return Err(format!("{node_context}.varId не может быть пустым"));
                 }
 
                 if !matches!(kind, "var_get" | "var_set") {
@@ -528,9 +511,7 @@ fn validate_graph_node_references(
                 // Глобальные переменные доступны из любого графа.
                 if global_variable_ids.contains(variable_id) {
                     // Ссылка корректна.
-                } else if let Some(owner_function_id) =
-                    local_variable_owners.get(variable_id)
-                {
+                } else if let Some(owner_function_id) = local_variable_owners.get(variable_id) {
                     // Локальная переменная доступна только в своём графе.
                     if current_function_id != Some(owner_function_id.as_str()) {
                         return Err(format!(
@@ -562,16 +543,10 @@ fn validate_graph_node_references(
             Some(value) => {
                 let function_id = value
                     .as_str()
-                    .ok_or_else(|| {
-                        format!(
-                            "{node_context}.functionId должен быть строкой"
-                        )
-                    })?;
+                    .ok_or_else(|| format!("{node_context}.functionId должен быть строкой"))?;
 
                 if function_id.trim().is_empty() {
-                    return Err(format!(
-                        "{node_context}.functionId не может быть пустым"
-                    ));
+                    return Err(format!("{node_context}.functionId не может быть пустым"));
                 }
 
                 if kind != "call" {
@@ -582,9 +557,7 @@ fn validate_graph_node_references(
                 }
 
                 if !function_ids.contains(function_id) {
-                    return Err(format!(
-                        "Неизвестная функция {function_id}: {node_context}"
-                    ));
+                    return Err(format!("Неизвестная функция {function_id}: {node_context}"));
                 }
             }
 
@@ -593,9 +566,7 @@ fn validate_graph_node_references(
             //
             // Обычный Function Call обязан ссылаться на функцию проекта.
             None if kind == "call" => {
-                let subtitle = node
-                    .get("subtitle")
-                    .and_then(serde_json::Value::as_str);
+                let subtitle = node.get("subtitle").and_then(serde_json::Value::as_str);
 
                 if subtitle != Some("native") {
                     return Err(format!(
@@ -645,12 +616,7 @@ fn read_visual_function_signature(
     context: &str,
     expected_direction: &str,
 ) -> Result<Vec<(String, String)>, String> {
-    let pins = visual_graph_array_field(
-        function,
-        key,
-        context,
-        MAX_VISUAL_GRAPH_PINS,
-    )?;
+    let pins = visual_graph_array_field(function, key, context, MAX_VISUAL_GRAPH_PINS)?;
 
     let mut names = std::collections::HashSet::<String>::new();
     let mut result = Vec::with_capacity(pins.len());
@@ -658,16 +624,9 @@ fn read_visual_function_signature(
     for (index, pin) in pins.iter().enumerate() {
         let pin_context = format!("{context}.{key}[{index}]");
 
-        let (_, pin_type, direction) =
-            validate_visual_graph_pin(pin, &pin_context)?;
+        let (_, pin_type, direction) = validate_visual_graph_pin(pin, &pin_context)?;
 
-        let name = visual_graph_string_field(
-            pin,
-            "name",
-            &pin_context,
-            256,
-            false,
-        )?;
+        let name = visual_graph_string_field(pin, "name", &pin_context, 256, false)?;
 
         if direction != expected_direction {
             return Err(format!(
@@ -688,15 +647,10 @@ fn read_visual_function_signature(
         let normalized_name = name.to_ascii_lowercase();
 
         if !names.insert(normalized_name) {
-            return Err(format!(
-                "Повторяющееся имя параметра {name}: {pin_context}"
-            ));
+            return Err(format!("Повторяющееся имя параметра {name}: {pin_context}"));
         }
 
-        result.push((
-            name.to_string(),
-            pin_type,
-        ));
+        result.push((name.to_string(), pin_type));
     }
 
     Ok(result)
@@ -725,11 +679,7 @@ fn append_visual_signature_pins(
     direction: &str,
 ) {
     for (name, pin_type) in signature {
-        target.push(expected_visual_node_pin(
-            name,
-            pin_type,
-            direction,
-        ));
+        target.push(expected_visual_node_pin(name, pin_type, direction));
     }
 }
 
@@ -746,29 +696,13 @@ fn expected_visual_function_call_pins(
 ) -> Vec<(String, String, String)> {
     let mut expected = Vec::new();
 
-    expected.push(expected_visual_node_pin(
-        "In",
-        "exec",
-        "input",
-    ));
+    expected.push(expected_visual_node_pin("In", "exec", "input"));
 
-    append_visual_signature_pins(
-        &mut expected,
-        &contract.inputs,
-        "input",
-    );
+    append_visual_signature_pins(&mut expected, &contract.inputs, "input");
 
-    expected.push(expected_visual_node_pin(
-        "Then",
-        "exec",
-        "output",
-    ));
+    expected.push(expected_visual_node_pin("Then", "exec", "output"));
 
-    append_visual_signature_pins(
-        &mut expected,
-        &contract.outputs,
-        "output",
-    );
+    append_visual_signature_pins(&mut expected, &contract.outputs, "output");
 
     expected
 }
@@ -783,17 +717,9 @@ fn expected_visual_function_entry_pins(
 ) -> Vec<(String, String, String)> {
     let mut expected = Vec::new();
 
-    expected.push(expected_visual_node_pin(
-        "Then",
-        "exec",
-        "output",
-    ));
+    expected.push(expected_visual_node_pin("Then", "exec", "output"));
 
-    append_visual_signature_pins(
-        &mut expected,
-        &contract.inputs,
-        "output",
-    );
+    append_visual_signature_pins(&mut expected, &contract.inputs, "output");
 
     expected
 }
@@ -808,17 +734,9 @@ fn expected_visual_function_return_pins(
 ) -> Vec<(String, String, String)> {
     let mut expected = Vec::new();
 
-    expected.push(expected_visual_node_pin(
-        "In",
-        "exec",
-        "input",
-    ));
+    expected.push(expected_visual_node_pin("In", "exec", "input"));
 
-    append_visual_signature_pins(
-        &mut expected,
-        &contract.outputs,
-        "input",
-    );
+    append_visual_signature_pins(&mut expected, &contract.outputs, "input");
 
     expected
 }
@@ -839,12 +757,7 @@ fn validate_visual_node_pin_layout(
     context: &str,
     expected: &[(String, String, String)],
 ) -> Result<(), String> {
-    let pins = visual_graph_array_field(
-        node,
-        "pins",
-        context,
-        MAX_VISUAL_GRAPH_PINS,
-    )?;
+    let pins = visual_graph_array_field(node, "pins", context, MAX_VISUAL_GRAPH_PINS)?;
 
     if pins.len() != expected.len() {
         return Err(format!(
@@ -855,24 +768,14 @@ fn validate_visual_node_pin_layout(
         ));
     }
 
-    for (index, (actual, expected)) in
-        pins.iter().zip(expected.iter()).enumerate()
-    {
+    for (index, (actual, expected)) in pins.iter().zip(expected.iter()).enumerate() {
         let pin_context = format!("{context}.pins[{index}]");
 
-        let (_, actual_type, actual_direction) =
-            validate_visual_graph_pin(actual, &pin_context)?;
+        let (_, actual_type, actual_direction) = validate_visual_graph_pin(actual, &pin_context)?;
 
-        let actual_name = visual_graph_string_field(
-            actual,
-            "name",
-            &pin_context,
-            256,
-            false,
-        )?;
+        let actual_name = visual_graph_string_field(actual, "name", &pin_context, 256, false)?;
 
-        let (expected_name, expected_type, expected_direction) =
-            expected;
+        let (expected_name, expected_type, expected_direction) = expected;
 
         if actual_name != expected_name.as_str() {
             return Err(format!(
@@ -908,20 +811,13 @@ fn validate_visual_function_node_title(
     context: &str,
     contract: &VisualFunctionContract,
 ) -> Result<(), String> {
-    let title = visual_graph_string_field(
-        node,
-        "title",
-        context,
-        256,
-        false,
-    )?;
+    let title = visual_graph_string_field(node, "title", context, 256, false)?;
 
     if title != contract.name.as_str() {
         return Err(format!(
             "Имя узла {context} не соответствует функции: \
              ожидалось {}, получено {}",
-            contract.name,
-            title
+            contract.name, title
         ));
     }
 
@@ -934,90 +830,49 @@ fn validate_visual_function_call_node(
     context: &str,
     contracts: &std::collections::HashMap<String, VisualFunctionContract>,
 ) -> Result<(), String> {
-    let function_id = match node
-        .get("functionId")
-        .and_then(serde_json::Value::as_str)
-    {
+    let function_id = match node.get("functionId").and_then(serde_json::Value::as_str) {
         Some(function_id) => function_id,
 
         // Нативный Pawn-вызов не имеет контракта VisualProject.
         None => {
-            let subtitle = node
-                .get("subtitle")
-                .and_then(serde_json::Value::as_str);
+            let subtitle = node.get("subtitle").and_then(serde_json::Value::as_str);
 
             if subtitle == Some("native") {
                 return Ok(());
             }
 
-            return Err(format!(
-                "Function Call {context} не имеет functionId"
-            ));
+            return Err(format!("Function Call {context} не имеет functionId"));
         }
     };
 
     let contract = contracts
         .get(function_id)
-        .ok_or_else(|| {
-            format!(
-                "Не найден контракт функции {function_id}: {context}"
-            )
-        })?;
+        .ok_or_else(|| format!("Не найден контракт функции {function_id}: {context}"))?;
 
-    validate_visual_function_node_title(
-        node,
-        context,
-        contract,
-    )?;
+    validate_visual_function_node_title(node, context, contract)?;
 
     let expected = expected_visual_function_call_pins(contract);
 
-    validate_visual_node_pin_layout(
-        node,
-        context,
-        &expected,
-    )
+    validate_visual_node_pin_layout(node, context, &expected)
 }
 
 /// Создаёт контракты всех функций проекта.
 fn build_visual_function_contracts(
     functions: &[serde_json::Value],
 ) -> Result<std::collections::HashMap<String, VisualFunctionContract>, String> {
-    let mut contracts =
-        std::collections::HashMap::<String, VisualFunctionContract>::new();
+    let mut contracts = std::collections::HashMap::<String, VisualFunctionContract>::new();
 
     for (index, function) in functions.iter().enumerate() {
         let context = format!("project.functions[{index}]");
 
-        let id = visual_graph_string_field(
-            function,
-            "id",
-            &context,
-            MAX_VISUAL_GRAPH_ID_BYTES,
-            false,
-        )?;
+        let id =
+            visual_graph_string_field(function, "id", &context, MAX_VISUAL_GRAPH_ID_BYTES, false)?;
 
-        let name = visual_graph_string_field(
-            function,
-            "name",
-            &context,
-            256,
-            false,
-        )?;
+        let name = visual_graph_string_field(function, "name", &context, 256, false)?;
 
-        let inputs = read_visual_function_signature(
-            function,
-            "inputs",
-            &context,
-            "input",
-        )?;
+        let inputs = read_visual_function_signature(function, "inputs", &context, "input")?;
 
-        let outputs = read_visual_function_signature(
-            function,
-            "outputs",
-            &context,
-            "output",
-        )?;
+        let outputs = read_visual_function_signature(function, "outputs", &context, "output")?;
 
         // outputs[0] — возвращаемое значение функции.
         // outputs[1..] — дополнительные ref/out параметры.
@@ -1057,33 +912,18 @@ fn validate_visual_function_calls_in_graph(
     context: &str,
     contracts: &std::collections::HashMap<String, VisualFunctionContract>,
 ) -> Result<(), String> {
-    let nodes = visual_graph_array_field(
-        graph,
-        "nodes",
-        context,
-        MAX_VISUAL_GRAPH_NODES,
-    )?;
+    let nodes = visual_graph_array_field(graph, "nodes", context, MAX_VISUAL_GRAPH_NODES)?;
 
     for (index, node) in nodes.iter().enumerate() {
         let node_context = format!("{context}.nodes[{index}]");
 
-        let kind = visual_graph_string_field(
-            node,
-            "kind",
-            &node_context,
-            128,
-            false,
-        )?;
+        let kind = visual_graph_string_field(node, "kind", &node_context, 128, false)?;
 
         if kind != "call" {
             continue;
         }
 
-        validate_visual_function_call_node(
-            node,
-            &node_context,
-            contracts,
-        )?;
+        validate_visual_function_call_node(node, &node_context, contracts)?;
     }
 
     Ok(())
@@ -1096,25 +936,14 @@ fn validate_visual_function_graph_contract(
     contract: &VisualFunctionContract,
     contracts: &std::collections::HashMap<String, VisualFunctionContract>,
 ) -> Result<(), String> {
-    let nodes = visual_graph_array_field(
-        function,
-        "nodes",
-        context,
-        MAX_VISUAL_GRAPH_NODES,
-    )?;
+    let nodes = visual_graph_array_field(function, "nodes", context, MAX_VISUAL_GRAPH_NODES)?;
 
     let mut entry_count = 0usize;
 
     for (index, node) in nodes.iter().enumerate() {
         let node_context = format!("{context}.nodes[{index}]");
 
-        let kind = visual_graph_string_field(
-            node,
-            "kind",
-            &node_context,
-            128,
-            false,
-        )?;
+        let kind = visual_graph_string_field(node, "kind", &node_context, 128, false)?;
 
         match kind {
             "entry" => {
@@ -1126,41 +955,23 @@ fn validate_visual_function_graph_contract(
                     ));
                 }
 
-                validate_visual_function_node_title(
-                    node,
-                    &node_context,
-                    contract,
-                )?;
+                validate_visual_function_node_title(node, &node_context, contract)?;
 
-                let expected =
-                    expected_visual_function_entry_pins(contract);
+                let expected = expected_visual_function_entry_pins(contract);
 
-                validate_visual_node_pin_layout(
-                    node,
-                    &node_context,
-                    &expected,
-                )?;
+                validate_visual_node_pin_layout(node, &node_context, &expected)?;
             }
 
             "return" => {
                 // Return nodes могут быть несколькими:
                 // например, отдельный Return в каждой ветке Branch.
-                let expected =
-                    expected_visual_function_return_pins(contract);
+                let expected = expected_visual_function_return_pins(contract);
 
-                validate_visual_node_pin_layout(
-                    node,
-                    &node_context,
-                    &expected,
-                )?;
+                validate_visual_node_pin_layout(node, &node_context, &expected)?;
             }
 
             "call" => {
-                validate_visual_function_call_node(
-                    node,
-                    &node_context,
-                    contracts,
-                )?;
+                validate_visual_function_call_node(node, &node_context, contracts)?;
             }
 
             _ => {}
@@ -1180,41 +991,24 @@ fn validate_visual_function_interfaces(
     let contracts = build_visual_function_contracts(functions)?;
 
     // Вызовы функций из Event Graph.
-    validate_visual_function_calls_in_graph(
-        event_graph,
-        "project.eventGraph",
-        &contracts,
-    )?;
+    validate_visual_function_calls_in_graph(event_graph, "project.eventGraph", &contracts)?;
 
     // Entry / Return и вызовы из Function Graph.
     for (index, function) in functions.iter().enumerate() {
         let context = format!("project.functions[{index}]");
 
-        let function_id = visual_graph_string_field(
-            function,
-            "id",
-            &context,
-            MAX_VISUAL_GRAPH_ID_BYTES,
-            false,
-        )?;
+        let function_id =
+            visual_graph_string_field(function, "id", &context, MAX_VISUAL_GRAPH_ID_BYTES, false)?;
 
         let contract = contracts
             .get(function_id)
-            .ok_or_else(|| {
-                format!("Не найден контракт функции {function_id}")
-            })?;
+            .ok_or_else(|| format!("Не найден контракт функции {function_id}"))?;
 
-        validate_visual_function_graph_contract(
-            function,
-            &context,
-            contract,
-            &contracts,
-        )?;
+        validate_visual_function_graph_contract(function, &context, contract, &contracts)?;
     }
 
     Ok(())
 }
-
 
 /// Проверяет, соответствует ли имя правилам идентификатора Pawn.
 ///
@@ -1222,10 +1016,7 @@ fn validate_visual_function_interfaces(
 /// - первый символ: A-Z, a-z или _;
 /// - остальные символы: A-Z, a-z, 0-9 или _;
 /// - пробелы, дефисы и Unicode-символы запрещены.
-fn validate_pawn_identifier(
-    name: &str,
-    context: &str,
-) -> Result<(), String> {
+fn validate_pawn_identifier(name: &str, context: &str) -> Result<(), String> {
     let mut chars = name.chars();
 
     let Some(first) = chars.next() else {
@@ -1235,49 +1026,20 @@ fn validate_pawn_identifier(
     let valid_first = first.is_ascii_alphabetic() || first == '_';
 
     if !valid_first {
-        return Err(format!(
-            "Недопустимый Pawn-идентификатор {name}: {context}"
-        ));
+        return Err(format!("Недопустимый Pawn-идентификатор {name}: {context}"));
     }
 
-    if !chars.all(|character| {
-        character.is_ascii_alphanumeric() || character == '_'
-    }) {
-        return Err(format!(
-            "Недопустимый Pawn-идентификатор {name}: {context}"
-        ));
+    if !chars.all(|character| character.is_ascii_alphanumeric() || character == '_') {
+        return Err(format!("Недопустимый Pawn-идентификатор {name}: {context}"));
     }
 
     // Зарезервированные ключевые слова Pawn.
     //
     // Сравнение без учёта регистра соответствует правилам языка.
     const RESERVED_KEYWORDS: &[&str] = &[
-        "assert",
-        "break",
-        "case",
-        "const",
-        "continue",
-        "default",
-        "defined",
-        "do",
-        "else",
-        "enum",
-        "exit",
-        "for",
-        "forward",
-        "goto",
-        "if",
-        "native",
-        "new",
-        "operator",
-        "public",
-        "return",
-        "sizeof",
-        "state",
-        "stock",
-        "switch",
-        "tagof",
-        "while",
+        "assert", "break", "case", "const", "continue", "default", "defined", "do", "else", "enum",
+        "exit", "for", "forward", "goto", "if", "native", "new", "operator", "public", "return",
+        "sizeof", "state", "stock", "switch", "tagof", "while",
     ];
 
     if RESERVED_KEYWORDS
@@ -1307,9 +1069,7 @@ fn insert_visual_symbol_name(
     let normalized = name.to_ascii_lowercase();
 
     if !names.insert(normalized) {
-        return Err(format!(
-            "Повторяющееся имя {symbol_kind} {name}: {context}"
-        ));
+        return Err(format!("Повторяющееся имя {symbol_kind} {name}: {context}"));
     }
 
     Ok(())
@@ -1332,8 +1092,7 @@ fn validate_visual_symbol_names(
     globals: &[serde_json::Value],
     functions: &[serde_json::Value],
 ) -> Result<(), String> {
-    let mut global_names =
-        std::collections::HashSet::<String>::new();
+    let mut global_names = std::collections::HashSet::<String>::new();
 
     // ------------------------------------------------------------------------
     // GLOBAL VARIABLES
@@ -1342,20 +1101,9 @@ fn validate_visual_symbol_names(
     for (index, variable) in globals.iter().enumerate() {
         let context = format!("project.globals[{index}]");
 
-        let name = visual_graph_string_field(
-            variable,
-            "name",
-            &context,
-            256,
-            false,
-        )?;
+        let name = visual_graph_string_field(variable, "name", &context, 256, false)?;
 
-        insert_visual_symbol_name(
-            &mut global_names,
-            name,
-            &context,
-            "глобального символа",
-        )?;
+        insert_visual_symbol_name(&mut global_names, name, &context, "глобального символа")?;
     }
 
     // ------------------------------------------------------------------------
@@ -1365,20 +1113,9 @@ fn validate_visual_symbol_names(
     for (index, function) in functions.iter().enumerate() {
         let context = format!("project.functions[{index}]");
 
-        let name = visual_graph_string_field(
-            function,
-            "name",
-            &context,
-            256,
-            false,
-        )?;
+        let name = visual_graph_string_field(function, "name", &context, 256, false)?;
 
-        insert_visual_symbol_name(
-            &mut global_names,
-            name,
-            &context,
-            "глобального символа",
-        )?;
+        insert_visual_symbol_name(&mut global_names, name, &context, "глобального символа")?;
     }
 
     // ------------------------------------------------------------------------
@@ -1388,44 +1125,21 @@ fn validate_visual_symbol_names(
     for (function_index, function) in functions.iter().enumerate() {
         let context = format!("project.functions[{function_index}]");
 
-        let mut local_names =
-            std::collections::HashSet::<String>::new();
+        let mut local_names = std::collections::HashSet::<String>::new();
 
-        let inputs = visual_graph_array_field(
-            function,
-            "inputs",
-            &context,
-            MAX_VISUAL_GRAPH_PINS,
-        )?;
+        let inputs = visual_graph_array_field(function, "inputs", &context, MAX_VISUAL_GRAPH_PINS)?;
 
-        let outputs = visual_graph_array_field(
-            function,
-            "outputs",
-            &context,
-            MAX_VISUAL_GRAPH_PINS,
-        )?;
+        let outputs =
+            visual_graph_array_field(function, "outputs", &context, MAX_VISUAL_GRAPH_PINS)?;
 
         // Входные параметры функции.
         for (index, pin) in inputs.iter().enumerate() {
-            let pin_context =
-                format!("{context}.inputs[{index}]");
+            let pin_context = format!("{context}.inputs[{index}]");
 
-            let name = visual_graph_string_field(
-                pin,
-                "name",
-                &pin_context,
-                256,
-                false,
-            )?;
+            let name = visual_graph_string_field(pin, "name", &pin_context, 256, false)?;
 
-            insert_visual_symbol_name(
-                &mut local_names,
-                name,
-                &pin_context,
-                "параметра функции",
-            )?;
+            insert_visual_symbol_name(&mut local_names, name, &pin_context, "параметра функции")?;
         }
-
 
         // Первый output — return value.
         // Остальные outputs являются ref/out параметрами.
@@ -1433,36 +1147,20 @@ fn validate_visual_symbol_names(
         // Даже return pin должен иметь корректное имя:
         // Codegen использует его при формировании временной переменной.
         for (index, pin) in outputs.iter().enumerate() {
-            let pin_context =
-                format!("{context}.outputs[{index}]");
+            let pin_context = format!("{context}.outputs[{index}]");
 
-            let name = visual_graph_string_field(
-                pin,
-                "name",
-                &pin_context,
-                256,
-                false,
-            )?;
+            let name = visual_graph_string_field(pin, "name", &pin_context, 256, false)?;
 
             if index == 0 {
                 // Возвращаемое значение не является аргументом функции,
                 // поэтому не добавляем его в локальную таблицу символов.
-                validate_pawn_identifier(
-                    name,
-                    &pin_context,
-                )?;
+                validate_pawn_identifier(name, &pin_context)?;
 
                 continue;
             }
 
-            insert_visual_symbol_name(
-                &mut local_names,
-                name,
-                &pin_context,
-                "параметра функции",
-            )?;
+            insert_visual_symbol_name(&mut local_names, name, &pin_context, "параметра функции")?;
         }
-
 
         // Локальные переменные не должны конфликтовать
         // с параметрами функции или другими локальными переменными.
@@ -1474,16 +1172,9 @@ fn validate_visual_symbol_names(
         )?;
 
         for (index, variable) in local_variables.iter().enumerate() {
-            let variable_context =
-                format!("{context}.localVariables[{index}]");
+            let variable_context = format!("{context}.localVariables[{index}]");
 
-            let name = visual_graph_string_field(
-                variable,
-                "name",
-                &variable_context,
-                256,
-                false,
-            )?;
+            let name = visual_graph_string_field(variable, "name", &variable_context, 256, false)?;
 
             insert_visual_symbol_name(
                 &mut local_names,
@@ -1508,46 +1199,25 @@ fn validate_visual_symbol_names(
 ///
 /// Проверяются только связи между Exec-пинами.
 /// Циклы в потоках данных здесь не рассматриваются.
-fn validate_visual_execution_flow(
-    graph: &serde_json::Value,
-    context: &str,
-) -> Result<(), String> {
+fn validate_visual_execution_flow(graph: &serde_json::Value, context: &str) -> Result<(), String> {
     use std::collections::{HashMap, VecDeque};
 
-    let nodes = visual_graph_array_field(
-        graph,
-        "nodes",
-        context,
-        MAX_VISUAL_GRAPH_NODES,
-    )?;
+    let nodes = visual_graph_array_field(graph, "nodes", context, MAX_VISUAL_GRAPH_NODES)?;
 
-    let connections = visual_graph_array_field(
-        graph,
-        "connections",
-        context,
-        MAX_VISUAL_GRAPH_CONNECTIONS,
-    )?;
+    let connections =
+        visual_graph_array_field(graph, "connections", context, MAX_VISUAL_GRAPH_CONNECTIONS)?;
 
-    let mut node_index =
-        HashMap::<String, &serde_json::Value>::new();
+    let mut node_index = HashMap::<String, &serde_json::Value>::new();
 
-    let mut adjacency =
-        HashMap::<String, Vec<String>>::new();
+    let mut adjacency = HashMap::<String, Vec<String>>::new();
 
-    let mut in_degree =
-        HashMap::<String, usize>::new();
+    let mut in_degree = HashMap::<String, usize>::new();
 
     for (index, node) in nodes.iter().enumerate() {
-        let node_context =
-            format!("{context}.nodes[{index}]");
+        let node_context = format!("{context}.nodes[{index}]");
 
-        let node_id = visual_graph_string_field(
-            node,
-            "id",
-            &node_context,
-            MAX_VISUAL_GRAPH_ID_BYTES,
-            false,
-        )?;
+        let node_id =
+            visual_graph_string_field(node, "id", &node_context, MAX_VISUAL_GRAPH_ID_BYTES, false)?;
 
         node_index.insert(node_id.to_string(), node);
 
@@ -1557,8 +1227,7 @@ fn validate_visual_execution_flow(
 
     // Строим граф только по Exec-соединениям.
     for (index, connection) in connections.iter().enumerate() {
-        let connection_context =
-            format!("{context}.connections[{index}]");
+        let connection_context = format!("{context}.connections[{index}]");
 
         let from_node = visual_graph_string_field(
             connection,
@@ -1584,13 +1253,9 @@ fn validate_visual_execution_flow(
             false,
         )?;
 
-        let source_node = node_index
-            .get(from_node)
-            .ok_or_else(|| {
-                format!(
-                    "Не найден исходный узел Execution Flow: {connection_context}"
-                )
-            })?;
+        let source_node = node_index.get(from_node).ok_or_else(|| {
+            format!("Не найден исходный узел Execution Flow: {connection_context}")
+        })?;
 
         let source_pins = visual_graph_array_field(
             source_node,
@@ -1601,15 +1266,8 @@ fn validate_visual_execution_flow(
 
         let source_pin = source_pins
             .iter()
-            .find(|pin| {
-                pin.get("id").and_then(serde_json::Value::as_str)
-                    == Some(from_pin)
-            })
-            .ok_or_else(|| {
-                format!(
-                    "Не найден исходный Exec-пин: {connection_context}"
-                )
-            })?;
+            .find(|pin| pin.get("id").and_then(serde_json::Value::as_str) == Some(from_pin))
+            .ok_or_else(|| format!("Не найден исходный Exec-пин: {connection_context}"))?;
 
         let source_type = source_pin
             .get("type")
@@ -1621,29 +1279,19 @@ fn validate_visual_execution_flow(
             continue;
         }
 
-        let targets = adjacency
-            .get_mut(from_node)
-            .ok_or_else(|| {
-                format!(
-                    "Не найден исходный узел Execution Flow: {connection_context}"
-                )
-            })?;
+        let targets = adjacency.get_mut(from_node).ok_or_else(|| {
+            format!("Не найден исходный узел Execution Flow: {connection_context}")
+        })?;
 
         targets.push(to_node.to_string());
 
-        let degree = in_degree
-            .get_mut(to_node)
-            .ok_or_else(|| {
-                format!(
-                    "Не найден целевой узел Execution Flow: {connection_context}"
-                )
-            })?;
+        let degree = in_degree.get_mut(to_node).ok_or_else(|| {
+            format!("Не найден целевой узел Execution Flow: {connection_context}")
+        })?;
 
         *degree = degree
             .checked_add(1)
-            .ok_or_else(|| {
-                "Переполнение счётчика Execution Flow".to_string()
-            })?;
+            .ok_or_else(|| "Переполнение счётчика Execution Flow".to_string())?;
     }
 
     // Узлы без входящих Exec-связей — стартовые вершины
@@ -1665,11 +1313,7 @@ fn validate_visual_execution_flow(
             for target in targets {
                 let degree = in_degree
                     .get_mut(target)
-                    .ok_or_else(|| {
-                        format!(
-                            "Нарушена структура Execution Flow: {context}"
-                        )
-                    })?;
+                    .ok_or_else(|| format!("Нарушена структура Execution Flow: {context}"))?;
 
                 *degree -= 1;
 
@@ -1695,24 +1339,16 @@ fn validate_visual_project_execution_paths(
     event_graph: &serde_json::Value,
     functions: &[serde_json::Value],
 ) -> Result<(), String> {
-    validate_visual_execution_flow(
-        event_graph,
-        "project.eventGraph",
-    )?;
+    validate_visual_execution_flow(event_graph, "project.eventGraph")?;
 
     for (index, function) in functions.iter().enumerate() {
-        let context =
-            format!("project.functions[{index}]");
+        let context = format!("project.functions[{index}]");
 
-        validate_visual_execution_flow(
-            function,
-            &context,
-        )?;
+        validate_visual_execution_flow(function, &context)?;
     }
 
     Ok(())
 }
-
 
 /// Описание переменной, необходимое для проверки Get/Set nodes.
 #[derive(Debug, Clone)]
@@ -1727,29 +1363,11 @@ fn insert_visual_variable_contract(
     variable: &serde_json::Value,
     context: &str,
 ) -> Result<(), String> {
-    let id = visual_graph_string_field(
-        variable,
-        "id",
-        context,
-        MAX_VISUAL_GRAPH_ID_BYTES,
-        false,
-    )?;
+    let id = visual_graph_string_field(variable, "id", context, MAX_VISUAL_GRAPH_ID_BYTES, false)?;
 
-    let name = visual_graph_string_field(
-        variable,
-        "name",
-        context,
-        256,
-        false,
-    )?;
+    let name = visual_graph_string_field(variable, "name", context, 256, false)?;
 
-    let variable_type = visual_graph_string_field(
-        variable,
-        "type",
-        context,
-        32,
-        false,
-    )?;
+    let variable_type = visual_graph_string_field(variable, "type", context, 32, false)?;
 
     // Frontend отображает переменную типа exec как integer.
     let data_type = if variable_type == "exec" {
@@ -1767,9 +1385,7 @@ fn insert_visual_variable_contract(
     );
 
     if previous.is_some() {
-        return Err(format!(
-            "Повторяющийся контракт переменной: {context}"
-        ));
+        return Err(format!("Повторяющийся контракт переменной: {context}"));
     }
 
     Ok(())
@@ -1782,30 +1398,17 @@ fn insert_visual_variable_contract(
 fn build_visual_variable_contracts(
     globals: &[serde_json::Value],
     functions: &[serde_json::Value],
-) -> Result<
-    std::collections::HashMap<String, VisualVariableContract>,
-    String,
-> {
-    let mut contracts =
-        std::collections::HashMap::<
-            String,
-            VisualVariableContract,
-        >::new();
+) -> Result<std::collections::HashMap<String, VisualVariableContract>, String> {
+    let mut contracts = std::collections::HashMap::<String, VisualVariableContract>::new();
 
     for (index, variable) in globals.iter().enumerate() {
-        let context =
-            format!("project.globals[{index}]");
+        let context = format!("project.globals[{index}]");
 
-        insert_visual_variable_contract(
-            &mut contracts,
-            variable,
-            &context,
-        )?;
+        insert_visual_variable_contract(&mut contracts, variable, &context)?;
     }
 
     for (function_index, function) in functions.iter().enumerate() {
-        let context =
-            format!("project.functions[{function_index}]");
+        let context = format!("project.functions[{function_index}]");
 
         let local_variables = visual_graph_array_field(
             function,
@@ -1815,14 +1418,9 @@ fn build_visual_variable_contracts(
         )?;
 
         for (variable_index, variable) in local_variables.iter().enumerate() {
-            let variable_context =
-                format!("{context}.localVariables[{variable_index}]");
+            let variable_context = format!("{context}.localVariables[{variable_index}]");
 
-            insert_visual_variable_contract(
-                &mut contracts,
-                variable,
-                &variable_context,
-            )?;
+            insert_visual_variable_contract(&mut contracts, variable, &variable_context)?;
         }
     }
 
@@ -1846,47 +1444,22 @@ fn validate_visual_variable_node(
     context: &str,
     contracts: &std::collections::HashMap<String, VisualVariableContract>,
 ) -> Result<(), String> {
-    let kind = visual_graph_string_field(
-        node,
-        "kind",
-        context,
-        128,
-        false,
-    )?;
+    let kind = visual_graph_string_field(node, "kind", context, 128, false)?;
 
     if !matches!(kind, "var_get" | "var_set") {
         return Ok(());
     }
 
-    let variable_id = visual_graph_string_field(
-        node,
-        "varId",
-        context,
-        MAX_VISUAL_GRAPH_ID_BYTES,
-        false,
-    )?;
+    let variable_id =
+        visual_graph_string_field(node, "varId", context, MAX_VISUAL_GRAPH_ID_BYTES, false)?;
 
     let contract = contracts
         .get(variable_id)
-        .ok_or_else(|| {
-            format!(
-                "Не найден контракт переменной {variable_id}: {context}"
-            )
-        })?;
+        .ok_or_else(|| format!("Не найден контракт переменной {variable_id}: {context}"))?;
 
-    let expected_title = if kind == "var_get" {
-        "Get"
-    } else {
-        "Set"
-    };
+    let expected_title = if kind == "var_get" { "Get" } else { "Set" };
 
-    let title = visual_graph_string_field(
-        node,
-        "title",
-        context,
-        256,
-        false,
-    )?;
+    let title = visual_graph_string_field(node, "title", context, 256, false)?;
 
     if title != expected_title {
         return Err(format!(
@@ -1895,56 +1468,31 @@ fn validate_visual_variable_node(
         ));
     }
 
-    let subtitle = visual_graph_string_field(
-        node,
-        "subtitle",
-        context,
-        256,
-        false,
-    )?;
+    let subtitle = visual_graph_string_field(node, "subtitle", context, 256, false)?;
 
     if subtitle != contract.name {
         return Err(format!(
             "Устаревшее имя переменной в {context}: \
              ожидалось {}, получено {}",
-            contract.name,
-            subtitle
+            contract.name, subtitle
         ));
     }
 
     let expected = if kind == "var_get" {
-        vec![
-            expected_visual_node_pin(
-                &contract.name,
-                &contract.data_type,
-                "output",
-            ),
-        ]
+        vec![expected_visual_node_pin(
+            &contract.name,
+            &contract.data_type,
+            "output",
+        )]
     } else {
         vec![
-            expected_visual_node_pin(
-                "In",
-                "exec",
-                "input",
-            ),
-            expected_visual_node_pin(
-                &contract.name,
-                &contract.data_type,
-                "input",
-            ),
-            expected_visual_node_pin(
-                "Then",
-                "exec",
-                "output",
-            ),
+            expected_visual_node_pin("In", "exec", "input"),
+            expected_visual_node_pin(&contract.name, &contract.data_type, "input"),
+            expected_visual_node_pin("Then", "exec", "output"),
         ]
     };
 
-    validate_visual_node_pin_layout(
-        node,
-        context,
-        &expected,
-    )
+    validate_visual_node_pin_layout(node, context, &expected)
 }
 
 /// Проверяет Get/Set nodes во всех узлах одного графа.
@@ -1953,22 +1501,12 @@ fn validate_visual_variable_nodes_in_graph(
     context: &str,
     contracts: &std::collections::HashMap<String, VisualVariableContract>,
 ) -> Result<(), String> {
-    let nodes = visual_graph_array_field(
-        graph,
-        "nodes",
-        context,
-        MAX_VISUAL_GRAPH_NODES,
-    )?;
+    let nodes = visual_graph_array_field(graph, "nodes", context, MAX_VISUAL_GRAPH_NODES)?;
 
     for (index, node) in nodes.iter().enumerate() {
-        let node_context =
-            format!("{context}.nodes[{index}]");
+        let node_context = format!("{context}.nodes[{index}]");
 
-        validate_visual_variable_node(
-            node,
-            &node_context,
-            contracts,
-        )?;
+        validate_visual_variable_node(node, &node_context, contracts)?;
     }
 
     Ok(())
@@ -1980,24 +1518,14 @@ fn validate_visual_project_variable_nodes(
     globals: &[serde_json::Value],
     functions: &[serde_json::Value],
 ) -> Result<(), String> {
-    let contracts =
-        build_visual_variable_contracts(globals, functions)?;
+    let contracts = build_visual_variable_contracts(globals, functions)?;
 
-    validate_visual_variable_nodes_in_graph(
-        event_graph,
-        "project.eventGraph",
-        &contracts,
-    )?;
+    validate_visual_variable_nodes_in_graph(event_graph, "project.eventGraph", &contracts)?;
 
     for (index, function) in functions.iter().enumerate() {
-        let context =
-            format!("project.functions[{index}]");
+        let context = format!("project.functions[{index}]");
 
-        validate_visual_variable_nodes_in_graph(
-            function,
-            &context,
-            &contracts,
-        )?;
+        validate_visual_variable_nodes_in_graph(function, &context, &contracts)?;
     }
 
     Ok(())
@@ -2014,44 +1542,22 @@ fn validate_visual_event_node_layout(
     node: &serde_json::Value,
     context: &str,
 ) -> Result<(), String> {
-    let pins = visual_graph_array_field(
-        node,
-        "pins",
-        context,
-        MAX_VISUAL_GRAPH_PINS,
-    )?;
+    let pins = visual_graph_array_field(node, "pins", context, MAX_VISUAL_GRAPH_PINS)?;
 
     if pins.is_empty() {
-        return Err(format!(
-            "Event node не содержит Exec output: {context}"
-        ));
+        return Err(format!("Event node не содержит Exec output: {context}"));
     }
 
-    let mut expected = vec![
-        expected_visual_node_pin(
-            "Then",
-            "exec",
-            "output",
-        ),
-    ];
+    let mut expected = vec![expected_visual_node_pin("Then", "exec", "output")];
 
-    let mut data_names =
-        std::collections::HashSet::<String>::new();
+    let mut data_names = std::collections::HashSet::<String>::new();
 
     for (index, pin) in pins.iter().enumerate().skip(1) {
-        let pin_context =
-            format!("{context}.pins[{index}]");
+        let pin_context = format!("{context}.pins[{index}]");
 
-        let (_, pin_type, direction) =
-            validate_visual_graph_pin(pin, &pin_context)?;
+        let (_, pin_type, direction) = validate_visual_graph_pin(pin, &pin_context)?;
 
-        let name = visual_graph_string_field(
-            pin,
-            "name",
-            &pin_context,
-            256,
-            false,
-        )?;
+        let name = visual_graph_string_field(pin, "name", &pin_context, 256, false)?;
 
         if pin_type == "exec" {
             return Err(format!(
@@ -2061,15 +1567,10 @@ fn validate_visual_event_node_layout(
         }
 
         if direction != "output" {
-            return Err(format!(
-                "Параметры Event должны быть output: {pin_context}"
-            ));
+            return Err(format!("Параметры Event должны быть output: {pin_context}"));
         }
 
-        validate_pawn_identifier(
-            name,
-            &pin_context,
-        )?;
+        validate_pawn_identifier(name, &pin_context)?;
 
         if !data_names.insert(name.to_ascii_lowercase()) {
             return Err(format!(
@@ -2077,18 +1578,10 @@ fn validate_visual_event_node_layout(
             ));
         }
 
-        expected.push(expected_visual_node_pin(
-            name,
-            &pin_type,
-            "output",
-        ));
+        expected.push(expected_visual_node_pin(name, &pin_type, "output"));
     }
 
-    validate_visual_node_pin_layout(
-        node,
-        context,
-        &expected,
-    )
+    validate_visual_node_pin_layout(node, context, &expected)
 }
 
 /// Проверяет структуру известных Flow nodes.
@@ -2111,24 +1604,12 @@ fn validate_visual_flow_node_layouts(
     context: &str,
     is_event_graph: bool,
 ) -> Result<(), String> {
-    let nodes = visual_graph_array_field(
-        graph,
-        "nodes",
-        context,
-        MAX_VISUAL_GRAPH_NODES,
-    )?;
+    let nodes = visual_graph_array_field(graph, "nodes", context, MAX_VISUAL_GRAPH_NODES)?;
 
     for (index, node) in nodes.iter().enumerate() {
-        let node_context =
-            format!("{context}.nodes[{index}]");
+        let node_context = format!("{context}.nodes[{index}]");
 
-        let kind = visual_graph_string_field(
-            node,
-            "kind",
-            &node_context,
-            128,
-            false,
-        )?;
+        let kind = visual_graph_string_field(node, "kind", &node_context, 128, false)?;
 
         match kind {
             "entry" if is_event_graph => {
@@ -2144,10 +1625,7 @@ fn validate_visual_flow_node_layouts(
             }
 
             kind if kind.starts_with("event_") => {
-                validate_visual_event_node_layout(
-                    node,
-                    &node_context,
-                )?;
+                validate_visual_event_node_layout(node, &node_context)?;
             }
 
             "branch" => {
@@ -2158,20 +1636,12 @@ fn validate_visual_flow_node_layouts(
                     expected_visual_node_pin("False", "exec", "output"),
                 ];
 
-                validate_visual_node_pin_layout(
-                    node,
-                    &node_context,
-                    &expected,
-                )?;
+                validate_visual_node_pin_layout(node, &node_context, &expected)?;
             }
 
             "sequence" => {
-                let pins = visual_graph_array_field(
-                    node,
-                    "pins",
-                    &node_context,
-                    MAX_VISUAL_GRAPH_PINS,
-                )?;
+                let pins =
+                    visual_graph_array_field(node, "pins", &node_context, MAX_VISUAL_GRAPH_PINS)?;
 
                 // Codegen поддерживает Then 0 ... Then 3.
                 // Минимум два выходных пути, максимум четыре.
@@ -2182,13 +1652,7 @@ fn validate_visual_flow_node_layouts(
                     ));
                 }
 
-                let mut expected = vec![
-                    expected_visual_node_pin(
-                        "In",
-                        "exec",
-                        "input",
-                    ),
-                ];
+                let mut expected = vec![expected_visual_node_pin("In", "exec", "input")];
 
                 for output_index in 0..pins.len() - 1 {
                     expected.push(expected_visual_node_pin(
@@ -2198,11 +1662,7 @@ fn validate_visual_flow_node_layouts(
                     ));
                 }
 
-                validate_visual_node_pin_layout(
-                    node,
-                    &node_context,
-                    &expected,
-                )?;
+                validate_visual_node_pin_layout(node, &node_context, &expected)?;
             }
 
             "delay" => {
@@ -2212,27 +1672,13 @@ fn validate_visual_flow_node_layouts(
                     expected_visual_node_pin("Completed", "exec", "output"),
                 ];
 
-                validate_visual_node_pin_layout(
-                    node,
-                    &node_context,
-                    &expected,
-                )?;
+                validate_visual_node_pin_layout(node, &node_context, &expected)?;
             }
 
             "return" if is_event_graph => {
-                let expected = vec![
-                    expected_visual_node_pin(
-                        "In",
-                        "exec",
-                        "input",
-                    ),
-                ];
+                let expected = vec![expected_visual_node_pin("In", "exec", "input")];
 
-                validate_visual_node_pin_layout(
-                    node,
-                    &node_context,
-                    &expected,
-                )?;
+                validate_visual_node_pin_layout(node, &node_context, &expected)?;
             }
 
             // Function Graph Return проверяется через функцию,
@@ -2249,26 +1695,16 @@ fn validate_visual_project_flow_node_layouts(
     event_graph: &serde_json::Value,
     functions: &[serde_json::Value],
 ) -> Result<(), String> {
-    validate_visual_flow_node_layouts(
-        event_graph,
-        "project.eventGraph",
-        true,
-    )?;
+    validate_visual_flow_node_layouts(event_graph, "project.eventGraph", true)?;
 
     for (index, function) in functions.iter().enumerate() {
-        let context =
-            format!("project.functions[{index}]");
+        let context = format!("project.functions[{index}]");
 
-        validate_visual_flow_node_layouts(
-            function,
-            &context,
-            false,
-        )?;
+        validate_visual_flow_node_layouts(function, &context, false)?;
     }
 
     Ok(())
 }
-
 
 pub fn validate_visual_graph_content(content: &str) -> Result<(), String> {
     if content.len() > MAX_VISUAL_GRAPH_BYTES {
@@ -2365,19 +1801,13 @@ pub fn validate_visual_graph_content(content: &str) -> Result<(), String> {
     // ------------------------------------------------------------------------
 
     // Глобальные переменные разрешены во всех графах.
-    let mut global_variable_ids =
-        std::collections::HashSet::<String>::new();
+    let mut global_variable_ids = std::collections::HashSet::<String>::new();
 
     for (index, variable) in globals.iter().enumerate() {
         let context = format!("project.globals[{index}]");
 
-        let variable_id = visual_graph_string_field(
-            variable,
-            "id",
-            &context,
-            MAX_VISUAL_GRAPH_ID_BYTES,
-            false,
-        )?;
+        let variable_id =
+            visual_graph_string_field(variable, "id", &context, MAX_VISUAL_GRAPH_ID_BYTES, false)?;
 
         global_variable_ids.insert(variable_id.to_string());
     }
@@ -2388,19 +1818,13 @@ pub fn validate_visual_graph_content(content: &str) -> Result<(), String> {
     //
     // Это не позволяет обращаться к локальным переменным
     // из Event Graph и других Function Graph.
-    let mut local_variable_owners =
-        std::collections::HashMap::<String, String>::new();
+    let mut local_variable_owners = std::collections::HashMap::<String, String>::new();
 
     for (index, function) in functions.iter().enumerate() {
         let context = format!("project.functions[{index}]");
 
-        let function_id = visual_graph_string_field(
-            function,
-            "id",
-            &context,
-            MAX_VISUAL_GRAPH_ID_BYTES,
-            false,
-        )?;
+        let function_id =
+            visual_graph_string_field(function, "id", &context, MAX_VISUAL_GRAPH_ID_BYTES, false)?;
 
         let local_variables = visual_graph_array_field(
             function,
@@ -2410,8 +1834,7 @@ pub fn validate_visual_graph_content(content: &str) -> Result<(), String> {
         )?;
 
         for (variable_index, variable) in local_variables.iter().enumerate() {
-            let variable_context =
-                format!("{context}.localVariables[{variable_index}]");
+            let variable_context = format!("{context}.localVariables[{variable_index}]");
 
             let variable_id = visual_graph_string_field(
                 variable,
@@ -2427,11 +1850,7 @@ pub fn validate_visual_graph_content(content: &str) -> Result<(), String> {
             if let Some(owner_value) = variable.get("functionId") {
                 let owner_id = owner_value
                     .as_str()
-                    .ok_or_else(|| {
-                        format!(
-                            "{variable_context}.functionId должен быть строкой"
-                        )
-                    })?;
+                    .ok_or_else(|| format!("{variable_context}.functionId должен быть строкой"))?;
 
                 if owner_id != function_id {
                     return Err(format!(
@@ -2441,10 +1860,7 @@ pub fn validate_visual_graph_content(content: &str) -> Result<(), String> {
                 }
             }
 
-            local_variable_owners.insert(
-                variable_id.to_string(),
-                function_id.to_string(),
-            );
+            local_variable_owners.insert(variable_id.to_string(), function_id.to_string());
         }
     }
 
@@ -2468,13 +1884,8 @@ pub fn validate_visual_graph_content(content: &str) -> Result<(), String> {
     for (index, function) in functions.iter().enumerate() {
         let context = format!("project.functions[{index}]");
 
-        let function_id = visual_graph_string_field(
-            function,
-            "id",
-            &context,
-            MAX_VISUAL_GRAPH_ID_BYTES,
-            false,
-        )?;
+        let function_id =
+            visual_graph_string_field(function, "id", &context, MAX_VISUAL_GRAPH_ID_BYTES, false)?;
 
         validate_graph_node_references(
             function,
@@ -2487,27 +1898,16 @@ pub fn validate_visual_graph_content(content: &str) -> Result<(), String> {
     }
 
     // ------------------------------------------------------------------------
-    // 10. VALIDATE FUNCTION INTERFACES
+    // 10. VALIDATE PAWN SYMBOL NAMES
     // ------------------------------------------------------------------------
 
-    // После проверки ссылок убеждаемся, что интерфейсы узлов
-    // полностью соответствуют определениям функций.
+    // Проверяем имена до зависимых интерфейсов узлов.
     //
-    // Проверяем:
-    // - Function Call nodes;
-    // - Entry nodes;
-    // - Return nodes;
-    // - порядок, имена, типы и направления параметров.
-    validate_visual_function_interfaces(
-        event_graph,
-        functions,
-    )?;
-
-
-    // ------------------------------------------------------------------------
-    // 11. VALIDATE PAWN SYMBOL NAMES
-    // ------------------------------------------------------------------------
-
+    // Это важно для правильной диагностики:
+    // если пользователь изменил имя функции или параметра,
+    // сначала сообщаем о некорректном Pawn identifier,
+    // а не о рассогласовании Call / Entry pins.
+    //
     // Проверяем:
     // - корректность Pawn-идентификаторов;
     // - зарезервированные слова;
@@ -2515,10 +1915,25 @@ pub fn validate_visual_graph_content(content: &str) -> Result<(), String> {
     // - уникальность параметров функций;
     // - уникальность локальных переменных;
     // - конфликты параметров и локальных переменных.
-    validate_visual_symbol_names(
-        globals,
-        functions,
-    )?;
+    validate_visual_symbol_names(globals, functions)?;
+
+    // ------------------------------------------------------------------------
+    // 11. VALIDATE FUNCTION INTERFACES
+    // ------------------------------------------------------------------------
+
+    // После проверки идентификаторов убеждаемся,
+    // что интерфейсы узлов соответствуют определениям функций.
+    //
+    // Проверяем:
+    // - Function Call nodes;
+    // - Entry nodes;
+    // - Return nodes;
+    // - порядок, имена, типы и направления параметров.
+    validate_visual_function_interfaces(event_graph, functions)?;
+
+    // ------------------------------------------------------------------------
+    // 12. VALIDATE VARIABLE NODE CONTRACTS
+    // ------------------------------------------------------------------------
 
     // Проверяем:
     // - существование контракта переменной;
@@ -2528,32 +1943,25 @@ pub fn validate_visual_graph_content(content: &str) -> Result<(), String> {
     // - направление каждого пина;
     // - тип каждого пина;
     // - порядок пинов.
-    validate_visual_project_variable_nodes(
-        event_graph,
-        globals,
-        functions,
-    )?;
+    validate_visual_project_variable_nodes(event_graph, globals, functions)?;
 
     // ------------------------------------------------------------------------
-    // 12. VALIDATE EXECUTION PATHS
+    // 13. VALIDATE EXECUTION PATHS
     // ------------------------------------------------------------------------
 
     // Проверяем исполнительные связи всех графов.
-    // Циклы не поддерживаются текущей реализацией Codegen.
-    validate_visual_project_execution_paths(
-        event_graph,
-        functions,
-    )?;
+    // Циклы пока не поддерживаются текущей реализацией Codegen.
+    validate_visual_project_execution_paths(event_graph, functions)?;
+
+    // ------------------------------------------------------------------------
+    // 14. VALIDATE FLOW NODE CONTRACTS
+    // ------------------------------------------------------------------------
 
     // Проверяем реальные структуры Flow nodes.
-    validate_visual_project_flow_node_layouts(
-        event_graph,
-        functions,
-    )?;
+    validate_visual_project_flow_node_layouts(event_graph, functions)?;
 
     Ok(())
 }
-
 
 /// Отчёт о достижимости узлов одного Visual Graph.
 ///
@@ -2587,57 +1995,28 @@ fn analyze_visual_execution_graph(
 ) -> Result<VisualExecutionPathReport, String> {
     use std::collections::{HashMap, HashSet, VecDeque};
 
-    let nodes = visual_graph_array_field(
-        graph,
-        "nodes",
-        context,
-        MAX_VISUAL_GRAPH_NODES,
-    )?;
+    let nodes = visual_graph_array_field(graph, "nodes", context, MAX_VISUAL_GRAPH_NODES)?;
 
-    let connections = visual_graph_array_field(
-        graph,
-        "connections",
-        context,
-        MAX_VISUAL_GRAPH_CONNECTIONS,
-    )?;
+    let connections =
+        visual_graph_array_field(graph, "connections", context, MAX_VISUAL_GRAPH_CONNECTIONS)?;
 
-    let mut node_index =
-        HashMap::<String, &serde_json::Value>::new();
+    let mut node_index = HashMap::<String, &serde_json::Value>::new();
 
-    let mut adjacency =
-        HashMap::<String, Vec<String>>::new();
+    let mut adjacency = HashMap::<String, Vec<String>>::new();
 
-    let mut connected_nodes =
-        HashSet::<String>::new();
+    let mut connected_nodes = HashSet::<String>::new();
 
     for (index, node) in nodes.iter().enumerate() {
-        let node_context =
-            format!("{context}.nodes[{index}]");
+        let node_context = format!("{context}.nodes[{index}]");
 
-        let node_id = visual_graph_string_field(
-            node,
-            "id",
-            &node_context,
-            MAX_VISUAL_GRAPH_ID_BYTES,
-            false,
-        )?;
+        let node_id =
+            visual_graph_string_field(node, "id", &node_context, MAX_VISUAL_GRAPH_ID_BYTES, false)?;
 
-        let kind = visual_graph_string_field(
-            node,
-            "kind",
-            &node_context,
-            128,
-            false,
-        )?;
+        let kind = visual_graph_string_field(node, "kind", &node_context, 128, false)?;
 
-        node_index.insert(
-            node_id.to_string(),
-            node,
-        );
+        node_index.insert(node_id.to_string(), node);
 
-        adjacency
-            .entry(node_id.to_string())
-            .or_default();
+        adjacency.entry(node_id.to_string()).or_default();
 
         // Не каждый node является корнем выполнения.
         let is_root = if is_event_graph {
@@ -2657,8 +2036,7 @@ fn analyze_visual_execution_graph(
     // ------------------------------------------------------------------------
 
     for (index, connection) in connections.iter().enumerate() {
-        let connection_context =
-            format!("{context}.connections[{index}]");
+        let connection_context = format!("{context}.connections[{index}]");
 
         let from_node = visual_graph_string_field(
             connection,
@@ -2686,11 +2064,7 @@ fn analyze_visual_execution_graph(
 
         let source_node = node_index
             .get(from_node)
-            .ok_or_else(|| {
-                format!(
-                    "Не найден исходный узел: {connection_context}"
-                )
-            })?;
+            .ok_or_else(|| format!("Не найден исходный узел: {connection_context}"))?;
 
         let source_pins = visual_graph_array_field(
             source_node,
@@ -2701,16 +2075,8 @@ fn analyze_visual_execution_graph(
 
         let source_pin = source_pins
             .iter()
-            .find(|pin| {
-                pin.get("id")
-                    .and_then(serde_json::Value::as_str)
-                    == Some(from_pin)
-            })
-            .ok_or_else(|| {
-                format!(
-                    "Не найден исходный пин: {connection_context}"
-                )
-            })?;
+            .find(|pin| pin.get("id").and_then(serde_json::Value::as_str) == Some(from_pin))
+            .ok_or_else(|| format!("Не найден исходный пин: {connection_context}"))?;
 
         let pin_type = source_pin
             .get("type")
@@ -2763,11 +2129,9 @@ fn analyze_visual_execution_graph(
     // BREADTH-FIRST SEARCH
     // ------------------------------------------------------------------------
 
-    let mut reachable =
-        HashSet::<String>::new();
+    let mut reachable = HashSet::<String>::new();
 
-    let mut queue =
-        VecDeque::<String>::new();
+    let mut queue = VecDeque::<String>::new();
 
     for root in &root_node_ids {
         if reachable.insert(root.clone()) {
@@ -2790,11 +2154,9 @@ fn analyze_visual_execution_graph(
     // ------------------------------------------------------------------------
 
     // Сохраняем порядок исходного массива nodes.
-    let mut reachable_node_ids =
-        Vec::<String>::new();
+    let mut reachable_node_ids = Vec::<String>::new();
 
-    let mut unreachable_connected_node_ids =
-        Vec::<String>::new();
+    let mut unreachable_connected_node_ids = Vec::<String>::new();
 
     for node in nodes {
         let node_id = node
@@ -2805,9 +2167,7 @@ fn analyze_visual_execution_graph(
         if reachable.contains(node_id) {
             reachable_node_ids.push(node_id.to_string());
         } else if connected_nodes.contains(node_id) {
-            unreachable_connected_node_ids.push(
-                node_id.to_string()
-            );
+            unreachable_connected_node_ids.push(node_id.to_string());
         }
     }
 
@@ -2832,54 +2192,29 @@ pub fn analyze_visual_graph_execution_paths(
     validate_visual_graph_content(content)?;
 
     if content.len() > MAX_VISUAL_GRAPH_BYTES {
-        return Err(
-            "Размер визуального графа превышает 8 MiB".into()
-        );
+        return Err("Размер визуального графа превышает 8 MiB".into());
     }
 
     let value: serde_json::Value =
-        serde_json::from_str(content)
-            .map_err(|error| {
-                format!("Некорректный JSON: {error}")
-            })?;
+        serde_json::from_str(content).map_err(|error| format!("Некорректный JSON: {error}"))?;
 
-    let event_graph = visual_graph_field(
-        &value,
-        "eventGraph",
-        "project",
-    )?;
+    let event_graph = visual_graph_field(&value, "eventGraph", "project")?;
 
-    let functions = visual_graph_array_field(
-        &value,
-        "functions",
-        "project",
-        MAX_VISUAL_GRAPH_FUNCTIONS,
-    )?;
+    let functions =
+        visual_graph_array_field(&value, "functions", "project", MAX_VISUAL_GRAPH_FUNCTIONS)?;
 
-    let mut reports =
-        Vec::<VisualExecutionPathReport>::with_capacity(
-            functions.len() + 1
-        );
+    let mut reports = Vec::<VisualExecutionPathReport>::with_capacity(functions.len() + 1);
 
-    reports.push(
-        analyze_visual_execution_graph(
-            event_graph,
-            "project.eventGraph",
-            true,
-        )?
-    );
+    reports.push(analyze_visual_execution_graph(
+        event_graph,
+        "project.eventGraph",
+        true,
+    )?);
 
     for (index, function) in functions.iter().enumerate() {
-        let context =
-            format!("project.functions[{index}]");
+        let context = format!("project.functions[{index}]");
 
-        reports.push(
-            analyze_visual_execution_graph(
-                function,
-                &context,
-                false,
-            )?
-        );
+        reports.push(analyze_visual_execution_graph(function, &context, false)?);
     }
 
     Ok(reports)
@@ -3004,8 +2339,7 @@ mod visual_graph_io_tests {
 
     /// Валидный проект с одной функцией и локальной переменной.
     fn graph_with_local_variable() -> serde_json::Value {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&valid_visual_graph()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
 
         value["functions"] = serde_json::json!([
             {
@@ -3060,8 +2394,7 @@ mod visual_graph_io_tests {
     /// - Return node;
     /// - Function Call node в Event Graph.
     fn graph_with_function_signature() -> serde_json::Value {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&valid_visual_graph()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
 
         value["eventGraph"]["nodes"] = serde_json::json!([
             {
@@ -3180,16 +2513,11 @@ mod visual_graph_io_tests {
         value
     }
 
-
     /// Создаёт обычный промежуточный Exec node для тестирования.
     ///
     /// Используется для проверки циклов, не изменяя контракты
     /// Entry и Return nodes.
-    fn test_exec_node(
-        id: &str,
-        input_pin_id: &str,
-        output_pin_id: &str,
-    ) -> serde_json::Value {
+    fn test_exec_node(id: &str, input_pin_id: &str, output_pin_id: &str) -> serde_json::Value {
         serde_json::json!({
             "id": id,
             "kind": "custom",
@@ -3213,7 +2541,6 @@ mod visual_graph_io_tests {
             "pinValues": {}
         })
     }
-
 
     #[test]
     fn accepts_json_graph_extension_case_insensitive() {
@@ -3380,11 +2707,9 @@ mod visual_graph_io_tests {
     fn rejects_local_variable_reference_from_event_graph() {
         let mut value = graph_with_local_variable();
 
-        value["eventGraph"]["nodes"][0]["kind"] =
-            serde_json::json!("var_get");
+        value["eventGraph"]["nodes"][0]["kind"] = serde_json::json!("var_get");
 
-        value["eventGraph"]["nodes"][0]["varId"] =
-            serde_json::json!("var_score");
+        value["eventGraph"]["nodes"][0]["varId"] = serde_json::json!("var_score");
 
         let result = validate_visual_graph_content(&value.to_string());
 
@@ -3398,8 +2723,10 @@ mod visual_graph_io_tests {
     fn rejects_local_variable_reference_from_another_function() {
         let mut value = graph_with_local_variable();
 
-        value["functions"].as_array_mut().unwrap().push(
-            serde_json::json!({
+        value["functions"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
                 "id": "fn_second",
                 "name": "SecondFunction",
                 "inputs": [],
@@ -3426,8 +2753,7 @@ mod visual_graph_io_tests {
                 ],
                 "connections": [],
                 "localVariables": []
-            }),
-        );
+            }));
 
         let result = validate_visual_graph_content(&value.to_string());
 
@@ -3437,11 +2763,9 @@ mod visual_graph_io_tests {
         );
     }
 
-
     #[test]
     fn accepts_global_variable_reference_from_event_graph() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&valid_visual_graph()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
 
         value["globals"] = serde_json::json!([
             {
@@ -3483,17 +2807,13 @@ mod visual_graph_io_tests {
         );
     }
 
-
     #[test]
     fn rejects_unknown_variable_reference() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&valid_visual_graph()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
 
-        value["eventGraph"]["nodes"][0]["kind"] =
-            serde_json::json!("var_get");
+        value["eventGraph"]["nodes"][0]["kind"] = serde_json::json!("var_get");
 
-        value["eventGraph"]["nodes"][0]["varId"] =
-            serde_json::json!("missing_variable");
+        value["eventGraph"]["nodes"][0]["varId"] = serde_json::json!("missing_variable");
 
         let result = validate_visual_graph_content(&value.to_string());
 
@@ -3505,18 +2825,13 @@ mod visual_graph_io_tests {
 
     #[test]
     fn rejects_variable_node_without_variable_id() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&valid_visual_graph()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
 
-        value["eventGraph"]["nodes"][0]["kind"] =
-            serde_json::json!("var_get");
+        value["eventGraph"]["nodes"][0]["kind"] = serde_json::json!("var_get");
 
         let result = validate_visual_graph_content(&value.to_string());
 
-        assert!(
-            result.is_err(),
-            "Get Variable обязан содержать varId"
-        );
+        assert!(result.is_err(), "Get Variable обязан содержать varId");
     }
 
     #[test]
@@ -3533,7 +2848,6 @@ mod visual_graph_io_tests {
             "functionId локальной переменной должен совпадать с владельцем"
         );
     }
-
 
     #[test]
     fn accepts_valid_function_reference() {
@@ -3578,17 +2892,13 @@ mod visual_graph_io_tests {
 
     #[test]
     fn rejects_unknown_function_reference() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&valid_visual_graph()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
 
-        value["eventGraph"]["nodes"][0]["kind"] =
-            serde_json::json!("call");
+        value["eventGraph"]["nodes"][0]["kind"] = serde_json::json!("call");
 
-        value["eventGraph"]["nodes"][0]["subtitle"] =
-            serde_json::json!("Function");
+        value["eventGraph"]["nodes"][0]["subtitle"] = serde_json::json!("Function");
 
-        value["eventGraph"]["nodes"][0]["functionId"] =
-            serde_json::json!("missing_function");
+        value["eventGraph"]["nodes"][0]["functionId"] = serde_json::json!("missing_function");
 
         let result = validate_visual_graph_content(&value.to_string());
 
@@ -3600,14 +2910,11 @@ mod visual_graph_io_tests {
 
     #[test]
     fn rejects_function_call_without_function_id() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&valid_visual_graph()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
 
-        value["eventGraph"]["nodes"][0]["kind"] =
-            serde_json::json!("call");
+        value["eventGraph"]["nodes"][0]["kind"] = serde_json::json!("call");
 
-        value["eventGraph"]["nodes"][0]["subtitle"] =
-            serde_json::json!("Function");
+        value["eventGraph"]["nodes"][0]["subtitle"] = serde_json::json!("Function");
 
         let result = validate_visual_graph_content(&value.to_string());
 
@@ -3619,14 +2926,11 @@ mod visual_graph_io_tests {
 
     #[test]
     fn accepts_native_call_without_function_id() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&valid_visual_graph()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
 
-        value["eventGraph"]["nodes"][0]["kind"] =
-            serde_json::json!("call");
+        value["eventGraph"]["nodes"][0]["kind"] = serde_json::json!("call");
 
-        value["eventGraph"]["nodes"][0]["subtitle"] =
-            serde_json::json!("native");
+        value["eventGraph"]["nodes"][0]["subtitle"] = serde_json::json!("native");
 
         assert!(
             validate_visual_graph_content(&value.to_string()).is_ok(),
@@ -3638,8 +2942,7 @@ mod visual_graph_io_tests {
     fn rejects_function_reference_on_non_call_node() {
         let mut value = graph_with_local_variable();
 
-        value["eventGraph"]["nodes"][0]["functionId"] =
-            serde_json::json!("fn_test");
+        value["eventGraph"]["nodes"][0]["functionId"] = serde_json::json!("fn_test");
 
         let result = validate_visual_graph_content(&value.to_string());
 
@@ -3684,8 +2987,7 @@ mod visual_graph_io_tests {
     fn rejects_function_call_with_incompatible_parameter_type() {
         let mut value = graph_with_function_signature();
 
-        value["eventGraph"]["nodes"][0]["pins"][1]["type"] =
-            serde_json::json!("string");
+        value["eventGraph"]["nodes"][0]["pins"][1]["type"] = serde_json::json!("string");
 
         let result = validate_visual_graph_content(&value.to_string());
 
@@ -3699,8 +3001,7 @@ mod visual_graph_io_tests {
     fn rejects_function_call_with_wrong_parameter_name() {
         let mut value = graph_with_function_signature();
 
-        value["eventGraph"]["nodes"][0]["pins"][1]["name"] =
-            serde_json::json!("wrongValue");
+        value["eventGraph"]["nodes"][0]["pins"][1]["name"] = serde_json::json!("wrongValue");
 
         let result = validate_visual_graph_content(&value.to_string());
 
@@ -3714,8 +3015,7 @@ mod visual_graph_io_tests {
     fn rejects_function_call_with_stale_function_name() {
         let mut value = graph_with_function_signature();
 
-        value["eventGraph"]["nodes"][0]["title"] =
-            serde_json::json!("OldComputeName");
+        value["eventGraph"]["nodes"][0]["title"] = serde_json::json!("OldComputeName");
 
         let result = validate_visual_graph_content(&value.to_string());
 
@@ -3729,8 +3029,7 @@ mod visual_graph_io_tests {
     fn rejects_entry_node_with_incompatible_parameter() {
         let mut value = graph_with_function_signature();
 
-        value["functions"][0]["nodes"][0]["pins"][1]["type"] =
-            serde_json::json!("float");
+        value["functions"][0]["nodes"][0]["pins"][1]["type"] = serde_json::json!("float");
 
         let result = validate_visual_graph_content(&value.to_string());
 
@@ -3744,8 +3043,7 @@ mod visual_graph_io_tests {
     fn rejects_return_node_with_incompatible_output() {
         let mut value = graph_with_function_signature();
 
-        value["functions"][0]["nodes"][1]["pins"][1]["type"] =
-            serde_json::json!("string");
+        value["functions"][0]["nodes"][1]["pins"][1]["type"] = serde_json::json!("string");
 
         let result = validate_visual_graph_content(&value.to_string());
 
@@ -3759,8 +3057,7 @@ mod visual_graph_io_tests {
     fn rejects_function_signature_with_wrong_input_direction() {
         let mut value = graph_with_function_signature();
 
-        value["functions"][0]["inputs"][0]["direction"] =
-            serde_json::json!("output");
+        value["functions"][0]["inputs"][0]["direction"] = serde_json::json!("output");
 
         let result = validate_visual_graph_content(&value.to_string());
 
@@ -3774,8 +3071,7 @@ mod visual_graph_io_tests {
     fn rejects_exec_as_function_parameter() {
         let mut value = graph_with_function_signature();
 
-        value["functions"][0]["inputs"][0]["type"] =
-            serde_json::json!("exec");
+        value["functions"][0]["inputs"][0]["type"] = serde_json::json!("exec");
 
         let result = validate_visual_graph_content(&value.to_string());
 
@@ -3789,8 +3085,7 @@ mod visual_graph_io_tests {
     fn rejects_duplicate_entry_nodes() {
         let mut value = graph_with_function_signature();
 
-        let mut duplicate =
-            value["functions"][0]["nodes"][0].clone();
+        let mut duplicate = value["functions"][0]["nodes"][0].clone();
 
         duplicate["id"] = serde_json::json!("node_entry_duplicate");
 
@@ -3807,7 +3102,6 @@ mod visual_graph_io_tests {
         );
     }
 
-
     // ========================================================================
     // PAWN SYMBOL VALIDATION TESTS
     // ========================================================================
@@ -3816,12 +3110,9 @@ mod visual_graph_io_tests {
     fn rejects_invalid_pawn_function_identifier() {
         let mut value = graph_with_function_signature();
 
-        value["functions"][0]["name"] =
-            serde_json::json!("Calculate-Score");
+        value["functions"][0]["name"] = serde_json::json!("Calculate-Score");
 
-        let error =
-            validate_visual_graph_content(&value.to_string())
-                .unwrap_err();
+        let error = validate_visual_graph_content(&value.to_string()).unwrap_err();
 
         assert!(error.contains("Pawn-идентификатор"));
     }
@@ -3830,12 +3121,9 @@ mod visual_graph_io_tests {
     fn rejects_pawn_identifier_starting_with_digit() {
         let mut value = graph_with_function_signature();
 
-        value["functions"][0]["name"] =
-            serde_json::json!("123Function");
+        value["functions"][0]["name"] = serde_json::json!("123Function");
 
-        let error =
-            validate_visual_graph_content(&value.to_string())
-                .unwrap_err();
+        let error = validate_visual_graph_content(&value.to_string()).unwrap_err();
 
         assert!(error.contains("Pawn-идентификатор"));
     }
@@ -3844,12 +3132,9 @@ mod visual_graph_io_tests {
     fn rejects_reserved_pawn_function_identifier() {
         let mut value = graph_with_function_signature();
 
-        value["functions"][0]["name"] =
-            serde_json::json!("return");
+        value["functions"][0]["name"] = serde_json::json!("return");
 
-        let error =
-            validate_visual_graph_content(&value.to_string())
-                .unwrap_err();
+        let error = validate_visual_graph_content(&value.to_string()).unwrap_err();
 
         assert!(error.contains("зарезервированным словом"));
     }
@@ -3858,23 +3143,18 @@ mod visual_graph_io_tests {
     fn rejects_duplicate_function_names_case_insensitive() {
         let mut value = graph_with_function_signature();
 
-        let mut second_function =
-            value["functions"][0].clone();
+        let mut second_function = value["functions"][0].clone();
 
-        second_function["id"] =
-            serde_json::json!("fn_second");
+        second_function["id"] = serde_json::json!("fn_second");
 
-        second_function["name"] =
-            serde_json::json!("compute");
+        second_function["name"] = serde_json::json!("compute");
 
         value["functions"]
             .as_array_mut()
             .unwrap()
             .push(second_function);
 
-        let error =
-            validate_visual_graph_content(&value.to_string())
-                .unwrap_err();
+        let error = validate_visual_graph_content(&value.to_string()).unwrap_err();
 
         assert!(error.contains("Повторяющееся имя"));
     }
@@ -3893,9 +3173,7 @@ mod visual_graph_io_tests {
             }
         ]);
 
-        let error =
-            validate_visual_graph_content(&value.to_string())
-                .unwrap_err();
+        let error = validate_visual_graph_content(&value.to_string()).unwrap_err();
 
         assert!(error.contains("Повторяющееся имя"));
     }
@@ -3904,21 +3182,18 @@ mod visual_graph_io_tests {
     fn rejects_duplicate_local_and_input_parameter_names() {
         let mut value = graph_with_function_signature();
 
-        value["functions"][0]["localVariables"] =
-            serde_json::json!([
-                {
-                    "id": "var_value",
-                    "name": "VALUE",
-                    "type": "integer",
-                    "scope": "local",
-                    "functionId": "fn_compute",
-                    "defaultValue": "0"
-                }
-            ]);
+        value["functions"][0]["localVariables"] = serde_json::json!([
+            {
+                "id": "var_value",
+                "name": "VALUE",
+                "type": "integer",
+                "scope": "local",
+                "functionId": "fn_compute",
+                "defaultValue": "0"
+            }
+        ]);
 
-        let error =
-            validate_visual_graph_content(&value.to_string())
-                .unwrap_err();
+        let error = validate_visual_graph_content(&value.to_string()).unwrap_err();
 
         assert!(error.contains("Повторяющееся имя"));
     }
@@ -3939,17 +3214,14 @@ mod visual_graph_io_tests {
                 "defaultValue": "0"
             }));
 
-        let error =
-            validate_visual_graph_content(&value.to_string())
-                .unwrap_err();
+        let error = validate_visual_graph_content(&value.to_string()).unwrap_err();
 
         assert!(error.contains("Повторяющееся имя"));
     }
 
     #[test]
     fn rejects_invalid_global_variable_identifier() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&valid_visual_graph()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
 
         value["globals"] = serde_json::json!([
             {
@@ -3961,9 +3233,7 @@ mod visual_graph_io_tests {
             }
         ]);
 
-        let error =
-            validate_visual_graph_content(&value.to_string())
-                .unwrap_err();
+        let error = validate_visual_graph_content(&value.to_string()).unwrap_err();
 
         assert!(error.contains("Pawn-идентификатор"));
     }
@@ -3972,12 +3242,9 @@ mod visual_graph_io_tests {
     fn rejects_invalid_function_parameter_identifier() {
         let mut value = graph_with_function_signature();
 
-        value["functions"][0]["inputs"][0]["name"] =
-            serde_json::json!("player value");
+        value["functions"][0]["inputs"][0]["name"] = serde_json::json!("player value");
 
-        let error =
-            validate_visual_graph_content(&value.to_string())
-                .unwrap_err();
+        let error = validate_visual_graph_content(&value.to_string()).unwrap_err();
 
         assert!(error.contains("Pawn-идентификатор"));
     }
@@ -3986,24 +3253,51 @@ mod visual_graph_io_tests {
     fn accepts_valid_pawn_identifiers() {
         let mut value = graph_with_function_signature();
 
-        value["functions"][0]["name"] =
-            serde_json::json!("Calculate_PlayerScore");
+        // --------------------------------------------------------------------
+        // FUNCTION DEFINITION
+        // --------------------------------------------------------------------
 
-        value["functions"][0]["inputs"][0]["name"] =
-            serde_json::json!("player_id");
+        value["functions"][0]["name"] = serde_json::json!("Calculate_PlayerScore");
 
-        value["functions"][0]["outputs"][0]["name"] =
-            serde_json::json!("result_value");
+        value["functions"][0]["inputs"][0]["name"] = serde_json::json!("player_id");
 
-        // Codegen использует title Function Call и Entry.
-        value["eventGraph"]["nodes"][0]["title"] =
-            serde_json::json!("Calculate_PlayerScore");
+        value["functions"][0]["outputs"][0]["name"] = serde_json::json!("result_value");
 
-        value["functions"][0]["nodes"][0]["title"] =
-            serde_json::json!("Calculate_PlayerScore");
+        // --------------------------------------------------------------------
+        // EVENT GRAPH FUNCTION CALL
+        // --------------------------------------------------------------------
+
+        let event_call = &mut value["eventGraph"]["nodes"][0];
+
+        event_call["title"] = serde_json::json!("Calculate_PlayerScore");
+
+        // Input parameter.
+        event_call["pins"][1]["name"] = serde_json::json!("player_id");
+
+        // Return value.
+        event_call["pins"][3]["name"] = serde_json::json!("result_value");
+
+        // --------------------------------------------------------------------
+        // FUNCTION ENTRY
+        // --------------------------------------------------------------------
+
+        let entry = &mut value["functions"][0]["nodes"][0];
+
+        entry["title"] = serde_json::json!("Calculate_PlayerScore");
+
+        entry["pins"][1]["name"] = serde_json::json!("player_id");
+
+        // --------------------------------------------------------------------
+        // FUNCTION RETURN
+        // --------------------------------------------------------------------
+
+        let return_node = &mut value["functions"][0]["nodes"][1];
+
+        return_node["pins"][1]["name"] = serde_json::json!("result_value");
 
         assert!(
-            validate_visual_graph_content(&value.to_string()).is_ok()
+            validate_visual_graph_content(&value.to_string()).is_ok(),
+            "Корректные Pawn identifiers и синхронизированные Function pins должны приниматься"
         );
     }
 
@@ -4011,11 +3305,9 @@ mod visual_graph_io_tests {
     // EXECUTION FLOW TESTS
     // ========================================================================
 
-
     #[test]
     fn rejects_execution_flow_cycle() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&valid_visual_graph()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
 
         // Создаём отдельную циклическую компоненту:
         //
@@ -4028,20 +3320,12 @@ mod visual_graph_io_tests {
         value["eventGraph"]["nodes"]
             .as_array_mut()
             .unwrap()
-            .push(test_exec_node(
-                "node_cycle_a",
-                "cycle_a_in",
-                "cycle_a_out",
-            ));
+            .push(test_exec_node("node_cycle_a", "cycle_a_in", "cycle_a_out"));
 
         value["eventGraph"]["nodes"]
             .as_array_mut()
             .unwrap()
-            .push(test_exec_node(
-                "node_cycle_b",
-                "cycle_b_in",
-                "cycle_b_out",
-            ));
+            .push(test_exec_node("node_cycle_b", "cycle_b_in", "cycle_b_out"));
 
         value["eventGraph"]["connections"]
             .as_array_mut()
@@ -4060,12 +3344,10 @@ mod visual_graph_io_tests {
                     "fromPin": "cycle_b_out",
                     "toNode": "node_cycle_a",
                     "toPin": "cycle_a_in"
-                })
+                }),
             ]);
 
-        let error =
-            validate_visual_graph_content(&value.to_string())
-                .unwrap_err();
+        let error = validate_visual_graph_content(&value.to_string()).unwrap_err();
 
         assert!(
             error.contains("цикл Execution Flow"),
@@ -4073,20 +3355,16 @@ mod visual_graph_io_tests {
         );
     }
 
-
     #[test]
     fn accepts_acyclic_execution_flow() {
         let value = valid_visual_graph();
 
-        assert!(
-            validate_visual_graph_content(&value).is_ok()
-        );
+        assert!(validate_visual_graph_content(&value).is_ok());
     }
 
     #[test]
     fn accepts_multiple_independent_event_roots() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&valid_visual_graph()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
 
         value["eventGraph"]["nodes"]
             .as_array_mut()
@@ -4107,9 +3385,7 @@ mod visual_graph_io_tests {
                 ]
             }));
 
-        assert!(
-            validate_visual_graph_content(&value.to_string()).is_ok()
-        );
+        assert!(validate_visual_graph_content(&value.to_string()).is_ok());
     }
 
     #[test]
@@ -4138,27 +3414,24 @@ mod visual_graph_io_tests {
                 "function_cycle_b_out",
             ));
 
-        value["functions"][0]["connections"] =
-            serde_json::json!([
-                {
-                    "id": "connection_function_cycle_a_b",
-                    "fromNode": "node_function_cycle_a",
-                    "fromPin": "function_cycle_a_out",
-                    "toNode": "node_function_cycle_b",
-                    "toPin": "function_cycle_b_in"
-                },
-                {
-                    "id": "connection_function_cycle_b_a",
-                    "fromNode": "node_function_cycle_b",
-                    "fromPin": "function_cycle_b_out",
-                    "toNode": "node_function_cycle_a",
-                    "toPin": "function_cycle_a_in"
-                }
-            ]);
+        value["functions"][0]["connections"] = serde_json::json!([
+            {
+                "id": "connection_function_cycle_a_b",
+                "fromNode": "node_function_cycle_a",
+                "fromPin": "function_cycle_a_out",
+                "toNode": "node_function_cycle_b",
+                "toPin": "function_cycle_b_in"
+            },
+            {
+                "id": "connection_function_cycle_b_a",
+                "fromNode": "node_function_cycle_b",
+                "fromPin": "function_cycle_b_out",
+                "toNode": "node_function_cycle_a",
+                "toPin": "function_cycle_a_in"
+            }
+        ]);
 
-        let error =
-            validate_visual_graph_content(&value.to_string())
-                .unwrap_err();
+        let error = validate_visual_graph_content(&value.to_string()).unwrap_err();
 
         assert!(
             error.contains("цикл Execution Flow"),
@@ -4166,15 +3439,13 @@ mod visual_graph_io_tests {
         );
     }
 
-
     // ========================================================================
     // FLOW NODE CONTRACT TESTS
     // ========================================================================
 
     #[test]
     fn accepts_valid_branch_node_layout() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&valid_visual_graph()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
 
         value["eventGraph"]["nodes"]
             .as_array_mut()
@@ -4213,15 +3484,12 @@ mod visual_graph_io_tests {
                 ]
             }));
 
-        assert!(
-            validate_visual_graph_content(&value.to_string()).is_ok()
-        );
+        assert!(validate_visual_graph_content(&value.to_string()).is_ok());
     }
 
     #[test]
     fn rejects_branch_with_wrong_condition_type() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&valid_visual_graph()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
 
         value["eventGraph"]["nodes"]
             .as_array_mut()
@@ -4260,17 +3528,14 @@ mod visual_graph_io_tests {
                 ]
             }));
 
-        let error =
-            validate_visual_graph_content(&value.to_string())
-                .unwrap_err();
+        let error = validate_visual_graph_content(&value.to_string()).unwrap_err();
 
         assert!(error.contains("Неверный тип пина"));
     }
 
     #[test]
     fn rejects_branch_without_false_output() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&valid_visual_graph()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
 
         value["eventGraph"]["nodes"]
             .as_array_mut()
@@ -4303,17 +3568,14 @@ mod visual_graph_io_tests {
                 ]
             }));
 
-        let error =
-            validate_visual_graph_content(&value.to_string())
-                .unwrap_err();
+        let error = validate_visual_graph_content(&value.to_string()).unwrap_err();
 
         assert!(error.contains("Неверное количество пинов"));
     }
 
     #[test]
     fn rejects_sequence_with_non_contiguous_outputs() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&valid_visual_graph()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
 
         value["eventGraph"]["nodes"]
             .as_array_mut()
@@ -4346,17 +3608,14 @@ mod visual_graph_io_tests {
                 ]
             }));
 
-        let error =
-            validate_visual_graph_content(&value.to_string())
-                .unwrap_err();
+        let error = validate_visual_graph_content(&value.to_string()).unwrap_err();
 
         assert!(error.contains("Неверное имя пина"));
     }
 
     #[test]
     fn accepts_sequence_with_four_execution_outputs() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&valid_visual_graph()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
 
         value["eventGraph"]["nodes"]
             .as_array_mut()
@@ -4401,15 +3660,12 @@ mod visual_graph_io_tests {
                 ]
             }));
 
-        assert!(
-            validate_visual_graph_content(&value.to_string()).is_ok()
-        );
+        assert!(validate_visual_graph_content(&value.to_string()).is_ok());
     }
 
     #[test]
     fn rejects_delay_with_wrong_duration_type() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&valid_visual_graph()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
 
         value["eventGraph"]["nodes"]
             .as_array_mut()
@@ -4442,17 +3698,14 @@ mod visual_graph_io_tests {
                 ]
             }));
 
-        let error =
-            validate_visual_graph_content(&value.to_string())
-                .unwrap_err();
+        let error = validate_visual_graph_content(&value.to_string()).unwrap_err();
 
         assert!(error.contains("Неверный тип пина"));
     }
 
     #[test]
     fn rejects_event_return_with_data_output() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&valid_visual_graph()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
 
         value["eventGraph"]["nodes"]
             .as_array_mut()
@@ -4479,17 +3732,14 @@ mod visual_graph_io_tests {
                 ]
             }));
 
-        let error =
-            validate_visual_graph_content(&value.to_string())
-                .unwrap_err();
+        let error = validate_visual_graph_content(&value.to_string()).unwrap_err();
 
         assert!(error.contains("Неверное количество пинов"));
     }
 
     #[test]
     fn rejects_event_root_with_exec_input() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&valid_visual_graph()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
 
         value["eventGraph"]["nodes"][0]["pins"]
             .as_array_mut()
@@ -4501,13 +3751,10 @@ mod visual_graph_io_tests {
                 "direction": "input"
             }));
 
-        let error =
-            validate_visual_graph_content(&value.to_string())
-                .unwrap_err();
+        let error = validate_visual_graph_content(&value.to_string()).unwrap_err();
 
         assert!(error.contains("дополнительные Exec-пины"));
     }
-
 
     // ========================================================================
     // VARIABLE NODE CONTRACT TESTS
@@ -4515,8 +3762,7 @@ mod visual_graph_io_tests {
 
     #[test]
     fn accepts_get_variable_with_matching_contract() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&valid_visual_graph()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
 
         value["globals"] = serde_json::json!([
             {
@@ -4550,15 +3796,12 @@ mod visual_graph_io_tests {
                 "pinValues": {}
             }));
 
-        assert!(
-            validate_visual_graph_content(&value.to_string()).is_ok()
-        );
+        assert!(validate_visual_graph_content(&value.to_string()).is_ok());
     }
 
     #[test]
     fn rejects_get_variable_with_wrong_pin_type() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&valid_visual_graph()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
 
         value["globals"] = serde_json::json!([
             {
@@ -4592,17 +3835,14 @@ mod visual_graph_io_tests {
                 "pinValues": {}
             }));
 
-        let error =
-            validate_visual_graph_content(&value.to_string())
-                .unwrap_err();
+        let error = validate_visual_graph_content(&value.to_string()).unwrap_err();
 
         assert!(error.contains("Неверный тип пина"));
     }
 
     #[test]
     fn rejects_get_variable_with_stale_name() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&valid_visual_graph()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
 
         value["globals"] = serde_json::json!([
             {
@@ -4636,17 +3876,14 @@ mod visual_graph_io_tests {
                 "pinValues": {}
             }));
 
-        let error =
-            validate_visual_graph_content(&value.to_string())
-                .unwrap_err();
+        let error = validate_visual_graph_content(&value.to_string()).unwrap_err();
 
         assert!(error.contains("Устаревшее имя переменной"));
     }
 
     #[test]
     fn accepts_set_variable_with_matching_contract() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&valid_visual_graph()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
 
         value["globals"] = serde_json::json!([
             {
@@ -4694,15 +3931,12 @@ mod visual_graph_io_tests {
                 }
             }));
 
-        assert!(
-            validate_visual_graph_content(&value.to_string()).is_ok()
-        );
+        assert!(validate_visual_graph_content(&value.to_string()).is_ok());
     }
 
     #[test]
     fn rejects_set_variable_with_stale_name() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&valid_visual_graph()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
 
         value["globals"] = serde_json::json!([
             {
@@ -4748,13 +3982,10 @@ mod visual_graph_io_tests {
                 "pinValues": {}
             }));
 
-        let error =
-            validate_visual_graph_content(&value.to_string())
-                .unwrap_err();
+        let error = validate_visual_graph_content(&value.to_string()).unwrap_err();
 
         assert!(error.contains("Устаревшее имя переменной"));
     }
-
 
     // ========================================================================
     // EXECUTION PATH ANALYSIS TESTS
@@ -4764,31 +3995,19 @@ mod visual_graph_io_tests {
     fn execution_path_report_finds_event_root_nodes() {
         let content = valid_visual_graph();
 
-        let reports =
-            analyze_visual_graph_execution_paths(&content).unwrap();
+        let reports = analyze_visual_graph_execution_paths(&content).unwrap();
 
         assert_eq!(reports.len(), 1);
 
         let event_report = &reports[0];
 
-        assert_eq!(
-            event_report.graph_context,
-            "project.eventGraph"
-        );
+        assert_eq!(event_report.graph_context, "project.eventGraph");
 
-        assert_eq!(
-            event_report.root_node_ids,
-            vec!["node_out"]
-        );
+        assert_eq!(event_report.root_node_ids, vec!["node_out"]);
 
-        assert_eq!(
-            event_report.reachable_node_ids,
-            vec!["node_out", "node_in"]
-        );
+        assert_eq!(event_report.reachable_node_ids, vec!["node_out", "node_in"]);
 
-        assert!(
-            event_report.unreachable_connected_node_ids.is_empty()
-        );
+        assert!(event_report.unreachable_connected_node_ids.is_empty());
     }
 
     #[test]
@@ -4796,51 +4015,37 @@ mod visual_graph_io_tests {
         let mut value = graph_with_function_signature();
 
         // Entry -> Return.
-        value["functions"][0]["connections"] =
-            serde_json::json!([
-                {
-                    "id": "connection_entry_return",
-                    "fromNode": "node_entry",
-                    "fromPin": "entry_exec",
-                    "toNode": "node_return",
-                    "toPin": "return_exec"
-                }
-            ]);
+        value["functions"][0]["connections"] = serde_json::json!([
+            {
+                "id": "connection_entry_return",
+                "fromNode": "node_entry",
+                "fromPin": "entry_exec",
+                "toNode": "node_return",
+                "toPin": "return_exec"
+            }
+        ]);
 
-        let reports =
-            analyze_visual_graph_execution_paths(
-                &value.to_string()
-            )
-            .unwrap();
+        let reports = analyze_visual_graph_execution_paths(&value.to_string()).unwrap();
 
         assert_eq!(reports.len(), 2);
 
         let function_report = &reports[1];
 
-        assert_eq!(
-            function_report.graph_context,
-            "project.functions[0]"
-        );
+        assert_eq!(function_report.graph_context, "project.functions[0]");
 
-        assert_eq!(
-            function_report.root_node_ids,
-            vec!["node_entry"]
-        );
+        assert_eq!(function_report.root_node_ids, vec!["node_entry"]);
 
         assert_eq!(
             function_report.reachable_node_ids,
             vec!["node_entry", "node_return"]
         );
 
-        assert!(
-            function_report.unreachable_connected_node_ids.is_empty()
-        );
+        assert!(function_report.unreachable_connected_node_ids.is_empty());
     }
 
     #[test]
     fn execution_path_report_finds_detached_exec_component() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&valid_visual_graph()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
 
         value["eventGraph"]["nodes"]
             .as_array_mut()
@@ -4871,31 +4076,22 @@ mod visual_graph_io_tests {
                 "toPin": "orphan_b_in"
             }));
 
-        let reports =
-            analyze_visual_graph_execution_paths(
-                &value.to_string()
-            )
-            .unwrap();
+        let reports = analyze_visual_graph_execution_paths(&value.to_string()).unwrap();
 
         let event_report = &reports[0];
 
-        assert!(
-            event_report
-                .unreachable_connected_node_ids
-                .contains(&"node_orphan_a".to_string())
-        );
+        assert!(event_report
+            .unreachable_connected_node_ids
+            .contains(&"node_orphan_a".to_string()));
 
-        assert!(
-            event_report
-                .unreachable_connected_node_ids
-                .contains(&"node_orphan_b".to_string())
-        );
+        assert!(event_report
+            .unreachable_connected_node_ids
+            .contains(&"node_orphan_b".to_string()));
     }
 
     #[test]
     fn execution_path_report_ignores_isolated_exec_nodes() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&valid_visual_graph()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
 
         value["eventGraph"]["nodes"]
             .as_array_mut()
@@ -4906,53 +4102,38 @@ mod visual_graph_io_tests {
                 "isolated_out",
             ));
 
-        let reports =
-            analyze_visual_graph_execution_paths(
-                &value.to_string()
-            )
-            .unwrap();
+        let reports = analyze_visual_graph_execution_paths(&value.to_string()).unwrap();
 
         let event_report = &reports[0];
 
-        assert!(
-            !event_report
-                .unreachable_connected_node_ids
-                .contains(&"node_isolated".to_string())
-        );
+        assert!(!event_report
+            .unreachable_connected_node_ids
+            .contains(&"node_isolated".to_string()));
     }
 
     #[test]
     fn execution_path_report_handles_missing_function_entry() {
         let mut value = graph_with_function_signature();
 
-        value["functions"][0]["nodes"] =
-            serde_json::json!([
-                {
-                    "id": "node_custom",
-                    "kind": "custom",
-                    "title": "Custom",
-                    "x": 300.0,
-                    "y": 300.0,
-                    "pins": [],
-                    "pinValues": {}
-                }
-            ]);
+        value["functions"][0]["nodes"] = serde_json::json!([
+            {
+                "id": "node_custom",
+                "kind": "custom",
+                "title": "Custom",
+                "x": 300.0,
+                "y": 300.0,
+                "pins": [],
+                "pinValues": {}
+            }
+        ]);
 
-        let reports =
-            analyze_visual_graph_execution_paths(
-                &value.to_string()
-            )
-            .unwrap();
+        let reports = analyze_visual_graph_execution_paths(&value.to_string()).unwrap();
 
         let function_report = &reports[1];
 
-        assert!(
-            function_report.root_node_ids.is_empty()
-        );
+        assert!(function_report.root_node_ids.is_empty());
 
-        assert!(
-            function_report.reachable_node_ids.is_empty()
-        );
+        assert!(function_report.reachable_node_ids.is_empty());
     }
 
     // ========================================================================
@@ -4963,45 +4144,32 @@ mod visual_graph_io_tests {
     fn accepts_visual_project_after_json_round_trip() {
         let value = graph_with_function_signature();
 
-        let serialized =
-            serde_json::to_string(&value).unwrap();
+        let serialized = serde_json::to_string(&value).unwrap();
 
-        let restored: serde_json::Value =
-            serde_json::from_str(&serialized).unwrap();
+        let restored: serde_json::Value = serde_json::from_str(&serialized).unwrap();
 
-        let normalized =
-            serde_json::to_string(&restored).unwrap();
+        let normalized = serde_json::to_string(&restored).unwrap();
 
-        assert!(
-            validate_visual_graph_content(&normalized).is_ok()
-        );
+        assert!(validate_visual_graph_content(&normalized).is_ok());
 
-        assert!(
-            analyze_visual_graph_execution_paths(&normalized).is_ok()
-        );
+        assert!(analyze_visual_graph_execution_paths(&normalized).is_ok());
     }
 
     #[test]
     fn validates_all_function_graphs_in_execution_analysis() {
         let mut value = graph_with_function_signature();
 
-        let mut second_function =
-            value["functions"][0].clone();
+        let mut second_function = value["functions"][0].clone();
 
-        second_function["id"] =
-            serde_json::json!("fn_second");
+        second_function["id"] = serde_json::json!("fn_second");
 
-        second_function["name"] =
-            serde_json::json!("SecondFunction");
+        second_function["name"] = serde_json::json!("SecondFunction");
 
-        second_function["nodes"][0]["id"] =
-            serde_json::json!("node_second_entry");
+        second_function["nodes"][0]["id"] = serde_json::json!("node_second_entry");
 
-        second_function["nodes"][0]["title"] =
-            serde_json::json!("SecondFunction");
+        second_function["nodes"][0]["title"] = serde_json::json!("SecondFunction");
 
-        second_function["nodes"][1]["id"] =
-            serde_json::json!("node_second_return");
+        second_function["nodes"][1]["id"] = serde_json::json!("node_second_return");
 
         // Call node первого графа не связан со второй функцией.
         value["functions"]
@@ -5009,23 +4177,13 @@ mod visual_graph_io_tests {
             .unwrap()
             .push(second_function);
 
-        let reports =
-            analyze_visual_graph_execution_paths(
-                &value.to_string()
-            )
-            .unwrap();
+        let reports = analyze_visual_graph_execution_paths(&value.to_string()).unwrap();
 
         assert_eq!(reports.len(), 3);
 
-        assert_eq!(
-            reports[1].graph_context,
-            "project.functions[0]"
-        );
+        assert_eq!(reports[1].graph_context, "project.functions[0]");
 
-        assert_eq!(
-            reports[2].graph_context,
-            "project.functions[1]"
-        );
+        assert_eq!(reports[2].graph_context, "project.functions[1]");
     }
 
     // ---------------------------------------------------------
