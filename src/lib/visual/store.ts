@@ -27,8 +27,12 @@ import {
   detailsFocus,
   camera,
   linking,
+  requestVisualNodeFocus,
+  clearPendingVisualNodeFocus,
   type GraphView
 } from './editor-state';
+
+import { visualNodeDiagnostics } from './diagnostics';
 
 export {
   currentView,
@@ -75,6 +79,9 @@ project.subscribe((next) => {
 
   const previous = lastProjectSnapshot;
   lastProjectSnapshot = next;
+
+  // Compiler diagnostics относятся к предыдущей версии Graph.
+  visualNodeDiagnostics.set([]);
 
   if (applyingVisualHistory) {
     publishVisualHistory();
@@ -183,6 +190,8 @@ function resetVisualEditorState() {
   detailsFocus.set(null);
   camera.set({ x: 0, y: 0, zoom: 1 });
   linking.set(null);
+
+  clearPendingVisualNodeFocus();
 }
 
 export function resetVisualProject(name = 'My Gamemode') {
@@ -732,6 +741,58 @@ export function selectNodes(ids: Set<string>, additive = false) {
     detailsFocus.set('node');
     selectedVarId.set(null);
   }
+}
+
+/**
+ * Открывает нужный Graph и выбирает Visual Node.
+ *
+ * graphId:
+ * - eventGraph;
+ * - function:<function_id>.
+ *
+ * Используется Compiler Diagnostics для навигации
+ * от pawncc error к исходному Blueprint Node.
+ */
+export function focusVisualNode(
+  graphId: string,
+  nodeId: string
+): boolean {
+  const p = get(project);
+
+  let targetView: GraphView | null = null;
+
+  if (graphId === 'eventGraph') {
+    targetView = 'event';
+  } else if (graphId.startsWith('function:')) {
+    targetView = graphId.slice('function:'.length);
+  }
+
+  if (!targetView) {
+    return false;
+  }
+
+  const targetNodes =
+    targetView === 'event'
+      ? p.eventGraph.nodes
+      : p.functions.find((fn) => fn.id === targetView)?.nodes;
+
+  if (!targetNodes?.some((node) => node.id === nodeId)) {
+    return false;
+  }
+
+  // Сначала переключаем Graph.
+  currentView.set(targetView);
+
+  // Затем выбираем проблемный Node.
+  selectedNodeIds.set(new Set([nodeId]));
+
+  selectedVarId.set(null);
+  detailsFocus.set('node');
+
+  // NodeGraph центрирует камеру на этой ноде.
+  requestVisualNodeFocus(graphId, nodeId);
+
+  return true;
 }
 
 export function focusVariable(id: string) {

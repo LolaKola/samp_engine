@@ -1,6 +1,7 @@
 <script lang="ts">
   import { get } from 'svelte/store';
   import type { GraphNode, Pin } from './types';
+  import type { VisualNodeDiagnostic } from './diagnostics';
   import { PIN_COLORS, defaultValueFor } from './types';
   import {
     setPinValue,
@@ -12,6 +13,7 @@
   let {
     node,
     selected = false,
+    diagnostics = [],
     onSelect,
     onDragStart,
     onPinDown,
@@ -19,6 +21,8 @@
   }: {
     node: GraphNode;
     selected?: boolean;
+    diagnostics?: VisualNodeDiagnostic[];
+
     onSelect: (e: MouseEvent) => void;
     onDragStart: (e: MouseEvent) => void;
     onPinDown: (e: MouseEvent, pin: Pin) => void;
@@ -43,6 +47,14 @@
   const isPure = $derived(
     isGet ||
       /add|sub|mul|div|eq|neq|lt|gt|break_|make_|get_name/.test(node.kind)
+  );
+
+  const diagnosticSummary = $derived(
+    diagnostics
+      .map((diagnostic) => {
+        return `[${diagnostic.code}] ${diagnostic.message}`;
+      })
+      .join('\n')
   );
 
   function headerColor(kind: string): string {
@@ -71,6 +83,8 @@
   class:selected
   class:pure={isPure}
   class:get={isGet}
+  class:has-diagnostic={diagnostics.length > 0}
+  title={diagnosticSummary || undefined}
   data-node-id={node.id}
   style="left: {node.x}px; top: {node.y}px; --head: {headerColor(node.kind)}"
   onmousedown={(e) => {
@@ -84,7 +98,18 @@
       onOpenFunction(node.functionId);
     }
   }}
->
+  >
+
+  {#if diagnostics.length > 0}
+    <span
+      class="diagnostic-marker"
+      aria-label={`Количество диагностик: ${diagnostics.length}`}
+      title={diagnosticSummary}
+    >
+      {diagnostics.length > 1 ? diagnostics.length : '!'}
+    </span>
+  {/if}
+
   {#if isGet}
     <div class="get-body">
       <div class="get-label">
@@ -209,6 +234,51 @@
     border-color: #ff7a2f;
     box-shadow: 0 0 0 1px #ff7a2f, 0 8px 28px rgba(255, 122, 47, 0.25);
   }
+
+  .node.has-diagnostic {
+    border-color: #e5484d;
+    box-shadow:
+      0 0 0 1px rgba(229, 72, 77, 0.75),
+      0 0 18px rgba(229, 72, 77, 0.22),
+      0 6px 20px rgba(0, 0, 0, 0.45);
+  }
+
+  .node.has-diagnostic.selected {
+    border-color: #ff7a2f;
+    box-shadow:
+      0 0 0 1px #ff7a2f,
+      0 0 0 3px rgba(229, 72, 77, 0.45),
+      0 8px 28px rgba(255, 122, 47, 0.25);
+  }
+
+  .diagnostic-marker {
+    position: absolute;
+    top: -8px;
+    right: -8px;
+    z-index: 6;
+
+    min-width: 20px;
+    height: 20px;
+    padding: 0 5px;
+
+    display: grid;
+    place-items: center;
+
+    border-radius: 999px;
+    border: 2px solid #1a1e26;
+
+    background: #e5484d;
+    color: #fff;
+
+    font-size: 11px;
+    font-weight: 800;
+    line-height: 1;
+
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+    pointer-events: auto;
+    cursor: help;
+  }
+
   .node.pure { border-radius: 6px; }
   .node.get {
     min-width: 0;

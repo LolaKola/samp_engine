@@ -16,10 +16,18 @@
     compileLog,
     lastCompile,
     compileMain,
+    compileVisualMain,
     detectPawncc,
     refreshIncludes,
-    saveManifest
+    saveManifest,
+    type Diagnostic
   } from '$lib/stores/project';
+  import {
+    activeModule,
+    editorMode
+  } from '$lib/stores/app';
+
+  import { focusVisualNode } from '$lib/visual/store';
   import { open } from '@tauri-apps/plugin-dialog';
   import { onMount } from 'svelte';
 
@@ -68,6 +76,50 @@
     }
   }
 
+  /**
+   * Запускает новую Rust Visual Compilation Pipeline.
+   *
+   * Отдельный путь сохраняет старый compileMain для сравнения
+   * с TypeScript Codegen.
+   */
+  async function runVisual() {
+    err = '';
+    busy = true;
+
+    try {
+      await compileVisualMain();
+    } catch (error) {
+      err = String(error);
+    } finally {
+      busy = false;
+    }
+  }
+
+  /**
+   * Переходит из Compiler Diagnostics к проблемному Visual Node.
+   */
+  function openVisualDiagnostic(diagnostic: Diagnostic) {
+    if (!diagnostic.graph_id || !diagnostic.node_id) {
+      return;
+    }
+
+    const focused = focusVisualNode(
+      diagnostic.graph_id,
+      diagnostic.node_id
+    );
+
+    if (!focused) {
+      err =
+        `Не удалось найти Visual Node: ${diagnostic.graph_id} / ${diagnostic.node_id}`;
+
+      return;
+    }
+
+    // Открываем редактор и переключаемся в Visual Graph.
+    activeModule.set('editor');
+    editorMode.set('visual');
+  }
+
   function clearLog() {
     compileLog.set('');
   }
@@ -93,6 +145,15 @@
     </button>
     <button class="btn primary" onclick={run} disabled={busy || !$projectInfo}>
       <Play size={15} /> {busy ? 'Сборка…' : 'Собрать'}
+    </button>
+    <button
+      class="btn"
+      onclick={runVisual}
+      disabled={busy || !$projectInfo}
+      title="Rust Pawn Generator + Compiler Diagnostics + SourceMap"
+    >
+      <Braces size={15} />
+      {busy ? 'Сборка…' : 'Rust + SourceMap'}
     </button>
   {/snippet}
 
@@ -144,6 +205,51 @@
         <b>{$lastCompile.success ? 'Сборка успешна' : 'Ошибка сборки'}</b>
         <span>код {$lastCompile.exit_code}</span>
         {#if $lastCompile.output_amx}<code>{$lastCompile.output_amx}</code>{/if}
+      </div>
+    {/if}
+
+    <!-- ===================================================================== -->
+    <!-- VISUAL COMPILER DIAGNOSTICS                                         -->
+    <!-- ===================================================================== -->
+
+    {#if $lastCompile && $lastCompile.diagnostics.length > 0}
+      <div class="diagnostics">
+        <div class="diagnostics-head">
+          <span>Диагностики компилятора</span>
+          <b>{$lastCompile.diagnostics.length}</b>
+        </div>
+
+        {#each $lastCompile.diagnostics as diagnostic, index}
+          <button
+            type="button"
+            class="diagnostic-row"
+            disabled={!diagnostic.graph_id || !diagnostic.node_id}
+            title={
+              diagnostic.graph_id && diagnostic.node_id
+                ? 'Перейти к проблемной Visual Node'
+                : diagnostic.message
+            }
+            onclick={() => openVisualDiagnostic(diagnostic)}
+          >
+            <span
+              class="severity"
+              class:error={diagnostic.severity === 'error'}
+              class:warning={diagnostic.severity === 'warning'}
+              class:information={diagnostic.severity === 'information'}
+              class:hint={diagnostic.severity === 'hint'}
+            >
+              {diagnostic.severity}
+            </span>
+
+            <span class="diagnostic-message">
+              {diagnostic.message}
+            </span>
+
+            <code>
+              {diagnostic.node_id ?? diagnostic.code}
+            </code>
+          </button>
+        {/each}
       </div>
     {/if}
 
@@ -273,4 +379,131 @@
   .inc b { font-size: 12.5px; font-family: Consolas, monospace; }
   .inc span { font-size: 10.5px; color: var(--text-muted); }
   .empty { font-size: 12.5px; color: var(--text-muted); padding: 6px 0; }
+
+  /* ========================================================================
+    VISUAL COMPILER DIAGNOSTICS
+    ======================================================================== */
+
+  .diagnostics {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+
+    max-height: 240px;
+    overflow: auto;
+
+    padding: 10px;
+
+    background: var(--bg-panel);
+    border: 1px solid var(--border-soft);
+    border-radius: var(--radius-lg);
+  }
+
+  .diagnostics-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+
+    margin-bottom: 5px;
+
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+
+    color: var(--text-muted);
+  }
+
+  .diagnostics-head b {
+    color: var(--accent);
+  }
+
+  .diagnostic-row {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+
+    width: 100%;
+    min-width: 0;
+
+    padding: 8px 9px;
+
+    border: 1px solid var(--border-soft);
+    border-radius: 6px;
+
+    background: var(--bg);
+    color: var(--text);
+
+    text-align: left;
+    cursor: pointer;
+
+    transition:
+      background 0.14s ease,
+      border-color 0.14s ease;
+  }
+
+  .diagnostic-row:hover:not(:disabled) {
+    background: var(--bg-hover);
+    border-color: var(--accent);
+  }
+
+  .diagnostic-row:disabled {
+    cursor: default;
+    opacity: 0.65;
+  }
+
+  .diagnostic-row .severity {
+    flex-shrink: 0;
+
+    min-width: 62px;
+
+    font-size: 10px;
+    font-weight: 700;
+    text-transform: uppercase;
+  }
+
+  .diagnostic-row .severity.error {
+    color: #ff7777;
+  }
+
+  .diagnostic-row .severity.warning {
+    color: #e8b44d;
+  }
+
+  .diagnostic-row .severity.information {
+    color: #75b8ff;
+  }
+
+  .diagnostic-row .severity.hint {
+    color: #9a9eaa;
+  }
+
+  .diagnostic-message {
+    flex: 1;
+    min-width: 0;
+
+    overflow: hidden;
+    text-overflow: ellipsis;
+
+    font-size: 12px;
+  }
+
+  .diagnostic-row code {
+    flex-shrink: 0;
+
+    max-width: 170px;
+
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+
+    padding: 3px 6px;
+
+    border: 1px solid var(--border-soft);
+    border-radius: 4px;
+
+    color: var(--text-dim);
+    font-size: 10px;
+  }
+
 </style>

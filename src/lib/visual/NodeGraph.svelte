@@ -1,5 +1,14 @@
 <script lang="ts">
   import GraphNode from './GraphNode.svelte';
+  import {
+    visualNodeDiagnostics,
+    type VisualNodeDiagnostic
+  } from './diagnostics';
+
+  import {
+    pendingVisualNodeFocus,
+    clearPendingVisualNodeFocus
+  } from './editor-state';
   import ContextMenu from './ContextMenu.svelte';
   import {
     project,
@@ -34,6 +43,91 @@
 
   const graph = $derived(getActiveGraph($project, $currentView));
   const cam = $derived($camera);
+
+  // ============================================================================
+  // NODE NAVIGATION
+  // ============================================================================
+
+  /**
+   * Центрирует NodeGraph на ноде, открытой из Compiler Diagnostics.
+   *
+   * Камера сохраняет текущий zoom.
+   */
+  $effect(() => {
+    const request = $pendingVisualNodeFocus;
+
+    if (!request || !viewport) {
+      return;
+    }
+
+    const activeGraphId =
+      $currentView === 'event'
+        ? 'eventGraph'
+        : `function:${$currentView}`;
+
+    if (request.graphId !== activeGraphId) {
+      return;
+    }
+
+    const target = graph.nodes.find(
+      (node) => node.id === request.nodeId
+    );
+
+    if (!target) {
+      return;
+    }
+
+    const zoom = cam.zoom;
+
+    const targetCenterX = target.x + 90;
+    const targetCenterY = target.y + 45;
+
+    camera.set({
+      ...cam,
+
+      x: viewport.clientWidth / 2 - targetCenterX * zoom,
+      y: viewport.clientHeight / 2 - targetCenterY * zoom
+    });
+
+    clearPendingVisualNodeFocus(request.requestId);
+  });
+
+  // ============================================================================
+  // NODE DIAGNOSTICS INDEX
+  // ============================================================================
+
+  /**
+   * Группирует Compiler Diagnostics по Node ID активного Graph.
+   *
+   * SourceMap хранит graph_id в формате:
+   * - eventGraph;
+   * - function:<function_id>.
+   */
+  const diagnosticsByNode = $derived.by(() => {
+    const activeGraphId =
+      $currentView === 'event'
+        ? 'eventGraph'
+        : `function:${$currentView}`;
+
+    const result = new Map<string, VisualNodeDiagnostic[]>();
+
+    for (const diagnostic of $visualNodeDiagnostics) {
+      if (
+        diagnostic.graph_id !== activeGraphId ||
+        !diagnostic.node_id
+      ) {
+        continue;
+      }
+
+      const current = result.get(diagnostic.node_id) ?? [];
+
+      current.push(diagnostic);
+
+      result.set(diagnostic.node_id, current);
+    }
+
+    return result;
+  });
 
   function screenToWorld(sx: number, sy: number) {
     const rect = viewport!.getBoundingClientRect();
@@ -287,6 +381,7 @@
       <GraphNode
         {node}
         selected={$selectedNodeIds.has(node.id)}
+        diagnostics={diagnosticsByNode.get(node.id) ?? []}
         onSelect={(e) => selectNode(node, e)}
         onDragStart={startDrag}
         onPinDown={(e, pin) => pinDown(e, node, pin)}

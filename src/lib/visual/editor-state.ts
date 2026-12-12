@@ -46,3 +46,57 @@ export const linking = writable<{
   mouseX: number;
   mouseY: number;
 } | null>(null);
+
+// ============================================================================
+// VISUAL NODE FOCUS REQUEST
+// ============================================================================
+
+export type VisualNodeFocusRequest = {
+  graphId: string;
+  nodeId: string;
+  requestId: number;
+};
+
+/**
+ * Запрос навигации к Visual Node.
+ *
+ * NodeGraph самостоятельно перемещает камеру после переключения графа.
+ */
+export const pendingVisualNodeFocus =
+  writable<VisualNodeFocusRequest | null>(null);
+
+let visualNodeFocusSequence = 0;
+
+/**
+ * Запрашивает центрирование графа на указанной ноде.
+ */
+export function requestVisualNodeFocus(
+  graphId: string,
+  nodeId: string
+): void {
+  visualNodeFocusSequence++;
+
+  pendingVisualNodeFocus.set({
+    graphId,
+    nodeId,
+    requestId: visualNodeFocusSequence
+  });
+}
+
+/**
+ * Удаляет только обработанный запрос.
+ *
+ * Это важно, если между созданием и обработкой появился новый запрос.
+ */
+export function clearPendingVisualNodeFocus(
+  requestId?: number
+): void {
+  if (requestId === undefined) {
+    pendingVisualNodeFocus.set(null);
+    return;
+  }
+
+  pendingVisualNodeFocus.update((current) =>
+    current?.requestId === requestId ? null : current
+  );
+}

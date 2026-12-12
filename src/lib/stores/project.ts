@@ -1,3 +1,4 @@
+import { visualNodeDiagnostics } from '$lib/visual/diagnostics';
 import { writable, get } from 'svelte/store';
 import { invoke } from '@tauri-apps/api/core';
 import {
@@ -115,6 +116,29 @@ export type CompileResult = {
   command: string;
 
   diagnostics: Diagnostic[];
+};
+
+// ============================================================================
+// RUST PAWN SOURCE MAP CONTRACT
+// ============================================================================
+
+export type PawnSourceMapping = {
+  generatedLineStart: number;
+  generatedLineEnd: number;
+
+  operationId: {
+    graphId: string;
+    nodeId: string;
+    ordinal: number;
+  };
+
+  sourceGraphId: string;
+  sourceNodeId: string;
+};
+
+export type PawnGeneratedSource = {
+  code: string;
+  sourceMap: PawnSourceMapping[];
 };
 
 export type TreeNode = {
@@ -445,6 +469,9 @@ export async function compileMain() {
   });
   lastCompile.set(result);
 
+  // Старый compileMain не использует Rust SourceMap.
+  visualNodeDiagnostics.set([]);
+
   if (!isActiveProject(info)) {
     throw new Error('Активный проект изменился во время компиляции');
   }
@@ -458,6 +485,228 @@ export async function compileMain() {
     .filter(Boolean)
     .join('\n');
   compileLog.update((prev) => (prev ? prev + '\n\n' : '') + log);
+  return result;
+}
+
+// ============================================================================
+// RUST VISUAL SOURCE GENERATION
+// ============================================================================
+
+/**
+ * Создаёт отдельный путь для Rust-generated Pawn Source.
+ *
+ * Пример:
+ * gamemodes/main.pwn
+ * ->
+ * gamemodes/main.rust-generated.pwn
+ *
+ * Основной пользовательский main_script не перезаписывается.
+ */
+function getRustGeneratedSourcePath(mainScript: string): string {
+  const normalized = mainScript.replace(/\\/g, '/');
+
+  const separatorIndex = normalized.lastIndexOf('/');
+  const extensionIndex = normalized.lastIndexOf('.');
+
+  const stem =
+    extensionIndex > separatorIndex
+      ? normalized.slice(0, extensionIndex)
+      : normalized;
+
+  return `${stem}.rust-generated.pwn`;
+}
+
+/**
+ * Генерирует и компилирует Visual Graph через Rust Backend.
+ *
+ * Pipeline:
+ * 1. Снимает snapshot VisualProject.
+ * 2. Вызывает PawnSourceGenerator.
+ * 3. Сохраняет Visual Graph JSON.
+ * 4. Сохраняет Rust-generated .pwn в отдельный файл.
+ * 5. Запускает compile_script_with_source_map.
+ * 6. Сохраняет Compiler Diagnostics.
+ * 7. Передаёт привязки проблемных узлов в NodeGraph.
+ *
+ * TypeScript Codegen и основной main_script не затрагиваются.
+ */
+export async function compileVisualMain(): Promise<CompileResult> {
+  const info = get(projectInfo);
+
+  if (!info) {
+    throw new Error('Проект не открыт');
+  }
+
+  // --------------------------------------------------------------------------
+  // RESET PREVIOUS RESULT
+  // --------------------------------------------------------------------------
+
+  visualNodeDiagnostics.set([]);
+  lastCompile.set(null);
+
+  // --------------------------------------------------------------------------
+  // VISUAL PROJECT SNAPSHOT
+  // --------------------------------------------------------------------------
+
+  const graphJson = toJSON();
+
+  // --------------------------------------------------------------------------
+  // RUST SOURCE GENERATION
+  // --------------------------------------------------------------------------
+
+  const generatedSource = await invoke<PawnGeneratedSource>(
+    'generate_pawn_with_source_map_from_json',
+    {
+      json: graphJson
+    }
+  );
+
+  if (!isActiveProject(info)) {
+    throw new Error(
+      'Активный проект изменился во время Rust Source Generation'
+    );
+  }
+
+  if (toJSON() !== graphJson) {
+    throw new Error(
+      'Visual Graph изменился во время генерации. Повтори компиляцию.'
+    );
+  }
+
+  // --------------------------------------------------------------------------
+  // OUTPUT PATH
+  // --------------------------------------------------------------------------
+
+  const generatedSourceRel = getRustGeneratedSourcePath(
+    info.manifest.main_script
+  );
+
+  // --------------------------------------------------------------------------
+  // SAVE VISUAL GRAPH
+  // --------------------------------------------------------------------------
+
+  await invoke<void>('write_project_file', {
+    root: info.root,
+    relativePath: info.manifest.visual_graph,
+    content: graphJson
+  });
+
+  if (!isActiveProject(info) || toJSON() !== graphJson) {
+    throw new Error(
+      'Visual Graph изменился до сохранения Generated Source'
+    );
+  }
+
+  // --------------------------------------------------------------------------
+  // SAVE RUST GENERATED SOURCE
+  // --------------------------------------------------------------------------
+
+  await invoke<void>('write_project_file', {
+    root: info.root,
+    relativePath: generatedSourceRel,
+    content: generatedSource.code
+  });
+
+  if (!isActiveProject(info)) {
+    throw new Error(
+      'Активный проект изменился перед компиляцией'
+    );
+  }
+
+  if (toJSON() !== graphJson) {
+    throw new Error(
+      'Visual Graph изменился перед pawncc. Повтори компиляцию.'
+    );
+  }
+
+  // --------------------------------------------------------------------------
+  // COMPILER SETTINGS
+  // --------------------------------------------------------------------------
+
+  const settings = info.manifest.settings;
+
+  const pawncc = settings.pawncc_path || 'pawno/pawncc.exe';
+
+  // --------------------------------------------------------------------------
+  // COMPILE WITH SOURCE MAP
+  // --------------------------------------------------------------------------
+
+  const result = await invoke<CompileResult>(
+    'compile_script_with_source_map',
+    {
+      root: info.root,
+      sourceRel: generatedSourceRel,
+      pawnccPath: pawncc,
+
+      includePaths: settings.include_paths.length
+        ? settings.include_paths
+        : ['pawno/include'],
+
+      extraArgs: settings.compile_args,
+
+      generatedSource
+    }
+  );
+
+  // --------------------------------------------------------------------------
+  // PROJECT / GRAPH CONSISTENCY
+  // --------------------------------------------------------------------------
+
+  if (!isActiveProject(info)) {
+    throw new Error(
+      'Активный проект изменился во время pawncc'
+    );
+  }
+
+  if (toJSON() !== graphJson) {
+    // Компилятор завершился, но диагностики относятся
+    // к предыдущей версии Visual Graph.
+    visualNodeDiagnostics.set([]);
+
+    throw new Error(
+      'Visual Graph изменился во время компиляции. ' +
+      'Результаты диагностики не применены к новому графу.'
+    );
+  }
+
+  // --------------------------------------------------------------------------
+  // STORE COMPILE RESULT
+  // --------------------------------------------------------------------------
+
+  lastCompile.set(result);
+
+  visualNodeDiagnostics.set(
+    result.diagnostics.filter(
+      (diagnostic) =>
+        Boolean(diagnostic.graph_id && diagnostic.node_id)
+    )
+  );
+
+  // --------------------------------------------------------------------------
+  // COMPILE LOG
+  // --------------------------------------------------------------------------
+
+  const log = [
+    `$ ${result.command}`,
+    result.stdout,
+    result.stderr,
+
+    result.success
+      ? `OK → ${result.output_amx}`
+      : `FAILED (code ${result.exit_code})`
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  compileLog.update((previous) =>
+    previous
+      ? `${previous}\n\n${log}`
+      : log
+  );
+
+  // Файл Rust-generated Source теперь существует в дереве проекта.
+  await refreshTree().catch(console.warn);
+
   return result;
 }
 
