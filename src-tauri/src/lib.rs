@@ -122,6 +122,7 @@ pub fn run() {
             commands::pawn::pawn_document_open,
             commands::pawn::pawn_document_close,
             commands::compiler::compile_script,
+            commands::compiler::compile_script_with_source_map,
             commands::compiler::detect_pawncc,
             commands::project::project_file_name,
             commands::server::start_samp_server,

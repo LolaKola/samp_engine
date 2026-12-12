@@ -169,7 +169,7 @@ fn encode_file_uri_path(path: &str) -> String {
 /// Относительные пути намеренно не преобразуются:
 /// без рабочего каталога компилятора невозможно гарантировать,
 /// что такой URI указывает на правильный файл.
-fn file_path_to_uri(path: &str) -> Option<String> {
+pub(crate) fn file_path_to_uri(path: &str) -> Option<String> {
     let normalized = path.trim().trim_matches('"').replace('\\', "/");
 
     if normalized.is_empty() {
