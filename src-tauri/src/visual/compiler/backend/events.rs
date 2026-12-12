@@ -622,7 +622,7 @@ mod tests {
             "Количество Event Contracts Rust должно совпадать с Fixture"
         );
 
-        for (index, event) in events.iter().enumerate() {
+        for event in events {
             let kind = event["kind"].as_str().expect("Event должен содержать kind");
 
             let signature = event["signature"]

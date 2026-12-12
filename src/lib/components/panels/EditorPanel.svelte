@@ -6,14 +6,22 @@
 
   import {
     readExternalVisualProject,
-    writeExternalVisualProject
+    writeExternalVisualProject,
+    generatePawnWithSourceMap
   } from '$lib/visual/api';
 
   import PawnEditorPanel from '$lib/components/panels/PawnEditorPanel.svelte';
-  import { project, toJSON, loadProject, generatePawnCode } from '$lib/visual/store';
+  import {
+    project,
+    toJSON,
+    loadProject
+  } from '$lib/visual/store';
   import { projectInfo, saveProjectFiles, saveStatus } from '$lib/stores/project';
   import { onMount } from 'svelte';
-  import type { VisualProject } from '$lib/visual/types';
+  import type {
+    VisualProject,
+    PawnGeneratedSource
+  } from '$lib/visual/types';
   import NodeGraph from '$lib/visual/NodeGraph.svelte';
   import GraphSidebar from '$lib/visual/GraphSidebar.svelte';
   import DetailsPanel from '$lib/visual/DetailsPanel.svelte';
@@ -31,14 +39,96 @@
     mode = value;
   });
 
-  // Live code from visual graph
-  const generatedCode = $derived.by(() => {
-    void $project;
-    return generatePawnCode();
-  });
-  const codeLines = $derived(generatedCode.split('\n'));
+  // ==========================================================================
+  // RUST VISUAL CODE GENERATION
+  // ==========================================================================
 
-  let saveMsg = $state('');
+  let generatedCode = $state('');
+
+  let generatedSource = $state<PawnGeneratedSource | null>(null);
+
+  let generationError = $state('');
+
+  let generationStatus = $state<
+    'idle' | 'generating' | 'ready' | 'error'
+  >('idle');
+
+  /**
+   * Revision защищает Editor от устаревших ответов Rust.
+   *
+   * Например:
+   * 1. Пользователь изменил Node.
+   * 2. Отправился Rust Codegen Request №1.
+   * 3. Пользователь сразу изменил другой Node.
+   * 4. Отправился Request №2.
+   * 5. Request №1 завершился позже Request №2.
+   *
+   * Старый результат №1 не должен перезаписать новый №2.
+   */
+  let generationRevision = 0;
+
+  /**
+   * Генерирует актуальный Pawn Source.
+   *
+   * Используется debounce, чтобы не запускать Rust Codegen
+   * при каждом промежуточном изменении Visual Graph.
+   */
+  $effect(() => {
+    const snapshot = JSON.parse(
+      JSON.stringify($project)
+    ) as VisualProject;
+
+    const revision = ++generationRevision;
+
+    generationStatus = 'generating';
+    generationError = '';
+
+    const timeout = setTimeout(() => {
+      void generatePawnWithSourceMap(snapshot)
+        .then((result) => {
+          if (revision !== generationRevision) {
+            return;
+          }
+
+          generatedSource = result;
+
+          generatedCode = result.code;
+
+          generationStatus = 'ready';
+
+          generationError = '';
+        })
+        .catch((error: unknown) => {
+          if (revision !== generationRevision) {
+            return;
+          }
+
+          generatedSource = null;
+
+          generatedCode = '';
+
+          generationStatus = 'error';
+
+          generationError =
+            error instanceof Error
+              ? error.message
+              : String(error);
+        });
+    }, 120);
+
+    return () => {
+      clearTimeout(timeout);
+
+      // Отменяем право старого запроса изменять состояние.
+      if (generationRevision === revision) {
+        generationRevision += 1;
+      }
+    };
+  });
+
+  const codeLines = $derived(
+    generatedCode.split('\n')
+  );
 
   type Tok = { text: string; cls: string };
   function tokenize(line: string): Tok[] {
@@ -180,7 +270,49 @@
   {#if mode === 'pawn'}
     <PawnEditorPanel />
   {:else if mode === 'code'}
+
+    {#if generationError}
+      <div class="code-error" role="alert">
+        <strong>Rust Visual Compiler:</strong>
+        {generationError}
+      </div>
+    {:else if generationStatus === 'generating'}
+      <div class="code-status" aria-live="polite">
+        Rust Visual Compiler: генерация Pawn Source...
+      </div>
+    {/if}
+
     <div class="editor">
+      <div class="gutter">
+        {#each codeLines as _, i}
+          <div class="ln">{i + 1}</div>
+        {/each}
+      </div>
+
+      <div class="code" role="textbox" aria-readonly="true" tabindex="0">
+        {#each codeLines as line, i}
+          <div class="code-line">
+            {#each tokenize(line) as tok}
+              <span class={tok.cls}>{tok.text}</span>
+            {/each}
+
+            {#if line.length === 0}
+              &nbsp;
+            {/if}
+          </div>
+        {/each}
+      </div>
+    </div>
+
+    <div class="code-note">
+      Код генерируется Rust Visual Compiler.
+
+      SourceMap:
+      {generatedSource?.sourceMap.length ?? 0}
+      диапазонов.
+
+      Переключись в Визуал, чтобы менять логику.
+    </div>
       <div class="gutter">
         {#each codeLines as _, i}
           <div class="ln">{i + 1}</div>
@@ -344,6 +476,25 @@
     color: var(--text-muted);
     background: var(--bg-panel);
     border-top: 1px solid var(--border);
+  }
+
+  .code-status {
+    padding: 7px 14px;
+    font-size: 11px;
+    color: var(--text-dim);
+    background: var(--bg-panel);
+    border-bottom: 1px solid var(--border-soft);
+  }
+
+  .code-error {
+    padding: 9px 14px;
+    font-size: 11.5px;
+    line-height: 1.5;
+    color: #ff8585;
+    background: rgba(255, 70, 70, 0.08);
+    border-bottom: 1px solid var(--border-soft);
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
   }
 
   .visual-root {

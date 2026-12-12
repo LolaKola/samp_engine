@@ -1035,6 +1035,35 @@ mod tests {
             node["pinValues"][pin_id] = serde_json::Value::String(values.to_string());
         }
 
+        // --------------------------------------------------------------------
+        // СИНХРОНИЗАЦИЯ FUNCTION CALL ABI
+        // --------------------------------------------------------------------
+        //
+        // Return Nodes и Function Outputs уже переведены на Vector.
+        // Function Call в Event Graph обязан иметь такой же Output ABI.
+        //
+        // Иначе lowering корректно отклонит несовпадающие типы ещё
+        // до запуска Control Flow Emitter.
+        //
+
+        for node in project["eventGraph"]["nodes"]
+            .as_array_mut()
+            .expect("Event Graph должен содержать nodes")
+        {
+            if node["functionId"] != "fn_calculate_score" {
+                continue;
+            }
+
+            for pin in node["pins"]
+                .as_array_mut()
+                .expect("FunctionCall должен содержать pins")
+            {
+                if pin["name"] == "bonus" && pin["direction"] == "output" {
+                    pin["type"] = serde_json::Value::String("vector".to_string());
+                }
+            }
+        }
+
         let json = serde_json::to_string(&project)
             .expect("Тестовый Visual Project должен сериализоваться");
 

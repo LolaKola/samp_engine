@@ -177,3 +177,89 @@ pub fn generate_pawn_with_source_map_from_json(
             .join("\n")
     })
 }
+
+// ============================================================================
+// RUST VISUAL CODEGEN COMMAND TESTS
+// ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::generate_pawn_with_source_map_from_json;
+
+    const FIXTURE: &str =
+        include_str!("../../../tests/fixtures/visual-codegen-integration.json");
+
+    #[test]
+    fn rust_codegen_command_returns_source_and_source_map() {
+        let generated =
+            generate_pawn_with_source_map_from_json(FIXTURE.to_string())
+                .expect("Rust Codegen Command должен генерировать Pawn Source");
+
+        assert!(
+            generated.code.contains("stock CalculateScore"),
+            "Command должен возвращать сгенерированную пользовательскую функцию"
+        );
+
+        assert!(
+            generated.code.contains("public OnGameModeInit"),
+            "Command должен возвращать SA-MP Event Callback"
+        );
+
+        assert!(
+            !generated.source_map.is_empty(),
+            "Command должен возвращать SourceMap"
+        );
+
+        for mapping in &generated.source_map {
+            assert!(
+                mapping.generated_line_start >= 1,
+                "Generated SourceMap должен использовать 1-based строки"
+            );
+
+            assert!(
+                mapping.generated_line_end >= mapping.generated_line_start,
+                "SourceMap range должен иметь корректные границы"
+            );
+
+            assert!(
+                !mapping.source_graph_id.is_empty(),
+                "SourceMap должен содержать Graph ID"
+            );
+
+            assert!(
+                !mapping.source_node_id.is_empty(),
+                "SourceMap должен содержать Node ID"
+            );
+        }
+
+        let serialized = serde_json::to_value(&generated)
+            .expect("PawnGeneratedSource должен сериализоваться");
+
+        assert!(
+            serialized["sourceMap"].is_array(),
+            "Tauri API должен возвращать sourceMap в camelCase"
+        );
+
+        let first_mapping = &serialized["sourceMap"][0];
+
+        assert!(
+            first_mapping["generatedLineStart"].is_number(),
+            "SourceMap должен содержать generatedLineStart"
+        );
+
+        assert!(
+            first_mapping["sourceGraphId"].is_string(),
+            "SourceMap должен содержать sourceGraphId"
+        );
+
+        assert!(
+            first_mapping["sourceNodeId"].is_string(),
+            "SourceMap должен содержать sourceNodeId"
+        );
+
+        assert!(
+            first_mapping["operationId"]["graphId"].is_string(),
+            "Operation ID должен сериализоваться в camelCase"
+        );
+    }
+}

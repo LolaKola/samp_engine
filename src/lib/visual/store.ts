@@ -20,6 +20,12 @@ import {
 import { generatePawnCode as genPawn } from './codegen';
 
 import {
+  generatePawnWithSourceMap as generateRustPawnSource
+} from './api';
+
+import type { PawnGeneratedSource } from './contracts';
+
+import {
   currentView,
   selectedNodeIds,
   selectedVarId,
@@ -1407,11 +1413,36 @@ export function collectPinDefaults(): Record<string, string> {
   return out;
 }
 
-export function generatePawnCode(): string {
-  return genPawn(get(project), collectPinDefaults());
+/**
+ * Генерирует Pawn Source через основной Rust Visual Compiler.
+ *
+ * Возвращает полный Generated Source вместе с SourceMap.
+ */
+export async function generatePawnSource(): Promise<PawnGeneratedSource> {
+  return generateRustPawnSource(get(project));
 }
 
+/**
+ * Возвращает только Pawn-код из основного Rust Codegen.
+ */
+export async function generatePawnCode(): Promise<string> {
+  const generated = await generatePawnSource();
 
+  return generated.code;
+}
+
+/**
+ * Старый TypeScript Codegen.
+ *
+ * Оставлен исключительно для preview / parity / migration tests.
+ * Не использовать как production-генератор.
+ */
+export function generatePawnPreviewCode(): string {
+  return genPawn(
+    get(project),
+    collectPinDefaults()
+  );
+}
 
 export function serializeVisualProject() {
   return get(project);

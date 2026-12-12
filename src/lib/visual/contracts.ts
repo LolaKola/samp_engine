@@ -75,3 +75,45 @@ export interface VisualProject {
 
   functions: GraphFunction[];
 }
+
+// ============================================================================
+// RUST VISUAL COMPILER OUTPUT
+// ============================================================================
+
+/**
+ * Идентификатор IR Operation.
+ *
+ * Rust:
+ * OperationId
+ */
+export interface PawnOperationId {
+  graphId: string;
+  nodeId: string;
+  ordinal: number;
+}
+
+/**
+ * Привязка диапазона Pawn Source к исходному Visual Node.
+ *
+ * Нумерация generatedLineStart / generatedLineEnd начинается с 1.
+ */
+export interface PawnSourceMapping {
+  generatedLineStart: number;
+  generatedLineEnd: number;
+
+  operationId: PawnOperationId;
+
+  sourceGraphId: string;
+  sourceNodeId: string;
+}
+
+/**
+ * Полный результат Rust Pawn Source Generator.
+ *
+ * Соответствует Rust:
+ * PawnGeneratedSource
+ */
+export interface PawnGeneratedSource {
+  code: string;
+  sourceMap: PawnSourceMapping[];
+}
