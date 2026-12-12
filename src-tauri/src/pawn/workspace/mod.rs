@@ -19,6 +19,7 @@
 mod dependency_graph;
 mod document;
 mod reference_index;
+mod project_scanner;
 mod symbol;
 mod symbol_index;
 
@@ -35,6 +36,16 @@ pub use symbol::{
 };
 
 pub use symbol_index::WorkspaceSymbolIndex;
+
+pub use project_scanner::{
+    scan_pawn_project,
+    PawnProjectFile,
+    PawnProjectScanError,
+    PawnProjectScanIssue,
+    PawnProjectScanIssueKind,
+    PawnProjectScanOptions,
+    PawnProjectScanResult,
+};
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
