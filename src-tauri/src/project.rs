@@ -1149,7 +1149,7 @@ pub fn validate_generated_artifacts(
     // ------------------------------------------------------------------------
 
     let source_map_value: Option<serde_json::Value> =
-        match serde_json::from_str(&source_map_content) {
+        match serde_json::from_str::<serde_json::Value>(&source_map_content) {
             Ok(value) if value.is_array() => Some(value),
 
             _ => {
