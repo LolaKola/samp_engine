@@ -1557,17 +1557,253 @@ fn validate_visual_execution_flow(graph: &serde_json::Value, context: &str) -> R
     Ok(())
 }
 
-/// Проверяет Execution Flow всех графов проекта.
+/// Проверяет циклы зависимостей между Data-пинами.
+///
+/// Execution Flow и Data Flow являются разными графами:
+///
+/// Execution:
+///     Event -> Branch -> Print
+///
+/// Data:
+///     Value A -> Math -> Value B
+///
+/// Data-связи не должны попадать в Execution Flow.
+/// Exec-связи не должны попадать в Data Flow.
+///
+/// Используется алгоритм Кана: O(V + E).
+fn validate_visual_data_flow(
+    graph: &serde_json::Value,
+    context: &str,
+) -> Result<(), String> {
+    use std::collections::{HashMap, HashSet, VecDeque};
+
+    let nodes =
+        visual_graph_array_field(graph, "nodes", context, MAX_VISUAL_GRAPH_NODES)?;
+
+    let connections = visual_graph_array_field(
+        graph,
+        "connections",
+        context,
+        MAX_VISUAL_GRAPH_CONNECTIONS,
+    )?;
+
+    let mut node_index =
+        HashMap::<String, &serde_json::Value>::new();
+
+    let mut adjacency =
+        HashMap::<String, HashSet<String>>::new();
+
+    let mut in_degree =
+        HashMap::<String, usize>::new();
+
+    // ---------------------------------------------------------------------
+    // BUILD NODE INDEX
+    // ---------------------------------------------------------------------
+
+    for (index, node) in nodes.iter().enumerate() {
+        let node_context = format!("{context}.nodes[{index}]");
+
+        let node_id = visual_graph_string_field(
+            node,
+            "id",
+            &node_context,
+            MAX_VISUAL_GRAPH_ID_BYTES,
+            false,
+        )?;
+
+        node_index.insert(node_id.to_string(), node);
+
+        adjacency
+            .entry(node_id.to_string())
+            .or_default();
+
+        in_degree.insert(node_id.to_string(), 0);
+    }
+
+    // ---------------------------------------------------------------------
+    // BUILD DATA ADJACENCY
+    // ---------------------------------------------------------------------
+
+    for (index, connection) in connections.iter().enumerate() {
+        let connection_context =
+            format!("{context}.connections[{index}]");
+
+        let from_node = visual_graph_string_field(
+            connection,
+            "fromNode",
+            &connection_context,
+            MAX_VISUAL_GRAPH_ID_BYTES,
+            false,
+        )?;
+
+        let from_pin = visual_graph_string_field(
+            connection,
+            "fromPin",
+            &connection_context,
+            MAX_VISUAL_GRAPH_ID_BYTES,
+            false,
+        )?;
+
+        let to_node = visual_graph_string_field(
+            connection,
+            "toNode",
+            &connection_context,
+            MAX_VISUAL_GRAPH_ID_BYTES,
+            false,
+        )?;
+
+        let source_node = node_index
+            .get(from_node)
+            .copied()
+            .ok_or_else(|| {
+                format!(
+                    "Не найден исходный узел Data Flow: {connection_context}"
+                )
+            })?;
+
+        let source_pins = visual_graph_array_field(
+            source_node,
+            "pins",
+            &format!("{context}.nodes.{from_node}"),
+            MAX_VISUAL_GRAPH_PINS,
+        )?;
+
+        let source_pin = source_pins
+            .iter()
+            .find(|pin| {
+                pin.get("id")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(from_pin)
+            })
+            .ok_or_else(|| {
+                format!(
+                    "Не найден исходный пин Data Flow: {connection_context}"
+                )
+            })?;
+
+        let source_pin_type = source_pin
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+
+        // Execution connections are excluded.
+        if source_pin_type == "exec" {
+            continue;
+        }
+
+        // Several data pins between the same two nodes are
+        // one dependency for topological sorting.
+        let targets = adjacency
+            .entry(from_node.to_string())
+            .or_default();
+
+        if targets.insert(to_node.to_string()) {
+            let degree = in_degree
+                .get_mut(to_node)
+                .ok_or_else(|| {
+                    format!(
+                        "Не найден целевой узел Data Flow: {connection_context}"
+                    )
+                })?;
+
+            *degree = (*degree)
+                .checked_add(1)
+                .ok_or_else(|| {
+                    format!(
+                        "Переполнение счётчика Data Flow: {context}"
+                    )
+                })?;
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // KAHN TOPOLOGICAL SORT
+    // ---------------------------------------------------------------------
+
+    let mut queue = VecDeque::<String>::new();
+
+    // Keep source node order deterministic.
+    for node in nodes {
+        let node_id = visual_graph_string_field(
+            node,
+            "id",
+            context,
+            MAX_VISUAL_GRAPH_ID_BYTES,
+            false,
+        )?;
+
+        if in_degree.get(node_id).copied() == Some(0) {
+            queue.push_back(node_id.to_string());
+        }
+    }
+
+    let mut processed = 0usize;
+
+    while let Some(node_id) = queue.pop_front() {
+        processed += 1;
+
+        if let Some(targets) = adjacency.get(&node_id) {
+            for target in targets {
+                let degree = in_degree
+                    .get_mut(target)
+                    .ok_or_else(|| {
+                        format!(
+                            "Нарушена структура Data Flow: {context}"
+                        )
+                    })?;
+
+                *degree = degree.checked_sub(1).ok_or_else(|| {
+                    format!(
+                        "Некорректная степень узла Data Flow: {context}"
+                    )
+                })?;
+
+                if *degree == 0 {
+                    queue.push_back(target.clone());
+                }
+            }
+        }
+    }
+
+    if processed != nodes.len() {
+        return Err(format!(
+            "Обнаружен цикл передачи данных (Data Flow) в {context}. \
+             Циклические выражения не поддерживаются Pawn Codegen"
+        ));
+    }
+
+    Ok(())
+}
+
+/// Проверяет Execution Flow и Data Flow всех графов проекта.
 fn validate_visual_project_execution_paths(
     event_graph: &serde_json::Value,
     functions: &[serde_json::Value],
 ) -> Result<(), String> {
-    validate_visual_execution_flow(event_graph, "project.eventGraph")?;
+    // Event Graph.
+    validate_visual_execution_flow(
+        event_graph,
+        "project.eventGraph",
+    )?;
 
+    validate_visual_data_flow(
+        event_graph,
+        "project.eventGraph",
+    )?;
+
+    // Function Graphs.
     for (index, function) in functions.iter().enumerate() {
         let context = format!("project.functions[{index}]");
 
-        validate_visual_execution_flow(function, &context)?;
+        validate_visual_execution_flow(
+            function,
+            &context,
+        )?;
+
+        validate_visual_data_flow(
+            function,
+            &context,
+        )?;
     }
 
     Ok(())
@@ -3441,19 +3677,48 @@ mod visual_graph_io_tests {
         );
     }
 
-    #[test]
-    fn accepts_native_call_without_function_id() {
-        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
+#[test]
+fn accepts_native_call_without_function_id() {
+    let mut value: serde_json::Value =
+        serde_json::from_str(&valid_visual_graph()).unwrap();
 
-        value["eventGraph"]["nodes"][0]["kind"] = serde_json::json!("call");
+    let native_node = &mut value["eventGraph"]["nodes"][0];
 
-        value["eventGraph"]["nodes"][0]["subtitle"] = serde_json::json!("native");
+    native_node["kind"] = serde_json::json!("call");
+    native_node["title"] = serde_json::json!("SomeNative");
+    native_node["subtitle"] = serde_json::json!("native");
 
-        assert!(
-            validate_visual_graph_content(&value.to_string()).is_ok(),
-            "Нативные Pawn-вызовы не обязаны иметь functionId"
-        );
-    }
+    // Native Call имеет собственный ABI:
+    //
+    // In
+    // Input parameters...
+    // Then
+    // Ref/out parameters...
+    // ReturnValue / Success
+    //
+    // Здесь тестируем Native без параметров.
+    native_node["pins"] = serde_json::json!([
+        {
+            "id": "native_exec_in",
+            "name": "In",
+            "type": "exec",
+            "direction": "input"
+        },
+        {
+            "id": "native_exec_out",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+        }
+    ]);
+
+    native_node["pinValues"] = serde_json::json!({});
+
+    assert!(
+        validate_visual_graph_content(&value.to_string()).is_ok(),
+        "Корректный Native Pawn Call не обязан иметь functionId"
+    );
+}
 
     #[test]
     fn rejects_function_reference_on_non_call_node() {

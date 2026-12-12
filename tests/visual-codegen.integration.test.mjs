@@ -384,7 +384,18 @@ test(
 
     assert.notEqual(functionStart, -1);
 
-    const functionBody = pawn.slice(functionStart);
+    const functionEnd = pawn.indexOf('\n}', functionStart);
+
+    assert.notEqual(
+      functionEnd,
+      -1,
+      'Сгенерированная функция должна иметь закрывающую скобку'
+    );
+
+    const functionBody = pawn.slice(
+      functionStart,
+      functionEnd + 2
+    );
 
     assert.ok(
       functionBody.indexOf('print("Before return");') <

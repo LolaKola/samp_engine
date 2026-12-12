@@ -3,6 +3,12 @@
     editorMode,
     type EditorMode
   } from '$lib/stores/app';
+
+  import {
+    readExternalVisualProject,
+    writeExternalVisualProject
+  } from '$lib/visual/api';
+
   import PawnEditorPanel from '$lib/components/panels/PawnEditorPanel.svelte';
   import { project, toJSON, loadProject, generatePawnCode } from '$lib/visual/store';
   import { projectInfo, saveProjectFiles, saveStatus } from '$lib/stores/project';
@@ -61,12 +67,10 @@
         await saveProjectFiles();
         saveMsg = $saveStatus || 'Сохранено в проект';
       } else {
-        const { invoke } = await import('@tauri-apps/api/core');
-
-        const saved = await invoke<boolean>('write_external_graph', {
-          content: toJSON(),
-          defaultName: `${$project.name || 'graph'}.json`
-        });
+        const saved = await writeExternalVisualProject(
+          $project,
+          `${$project.name || 'graph'}.json`
+        );
 
         if (!saved) return;
 
@@ -74,9 +78,11 @@
       }
 
       setTimeout(() => (saveMsg = ''), 2000);
-    } catch (e) {
-      console.error(e);
-      saveMsg = 'Ошибка: ' + e;
+    } catch (error) {
+      console.error(error);
+
+      saveMsg = `Ошибка: ${error}`;
+
       setTimeout(() => (saveMsg = ''), 2500);
     }
   }
@@ -100,25 +106,22 @@
 
   async function openVisual() {
     try {
-      const { invoke } = await import('@tauri-apps/api/core');
+      const data = await readExternalVisualProject();
 
-      const text = await invoke<string | null>('read_external_graph');
-
-      if (text === null) return;
-
-      const data = JSON.parse(text) as VisualProject;
-
-      if (data.version !== 1) {
-        throw new Error('Unsupported version');
+      if (data === null) {
+        return;
       }
 
       loadProject(data);
+
       saveMsg = 'Загружено';
 
       setTimeout(() => (saveMsg = ''), 2000);
-    } catch (e) {
-      console.error(e);
+    } catch (error) {
+      console.error(error);
+
       saveMsg = 'Ошибка загрузки';
+
       setTimeout(() => (saveMsg = ''), 2500);
     }
   }

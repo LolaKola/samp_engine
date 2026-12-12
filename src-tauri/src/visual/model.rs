@@ -1,0 +1,131 @@
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PinType {
+    Exec,
+    Boolean,
+    Integer,
+    Float,
+    String,
+    Vector,
+
+    #[serde(rename = "vector2d")]
+    Vector2d,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PinDirection {
+    Input,
+    Output,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VariableScope {
+    Global,
+    Local,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisualPin {
+    pub id: String,
+    pub name: String,
+
+    #[serde(rename = "type")]
+    pub pin_type: PinType,
+
+    pub direction: PinDirection,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisualNode {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
+
+    pub x: f64,
+    pub y: f64,
+
+    pub pins: Vec<VisualPin>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub var_id: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function_id: Option<String>,
+
+    #[serde(default)]
+    pub pin_values: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisualConnection {
+    pub id: String,
+    pub from_node: String,
+    pub from_pin: String,
+    pub to_node: String,
+    pub to_pin: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisualGraph {
+    pub nodes: Vec<VisualNode>,
+    pub connections: Vec<VisualConnection>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisualVariable {
+    pub id: String,
+    pub name: String,
+
+    #[serde(rename = "type")]
+    pub data_type: PinType,
+
+    pub scope: VariableScope,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function_id: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_value: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisualFunction {
+    pub id: String,
+    pub name: String,
+
+    pub inputs: Vec<VisualPin>,
+    pub outputs: Vec<VisualPin>,
+
+    pub nodes: Vec<VisualNode>,
+    pub connections: Vec<VisualConnection>,
+
+    #[serde(default)]
+    pub local_variables: Vec<VisualVariable>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisualProject {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+
+    pub version: u32,
+    pub name: String,
+
+    pub globals: Vec<VisualVariable>,
+    pub event_graph: VisualGraph,
+    pub functions: Vec<VisualFunction>,
+}

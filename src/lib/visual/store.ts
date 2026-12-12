@@ -19,7 +19,28 @@ import {
 } from './types';
 import { generatePawnCode as genPawn } from './codegen';
 
-export type GraphView = 'event' | string;
+import {
+  currentView,
+  selectedNodeIds,
+  selectedVarId,
+  selectedFnId,
+  detailsFocus,
+  camera,
+  linking,
+  type GraphView
+} from './editor-state';
+
+export {
+  currentView,
+  selectedNodeIds,
+  selectedVarId,
+  selectedFnId,
+  detailsFocus,
+  camera,
+  linking
+} from './editor-state';
+
+export type { GraphView } from './editor-state';
 
 export const project = writable<VisualProject>(createEmptyProject('My Gamemode'));
 const MAX_VISUAL_HISTORY = 100;
@@ -153,23 +174,6 @@ export function redoVisual(): boolean {
 
   return true;
 }
-export const currentView = writable<GraphView>('event');
-export const selectedNodeIds = writable<Set<string>>(new Set());
-export const selectedVarId = writable<string | null>(null);
-export const selectedFnId = writable<string | null>(null);
-/** What details panel prioritizes: node | var | fn */
-export const detailsFocus = writable<'node' | 'var' | 'fn' | null>(null);
-
-export const camera = writable({ x: 0, y: 0, zoom: 1 });
-
-export const linking = writable<{
-  fromNode: string;
-  fromPin: string;
-  pinType: PinType;
-  direction: 'input' | 'output';
-  mouseX: number;
-  mouseY: number;
-} | null>(null);
 
 function resetVisualEditorState() {
   currentView.set('event');

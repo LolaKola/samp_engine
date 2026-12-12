@@ -1,6 +1,17 @@
 export type PinType = 'exec' | 'boolean' | 'integer' | 'float' | 'string' | 'vector' | 'vector2d';
 export type PinDirection = 'input' | 'output';
 
+import type {
+  PinType,
+  PinDirection,
+  Pin,
+  GraphNode,
+  Connection,
+  GraphVariable,
+  GraphFunction,
+  VisualProject
+} from './contracts';
+
 export interface Pin {
   id: string;
   name: string;
