@@ -4,9 +4,10 @@ use std::sync::{Arc, Mutex};
 use serde::Serialize;
 use tauri::{AppHandle, State};
 
-use crate::diagnostics::{SourcePosition, SourceRange};
+use crate::diagnostics::{Diagnostic, SourcePosition, SourceRange};
 use crate::inc_parser::{index_include_dirs, parse_inc_file, IncFileInfo, IncIndex};
 use crate::pawn::language_services::PawnCompletionItem;
+use crate::pawn::lexer::TokenKind;
 use crate::pawn::workspace::{
     PawnProjectIndexReport, PawnProjectIndexer, WorkspaceReferenceLocation,
 };
@@ -134,6 +135,46 @@ pub struct PawnWorkspaceSymbolDto {
     pub is_external: bool,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct PawnSyntaxTokenDto {
+    /// Диапазон токена в UTF-16 координатах.
+    pub range: SourceRange,
+
+    /// Категория токена для CSS-подсветки.
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PawnDocumentAnalysisDto {
+    /// Диагностики текущего документа.
+    pub diagnostics: Vec<Diagnostic>,
+
+    /// Токены Lexer для Syntax Highlighting.
+    pub syntax_tokens: Vec<PawnSyntaxTokenDto>,
+}
+
+/// Преобразует внутренние типы Pawn Lexer в категории Frontend.
+fn pawn_syntax_token_kind(kind: TokenKind) -> &'static str {
+    match kind {
+        TokenKind::Keyword(_) => "keyword",
+        TokenKind::TagName => "tag",
+        TokenKind::Identifier => "identifier",
+        TokenKind::Directive(_) => "directive",
+
+        TokenKind::IntegerLiteral | TokenKind::FloatLiteral => "number",
+        TokenKind::StringLiteral => "string",
+        TokenKind::CharacterLiteral => "character",
+
+        TokenKind::LineComment | TokenKind::BlockComment | TokenKind::DocComment => "comment",
+
+        TokenKind::Operator(_) => "operator",
+        TokenKind::Punctuation(_) => "punctuation",
+
+        TokenKind::Invalid => "invalid",
+        TokenKind::EndOfFile => "plain",
+    }
+}
+
 fn sync_pawn_document(
     state: &AppState,
     raw_path: &str,
@@ -169,6 +210,44 @@ pub fn index_pawn_workspace(state: State<'_, AppState>) -> Result<PawnProjectInd
     let mut indexer = indexer.lock().map_err(|error| error.to_string())?;
 
     indexer.index_project()
+}
+
+/// Возвращает полный результат анализа Pawn-документа.
+///
+/// Объединяет:
+/// - Diagnostics;
+/// - Syntax Highlighting tokens.
+///
+/// Текст документа сначала синхронизируется с Workspace.
+/// Поэтому команда анализирует актуальное содержимое редактора,
+/// включая несохранённые изменения.
+#[tauri::command]
+pub fn pawn_document_analysis(
+    path: String,
+    source: String,
+    version: i64,
+    state: State<'_, AppState>,
+) -> Result<PawnDocumentAnalysisDto, String> {
+    let (indexer, uri) = sync_pawn_document(state.inner(), &path, source, version)?;
+
+    let indexer = indexer.lock().map_err(|error| error.to_string())?;
+
+    let diagnostics = indexer.diagnostics_at(&uri);
+
+    let syntax_tokens = indexer
+        .syntax_tokens_at(&uri)
+        .into_iter()
+        .filter(|token| !token.is_eof())
+        .map(|token| PawnSyntaxTokenDto {
+            range: token.range,
+            kind: pawn_syntax_token_kind(token.kind).to_string(),
+        })
+        .collect();
+
+    Ok(PawnDocumentAnalysisDto {
+        diagnostics,
+        syntax_tokens,
+    })
 }
 
 /// Автодополнение Pawn с учётом актуального текста редактора.

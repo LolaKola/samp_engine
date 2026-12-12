@@ -113,6 +113,7 @@ pub fn run() {
             commands::pawn::index_includes,
             commands::pawn::index_pawn_workspace,
             commands::pawn::pawn_document_completion,
+            commands::pawn::pawn_document_analysis,
             commands::pawn::pawn_document_hover,
             commands::pawn::pawn_document_definition,
             commands::pawn::pawn_document_references,

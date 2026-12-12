@@ -19,7 +19,8 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use crate::diagnostics::SourcePosition;
+use crate::diagnostics::{Diagnostic, SourcePosition};
+use crate::pawn::lexer::Token;
 
 use super::super::analysis::{PawnAnalysisOptions, PawnAnalysisResult, PawnAnalysisSession};
 
@@ -676,6 +677,33 @@ impl PawnProjectIndexer {
         result
     }
 
+    /// Возвращает диагностики конкретного Pawn-документа.
+    ///
+    /// Диагностики других файлов, подключённых через include,
+    /// не попадают в Problems текущего документа.
+    pub fn diagnostics_at(&self, uri: &str) -> Vec<Diagnostic> {
+        let uri = normalize_uri(uri);
+
+        self.analyses
+            .get(&uri)
+            .map(|analysis| analysis.diagnostics_for_uri(&uri).cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Возвращает токены Lexer для подсветки исходного кода.
+    ///
+    /// Координаты токенов используют UTF-16 SourceRange.
+    /// Это позволяет Frontend корректно отображать подсветку
+    /// даже при наличии Unicode-символов в комментариях и строках.
+    pub fn syntax_tokens_at(&self, uri: &str) -> Vec<Token> {
+        let uri = normalize_uri(uri);
+
+        self.analyses
+            .get(&uri)
+            .map(|analysis| analysis.lex.tokens.clone())
+            .unwrap_or_default()
+    }
+
     /// Hover для текущего документа.
     pub fn hover_at(&self, uri: &str, position: SourcePosition) -> Option<PawnHoverInfo> {
         let uri = normalize_uri(uri);
@@ -851,6 +879,7 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use crate::diagnostics::SourcePosition;
+    use crate::pawn::lexer::TokenKind;
 
     use super::PawnProjectIndexer;
 
@@ -1130,5 +1159,68 @@ mod tests {
         assert!(symbols
             .iter()
             .any(|symbol| { symbol.name == "CustomConfiguredFunction" }));
+    }
+
+    #[test]
+    fn exposes_diagnostics_and_syntax_tokens_for_open_document() {
+        let project = TestProject::new();
+
+        let source = concat!(
+            "public OnGameModeInit()\n",
+            "{\n",
+            "    return missingDiagnosticSymbol;\n",
+            "}\n",
+        );
+
+        project.write_main(source);
+        project.write_include("");
+
+        let mut indexer = project.indexer();
+
+        indexer
+            .sync_open_document(project.main_file(), source.to_string(), 1)
+            .unwrap();
+
+        let uri = super::super::document::normalize_uri(&super::super::document::path_to_uri(
+            &project.main_file(),
+        ));
+
+        // Проверяем, что Semantic Analyzer передал диагностику
+        // об использовании необъявленного символа.
+        let diagnostics = indexer.diagnostics_at(&uri);
+
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| { diagnostic.code.as_str() == "PAWN_UNDEFINED_SYMBOL" }),
+            "Диагностика необъявленного символа должна присутствовать"
+        );
+
+        // Документальный Problems не должен получать диагностики
+        // посторонних файлов Workspace.
+        assert!(diagnostics.iter().all(|diagnostic| {
+            diagnostic
+                .location
+                .as_ref()
+                .is_some_and(|location| location.uri == uri)
+        }));
+
+        // Проверяем, что Lexer-токены доступны через Workspace.
+        let tokens = indexer.syntax_tokens_at(&uri);
+
+        assert!(
+            tokens.iter().any(|token| {
+                token.lexeme == "public" && matches!(token.kind, TokenKind::Keyword(_))
+            }),
+            "Ключевые слова должны сохранять тип токена"
+        );
+
+        assert!(
+            tokens.iter().any(|token| {
+                token.lexeme == "missingDiagnosticSymbol"
+                    && matches!(token.kind, TokenKind::Identifier)
+            }),
+            "Идентификаторы должны сохранять тип токена"
+        );
     }
 }

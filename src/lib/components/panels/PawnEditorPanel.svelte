@@ -48,6 +48,40 @@
     end: SourcePosition;
   };
 
+  type PawnDiagnosticSeverity =
+    | 'error'
+    | 'warning'
+    | 'information'
+    | 'hint';
+
+  type PawnDiagnosticLocation = {
+    uri: string;
+    range: SourceRange;
+  };
+
+  type PawnDiagnostic = {
+    severity: PawnDiagnosticSeverity;
+    source: string;
+    code: string;
+    message: string;
+    location?: PawnDiagnosticLocation | null;
+  };
+
+  type PawnSyntaxToken = {
+    range: SourceRange;
+    kind: string;
+  };
+
+  type PawnDocumentAnalysis = {
+    diagnostics: PawnDiagnostic[];
+    syntax_tokens: PawnSyntaxToken[];
+  };
+
+  type PawnSyntaxSegment = {
+    text: string;
+    kind: string;
+  };
+
   type PawnDefinition = {
     name: string;
     uri: string;
@@ -93,6 +127,7 @@
 
   let editor: HTMLTextAreaElement;
   let gutter: HTMLDivElement;
+  let syntaxLayer: HTMLPreElement;
 
   let completions = $state<PawnCompletionItem[]>([]);
   let completionVisible = $state(false);
@@ -103,6 +138,14 @@
   let references = $state<PawnReference[]>([]);
   let referencesVisible = $state(false);
 
+  // Текущая позиция курсора в активном Pawn-документе.
+  // Храним её реактивно, чтобы статусная строка обновлялась
+  // при перемещении курсора без изменения текста.
+  let cursorPosition = $state<SourcePosition>({
+    line: 0,
+    character: 0
+  });
+
   let searchText = $state('');
   let workspaceSymbols = $state<PawnWorkspaceSymbol[]>([]);
   let searchVisible = $state(false);
@@ -112,6 +155,35 @@
 
   let saving = $state(false);
   let searching = $state(false);
+
+  // --------------------------------------------------------------------------
+  // DIAGNOSTICS / SYNTAX HIGHLIGHTING
+  // --------------------------------------------------------------------------
+
+  let diagnostics = $state<PawnDiagnostic[]>([]);
+  let diagnosticsVisible = $state(false);
+  let diagnosticsLoading = $state(false);
+  let diagnosticsError = $state('');
+
+  let syntaxTokens = $state<PawnSyntaxToken[]>([]);
+
+  let diagnosticsTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // Идентификатор последней запрошенной версии документа.
+  // Защищает редактор от ответов устаревшего анализа.
+  let diagnosticsRevision = '';
+
+  const errorCount = $derived(
+    diagnostics.filter((item) => item.severity === 'error').length
+  );
+
+  const warningCount = $derived(
+    diagnostics.filter((item) => item.severity === 'warning').length
+  );
+
+  const informationCount = $derived(
+    diagnostics.filter((item) => item.severity === 'information').length
+  );
 
   let completionTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -124,6 +196,90 @@
   const sourceLines = $derived(
     (activeDocument?.source ?? '').split('\n')
   );
+
+  // --------------------------------------------------------------------------
+  // SYNTAX HIGHLIGHTING RENDERER
+  // --------------------------------------------------------------------------
+
+  const syntaxSegments = $derived.by(() => {
+    const source = activeDocument?.source ?? '';
+
+    const segments: PawnSyntaxSegment[] = [];
+
+    let cursor = 0;
+
+    for (const token of syntaxTokens) {
+      // Token.range использует UTF-16 координаты.
+      // getOffset преобразует их в смещения JavaScript-строки.
+      const rawStart = getOffset(source, token.range.start);
+      const rawEnd = getOffset(source, token.range.end);
+
+      const start = Math.max(
+        cursor,
+        Math.min(rawStart, source.length)
+      );
+
+      const end = Math.max(
+        start,
+        Math.min(rawEnd, source.length)
+      );
+
+      // Lexer не возвращает отдельные токены для пробелов,
+      // табуляций и переводов строк. Сохраняем их как plain.
+      if (start > cursor) {
+        segments.push({
+          text: source.slice(cursor, start),
+          kind: 'plain'
+        });
+      }
+
+      if (end > start) {
+        segments.push({
+          text: source.slice(start, end),
+          kind: token.kind
+        });
+
+        cursor = end;
+      }
+    }
+
+    // Остаток текста после последнего токена.
+    if (cursor < source.length) {
+      segments.push({
+        text: source.slice(cursor),
+        kind: 'plain'
+      });
+    }
+
+    if (segments.length === 0) {
+      segments.push({
+        text: source,
+        kind: 'plain'
+      });
+    }
+
+    return segments;
+  });
+
+  // --------------------------------------------------------------------------
+  // CURSOR POSITION
+  // --------------------------------------------------------------------------
+
+  function syncCursorPosition() {
+    if (!editor || !activeDocument) {
+      cursorPosition = {
+        line: 0,
+        character: 0
+      };
+
+      return;
+    }
+
+    cursorPosition = getPosition(
+      activeDocument.source,
+      editor.selectionStart
+    );
+  }
 
   // --------------------------------------------------------------------------
   // POSITION HELPERS
@@ -191,6 +347,139 @@
     if (editor && gutter) {
       gutter.scrollTop = editor.scrollTop;
     }
+
+    if (editor && syntaxLayer) {
+      syntaxLayer.scrollTop = editor.scrollTop;
+      syntaxLayer.scrollLeft = editor.scrollLeft;
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // PAWN DOCUMENT ANALYSIS
+  // --------------------------------------------------------------------------
+
+  function resetDocumentAnalysis() {
+    if (diagnosticsTimer) {
+      clearTimeout(diagnosticsTimer);
+      diagnosticsTimer = null;
+    }
+
+    diagnosticsRevision = '';
+
+    diagnostics = [];
+    syntaxTokens = [];
+
+    diagnosticsLoading = false;
+    diagnosticsError = '';
+
+    diagnosticsVisible = false;
+  }
+
+  async function requestDocumentAnalysis(
+    document: PawnEditorDocument,
+    revision: string
+  ) {
+    try {
+      const result = await invoke<PawnDocumentAnalysis>(
+        'pawn_document_analysis',
+        {
+          path: document.path,
+          source: document.source,
+          version: document.version
+        }
+      );
+
+      // Не позволяем старому запросу заменить результат
+      // нового текста или другого активного документа.
+      if (
+        diagnosticsRevision !== revision ||
+        get(activePawnEditorPath) !== document.path
+      ) {
+        return;
+      }
+
+      diagnostics = result.diagnostics;
+      syntaxTokens = result.syntax_tokens;
+
+      diagnosticsError = '';
+
+      // При обнаружении проблем автоматически открываем Problems.
+      if (result.diagnostics.length > 0) {
+        diagnosticsVisible = true;
+      }
+    } catch (error) {
+      if (
+        diagnosticsRevision !== revision ||
+        get(activePawnEditorPath) !== document.path
+      ) {
+        return;
+      }
+
+      diagnostics = [];
+      syntaxTokens = [];
+
+      diagnosticsError = String(error);
+    } finally {
+      if (
+        diagnosticsRevision === revision &&
+        get(activePawnEditorPath) === document.path
+      ) {
+        diagnosticsLoading = false;
+      }
+    }
+  }
+
+  function scheduleDocumentAnalysis(
+    document: PawnEditorDocument
+  ) {
+    if (diagnosticsTimer) {
+      clearTimeout(diagnosticsTimer);
+      diagnosticsTimer = null;
+    }
+
+    const revision = `${document.path}:${document.version}`;
+
+    diagnosticsRevision = revision;
+
+    // Старые диапазоны токенов уже не соответствуют новому тексту.
+    // Очищаем их до получения результата свежего анализа.
+    diagnostics = [];
+    syntaxTokens = [];
+
+    diagnosticsError = '';
+    diagnosticsLoading = true;
+
+    diagnosticsTimer = setTimeout(() => {
+      diagnosticsTimer = null;
+
+      void requestDocumentAnalysis(
+        document,
+        revision
+      );
+    }, 300);
+  }
+
+  function syncActiveDocumentAnalysis() {
+    const activePath = get(activePawnEditorPath);
+
+    const document = get(pawnEditorTabs).find(
+      (item) => item.path === activePath
+    );
+
+    if (!document) {
+      resetDocumentAnalysis();
+      return;
+    }
+
+    const revision = `${document.path}:${document.version}`;
+
+    // Один и тот же документ с той же версией повторно
+    // анализировать не нужно.
+    if (diagnosticsRevision === revision) {
+      return;
+    }
+
+    scheduleDocumentAnalysis(document);
   }
 
   function hideCompletion() {
@@ -299,6 +588,11 @@
 
     editor.focus();
     editor.setSelectionRange(nextCursor, nextCursor);
+
+    cursorPosition = getPosition(
+      nextDocument.source,
+      nextCursor
+    );
   }
 
   // --------------------------------------------------------------------------
@@ -322,6 +616,12 @@
     if (!nextDocument) {
       return;
     }
+
+    // Обновляем координаты после изменения текста.
+    cursorPosition = getPosition(
+      nextDocument.source,
+      target.selectionStart
+    );
 
     hoverInfo = null;
     referencesVisible = false;
@@ -360,6 +660,11 @@
 
     editor.focus();
     editor.setSelectionRange(cursor, cursor);
+
+    cursorPosition = getPosition(
+      nextDocument.source,
+      cursor
+    );
   }
 
   // --------------------------------------------------------------------------
@@ -549,6 +854,11 @@
       editor.focus();
       editor.setSelectionRange(offset, offset);
 
+      cursorPosition = getPosition(
+        targetDocument.source,
+        offset
+      );
+
       hoverInfo = null;
       completionVisible = false;
 
@@ -713,6 +1023,14 @@
   function activateTab(path: string) {
     activePawnEditorPath.set(path);
 
+    const document = $pawnEditorTabs.find(
+      (item) => item.path === path
+    );
+
+    cursorPosition = document
+      ? getPosition(document.source, 0)
+      : { line: 0, character: 0 };
+
     hideCompletion();
     hoverInfo = null;
     referencesVisible = false;
@@ -845,6 +1163,16 @@
   // --------------------------------------------------------------------------
 
   onMount(() => {
+    // Следим за переключением документов и изменением их версий.
+    // Store вызывает подписчика при каждом изменении pawnEditorTabs.
+    const unsubscribeTabs = pawnEditorTabs.subscribe(
+      syncActiveDocumentAnalysis
+    );
+
+    const unsubscribeActivePath = activePawnEditorPath.subscribe(
+      syncActiveDocumentAnalysis
+    );
+
     let disposed = false;
     let unlisten: (() => void) | undefined;
 
@@ -874,6 +1202,14 @@
     }).catch(console.warn);
 
     return () => {
+      unsubscribeTabs();
+      unsubscribeActivePath();
+
+      if (diagnosticsTimer) {
+        clearTimeout(diagnosticsTimer);
+        diagnosticsTimer = null;
+      }
+
       disposed = true;
 
       unlisten?.();
@@ -971,6 +1307,30 @@
         <List size={14} />
         <span>References</span>
       </button>
+
+      <button
+        class="tool-button"
+        class:active={diagnosticsVisible}
+        onclick={() => diagnosticsVisible = !diagnosticsVisible}
+        disabled={!activeDocument}
+        title="Проблемы текущего Pawn-документа"
+      >
+        <AlertCircle size={14} />
+
+        <span>Problems</span>
+
+        <span
+          class="diagnostic-count"
+          class:has-errors={errorCount > 0}
+          class:has-warnings={errorCount === 0 && warningCount > 0}
+        >
+          {#if diagnosticsLoading}
+            ...
+          {:else}
+            {diagnostics.length}
+          {/if}
+        </span>
+      </button>
     </div>
 
     <div class="toolbar-search">
@@ -1022,11 +1382,25 @@
       </div>
 
       <div class="editor-surface">
+        <!--
+          Syntax Highlighting Layer.
+
+          Отображает токены из Pawn Lexer.
+          Сам textarea остаётся интерактивным и находится поверх слоя.
+        -->
+        <pre
+          bind:this={syntaxLayer}
+          class="syntax-highlight"
+          aria-hidden="true"
+        >{#each syntaxSegments as segment, index}<span class={`syntax-token syntax-${segment.kind}`}>{segment.text}</span>{/each}</pre>
+
         <textarea
           bind:this={editor}
           value={activeDocument.source}
           oninput={handleInput}
           onkeydown={handleKeydown}
+          onkeyup={syncCursorPosition}
+          onclick={syncCursorPosition}
           onscroll={syncGutterScroll}
           spellcheck={false}
           autocapitalize="off"
@@ -1092,7 +1466,7 @@
     </div>
   {/if}
 
-  {#if hoverInfo || referencesVisible || searchVisible}
+  {#if hoverInfo || referencesVisible || searchVisible || diagnosticsVisible}
     <aside class="intellisense-panel">
       {#if hoverInfo}
         <div class="panel-heading">
@@ -1194,6 +1568,92 @@
           {/each}
         </div>
       {/if}
+
+      {#if diagnosticsVisible}
+        <section class="diagnostics-section">
+          <div class="panel-heading">
+            <AlertCircle size={14} />
+
+            <span>
+              Problems ({diagnostics.length})
+            </span>
+
+            <span class="diagnostics-summary">
+              E: {errorCount}
+              · W: {warningCount}
+              · I: {informationCount}
+            </span>
+
+            <button
+              onclick={() => diagnosticsVisible = false}
+              aria-label="Закрыть Problems"
+              title="Закрыть"
+            >
+              <X size={13} />
+            </button>
+          </div>
+
+          <div class="diagnostics-list">
+            {#if diagnosticsLoading}
+              <div class="empty-result">
+                Анализ Pawn-документа...
+              </div>
+
+            {:else if diagnosticsError}
+              <div class="empty-result">
+                Ошибка анализа: {diagnosticsError}
+              </div>
+
+            {:else}
+              {#each diagnostics as diagnostic, index (`${diagnostic.code}:${index}`)}
+                <button
+                  type="button"
+                  class="diagnostic-item"
+                  disabled={!diagnostic.location}
+                  onclick={() => {
+                    if (diagnostic.location) {
+                      void navigateTo(
+                        diagnostic.location.uri,
+                        diagnostic.location.range.start
+                      );
+                    }
+                  }}
+                  title={diagnostic.message}
+                >
+                  <span
+                    class={`diagnostic-severity severity-${diagnostic.severity}`}
+                  >
+                    {diagnostic.severity}
+                  </span>
+
+                  <span class="diagnostic-text">
+                    <strong>
+                      {diagnostic.message}
+                    </strong>
+
+                    <small>
+                      {diagnostic.code}
+                      ·
+                      {diagnostic.source}
+                    </small>
+                  </span>
+
+                  {#if diagnostic.location}
+                    <span class="diagnostic-position">
+                      {diagnostic.location.range.start.line + 1}:
+                      {diagnostic.location.range.start.character + 1}
+                    </span>
+                  {/if}
+                </button>
+              {:else}
+                <div class="empty-result">
+                  Проблем не найдено
+                </div>
+              {/each}
+            {/if}
+          </div>
+        </section>
+      {/if}
     </aside>
   {/if}
 
@@ -1213,10 +1673,16 @@
     <div class="status-right">
       <span>{watcherMessage}</span>
 
-      {#if editor && activeDocument}
+      {#if activeDocument}
+        <span title="Ошибки / предупреждения">
+          E: {errorCount}
+          W: {warningCount}
+        </span>
+      {/if}
+
+      {#if activeDocument}
         <span>
-          {getPosition(activeDocument.source, editor.selectionStart).line + 1} :
-          {getPosition(activeDocument.source, editor.selectionStart).character + 1}
+          {cursorPosition.line + 1} : {cursorPosition.character + 1}
         </span>
       {/if}
 
@@ -1734,21 +2200,265 @@
     flex-shrink: 0;
   }
 
-  .warning-icon {
-    color: var(--warning);
-  }
-
-  .success-icon {
-    color: var(--success);
-  }
-
-  .spinning {
-    animation: spin 1s linear infinite;
-  }
-
   @keyframes spin {
     to {
       transform: rotate(360deg);
     }
+  }
+
+  /* --------------------------------------------------------------------------
+     PAWN SYNTAX HIGHLIGHTING
+     -------------------------------------------------------------------------- */
+
+  .syntax-highlight {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+
+    display: block;
+
+    width: max-content;
+    min-width: 100%;
+    height: 100%;
+
+    margin: 0;
+    padding: 12px 16px;
+
+    overflow: hidden;
+
+    color: var(--text);
+    background: transparent;
+
+    font: 12.5px/22px 'Cascadia Code', 'Fira Code', Consolas, monospace;
+
+    tab-size: 4;
+    white-space: pre;
+
+    pointer-events: none;
+    user-select: none;
+  }
+
+  .syntax-token {
+    font: inherit;
+  }
+
+  /* Pawn keywords: new, public, native, return, stock и т.д. */
+  .syntax-keyword {
+    color: #c792ea;
+    font-weight: 600;
+  }
+
+  /* Встроенные Pawn / SA-MP tags. */
+  .syntax-tag {
+    color: #82aaff;
+  }
+
+  /* Обычные идентификаторы. */
+  .syntax-identifier {
+    color: var(--text);
+  }
+
+  /* #include, #define, #if и другие директивы. */
+  .syntax-directive {
+    color: #ffcb6b;
+    font-weight: 600;
+  }
+
+  /* Числовые литералы. */
+  .syntax-number {
+    color: #f78c6c;
+  }
+
+  /* Строковые литералы. */
+  .syntax-string {
+    color: #c3e88d;
+  }
+
+  /* Символьные литералы. */
+  .syntax-character {
+    color: #c3e88d;
+  }
+
+  /* Комментарии. */
+  .syntax-comment {
+    color: #7f9675;
+    font-style: italic;
+  }
+
+  /* Операторы. */
+  .syntax-operator {
+    color: #89ddff;
+  }
+
+  /* Скобки, запятые, точки с запятой и прочая пунктуация. */
+  .syntax-punctuation {
+    color: var(--text-dim);
+  }
+
+  /* Некорректные токены Lexer. */
+  .syntax-invalid {
+    color: #ff5370;
+    text-decoration: underline wavy #ff5370;
+  }
+
+  .syntax-plain {
+    color: var(--text);
+  }
+
+  /*
+   * Textarea сохраняет редактирование, выделение, горячие клавиши,
+   * позицию курсора и стандартное поведение браузера.
+   *
+   * Его текст прозрачный: пользователь видит текст нижнего
+   * syntax-highlight слоя.
+   */
+  .source-input {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+
+    color: transparent;
+    background: transparent;
+  }
+
+  .source-input::selection {
+    color: transparent;
+    background: rgba(255, 122, 47, 0.25);
+  }
+
+  /* Активная кнопка панели. */
+  .tool-button.active {
+    color: var(--text);
+    border-color: var(--accent);
+    background: var(--bg-hover);
+  }
+
+  /* --------------------------------------------------------------------------
+     DIAGNOSTICS / PROBLEMS
+     -------------------------------------------------------------------------- */
+
+  .diagnostics-section {
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .diagnostics-list {
+    max-height: 210px;
+    overflow-y: auto;
+  }
+
+  .diagnostics-summary {
+    flex: 0 0 auto;
+    color: var(--text-muted);
+    font-size: 9px;
+  }
+
+  .diagnostic-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+
+    width: 100%;
+    min-height: 38px;
+
+    padding: 6px 12px;
+
+    border-bottom: 1px solid var(--border-soft);
+
+    color: var(--text-dim);
+    background: transparent;
+
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .diagnostic-item:hover:not(:disabled) {
+    color: var(--text);
+    background: var(--bg-hover);
+  }
+
+  .diagnostic-item:disabled {
+    opacity: 0.7;
+    cursor: default;
+  }
+
+  .diagnostic-severity {
+    flex: 0 0 66px;
+
+    font-size: 9px;
+    font-weight: 700;
+    text-transform: uppercase;
+  }
+
+  .severity-error {
+    color: #ff5370;
+  }
+
+  .severity-warning {
+    color: #ffcb6b;
+  }
+
+  .severity-information {
+    color: #82aaff;
+  }
+
+  .severity-hint {
+    color: #89ddff;
+  }
+
+  .diagnostic-text {
+    flex: 1;
+    min-width: 0;
+
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .diagnostic-text strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+
+    color: var(--text);
+    font-size: 10.5px;
+    font-weight: 500;
+  }
+
+  .diagnostic-text small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+
+    color: var(--text-muted);
+    font-size: 9px;
+  }
+
+  .diagnostic-position {
+    flex: 0 0 auto;
+
+    color: var(--text-muted);
+
+    font: 10px 'Cascadia Code', Consolas, monospace;
+  }
+
+  .diagnostic-count {
+    min-width: 18px;
+    padding: 2px 5px;
+
+    border-radius: 4px;
+
+    color: var(--text-dim);
+    background: var(--bg-hover);
+
+    font-size: 9px;
+    text-align: center;
+  }
+
+  .diagnostic-count.has-errors {
+    color: #ff5370;
+  }
+
+  .diagnostic-count.has-warnings {
+    color: #ffcb6b;
   }
 </style>
