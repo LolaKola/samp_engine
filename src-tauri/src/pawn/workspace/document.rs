@@ -122,6 +122,14 @@ impl WorkspaceDocument {
 ///
 /// Абсолютные файловые пути преобразуются в file URI.
 /// Уже существующие URI сохраняются.
+///
+/// Поддерживает:
+/// - Unix: /home/user/main.pwn
+/// - Windows: C:/Projects/main.pwn
+/// - Windows: C:\Projects\main.pwn
+/// - UNC: \\server\share\main.pwn
+/// - URI: file:///C:/Projects/main.pwn
+/// - Virtual URI: untitled://pawn
 pub(crate) fn normalize_uri(uri: &str) -> String {
     let uri = uri.trim().replace('\\', "/");
 
@@ -129,14 +137,24 @@ pub(crate) fn normalize_uri(uri: &str) -> String {
         return String::new();
     }
 
-    if uri.starts_with("file://") || uri.contains("://") {
+    // Уже готовый URI не преобразуем повторно.
+    if uri.contains("://") {
         return uri;
     }
 
-    let path = Path::new(&uri);
+    // На Windows Path::is_absolute() не всегда распознаёт
+    // Unix-подобные пути вида /project/main.pwn.
+    //
+    // Поэтому проверяем абсолютность самостоятельно.
+    let is_unix_absolute = uri.starts_with('/');
 
-    if path.is_absolute() {
-        return path_to_uri(path);
+    let is_windows_absolute = uri.as_bytes().get(1) == Some(&b':')
+        && uri.as_bytes().first().is_some_and(u8::is_ascii_alphabetic);
+
+    let is_unc_absolute = uri.starts_with("//");
+
+    if is_unix_absolute || is_windows_absolute || is_unc_absolute {
+        return path_to_uri(Path::new(&uri));
     }
 
     uri
@@ -147,8 +165,25 @@ pub(crate) fn normalize_uri(uri: &str) -> String {
 /// Примеры:
 /// - /home/user/main.pwn -> file:///home/user/main.pwn
 /// - C:/Projects/main.pwn -> file:///C:/Projects/main.pwn
+///
+/// Windows canonicalize может возвращать пути с префиксом \\?\.
+/// Перед созданием URI приводим такие пути к обычному виду.
 pub(crate) fn path_to_uri(path: &Path) -> String {
-    let raw = path.to_string_lossy().replace('\\', "/");
+    let raw_path = path.to_string_lossy();
+
+    // Убираем Windows Extended-Length Path Prefix.
+    //
+    // \\?\C:\Project\main.pwn -> C:\Project\main.pwn
+    //
+    // Для UNC сохраняем сетевой путь:
+    // \\?\UNC\server\share\file.inc -> \\server\share\file.inc
+    let normalized_path = raw_path
+        .strip_prefix(r"\\?\UNC\")
+        .map(|path| format!(r"\\{path}"))
+        .or_else(|| raw_path.strip_prefix(r"\\?\").map(str::to_owned))
+        .unwrap_or_else(|| raw_path.into_owned());
+
+    let raw = normalized_path.replace('\\', "/");
 
     if raw.starts_with("//") {
         return format!("file:{raw}");
@@ -156,12 +191,6 @@ pub(crate) fn path_to_uri(path: &Path) -> String {
 
     if raw.starts_with('/') {
         return format!("file://{raw}");
-    }
-
-    let is_windows_drive = raw.as_bytes().get(1) == Some(&b':');
-
-    if is_windows_drive {
-        return format!("file:///{raw}");
     }
 
     format!("file:///{raw}")

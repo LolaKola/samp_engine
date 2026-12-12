@@ -496,6 +496,11 @@ impl PawnWorkspaceIndex {
         // в SemanticAnalysisResult.external_resolutions.
         //
         // Поэтому разрешаем их непосредственно через Include Index.
+        //
+        // Имя макроса в самой директиве #define является объявлением,
+        // а не использованием. Пропускаем только первый Identifier
+        // после директивы, чтобы не потерять реальные использования
+        // макроса в теле директивы.
         for token in &analysis.lex.tokens {
             if token.kind != super::lexer::TokenKind::Identifier {
                 continue;
@@ -506,6 +511,39 @@ impl PawnWorkspaceIndex {
             };
 
             let target_uri = normalize_uri(&path_to_uri(&macro_decl.source_file));
+
+            // Проверяем только объявления макросов корневого файла.
+            // Декларации из внешних include здесь отсутствуют в lexer tokens.
+            if target_uri == root_uri {
+                let is_macro_declaration = analysis.lex.tokens.iter().any(|directive| {
+                    if directive.kind
+                        != super::lexer::TokenKind::Directive(
+                            super::lexer::PreprocessorDirective::Define,
+                        )
+                    {
+                        return false;
+                    }
+
+                    if directive.range.start.line != token.range.start.line
+                        || directive.byte_range.end > token.byte_range.start
+                    {
+                        return false;
+                    }
+
+                    // Перед текущим токеном после #define не должно быть
+                    // другого Identifier на этой же строке.
+                    !analysis.lex.tokens.iter().any(|previous| {
+                        previous.kind == super::lexer::TokenKind::Identifier
+                            && previous.range.start.line == token.range.start.line
+                            && previous.byte_range.start >= directive.byte_range.end
+                            && previous.byte_range.start < token.byte_range.start
+                    })
+                });
+
+                if is_macro_declaration {
+                    continue;
+                }
+            }
 
             workspace_references.push(IndexedReference::new(
                 macro_decl.name.clone(),
