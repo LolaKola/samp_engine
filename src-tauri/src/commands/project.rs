@@ -42,12 +42,17 @@ pub fn create_new_project(
 
     state.inner().set_active_project_root(&info.root)?;
 
+    state
+        .inner()
+        .initialize_pawn_workspace(&info.root, app.clone())?;
+
     Ok(info)
 }
 
 #[tauri::command]
 pub fn open_existing_project(
     root: String,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ProjectInfo, String> {
     let _lifecycle = state
@@ -61,6 +66,10 @@ pub fn open_existing_project(
     let info = open_project(PathBuf::from(&root).as_path())?;
 
     state.inner().set_active_project_root(&info.root)?;
+
+    state
+        .inner()
+        .initialize_pawn_workspace(&info.root, app.clone())?;
 
     Ok(info)
 }

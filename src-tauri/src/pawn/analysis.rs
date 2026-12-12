@@ -488,6 +488,34 @@ impl PawnAnalysisSession {
         self.include_cache.invalidate(path);
     }
 
+    /// Обновляет overlay открытых .inc-документов.
+    ///
+    /// Изменившиеся и удалённые overrides инвалидируют соответствующие
+    /// записи Include Cache. Остальные файлы продолжают использовать cache.
+    pub fn set_include_overrides(
+        &mut self,
+        overrides: std::collections::HashMap<std::path::PathBuf, String>,
+    ) {
+        let previous = std::mem::replace(
+            &mut self.options.include_index.open_document_overrides,
+            overrides,
+        );
+
+        let current = &self.options.include_index.open_document_overrides;
+
+        let mut changed_paths = std::collections::HashSet::new();
+
+        for path in previous.keys().chain(current.keys()) {
+            if previous.get(path) != current.get(path) {
+                changed_paths.insert(path.clone());
+            }
+        }
+
+        for path in changed_paths {
+            self.include_cache.invalidate(path);
+        }
+    }
+
     /// Количество файлов в Include Cache.
     pub fn cached_include_file_count(&self) -> usize {
         self.include_cache.cached_file_count()

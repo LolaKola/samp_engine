@@ -1,8 +1,15 @@
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
+use serde::Serialize;
 use tauri::{AppHandle, State};
 
+use crate::diagnostics::{SourcePosition, SourceRange};
 use crate::inc_parser::{index_include_dirs, parse_inc_file, IncFileInfo, IncIndex};
+use crate::pawn::language_services::PawnCompletionItem;
+use crate::pawn::workspace::{
+    PawnProjectIndexReport, PawnProjectIndexer, WorkspaceReferenceLocation,
+};
 use crate::{filesystem, resource_include_dir, AppState};
 
 /// Разбирает отдельный Pawn include-файл.
@@ -69,4 +76,247 @@ pub fn index_includes(
     }
 
     Ok(index_include_dirs(&paths))
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PawnCompletionDto {
+    pub label: String,
+    pub kind: String,
+    pub detail: Option<String>,
+    pub insert_text: String,
+    pub is_external: bool,
+}
+
+impl From<PawnCompletionItem> for PawnCompletionDto {
+    fn from(item: PawnCompletionItem) -> Self {
+        Self {
+            label: item.label,
+            kind: format!("{:?}", item.kind),
+            detail: item.detail,
+            insert_text: item.insert_text,
+            is_external: item.is_external,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PawnDefinitionDto {
+    pub name: String,
+    pub uri: String,
+    pub range: SourceRange,
+    pub is_external: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PawnHoverDto {
+    pub name: String,
+    pub contents: String,
+    pub range: SourceRange,
+    pub definition: Option<PawnDefinitionDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PawnReferenceDto {
+    pub uri: String,
+    pub range: SourceRange,
+    pub is_declaration: bool,
+    pub is_external: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PawnWorkspaceSymbolDto {
+    pub name: String,
+    pub uri: String,
+    pub kind: String,
+    pub detail: Option<String>,
+    pub range: SourceRange,
+    pub selection_range: SourceRange,
+    pub is_external: bool,
+}
+
+fn sync_pawn_document(
+    state: &AppState,
+    raw_path: &str,
+    source: String,
+    version: i64,
+) -> Result<(Arc<Mutex<PawnProjectIndexer>>, String), String> {
+    let active_root = state
+        .active_project_root()?
+        .ok_or_else(|| "Сначала открой проект".to_string())?;
+
+    let path = filesystem::resolve_absolute_file_path(
+        &active_root,
+        PathBuf::from(raw_path).as_path(),
+        false,
+    )?;
+
+    let indexer = state.pawn_workspace_indexer()?;
+
+    let uri = {
+        let mut indexer = indexer.lock().map_err(|error| error.to_string())?;
+
+        indexer.sync_open_document(&path, source, version)?
+    };
+
+    Ok((indexer, uri))
+}
+
+/// Запускает ручную полную проверку и инкрементальное обновление Workspace.
+#[tauri::command]
+pub fn index_pawn_workspace(state: State<'_, AppState>) -> Result<PawnProjectIndexReport, String> {
+    let indexer = state.inner().pawn_workspace_indexer()?;
+
+    let mut indexer = indexer.lock().map_err(|error| error.to_string())?;
+
+    indexer.index_project()
+}
+
+/// Автодополнение Pawn с учётом актуального текста редактора.
+#[tauri::command]
+pub fn pawn_document_completion(
+    path: String,
+    source: String,
+    version: i64,
+    line: u32,
+    character: u32,
+    prefix: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<PawnCompletionDto>, String> {
+    let (indexer, uri) = sync_pawn_document(state.inner(), &path, source, version)?;
+
+    let indexer = indexer.lock().map_err(|error| error.to_string())?;
+
+    let position = SourcePosition::new(line, character);
+
+    Ok(indexer
+        .completions_at(&uri, position, prefix.as_deref())
+        .into_iter()
+        .map(PawnCompletionDto::from)
+        .collect())
+}
+
+/// Hover-информация Pawn-символа.
+#[tauri::command]
+pub fn pawn_document_hover(
+    path: String,
+    source: String,
+    version: i64,
+    line: u32,
+    character: u32,
+    state: State<'_, AppState>,
+) -> Result<Option<PawnHoverDto>, String> {
+    let (indexer, uri) = sync_pawn_document(state.inner(), &path, source, version)?;
+
+    let indexer = indexer.lock().map_err(|error| error.to_string())?;
+
+    let Some(hover) = indexer.hover_at(&uri, SourcePosition::new(line, character)) else {
+        return Ok(None);
+    };
+
+    Ok(Some(PawnHoverDto {
+        name: hover.name,
+        contents: hover.contents,
+        range: hover.range,
+        definition: hover.definition.map(|definition| PawnDefinitionDto {
+            name: definition.name,
+            uri: definition.uri.clone(),
+            range: definition.range,
+            is_external: definition.is_external,
+        }),
+    }))
+}
+
+/// Go to Definition по всему Workspace.
+#[tauri::command]
+pub fn pawn_document_definition(
+    path: String,
+    source: String,
+    version: i64,
+    line: u32,
+    character: u32,
+    state: State<'_, AppState>,
+) -> Result<Option<PawnDefinitionDto>, String> {
+    let (indexer, uri) = sync_pawn_document(state.inner(), &path, source, version)?;
+
+    let indexer = indexer.lock().map_err(|error| error.to_string())?;
+
+    let Some(definition) = indexer.definition_at(&uri, SourcePosition::new(line, character)) else {
+        return Ok(None);
+    };
+
+    Ok(Some(PawnDefinitionDto {
+        name: definition.name,
+        is_external: definition.uri != uri,
+        uri: definition.uri,
+        range: definition.range,
+    }))
+}
+
+/// Find References по всему Workspace.
+#[tauri::command]
+pub fn pawn_document_references(
+    path: String,
+    source: String,
+    version: i64,
+    line: u32,
+    character: u32,
+    include_declaration: bool,
+    state: State<'_, AppState>,
+) -> Result<Vec<PawnReferenceDto>, String> {
+    let (indexer, uri) = sync_pawn_document(state.inner(), &path, source, version)?;
+
+    let indexer = indexer.lock().map_err(|error| error.to_string())?;
+
+    Ok(indexer
+        .references_at(
+            &uri,
+            SourcePosition::new(line, character),
+            include_declaration,
+        )
+        .into_iter()
+        .map(|reference: WorkspaceReferenceLocation| PawnReferenceDto {
+            uri: reference.uri,
+            range: reference.range,
+            is_declaration: reference.is_declaration,
+            is_external: reference.is_external,
+        })
+        .collect())
+}
+
+/// Поиск символов по всему Pawn Workspace.
+#[tauri::command]
+pub fn pawn_workspace_search_symbols(
+    query: String,
+    limit: Option<usize>,
+    state: State<'_, AppState>,
+) -> Result<Vec<PawnWorkspaceSymbolDto>, String> {
+    let indexer = state.inner().pawn_workspace_indexer()?;
+
+    let indexer = indexer.lock().map_err(|error| error.to_string())?;
+
+    let limit = limit.unwrap_or(100).clamp(1, 1000);
+
+    Ok(indexer
+        .search_symbols(&query, limit)
+        .into_iter()
+        .map(|symbol| PawnWorkspaceSymbolDto {
+            name: symbol.name,
+            uri: symbol.uri,
+            kind: format!("{:?}", symbol.kind),
+            detail: symbol.detail,
+            range: symbol.range,
+            selection_range: symbol.selection_range,
+            is_external: symbol.is_external,
+        })
+        .collect())
+}
+
+/// Закрывает документ редактора и возвращает его к содержимому на диске.
+#[tauri::command]
+pub fn pawn_document_close(path: String, state: State<'_, AppState>) -> Result<(), String> {
+    let indexer = state.inner().pawn_workspace_indexer()?;
+
+    let mut indexer = indexer.lock().map_err(|error| error.to_string())?;
+
+    indexer.close_open_document(&path)
 }

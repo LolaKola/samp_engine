@@ -1,4 +1,3 @@
-
 // ============================================================================
 // PAWN PROJECT SCANNER
 // ============================================================================
@@ -196,21 +195,13 @@ impl PawnProjectScanResult {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PawnProjectScanError {
     /// Корень проекта не существует.
-    RootNotFound {
-        path: PathBuf,
-        message: String,
-    },
+    RootNotFound { path: PathBuf, message: String },
 
     /// Корень проекта не является директорией.
-    RootIsNotDirectory {
-        path: PathBuf,
-    },
+    RootIsNotDirectory { path: PathBuf },
 
     /// Невозможно получить канонический путь.
-    Canonicalize {
-        path: PathBuf,
-        message: String,
-    },
+    Canonicalize { path: PathBuf, message: String },
 }
 
 impl fmt::Display for PawnProjectScanError {
@@ -265,12 +256,11 @@ pub fn scan_pawn_project(
 ) -> Result<PawnProjectScanResult, PawnProjectScanError> {
     let requested_root = root.as_ref();
 
-    let metadata = fs::metadata(requested_root).map_err(|error| {
-        PawnProjectScanError::RootNotFound {
+    let metadata =
+        fs::metadata(requested_root).map_err(|error| PawnProjectScanError::RootNotFound {
             path: requested_root.to_path_buf(),
             message: error.to_string(),
-        }
-    })?;
+        })?;
 
     if !metadata.is_dir() {
         return Err(PawnProjectScanError::RootIsNotDirectory {
@@ -278,12 +268,11 @@ pub fn scan_pawn_project(
         });
     }
 
-    let canonical_root = fs::canonicalize(requested_root).map_err(|error| {
-        PawnProjectScanError::Canonicalize {
+    let canonical_root =
+        fs::canonicalize(requested_root).map_err(|error| PawnProjectScanError::Canonicalize {
             path: requested_root.to_path_buf(),
             message: error.to_string(),
-        }
-    })?;
+        })?;
 
     let ignored_directories: HashSet<String> = options
         .ignored_directories
@@ -399,12 +388,7 @@ impl PawnProjectScanner<'_> {
             left.file_name()
                 .to_string_lossy()
                 .to_ascii_lowercase()
-                .cmp(
-                    &right
-                        .file_name()
-                        .to_string_lossy()
-                        .to_ascii_lowercase(),
-                )
+                .cmp(&right.file_name().to_string_lossy().to_ascii_lowercase())
         });
 
         for entry in entries {
@@ -417,11 +401,7 @@ impl PawnProjectScanner<'_> {
             let file_type = match entry.file_type() {
                 Ok(file_type) => file_type,
                 Err(error) => {
-                    self.push_issue(
-                        &path,
-                        PawnProjectScanIssueKind::Metadata,
-                        error.to_string(),
-                    );
+                    self.push_issue(&path, PawnProjectScanIssueKind::Metadata, error.to_string());
 
                     continue;
                 }
@@ -477,11 +457,7 @@ impl PawnProjectScanner<'_> {
         let metadata = match fs::metadata(path) {
             Ok(metadata) => metadata,
             Err(error) => {
-                self.push_issue(
-                    path,
-                    PawnProjectScanIssueKind::Metadata,
-                    error.to_string(),
-                );
+                self.push_issue(path, PawnProjectScanIssueKind::Metadata, error.to_string());
 
                 return;
             }
@@ -497,8 +473,7 @@ impl PawnProjectScanner<'_> {
                 PawnProjectScanIssueKind::FileTooLarge,
                 format!(
                     "Размер файла {} байт превышает лимит {} байт",
-                    size_bytes,
-                    self.options.max_file_size_bytes
+                    size_bytes, self.options.max_file_size_bytes
                 ),
             );
 
@@ -538,12 +513,7 @@ impl PawnProjectScanner<'_> {
         });
     }
 
-    fn push_issue(
-        &mut self,
-        path: &Path,
-        kind: PawnProjectScanIssueKind,
-        message: String,
-    ) {
+    fn push_issue(&mut self, path: &Path, kind: PawnProjectScanIssueKind, message: String) {
         self.result.issues.push(PawnProjectScanIssue {
             path: path.to_path_buf(),
             kind,
@@ -563,9 +533,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use super::{
-        scan_pawn_project, PawnProjectScanError, PawnProjectScanOptions,
-    };
+    use super::{scan_pawn_project, PawnProjectScanError, PawnProjectScanOptions};
 
     struct TestProject {
         root: PathBuf,
@@ -602,11 +570,7 @@ mod tests {
         }
 
         fn scan(&self) -> super::PawnProjectScanResult {
-            scan_pawn_project(
-                &self.root,
-                PawnProjectScanOptions::default(),
-            )
-            .unwrap()
+            scan_pawn_project(&self.root, PawnProjectScanOptions::default()).unwrap()
         }
     }
 
@@ -691,11 +655,7 @@ mod tests {
 
         let result = project.scan();
 
-        let paths: Vec<_> = result
-            .files
-            .iter()
-            .map(|file| file.path.clone())
-            .collect();
+        let paths: Vec<_> = result.files.iter().map(|file| file.path.clone()).collect();
 
         let mut sorted = paths.clone();
         sorted.sort_by(|left, right| {
@@ -835,10 +795,7 @@ mod tests {
             std::process::id()
         ));
 
-        let result = scan_pawn_project(
-            &missing,
-            PawnProjectScanOptions::default(),
-        );
+        let result = scan_pawn_project(&missing, PawnProjectScanOptions::default());
 
         assert!(matches!(
             result,
@@ -853,10 +810,7 @@ mod tests {
 
         fs::write(&file, "").unwrap();
 
-        let result = scan_pawn_project(
-            &file,
-            PawnProjectScanOptions::default(),
-        );
+        let result = scan_pawn_project(&file, PawnProjectScanOptions::default());
 
         assert!(matches!(
             result,

@@ -215,6 +215,15 @@ pub struct IncludeIndexOptions {
     /// могут содержать конструкции препроцессора, которые
     /// ещё не поддерживаются текущим Parser.
     pub report_parse_diagnostics: bool,
+
+    /// Несохранённые тексты открытых документов Workspace.
+    ///
+    /// Ключ — абсолютный нормализованный путь.
+    ///
+    /// При наличии override Include Index использует текст редактора
+    /// вместо чтения файла с диска. Такие результаты не помещаются
+    /// в обычный файловый кэш.
+    pub open_document_overrides: HashMap<PathBuf, String>,
 }
 
 impl Default for IncludeIndexOptions {
@@ -225,6 +234,7 @@ impl Default for IncludeIndexOptions {
             max_depth: 32,
             max_files: 512,
             report_parse_diagnostics: false,
+            open_document_overrides: HashMap::new(),
         }
     }
 }
@@ -831,6 +841,18 @@ impl<'a> IncludeIndexBuilder<'a> {
 
     fn load_cached_file(&mut self, path: &Path) -> Result<IndexedPawnFile, String> {
         let key = normalize_path(path);
+
+        // Открытый документ редактора имеет приоритет над диском.
+        // Не помещаем override в файловый cache: его жизненный цикл
+        // контролируется версиями Workspace Document.
+        if let Some(source) = self.options.open_document_overrides.get(&key) {
+            return Ok(parse_indexed_file(
+                source,
+                &key,
+                false,
+                self.options.report_parse_diagnostics,
+            ));
+        }
 
         let fingerprint = FileFingerprint::from_path(&key)?;
 
