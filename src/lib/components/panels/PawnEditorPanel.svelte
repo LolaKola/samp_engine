@@ -4,6 +4,7 @@
 
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
+  import { open as openNativeFileDialog } from '@tauri-apps/plugin-dialog';
 
   import {
     pawnEditorTabs,
@@ -18,6 +19,7 @@
   import { projectInfo, refreshTree } from '$lib/stores/project';
 
   import FileCode from '@lucide/svelte/icons/file-code';
+  import FolderOpen from '@lucide/svelte/icons/folder-open';
   import X from '@lucide/svelte/icons/x';
   import Save from '@lucide/svelte/icons/save';
   import Search from '@lucide/svelte/icons/search';
@@ -1038,11 +1040,88 @@
   }
 
   // --------------------------------------------------------------------------
+  // OPEN PAWN FILE
+  // --------------------------------------------------------------------------
+
+  async function openPawnFile() {
+    const info = get(projectInfo);
+
+    if (!info) {
+      statusMessage = 'Сначала открой или создай проект';
+      return;
+    }
+
+    try {
+      const selectedPath = await openNativeFileDialog({
+        title: 'Открыть Pawn-файл проекта',
+        defaultPath: info.root,
+        multiple: false,
+        directory: false,
+        filters: [
+          {
+            name: 'Pawn Source',
+            extensions: ['pwn', 'inc']
+          }
+        ]
+      });
+
+      // Пользователь закрыл диалог или отменил выбор.
+      if (typeof selectedPath !== 'string') {
+        return;
+      }
+
+      // За время работы диалога проект мог переключиться.
+      if (get(projectInfo)?.root !== info.root) {
+        throw new Error(
+          'Активный проект изменился во время выбора файла'
+        );
+      }
+
+      // Store проверит расширение, принадлежность проекта,
+      // прочитает исходник и зарегистрирует документ в Workspace.
+      const document = await openPawnDocument(selectedPath);
+
+      // Дополнительная защита от переключения проекта
+      // во время асинхронного открытия документа.
+      if (get(projectInfo)?.root !== info.root) {
+        throw new Error(
+          'Активный проект изменился во время открытия файла'
+        );
+      }
+
+      hideCompletion();
+
+      hoverInfo = null;
+      references = [];
+      referencesVisible = false;
+      searchVisible = false;
+
+      statusMessage = `Открыт файл: ${document.relativePath}`;
+
+      // Даём Svelte обновить активную вкладку и textarea.
+      await tick();
+
+      editor?.focus();
+    } catch (error) {
+      statusMessage = `Не удалось открыть Pawn-файл: ${String(error)}`;
+    }
+  }
+
+  // --------------------------------------------------------------------------
   // KEYBOARD
   // --------------------------------------------------------------------------
 
   async function handleKeydown(event: KeyboardEvent) {
     const control = event.ctrlKey || event.metaKey;
+
+    // Ctrl + O — открыть Pawn-файл проекта.
+    if (control && event.key.toLowerCase() === 'o') {
+      event.preventDefault();
+      event.stopPropagation();
+
+      await openPawnFile();
+      return;
+    }
 
     // Ctrl + S
     if (control && event.key.toLowerCase() === 's') {
@@ -1259,6 +1338,16 @@
   <div class="toolbar">
     <div class="toolbar-left">
       <button
+        class="tool-button"
+        onclick={openPawnFile}
+        disabled={!$projectInfo}
+        title="Открыть Pawn-файл (Ctrl+O)"
+      >
+        <FolderOpen size={14} />
+        <span>Открыть</span>
+      </button>
+
+      <button
         class="tool-button primary"
         onclick={saveDocument}
         disabled={!activeDocument || saving || !activeDocument.isDirty}
@@ -1460,8 +1549,27 @@
         Открой файл .pwn или .inc из дерева проекта.
       </div>
 
-      <div class="empty-hint">
-        Поддерживаются Completion, Hover, Definition и References.
+      <div class="empty-actions">
+        <button
+          class="tool-button primary empty-open-button"
+          onclick={openPawnFile}
+          disabled={!$projectInfo}
+        >
+          <FolderOpen size={15} />
+
+          <span>Открыть Pawn-файл</span>
+        </button>
+
+        {#if $projectInfo}
+          <div class="empty-hint">
+            Выбери файл .pwn или .inc из текущего проекта.
+            Можно также открыть его через раздел «Проект».
+          </div>
+        {:else}
+          <div class="empty-hint">
+            Сначала открой или создай проект Samp Engine.
+          </div>
+        {/if}
       </div>
     </div>
   {/if}
@@ -2054,6 +2162,35 @@
   .empty-hint {
     font-size: 10px;
     opacity: 0.65;
+  }
+
+  .empty-actions {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    margin-top: 4px;
+  }
+
+  .empty-actions .empty-open-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 36px;
+    padding: 8px 14px;
+    font-size: 12px;
+  }
+
+  .empty-actions .empty-open-button:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .empty-actions .empty-hint {
+    max-width: 360px;
+    text-align: center;
+    line-height: 1.6;
   }
 
   .intellisense-panel {
