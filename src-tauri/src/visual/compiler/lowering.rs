@@ -516,10 +516,6 @@ fn lower_graph(
         control_flow,
     };
 
-    // IR обязан пройти проверку до того, как попадёт в VisualIr
-    // и станет доступен следующим этапам компилятора.
-    super::validation::validate_ir_graph(&lowered_graph)?;
-
     Ok(lowered_graph)
 }
 
@@ -583,6 +579,10 @@ pub fn lower_visual_project_json(content: &str) -> Result<LoweredVisualProject, 
 
         graphs,
     };
+
+    // Финальная проверка всего проекта перед передачей Backend.
+    // Внутри проверяются графы, функции, переменные и Source Map.
+    super::validation::validate_visual_ir(&ir, &source_map)?;
 
     Ok(LoweredVisualProject { ir, source_map })
 }

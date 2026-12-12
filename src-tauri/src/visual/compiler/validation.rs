@@ -3,10 +3,13 @@ use std::collections::{HashMap, HashSet};
 
 use super::ir::{
     IrBlockId, IrBlockTarget, IrDataInput, IrDataInputSource, IrEdgeKind,
-    IrExpression, IrExpressionKind, IrExpressionOperand, IrGraph, IrGraphKind,
-    IrOpcode, IrOperation, IrPin, IrPinDirection, IrTerminator, IrType,
-    IrValueId,
+    IrExpression, IrExpressionKind, IrExpressionOperand, IrFunction,
+    IrGraph, IrGraphKind, IrOpcode, IrOperation, IrPin, IrPinDirection,
+    IrTerminator, IrType, IrValueId, IrVariable, IrVariableScope,
+    OperationId, VisualIr,
 };
+
+use super::source_map::SourceMap;
 
 fn fail<T>(graph: &IrGraph, message: impl Into<String>) -> Result<T, String> {
     Err(format!(
@@ -1131,17 +1134,802 @@ pub fn validate_ir_graph(graph: &IrGraph) -> Result<(), String> {
     Ok(())
 }
 
+
+// ============================================================================
+// COMPLETE VISUAL IR VALIDATION
+// ============================================================================
+
+fn fail_project<T>(message: impl Into<String>) -> Result<T, String> {
+    Err(format!(
+        "Visual IR Validation: {}",
+        message.into()
+    ))
+}
+
+/// Проверяет сигнатуру функции.
+///
+/// Параметры и результаты:
+/// - не могут быть Exec;
+/// - должны иметь правильное направление;
+/// - не должны иметь повторяющиеся ID;
+/// - не должны иметь повторяющиеся имена.
+fn validate_ir_signature_pins(
+    pins: &[IrPin],
+    expected_direction: IrPinDirection,
+    context: &str,
+) -> Result<(), String> {
+    let mut ids = HashSet::new();
+    let mut names = HashSet::new();
+
+    for pin in pins {
+        if pin.id.trim().is_empty() {
+            return fail_project(format!(
+                "{context}: обнаружен пустой Pin ID"
+            ));
+        }
+
+        if !ids.insert(pin.id.as_str()) {
+            return fail_project(format!(
+                "{context}: повторяющийся Pin ID {}",
+                pin.id
+            ));
+        }
+
+        if pin.name.trim().is_empty() {
+            return fail_project(format!(
+                "{context}: обнаружено пустое имя параметра"
+            ));
+        }
+
+        if !names.insert(pin.name.to_ascii_lowercase()) {
+            return fail_project(format!(
+                "{context}: повторяющееся имя параметра {}",
+                pin.name
+            ));
+        }
+
+        if pin.direction != expected_direction {
+            return fail_project(format!(
+                "{context}: неправильное направление пина {}",
+                pin.name
+            ));
+        }
+
+        if pin.data_type == IrType::Execution {
+            return fail_project(format!(
+                "{context}: Exec не может быть параметром Pawn-функции"
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+/// Проверяет полный порядок и типы пинов операции.
+///
+/// Pin ID намеренно не сравнивается с ID пина определения функции:
+/// у каждого Function Call собственные ID.
+fn validate_ir_operation_pin_contract(
+    operation: &IrOperation,
+    expected: &[(String, IrType, IrPinDirection)],
+) -> Result<(), String> {
+    if operation.pins.len() != expected.len() {
+        return Err(format!(
+            "Visual IR Validation: узел {} содержит {} пинов вместо {}",
+            operation.source_node_id,
+            operation.pins.len(),
+            expected.len()
+        ));
+    }
+
+    for (index, (actual, (name, data_type, direction))) in operation
+        .pins
+        .iter()
+        .zip(expected.iter())
+        .enumerate()
+    {
+        if !actual.name.eq_ignore_ascii_case(name)
+            || actual.data_type != *data_type
+            || actual.direction != *direction
+        {
+            return Err(format!(
+                "Visual IR Validation: неправильный пин {} узла {} (позиция {})",
+                actual.name,
+                operation.source_node_id,
+                index
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+/// Добавляет параметры определения функции в контракт пинов узла.
+fn append_ir_signature_contract(
+    expected: &mut Vec<(String, IrType, IrPinDirection)>,
+    pins: &[IrPin],
+    direction: IrPinDirection,
+) {
+    for pin in pins {
+        expected.push((
+            pin.name.clone(),
+            pin.data_type,
+            direction,
+        ));
+    }
+}
+
+/// Проверяет структуру Event Operation.
+fn validate_ir_event_layout(
+    operation: &IrOperation,
+) -> Result<(), String> {
+    let Some(exec_pin) = operation.pins.first() else {
+        return Err(format!(
+            "Visual IR Validation: Event {} не содержит Exec Output",
+            operation.source_node_id
+        ));
+    };
+
+    if !exec_pin.name.eq_ignore_ascii_case("Then")
+        || exec_pin.data_type != IrType::Execution
+        || exec_pin.direction != IrPinDirection::Output
+    {
+        return Err(format!(
+            "Visual IR Validation: Event {} имеет неправильный Exec Output",
+            operation.source_node_id
+        ));
+    }
+
+    for pin in operation.pins.iter().skip(1) {
+        if pin.direction != IrPinDirection::Output
+            || pin.data_type == IrType::Execution
+        {
+            return Err(format!(
+                "Visual IR Validation: неправильный параметр Event {}",
+                operation.source_node_id
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+/// Проверяет полную целостность VisualIr.
+///
+/// Включает:
+/// - связи между функциями и Function Graph;
+/// - уникальность функций и переменных;
+/// - владение локальными переменными;
+/// - доступ к глобальным и локальным переменным;
+/// - Function Call и его сигнатуру;
+/// - Entry и Return;
+/// - Source Map.
+///
+/// Также самостоятельно запускает проверку каждого графа,
+/// поэтому функцию можно использовать как публичную границу
+/// доверия перед запуском Backend.
+pub fn validate_visual_ir(
+    ir: &VisualIr,
+    source_map: &SourceMap,
+) -> Result<(), String> {
+    if ir.source_version != 1 {
+        return fail_project(format!(
+            "неподдерживаемая версия Visual IR {}",
+            ir.source_version
+        ));
+    }
+
+    if ir.project_name.trim().is_empty() {
+        return fail_project("имя проекта не может быть пустым");
+    }
+
+    // ---------------------------------------------------------------------
+    // INDIVIDUAL GRAPH VALIDATION
+    // ---------------------------------------------------------------------
+
+    for graph in &ir.graphs {
+        validate_ir_graph(graph)?;
+    }
+
+    // ---------------------------------------------------------------------
+    // GLOBAL VARIABLES
+    // ---------------------------------------------------------------------
+
+    let mut variables_by_id =
+        HashMap::<String, (&IrVariable, Option<String>)>::new();
+
+    let mut global_symbol_names = HashSet::<String>::new();
+
+    for variable in &ir.globals {
+        if variable.id.trim().is_empty() || variable.name.trim().is_empty() {
+            return fail_project(
+                "глобальная переменная содержит пустой ID или имя"
+            );
+        }
+
+        if variable.scope != IrVariableScope::Global
+            || variable.owner_function_id.is_some()
+        {
+            return fail_project(format!(
+                "глобальная переменная {} имеет неправильное владение",
+                variable.name
+            ));
+        }
+
+        if variable.data_type == IrType::Execution {
+            return fail_project(format!(
+                "переменная {} не может иметь тип Execution",
+                variable.name
+            ));
+        }
+
+        if !global_symbol_names.insert(variable.name.to_ascii_lowercase()) {
+            return fail_project(format!(
+                "повторяющееся имя глобального символа {}",
+                variable.name
+            ));
+        }
+
+        if variables_by_id
+            .insert(variable.id.clone(), (variable, None))
+            .is_some()
+        {
+            return fail_project(format!(
+                "повторяющийся Variable ID {}",
+                variable.id
+            ));
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // FUNCTION DEFINITIONS
+    // ---------------------------------------------------------------------
+
+    let mut functions_by_id = HashMap::<String, &IrFunction>::new();
+
+    for function in &ir.functions {
+        if function.id.trim().is_empty() || function.name.trim().is_empty() {
+            return fail_project(
+                "Function содержит пустой ID или имя"
+            );
+        }
+
+        if !global_symbol_names.insert(function.name.to_ascii_lowercase()) {
+            return fail_project(format!(
+                "имя функции {} конфликтует с другим глобальным символом",
+                function.name
+            ));
+        }
+
+        if functions_by_id
+            .insert(function.id.clone(), function)
+            .is_some()
+        {
+            return fail_project(format!(
+                "повторяющийся Function ID {}",
+                function.id
+            ));
+        }
+
+        validate_ir_signature_pins(
+            &function.inputs,
+            IrPinDirection::Input,
+            &format!("Function {} Inputs", function.name),
+        )?;
+
+        validate_ir_signature_pins(
+            &function.outputs,
+            IrPinDirection::Output,
+            &format!("Function {} Outputs", function.name),
+        )?;
+
+        // -----------------------------------------------------------------
+        // LOCAL VARIABLES
+        // -----------------------------------------------------------------
+
+        let mut local_names = HashSet::<String>::new();
+
+        for pin in &function.inputs {
+            local_names.insert(pin.name.to_ascii_lowercase());
+        }
+
+        // outputs[0] — возвращаемое значение.
+        // Остальные outputs — ref/out параметры.
+        for pin in function.outputs.iter().skip(1) {
+            if !local_names.insert(pin.name.to_ascii_lowercase()) {
+                return fail_project(format!(
+                    "Function {} содержит конфликт параметров {}",
+                    function.name,
+                    pin.name
+                ));
+            }
+        }
+
+        for variable in &function.local_variables {
+            if variable.id.trim().is_empty() || variable.name.trim().is_empty() {
+                return fail_project(format!(
+                    "Function {} содержит локальную переменную без ID или имени",
+                    function.name
+                ));
+            }
+
+            if variable.scope != IrVariableScope::Local {
+                return fail_project(format!(
+                    "Variable {} внутри Function {} должна быть Local",
+                    variable.name,
+                    function.name
+                ));
+            }
+
+            if variable.data_type == IrType::Execution {
+                return fail_project(format!(
+                    "локальная переменная {} не может иметь тип Execution",
+                    variable.name
+                ));
+            }
+
+            if variable
+                .owner_function_id
+                .as_deref()
+                .is_some_and(|owner| owner != function.id)
+            {
+                return fail_project(format!(
+                    "локальная переменная {} принадлежит другой функции",
+                    variable.name
+                ));
+            }
+
+            if !local_names.insert(variable.name.to_ascii_lowercase()) {
+                return fail_project(format!(
+                    "Function {} содержит конфликт локального символа {}",
+                    function.name,
+                    variable.name
+                ));
+            }
+
+            if variables_by_id
+                .insert(
+                    variable.id.clone(),
+                    (variable, Some(function.id.clone())),
+                )
+                .is_some()
+            {
+                return fail_project(format!(
+                    "повторяющийся Variable ID {}",
+                    variable.id
+                ));
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // GRAPH IDENTITY AND FUNCTION OWNERSHIP
+    // ---------------------------------------------------------------------
+
+    if ir.graphs.len() != ir.functions.len() + 1 {
+        return fail_project(format!(
+            "ожидалось {} графов, получено {}",
+            ir.functions.len() + 1,
+            ir.graphs.len()
+        ));
+    }
+
+    let mut graph_ids = HashSet::new();
+    let mut event_graph_count = 0usize;
+
+    let mut function_graphs =
+        HashMap::<String, &IrGraph>::new();
+
+    for graph in &ir.graphs {
+        if !graph_ids.insert(graph.id.as_str()) {
+            return fail_project(format!(
+                "повторяющийся Graph ID {}",
+                graph.id
+            ));
+        }
+
+        match &graph.kind {
+            IrGraphKind::Event => {
+                if graph.id != "eventGraph" {
+                    return fail_project(format!(
+                        "Event Graph имеет неправильный ID {}",
+                        graph.id
+                    ));
+                }
+
+                event_graph_count += 1;
+            }
+
+            IrGraphKind::Function { function_id } => {
+                let Some(function) = functions_by_id.get(function_id) else {
+                    return fail_project(format!(
+                        "Function Graph ссылается на отсутствующую функцию {}",
+                        function_id
+                    ));
+                };
+
+                let expected_graph_id = format!("function:{}", function.id);
+
+                if graph.id != expected_graph_id {
+                    return fail_project(format!(
+                        "Function Graph {} имеет неправильный ID; ожидался {}",
+                        graph.id,
+                        expected_graph_id
+                    ));
+                }
+
+                if function_graphs
+                    .insert(function_id.clone(), graph)
+                    .is_some()
+                {
+                    return fail_project(format!(
+                        "для функции {} существует несколько графов",
+                        function_id
+                    ));
+                }
+            }
+        }
+    }
+
+    if event_graph_count != 1 {
+        return fail_project(format!(
+            "должен существовать ровно один Event Graph, найдено {}",
+            event_graph_count
+        ));
+    }
+
+    if function_graphs.len() != ir.functions.len() {
+        return fail_project(
+            "не все функции имеют соответствующий Function Graph"
+        );
+    }
+
+    // ---------------------------------------------------------------------
+    // CROSS-GRAPH OPERATION REFERENCES
+    // ---------------------------------------------------------------------
+
+    for graph in &ir.graphs {
+        let current_function_id = match &graph.kind {
+            IrGraphKind::Event => None,
+            IrGraphKind::Function { function_id } => {
+                Some(function_id.as_str())
+            }
+        };
+
+        for operation in &graph.operations {
+            let is_function_call =
+                matches!(&operation.opcode, IrOpcode::FunctionCall { .. });
+
+            let is_variable_operation = matches!(
+                &operation.opcode,
+                IrOpcode::GetVariable | IrOpcode::SetVariable
+            );
+
+            if !is_function_call && operation.function_id.is_some() {
+                return fail_project(format!(
+                    "узел {} содержит лишний Function ID",
+                    operation.source_node_id
+                ));
+            }
+
+            if !is_variable_operation && operation.variable_id.is_some() {
+                return fail_project(format!(
+                    "узел {} содержит лишний Variable ID",
+                    operation.source_node_id
+                ));
+            }
+
+            match &operation.opcode {
+                // ---------------------------------------------------------
+                // EVENT
+                // ---------------------------------------------------------
+
+                IrOpcode::Event { kind } => {
+                    if current_function_id.is_some() {
+                        return fail_project(format!(
+                            "Event {} находится внутри Function Graph",
+                            operation.source_node_id
+                        ));
+                    }
+
+                    if !kind.starts_with("event_") {
+                        return fail_project(format!(
+                            "неправильный Event Kind {}",
+                            kind
+                        ));
+                    }
+
+                    validate_ir_event_layout(operation)?;
+                }
+
+                // ---------------------------------------------------------
+                // ENTRY
+                // ---------------------------------------------------------
+
+                IrOpcode::Entry => {
+                    let Some(function_id) = current_function_id else {
+                        return fail_project(format!(
+                            "Entry {} не может находиться в Event Graph",
+                            operation.source_node_id
+                        ));
+                    };
+
+                    let function = functions_by_id
+                        .get(function_id)
+                        .copied()
+                        .expect("Function Graph ownership was validated");
+
+                    let mut expected = vec![(
+                        "Then".to_string(),
+                        IrType::Execution,
+                        IrPinDirection::Output,
+                    )];
+
+                    append_ir_signature_contract(
+                        &mut expected,
+                        &function.inputs,
+                        IrPinDirection::Output,
+                    );
+
+                    validate_ir_operation_pin_contract(
+                        operation,
+                        &expected,
+                    )?;
+                }
+
+                // ---------------------------------------------------------
+                // RETURN
+                // ---------------------------------------------------------
+
+                IrOpcode::Return => {
+                    let mut expected = vec![(
+                        "In".to_string(),
+                        IrType::Execution,
+                        IrPinDirection::Input,
+                    )];
+
+                    if let Some(function_id) = current_function_id {
+                        let function = functions_by_id
+                            .get(function_id)
+                            .copied()
+                            .expect("Function Graph ownership was validated");
+
+                        append_ir_signature_contract(
+                            &mut expected,
+                            &function.outputs,
+                            IrPinDirection::Input,
+                        );
+                    }
+
+                    validate_ir_operation_pin_contract(
+                        operation,
+                        &expected,
+                    )?;
+                }
+
+                // ---------------------------------------------------------
+                // VARIABLES
+                // ---------------------------------------------------------
+
+                IrOpcode::GetVariable | IrOpcode::SetVariable => {
+                    let Some(variable_id) = operation.variable_id.as_ref() else {
+                        return fail_project(format!(
+                            "узел {} не содержит Variable ID",
+                            operation.source_node_id
+                        ));
+                    };
+
+                    let Some((variable, owner_function_id)) =
+                        variables_by_id.get(variable_id)
+                    else {
+                        return fail_project(format!(
+                            "узел {} ссылается на неизвестную переменную {}",
+                            operation.source_node_id,
+                            variable_id
+                        ));
+                    };
+
+                    if owner_function_id
+                        .as_deref()
+                        .is_some_and(|owner| Some(owner) != current_function_id)
+                    {
+                        return fail_project(format!(
+                            "узел {} обращается к локальной переменной другой функции",
+                            operation.source_node_id
+                        ));
+                    }
+
+                    if matches!(&operation.opcode, IrOpcode::GetVariable) {
+                        let expected = vec![(
+                            variable.name.clone(),
+                            variable.data_type,
+                            IrPinDirection::Output,
+                        )];
+
+                        validate_ir_operation_pin_contract(
+                            operation,
+                            &expected,
+                        )?;
+                    } else {
+                        let expected = vec![
+                            (
+                                "In".to_string(),
+                                IrType::Execution,
+                                IrPinDirection::Input,
+                            ),
+                            (
+                                variable.name.clone(),
+                                variable.data_type,
+                                IrPinDirection::Input,
+                            ),
+                            (
+                                "Then".to_string(),
+                                IrType::Execution,
+                                IrPinDirection::Output,
+                            ),
+                        ];
+
+                        validate_ir_operation_pin_contract(
+                            operation,
+                            &expected,
+                        )?;
+                    }
+                }
+
+                // ---------------------------------------------------------
+                // USER FUNCTION CALL
+                // ---------------------------------------------------------
+
+                IrOpcode::FunctionCall {
+                    function_id,
+                    symbol,
+                } => {
+                    let Some(function_id) = function_id.as_deref() else {
+                        return fail_project(format!(
+                            "Function Call {} не содержит Function ID",
+                            operation.source_node_id
+                        ));
+                    };
+
+                    if operation.function_id.as_deref() != Some(function_id) {
+                        return fail_project(format!(
+                            "Function Call {} содержит несогласованные Function ID",
+                            operation.source_node_id
+                        ));
+                    }
+
+                    let Some(function) = functions_by_id.get(function_id).copied() else {
+                        return fail_project(format!(
+                            "Function Call {} ссылается на неизвестную функцию {}",
+                            operation.source_node_id,
+                            function_id
+                        ));
+                    };
+
+                    if symbol != &function.name {
+                        return fail_project(format!(
+                            "Function Call {} содержит устаревшее имя функции: {}",
+                            operation.source_node_id,
+                            symbol
+                        ));
+                    }
+
+                    let mut expected = vec![(
+                        "In".to_string(),
+                        IrType::Execution,
+                        IrPinDirection::Input,
+                    )];
+
+                    append_ir_signature_contract(
+                        &mut expected,
+                        &function.inputs,
+                        IrPinDirection::Input,
+                    );
+
+                    expected.push((
+                        "Then".to_string(),
+                        IrType::Execution,
+                        IrPinDirection::Output,
+                    ));
+
+                    append_ir_signature_contract(
+                        &mut expected,
+                        &function.outputs,
+                        IrPinDirection::Output,
+                    );
+
+                    validate_ir_operation_pin_contract(
+                        operation,
+                        &expected,
+                    )?;
+                }
+
+                _ => {}
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // SOURCE MAP INTEGRITY
+    // ---------------------------------------------------------------------
+
+    let mut operations_by_id =
+        HashMap::<OperationId, (&IrGraph, &IrOperation)>::new();
+
+    for graph in &ir.graphs {
+        for operation in &graph.operations {
+            if operations_by_id
+                .insert(operation.id.clone(), (graph, operation))
+                .is_some()
+            {
+                return fail_project(format!(
+                    "повторяющийся Operation ID {}",
+                    operation.id.node_id
+                ));
+            }
+
+            let Some(origin) = source_map.get(&operation.id) else {
+                return fail_project(format!(
+                    "для Operation {} отсутствует Source Map",
+                    operation.source_node_id
+                ));
+            };
+
+            if origin.graph_id != graph.id
+                || origin.node_id != operation.source_node_id
+            {
+                return fail_project(format!(
+                    "Source Map не соответствует Operation {}",
+                    operation.source_node_id
+                ));
+            }
+        }
+    }
+
+    if source_map.len() != operations_by_id.len() {
+        return fail_project(format!(
+            "количество Source Map Entries ({}) не совпадает с количеством Operations ({})",
+            source_map.len(),
+            operations_by_id.len()
+        ));
+    }
+
+    for (operation_id, origin) in source_map.iter() {
+        let Some((graph, operation)) = operations_by_id.get(operation_id) else {
+            return fail_project(format!(
+                "Source Map содержит неизвестную Operation {}",
+                operation_id.node_id
+            ));
+        };
+
+        if origin.graph_id != graph.id
+            || origin.node_id != operation.source_node_id
+        {
+            return fail_project(format!(
+                "Source Map содержит неправильный Source Origin для {}",
+                operation_id.node_id
+            ));
+        }
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::validate_ir_graph;
+    use super::{validate_ir_graph, validate_visual_ir};
 
     use crate::visual::compiler::ir::{
         IrExpressionKind,
         IrExpressionOperand,
+        IrOpcode,
         IrTerminator,
         IrType,
+        IrVariableScope,
     };
+
     use crate::visual::compiler::lowering::lower_visual_project_json;
+    use crate::visual::compiler::source_map::SourceMap;
 
     const FIXTURE: &str =
         include_str!("../../../../tests/fixtures/visual-codegen-integration.json");
@@ -1344,6 +2132,132 @@ mod tests {
         assert!(
             result.is_err(),
             "IR Validation должен отклонять Condition, не соответствующий Data Input"
+        );
+    }
+
+
+    #[test]
+    fn validates_complete_visual_ir_and_source_map() {
+        let lowered =
+            lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
+
+        validate_visual_ir(
+            &lowered.ir,
+            &lowered.source_map,
+        )
+        .expect("Полный Visual IR должен проходить проверку");
+    }
+
+    #[test]
+    fn rejects_function_call_to_unknown_function() {
+        let mut lowered =
+            lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
+
+        let operation = lowered
+            .ir
+            .graphs
+            .iter_mut()
+            .flat_map(|graph| graph.operations.iter_mut())
+            .find(|operation| {
+                operation.source_node_id == "user_call_calculate"
+            })
+            .expect("Fixture должен содержать Function Call");
+
+        let IrOpcode::FunctionCall { function_id, .. } =
+            &mut operation.opcode
+        else {
+            panic!("Ожидался FunctionCall Opcode");
+        };
+
+        *function_id = Some("__missing_function__".to_string());
+
+        operation.function_id =
+            Some("__missing_function__".to_string());
+
+        assert!(
+            validate_visual_ir(&lowered.ir, &lowered.source_map).is_err(),
+            "Visual IR не должен принимать ссылку на неизвестную функцию"
+        );
+    }
+
+    #[test]
+    fn rejects_event_graph_access_to_local_variable() {
+        let mut lowered =
+            lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
+
+        // Переносим существующую переменную score из Globals
+        // в Local Variables функции CalculateScore.
+        //
+        // Event Graph продолжает ссылаться на прежний Variable ID.
+        let mut variable = lowered
+            .ir
+            .globals
+            .iter()
+            .find(|variable| variable.id == "global_score")
+            .expect("Fixture должен содержать global_score")
+            .clone();
+
+        lowered
+            .ir
+            .globals
+            .retain(|candidate| candidate.id != "global_score");
+
+        variable.scope = IrVariableScope::Local;
+        variable.owner_function_id =
+            Some("fn_calculate_score".to_string());
+
+        let function = lowered
+            .ir
+            .functions
+            .iter_mut()
+            .find(|function| function.id == "fn_calculate_score")
+            .expect("Fixture должен содержать CalculateScore");
+
+        function.local_variables.push(variable);
+
+        assert!(
+            validate_visual_ir(&lowered.ir, &lowered.source_map).is_err(),
+            "Event Graph не должен обращаться к локальным переменным функции"
+        );
+    }
+
+    #[test]
+    fn rejects_missing_operation_source_map_entry() {
+        let lowered =
+            lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
+
+        let incomplete_source_map = SourceMap::new();
+
+        assert!(
+            validate_visual_ir(
+                &lowered.ir,
+                &incomplete_source_map,
+            )
+            .is_err(),
+            "Visual IR должен отклонять отсутствующие Source Map Entries"
+        );
+    }
+
+    #[test]
+    fn rejects_function_graph_with_wrong_function_identity() {
+        let mut lowered =
+            lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
+
+        let function_graph = lowered
+            .ir
+            .graphs
+            .iter_mut()
+            .find(|graph| graph.id == "function:fn_calculate_score")
+            .expect("Function Graph должен существовать");
+
+        function_graph.kind =
+            super::super::ir::IrGraphKind::Function {
+                function_id: "__wrong_function__".to_string(),
+            };
+
+        assert!(
+            validate_visual_ir(&lowered.ir, &lowered.source_map).is_err(),
+            "Function Graph не должен принадлежать неизвестной функции"
         );
     }
 
