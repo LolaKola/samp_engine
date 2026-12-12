@@ -1,5 +1,9 @@
 <script lang="ts">
-  import { editorMode } from '$lib/stores/app';
+  import {
+    editorMode,
+    type EditorMode
+  } from '$lib/stores/app';
+  import PawnEditorPanel from '$lib/components/panels/PawnEditorPanel.svelte';
   import { project, toJSON, loadProject, generatePawnCode } from '$lib/visual/store';
   import { projectInfo, saveProjectFiles, saveStatus } from '$lib/stores/project';
   import { onMount } from 'svelte';
@@ -16,8 +20,10 @@
   import Save from '@lucide/svelte/icons/save';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
 
-  let mode = $state<'code' | 'visual'>('code');
-  editorMode.subscribe((v) => (mode = v));
+  let mode = $state<EditorMode>('code');
+  editorMode.subscribe((value) => {
+    mode = value;
+  });
 
   // Live code from visual graph
   const generatedCode = $derived.by(() => {
@@ -78,6 +84,12 @@
   onMount(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        // Pawn Editor самостоятельно обрабатывает Ctrl+S.
+        // Не позволяем Visual Graph перезаписать Pawn-файл.
+        if (mode === 'pawn') {
+          return;
+        }
+
         e.preventDefault();
         saveVisual();
       }
@@ -134,18 +146,37 @@
     {/if}
 
     <div class="mode-switch">
-      <button class:active={mode === 'code'} onclick={() => editorMode.set('code')}>
+      <button
+        class:active={mode === 'code'}
+        onclick={() => editorMode.set('code')}
+        title="Просмотр сгенерированного Pawn-кода"
+      >
         <Code2 size={14} strokeWidth={1.9} />
-        <span>Код</span>
+        <span>Генерация</span>
       </button>
-      <button class:active={mode === 'visual'} onclick={() => editorMode.set('visual')}>
+
+      <button
+        class:active={mode === 'pawn'}
+        onclick={() => editorMode.set('pawn')}
+        title="Редактирование .pwn и .inc"
+      >
+        <FileCode size={14} strokeWidth={1.9} />
+        <span>Pawn Editor</span>
+      </button>
+
+      <button
+        class:active={mode === 'visual'}
+        onclick={() => editorMode.set('visual')}
+      >
         <Blocks size={14} strokeWidth={1.9} />
         <span>Визуал</span>
       </button>
     </div>
   </div>
 
-  {#if mode === 'code'}
+  {#if mode === 'pawn'}
+    <PawnEditorPanel />
+  {:else if mode === 'code'}
     <div class="editor">
       <div class="gutter">
         {#each codeLines as _, i}

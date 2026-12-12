@@ -1,0 +1,1754 @@
+<script lang="ts">
+  import { onMount, tick } from 'svelte';
+  import { get } from 'svelte/store';
+
+  import { invoke } from '@tauri-apps/api/core';
+  import { listen } from '@tauri-apps/api/event';
+
+  import {
+    pawnEditorTabs,
+    activePawnEditorPath,
+    openPawnDocument,
+    updatePawnDocument,
+    markPawnDocumentSaved,
+    removePawnDocumentTab,
+    type PawnEditorDocument
+  } from '$lib/stores/pawnEditor';
+
+  import { projectInfo, refreshTree } from '$lib/stores/project';
+
+  import FileCode from '@lucide/svelte/icons/file-code';
+  import X from '@lucide/svelte/icons/x';
+  import Save from '@lucide/svelte/icons/save';
+  import Search from '@lucide/svelte/icons/search';
+  import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+  import Code2 from '@lucide/svelte/icons/code-2';
+  import Layers from '@lucide/svelte/icons/layers';
+  import ArrowUpRight from '@lucide/svelte/icons/arrow-up-right';
+  import BookOpen from '@lucide/svelte/icons/book-open';
+  import List from '@lucide/svelte/icons/list';
+  import AlertCircle from '@lucide/svelte/icons/alert-circle';
+  import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
+
+  type PawnCompletionItem = {
+    label: string;
+    kind: string;
+    detail?: string | null;
+    insert_text: string;
+    is_external: boolean;
+  };
+
+  type SourcePosition = {
+    line: number;
+    character: number;
+  };
+
+  type SourceRange = {
+    start: SourcePosition;
+    end: SourcePosition;
+  };
+
+  type PawnDefinition = {
+    name: string;
+    uri: string;
+    range: SourceRange;
+    is_external: boolean;
+  };
+
+  type PawnHover = {
+    name: string;
+    contents: string;
+    range: SourceRange;
+    definition?: PawnDefinition | null;
+  };
+
+  type PawnReference = {
+    uri: string;
+    range: SourceRange;
+    is_declaration: boolean;
+    is_external: boolean;
+  };
+
+  type PawnWorkspaceSymbol = {
+    name: string;
+    uri: string;
+    kind: string;
+    detail?: string | null;
+    range: SourceRange;
+    selection_range: SourceRange;
+    is_external: boolean;
+  };
+
+  type PawnProjectIndexReport = {
+    scanned_files: number;
+    indexed_files: number;
+    unchanged_files: number;
+    added_files: number;
+    changed_files: number;
+    removed_files: number;
+    failed_files: number;
+    elapsed_ms: number;
+    issues: string[];
+  };
+
+  let editor: HTMLTextAreaElement;
+  let gutter: HTMLDivElement;
+
+  let completions = $state<PawnCompletionItem[]>([]);
+  let completionVisible = $state(false);
+  let selectedCompletion = $state(0);
+
+  let hoverInfo = $state<PawnHover | null>(null);
+
+  let references = $state<PawnReference[]>([]);
+  let referencesVisible = $state(false);
+
+  let searchText = $state('');
+  let workspaceSymbols = $state<PawnWorkspaceSymbol[]>([]);
+  let searchVisible = $state(false);
+
+  let statusMessage = $state('');
+  let watcherMessage = $state('Workspace активен');
+
+  let saving = $state(false);
+  let searching = $state(false);
+
+  let completionTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const activeDocument = $derived(
+    $pawnEditorTabs.find(
+      (document) => document.path === $activePawnEditorPath
+    ) ?? null
+  );
+
+  const sourceLines = $derived(
+    (activeDocument?.source ?? '').split('\n')
+  );
+
+  // --------------------------------------------------------------------------
+  // POSITION HELPERS
+  // --------------------------------------------------------------------------
+
+  function getPosition(
+    source: string,
+    offset: number
+  ): SourcePosition {
+    const safeOffset = Math.max(
+      0,
+      Math.min(offset, source.length)
+    );
+
+    const before = source.slice(0, safeOffset);
+
+    const line = before.split('\n').length - 1;
+    const lastNewline = before.lastIndexOf('\n');
+
+    return {
+      line,
+      character: safeOffset - lastNewline - 1
+    };
+  }
+
+  function getOffset(
+    source: string,
+    position: SourcePosition
+  ): number {
+    const lines = source.split('\n');
+
+    const targetLine = Math.max(
+      0,
+      Math.min(position.line, lines.length - 1)
+    );
+
+    let offset = 0;
+
+    for (let index = 0; index < targetLine; index += 1) {
+      offset += lines[index].length + 1;
+    }
+
+    return offset + Math.min(
+      position.character,
+      lines[targetLine]?.length ?? 0
+    );
+  }
+
+  function getPrefix(
+    source: string,
+    offset: number
+  ): string {
+    const safeOffset = Math.max(
+      0,
+      Math.min(offset, source.length)
+    );
+
+    const lineStart = source.lastIndexOf('\n', safeOffset - 1) + 1;
+    const beforeCursor = source.slice(lineStart, safeOffset);
+
+    return beforeCursor.match(/[A-Za-z_][A-Za-z0-9_]*$/)?.[0] ?? '';
+  }
+
+  function syncGutterScroll() {
+    if (editor && gutter) {
+      gutter.scrollTop = editor.scrollTop;
+    }
+  }
+
+  function hideCompletion() {
+    completionVisible = false;
+    completions = [];
+    selectedCompletion = 0;
+  }
+
+  // --------------------------------------------------------------------------
+  // COMPLETION
+  // --------------------------------------------------------------------------
+
+  async function requestCompletions(
+    showEmpty = false,
+    documentOverride?: PawnEditorDocument
+  ) {
+    const document = documentOverride ?? activeDocument;
+
+    if (!document || !editor) {
+      return;
+    }
+
+    const offset = editor.selectionStart;
+    const position = getPosition(document.source, offset);
+    const prefix = getPrefix(document.source, offset);
+
+    try {
+      const result = await invoke<PawnCompletionItem[]>(
+        'pawn_document_completion',
+        {
+          path: document.path,
+          source: document.source,
+          version: document.version,
+          line: position.line,
+          character: position.character,
+          prefix: prefix || null
+        }
+      );
+
+      // Старый ответ не должен заменять подсказки нового текста.
+      const currentDocument = activeDocument;
+
+      if (
+        !currentDocument ||
+        currentDocument.path !== document.path ||
+        currentDocument.version !== document.version
+      ) {
+        return;
+      }
+
+      completions = result;
+      selectedCompletion = 0;
+      completionVisible = showEmpty || result.length > 0;
+    } catch (error) {
+      hideCompletion();
+      statusMessage = `Completion: ${String(error)}`;
+    }
+  }
+
+  function scheduleCompletions(document: PawnEditorDocument) {
+    if (completionTimer) {
+      clearTimeout(completionTimer);
+    }
+
+    completionVisible = false;
+
+    completionTimer = setTimeout(() => {
+      requestCompletions(false, document);
+    }, 220);
+  }
+
+  async function acceptCompletion(
+    item: PawnCompletionItem
+  ) {
+    const document = activeDocument;
+
+    if (!document || !editor) {
+      return;
+    }
+
+    const cursor = editor.selectionStart;
+    const selectionEnd = editor.selectionEnd;
+
+    const prefix = getPrefix(document.source, cursor);
+    const start = cursor - prefix.length;
+
+    const nextSource =
+      document.source.slice(0, start) +
+      item.insert_text +
+      document.source.slice(selectionEnd);
+
+    const nextDocument = updatePawnDocument(
+      document.path,
+      nextSource
+    );
+
+    hideCompletion();
+
+    if (!nextDocument) {
+      return;
+    }
+
+    await tick();
+
+    const nextCursor = start + item.insert_text.length;
+
+    editor.focus();
+    editor.setSelectionRange(nextCursor, nextCursor);
+  }
+
+  // --------------------------------------------------------------------------
+  // TEXT EDITING
+  // --------------------------------------------------------------------------
+
+  function handleInput(event: Event) {
+    const document = activeDocument;
+
+    if (!document) {
+      return;
+    }
+
+    const target = event.currentTarget as HTMLTextAreaElement;
+
+    const nextDocument = updatePawnDocument(
+      document.path,
+      target.value
+    );
+
+    if (!nextDocument) {
+      return;
+    }
+
+    hoverInfo = null;
+    referencesVisible = false;
+    searchVisible = false;
+
+    scheduleCompletions(nextDocument);
+  }
+
+  async function insertTextAtSelection(value: string) {
+    const document = activeDocument;
+
+    if (!document || !editor) {
+      return;
+    }
+
+    const start = editor.selectionStart;
+    const end = editor.selectionEnd;
+
+    const nextSource =
+      document.source.slice(0, start) +
+      value +
+      document.source.slice(end);
+
+    const nextDocument = updatePawnDocument(
+      document.path,
+      nextSource
+    );
+
+    if (!nextDocument) {
+      return;
+    }
+
+    await tick();
+
+    const cursor = start + value.length;
+
+    editor.focus();
+    editor.setSelectionRange(cursor, cursor);
+  }
+
+  // --------------------------------------------------------------------------
+  // SAVE
+  // --------------------------------------------------------------------------
+
+  async function saveDocument() {
+    const document = activeDocument;
+    const info = get(projectInfo);
+
+    if (!document || !info) {
+      statusMessage = 'Сначала открой Pawn-документ';
+      return;
+    }
+
+    if (saving) {
+      return;
+    }
+
+    saving = true;
+    statusMessage = 'Сохранение...';
+
+    try {
+      // Сначала синхронизируем последнюю версию с Workspace.
+      await invoke<string>('pawn_document_open', {
+        path: document.path,
+        source: document.source,
+        version: document.version
+      });
+
+      // Записываем только текущий файл.
+      // Visual Graph не перезаписывает этот текст.
+      await invoke<void>('write_project_file', {
+        root: info.root,
+        relativePath: document.relativePath,
+        content: document.source
+      });
+
+      markPawnDocumentSaved(document.path);
+
+      // Обновляем fingerprint и зависимости Workspace.
+      const report = await invoke<PawnProjectIndexReport>(
+        'index_pawn_workspace'
+      );
+
+      await refreshTree();
+
+      statusMessage = report.failed_files > 0
+        ? `Сохранено, ошибок индексации: ${report.failed_files}`
+        : 'Файл сохранён и проиндексирован';
+    } catch (error) {
+      statusMessage = `Ошибка сохранения: ${String(error)}`;
+    } finally {
+      saving = false;
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // HOVER
+  // --------------------------------------------------------------------------
+
+  async function requestHover() {
+    const document = activeDocument;
+
+    if (!document || !editor) {
+      return;
+    }
+
+    const position = getPosition(
+      document.source,
+      editor.selectionStart
+    );
+
+    try {
+      const result = await invoke<PawnHover | null>(
+        'pawn_document_hover',
+        {
+          path: document.path,
+          source: document.source,
+          version: document.version,
+          line: position.line,
+          character: position.character
+        }
+      );
+
+      const currentDocument = activeDocument;
+
+      if (
+        !currentDocument ||
+        currentDocument.path !== document.path ||
+        currentDocument.version !== document.version
+      ) {
+        return;
+      }
+
+      hoverInfo = result;
+
+      referencesVisible = false;
+      searchVisible = false;
+
+      if (!result) {
+        statusMessage = 'Символ в текущей позиции не найден';
+      }
+    } catch (error) {
+      statusMessage = `Hover: ${String(error)}`;
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // URI / NAVIGATION
+  // --------------------------------------------------------------------------
+
+  function uriToPath(uri: string): string | null {
+    try {
+      if (!uri.startsWith('file://')) {
+        return null;
+      }
+
+      const parsed = new URL(uri);
+
+      let path = decodeURIComponent(parsed.pathname);
+
+      // file:///C:/Project/main.pwn -> C:/Project/main.pwn
+      if (/^\/[a-zA-Z]:\//.test(path)) {
+        path = path.slice(1);
+      }
+
+      // UNC file URI.
+      if (parsed.hostname) {
+        path = `//${parsed.hostname}${path}`;
+      }
+
+      const root = get(projectInfo)?.root ?? '';
+      const windowsPath = /^[a-zA-Z]:[\\/]/.test(root);
+
+      return windowsPath
+        ? path.replace(/\//g, '\\')
+        : path;
+    } catch {
+      return null;
+    }
+  }
+
+  function samePath(left: string, right: string): boolean {
+    const normalizedLeft = left.replace(/\\/g, '/');
+    const normalizedRight = right.replace(/\\/g, '/');
+
+    if (/^[a-zA-Z]:\//.test(normalizedLeft)) {
+      return normalizedLeft.toLowerCase() === normalizedRight.toLowerCase();
+    }
+
+    return normalizedLeft === normalizedRight;
+  }
+
+  async function navigateTo(
+    uri: string,
+    position: SourcePosition
+  ) {
+    const path = uriToPath(uri);
+
+    if (!path) {
+      statusMessage = `Неподдерживаемый URI: ${uri}`;
+      return;
+    }
+
+    try {
+      let targetDocument = activeDocument;
+
+      if (
+        !targetDocument ||
+        !samePath(targetDocument.path, path)
+      ) {
+        targetDocument = await openPawnDocument(path);
+      }
+
+      await tick();
+
+      if (!editor) {
+        return;
+      }
+
+      const offset = getOffset(
+        targetDocument.source,
+        position
+      );
+
+      editor.focus();
+      editor.setSelectionRange(offset, offset);
+
+      hoverInfo = null;
+      completionVisible = false;
+
+      statusMessage = `Переход: ${targetDocument.name}:${position.line + 1}`;
+    } catch (error) {
+      statusMessage = `Не удалось открыть определение: ${String(error)}`;
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // GO TO DEFINITION
+  // --------------------------------------------------------------------------
+
+  async function goToDefinition() {
+    const document = activeDocument;
+
+    if (!document || !editor) {
+      return;
+    }
+
+    const position = getPosition(
+      document.source,
+      editor.selectionStart
+    );
+
+    try {
+      const definition = await invoke<PawnDefinition | null>(
+        'pawn_document_definition',
+        {
+          path: document.path,
+          source: document.source,
+          version: document.version,
+          line: position.line,
+          character: position.character
+        }
+      );
+
+      if (!definition) {
+        statusMessage = 'Определение не найдено';
+        return;
+      }
+
+      await navigateTo(
+        definition.uri,
+        definition.range.start
+      );
+    } catch (error) {
+      statusMessage = `Definition: ${String(error)}`;
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // REFERENCES
+  // --------------------------------------------------------------------------
+
+  async function findReferences() {
+    const document = activeDocument;
+
+    if (!document || !editor) {
+      return;
+    }
+
+    const position = getPosition(
+      document.source,
+      editor.selectionStart
+    );
+
+    try {
+      const result = await invoke<PawnReference[]>(
+        'pawn_document_references',
+        {
+          path: document.path,
+          source: document.source,
+          version: document.version,
+          line: position.line,
+          character: position.character,
+          includeDeclaration: true
+        }
+      );
+
+      references = result;
+      referencesVisible = true;
+
+      hoverInfo = null;
+      searchVisible = false;
+
+      statusMessage = `Найдено ссылок: ${result.length}`;
+    } catch (error) {
+      statusMessage = `References: ${String(error)}`;
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // WORKSPACE SYMBOL SEARCH
+  // --------------------------------------------------------------------------
+
+  async function searchWorkspace() {
+    const query = searchText.trim();
+
+    if (!query) {
+      workspaceSymbols = [];
+      searchVisible = false;
+      return;
+    }
+
+    searching = true;
+
+    try {
+      const result = await invoke<PawnWorkspaceSymbol[]>(
+        'pawn_workspace_search_symbols',
+        {
+          query,
+          limit: 100
+        }
+      );
+
+      workspaceSymbols = result;
+      searchVisible = true;
+
+      referencesVisible = false;
+      hoverInfo = null;
+
+      statusMessage = `Символов найдено: ${result.length}`;
+    } catch (error) {
+      statusMessage = `Workspace Search: ${String(error)}`;
+    } finally {
+      searching = false;
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // TAB MANAGEMENT
+  // --------------------------------------------------------------------------
+
+  async function closeTab(document: PawnEditorDocument) {
+    if (document.isDirty) {
+      const discard = window.confirm(
+        `В файле ${document.name} есть несохранённые изменения. Закрыть вкладку без сохранения?`
+      );
+
+      if (!discard) {
+        return;
+      }
+    }
+
+    try {
+      await invoke<void>('pawn_document_close', {
+        path: document.path
+      });
+
+      removePawnDocumentTab(document.path);
+
+      hideCompletion();
+      hoverInfo = null;
+      references = [];
+      referencesVisible = false;
+    } catch (error) {
+      statusMessage = `Не удалось закрыть документ: ${String(error)}`;
+    }
+  }
+
+  function activateTab(path: string) {
+    activePawnEditorPath.set(path);
+
+    hideCompletion();
+    hoverInfo = null;
+    referencesVisible = false;
+    searchVisible = false;
+  }
+
+  // --------------------------------------------------------------------------
+  // KEYBOARD
+  // --------------------------------------------------------------------------
+
+  async function handleKeydown(event: KeyboardEvent) {
+    const control = event.ctrlKey || event.metaKey;
+
+    // Ctrl + S
+    if (control && event.key.toLowerCase() === 's') {
+      event.preventDefault();
+      event.stopPropagation();
+
+      await saveDocument();
+      return;
+    }
+
+    // Ctrl + Space
+    if (
+      control &&
+      event.code === 'Space'
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+
+      await requestCompletions(true);
+      return;
+    }
+
+    // F12
+    if (event.key === 'F12') {
+      event.preventDefault();
+      event.stopPropagation();
+
+      await goToDefinition();
+      return;
+    }
+
+    // Ctrl + Shift + F
+    if (
+      control &&
+      event.shiftKey &&
+      event.key.toLowerCase() === 'f'
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+
+      await findReferences();
+      return;
+    }
+
+    // Ctrl + H
+    if (control && event.key.toLowerCase() === 'h') {
+      event.preventDefault();
+      event.stopPropagation();
+
+      await requestHover();
+      return;
+    }
+
+    // Completion navigation.
+    if (completionVisible && completions.length > 0) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+
+        selectedCompletion = Math.min(
+          selectedCompletion + 1,
+          completions.length - 1
+        );
+
+        return;
+      }
+
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+
+        selectedCompletion = Math.max(
+          selectedCompletion - 1,
+          0
+        );
+
+        return;
+      }
+
+      if (event.key === 'Enter') {
+        event.preventDefault();
+
+        const item = completions[selectedCompletion];
+
+        if (item) {
+          await acceptCompletion(item);
+        }
+
+        return;
+      }
+
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        hideCompletion();
+        return;
+      }
+    }
+
+    // Tab inserts Pawn indentation instead of changing focus.
+    if (event.key === 'Tab') {
+      event.preventDefault();
+
+      await insertTextAtSelection('    ');
+    }
+  }
+
+  function handleSearchKeydown(event: KeyboardEvent) {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      searchWorkspace();
+    }
+
+    if (event.key === 'Escape') {
+      searchVisible = false;
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // WATCHER EVENTS
+  // --------------------------------------------------------------------------
+
+  onMount(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+
+    listen<PawnProjectIndexReport>(
+      'pawn-workspace-updated',
+      (event) => {
+        const report = event.payload;
+
+        watcherMessage = report.failed_files > 0
+          ? `Workspace: ${report.failed_files} ошибок`
+          : `Workspace: +${report.added_files} ~${report.changed_files} -${report.removed_files}`;
+
+        // Обновление дерева после добавления или удаления файлов.
+        if (
+          report.added_files > 0 ||
+          report.removed_files > 0
+        ) {
+          refreshTree().catch(console.warn);
+        }
+      }
+    ).then((cleanup) => {
+      if (disposed) {
+        cleanup();
+      } else {
+        unlisten = cleanup;
+      }
+    }).catch(console.warn);
+
+    return () => {
+      disposed = true;
+
+      unlisten?.();
+
+      if (completionTimer) {
+        clearTimeout(completionTimer);
+        completionTimer = null;
+      }
+    };
+  });
+</script>
+
+<div class="pawn-editor">
+  {#if $pawnEditorTabs.length > 0}
+    <div class="tabs">
+      {#each $pawnEditorTabs as document (document.path)}
+        <div
+          class="tab"
+          class:active={document.path === $activePawnEditorPath}
+        >
+          <button
+            class="tab-main"
+            onclick={() => activateTab(document.path)}
+            title={document.path}
+          >
+            <FileCode size={13} />
+            <span>{document.name}</span>
+
+            {#if document.isDirty}
+              <span class="dirty-dot">●</span>
+            {/if}
+          </button>
+
+          <button
+            class="tab-close"
+            onclick={() => closeTab(document)}
+            title="Закрыть вкладку"
+            aria-label={`Закрыть ${document.name}`}
+          >
+            <X size={12} />
+          </button>
+        </div>
+      {/each}
+    </div>
+  {/if}
+
+  <div class="toolbar">
+    <div class="toolbar-left">
+      <button
+        class="tool-button primary"
+        onclick={saveDocument}
+        disabled={!activeDocument || saving || !activeDocument.isDirty}
+        title="Сохранить (Ctrl+S)"
+      >
+        <Save size={14} />
+        <span>Сохранить</span>
+      </button>
+
+      <button
+        class="tool-button"
+        onclick={() => requestCompletions(true)}
+        disabled={!activeDocument}
+        title="Автодополнение (Ctrl+Space)"
+      >
+        <Code2 size={14} />
+        <span>Completion</span>
+      </button>
+
+      <button
+        class="tool-button"
+        onclick={requestHover}
+        disabled={!activeDocument}
+        title="Информация о символе (Ctrl+H)"
+      >
+        <BookOpen size={14} />
+        <span>Hover</span>
+      </button>
+
+      <button
+        class="tool-button"
+        onclick={goToDefinition}
+        disabled={!activeDocument}
+        title="Перейти к определению (F12)"
+      >
+        <ArrowUpRight size={14} />
+        <span>Definition</span>
+      </button>
+
+      <button
+        class="tool-button"
+        onclick={findReferences}
+        disabled={!activeDocument}
+        title="Найти ссылки (Ctrl+Shift+F)"
+      >
+        <List size={14} />
+        <span>References</span>
+      </button>
+    </div>
+
+    <div class="toolbar-search">
+      <Search size={14} />
+
+      <input
+        bind:value={searchText}
+        onkeydown={handleSearchKeydown}
+        placeholder="Поиск символов Workspace..."
+        aria-label="Поиск символов Workspace"
+      />
+
+      <button
+        onclick={searchWorkspace}
+        disabled={searching || !searchText.trim()}
+        title="Найти символы"
+      >
+        {#if searching}
+          <RefreshCw size={13} class="spinning" />
+        {:else}
+          <Search size={13} />
+        {/if}
+      </button>
+    </div>
+  </div>
+
+  {#if activeDocument}
+    <div class="document-header">
+      <div class="document-path">
+        <FileCode size={13} />
+        <span>{activeDocument.relativePath}</span>
+      </div>
+
+      <div class="document-version">
+        v{activeDocument.version}
+        {#if activeDocument.isDirty}
+          <span class="unsaved">Не сохранено</span>
+        {:else}
+          <span class="saved">Сохранено</span>
+        {/if}
+      </div>
+    </div>
+
+    <div class="editor-main">
+      <div class="gutter" bind:this={gutter}>
+        {#each sourceLines as _, index}
+          <div class="line-number">{index + 1}</div>
+        {/each}
+      </div>
+
+      <div class="editor-surface">
+        <textarea
+          bind:this={editor}
+          value={activeDocument.source}
+          oninput={handleInput}
+          onkeydown={handleKeydown}
+          onscroll={syncGutterScroll}
+          spellcheck={false}
+          autocapitalize="off"
+          autocomplete="off"
+          autocorrect="off"
+          aria-label={`Редактор ${activeDocument.name}`}
+          class="source-input"
+        ></textarea>
+
+        {#if completionVisible && completions.length > 0}
+          <div class="completion-popup">
+            <div class="completion-heading">
+              <Code2 size={13} />
+              <span>Pawn Completion</span>
+              <kbd>↑</kbd>
+              <kbd>↓</kbd>
+              <kbd>Enter</kbd>
+              <kbd>Esc</kbd>
+            </div>
+
+            <div class="completion-list">
+              {#each completions.slice(0, 60) as item, index}
+                <button
+                  class="completion-item"
+                  class:selected={selectedCompletion === index}
+                  onclick={() => acceptCompletion(item)}
+                >
+                  <span class="completion-kind">{item.kind}</span>
+
+                  <span class="completion-name">
+                    {item.label}
+                  </span>
+
+                  {#if item.is_external}
+                    <span class="external-label">include</span>
+                  {/if}
+
+                  {#if item.detail}
+                    <span class="completion-detail">
+                      {item.detail}
+                    </span>
+                  {/if}
+                </button>
+              {/each}
+            </div>
+          </div>
+        {/if}
+      </div>
+    </div>
+  {:else}
+    <div class="empty-editor">
+      <FileCode size={38} strokeWidth={1.4} />
+
+      <div class="empty-title">Pawn Editor</div>
+
+      <div class="empty-description">
+        Открой файл .pwn или .inc из дерева проекта.
+      </div>
+
+      <div class="empty-hint">
+        Поддерживаются Completion, Hover, Definition и References.
+      </div>
+    </div>
+  {/if}
+
+  {#if hoverInfo || referencesVisible || searchVisible}
+    <aside class="intellisense-panel">
+      {#if hoverInfo}
+        <div class="panel-heading">
+          <BookOpen size={14} />
+          <span>Информация о символе</span>
+          <button onclick={() => hoverInfo = null} aria-label="Закрыть">
+            <X size={13} />
+          </button>
+        </div>
+
+        <div class="hover-content">
+          <div class="hover-name">{hoverInfo.name}</div>
+          <pre>{hoverInfo.contents}</pre>
+
+          {#if hoverInfo.definition}
+            <div class="hover-location">
+              {hoverInfo.definition.uri}
+            </div>
+          {/if}
+        </div>
+      {/if}
+
+      {#if referencesVisible}
+        <div class="panel-heading">
+          <List size={14} />
+          <span>References ({references.length})</span>
+          <button onclick={() => referencesVisible = false} aria-label="Закрыть">
+            <X size={13} />
+          </button>
+        </div>
+
+        <div class="result-list">
+          {#each references as reference, index}
+            <button
+              class="result-item"
+              onclick={() => navigateTo(
+                reference.uri,
+                reference.range.start
+              )}
+            >
+              <span class="result-index">{index + 1}</span>
+
+              <span class="result-main">
+                <strong>
+                  {reference.is_declaration ? 'Объявление' : 'Использование'}
+                </strong>
+                <small>
+                  {reference.uri}
+                </small>
+              </span>
+
+              <span class="result-line">
+                {reference.range.start.line + 1}
+              </span>
+            </button>
+          {:else}
+            <div class="empty-result">Ссылки не найдены</div>
+          {/each}
+        </div>
+      {/if}
+
+      {#if searchVisible}
+        <div class="panel-heading">
+          <Layers size={14} />
+          <span>Workspace Symbols ({workspaceSymbols.length})</span>
+          <button onclick={() => searchVisible = false} aria-label="Закрыть">
+            <X size={13} />
+          </button>
+        </div>
+
+        <div class="result-list">
+          {#each workspaceSymbols as symbol, index}
+            <button
+              class="result-item"
+              onclick={() => navigateTo(
+                symbol.uri,
+                symbol.selection_range.start
+              )}
+            >
+              <span class="result-index">{index + 1}</span>
+
+              <span class="result-main">
+                <strong>{symbol.name}</strong>
+                <small>
+                  {symbol.kind}
+                  {#if symbol.detail}
+                    · {symbol.detail}
+                  {/if}
+                </small>
+                <small>{symbol.uri}</small>
+              </span>
+
+              <span class="result-line">
+                {symbol.selection_range.start.line + 1}
+              </span>
+            </button>
+          {:else}
+            <div class="empty-result">Совпадений нет</div>
+          {/each}
+        </div>
+      {/if}
+    </aside>
+  {/if}
+
+  <footer class="editor-status">
+    <div class="status-left">
+      {#if saving}
+        <RefreshCw size={12} class="spinning" />
+      {:else if activeDocument?.isDirty}
+        <AlertCircle size={12} class="warning-icon" />
+      {:else}
+        <CheckCircle2 size={12} class="success-icon" />
+      {/if}
+
+      <span>{statusMessage || 'Pawn Editor готов'}</span>
+    </div>
+
+    <div class="status-right">
+      <span>{watcherMessage}</span>
+
+      {#if editor && activeDocument}
+        <span>
+          {getPosition(activeDocument.source, editor.selectionStart).line + 1} :
+          {getPosition(activeDocument.source, editor.selectionStart).character + 1}
+        </span>
+      {/if}
+
+      <span>UTF-8</span>
+      <span>Pawn</span>
+    </div>
+  </footer>
+</div>
+
+<style>
+  .pawn-editor {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    background: var(--bg);
+    color: var(--text);
+  }
+
+  .tabs {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    min-height: 36px;
+    padding: 4px 8px 0;
+    overflow-x: auto;
+    background: var(--bg-panel);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .tab {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+    border: 1px solid transparent;
+    border-bottom: 0;
+    border-radius: 6px 6px 0 0;
+    background: transparent;
+  }
+
+  .tab.active {
+    background: var(--bg);
+    border-color: var(--border);
+  }
+
+  .tab-main {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    padding: 7px 8px;
+    color: var(--text-dim);
+    font-size: 11.5px;
+  }
+
+  .tab.active .tab-main {
+    color: var(--text);
+  }
+
+  .tab-main span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .dirty-dot {
+    color: var(--warning);
+    font-size: 9px;
+  }
+
+  .tab-close {
+    display: grid;
+    place-items: center;
+    width: 23px;
+    height: 24px;
+    color: var(--text-muted);
+    border-radius: 4px;
+  }
+
+  .tab-close:hover {
+    color: var(--text);
+    background: var(--bg-hover);
+  }
+
+  .toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    min-height: 42px;
+    padding: 6px 10px;
+    background: var(--bg-panel);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .toolbar-left {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+
+  .tool-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--text-dim);
+    background: var(--bg-elevated);
+    font-size: 11px;
+    white-space: nowrap;
+  }
+
+  .tool-button:hover:not(:disabled) {
+    color: var(--text);
+    border-color: var(--accent);
+  }
+
+  .tool-button.primary {
+    color: var(--text);
+  }
+
+  .tool-button:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .toolbar-search {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 190px;
+    width: min(320px, 100%);
+    padding: 5px 8px;
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    color: var(--text-muted);
+    background: var(--bg);
+  }
+
+  .toolbar-search input {
+    flex: 1;
+    min-width: 0;
+    outline: none;
+    border: 0;
+    color: var(--text);
+    background: transparent;
+    font-size: 11px;
+  }
+
+  .toolbar-search button {
+    display: grid;
+    place-items: center;
+    color: var(--text-dim);
+  }
+
+  .document-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    min-height: 28px;
+    padding: 4px 14px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--border-soft);
+    color: var(--text-muted);
+    font-size: 10.5px;
+  }
+
+  .document-path,
+  .document-version {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+
+  .document-path span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .unsaved {
+    color: var(--warning);
+  }
+
+  .saved {
+    color: var(--success);
+  }
+
+  .editor-main {
+    position: relative;
+    flex: 1;
+    display: flex;
+    min-height: 0;
+    overflow: hidden;
+    background: var(--bg);
+  }
+
+  .gutter {
+    width: 54px;
+    flex-shrink: 0;
+    overflow: hidden;
+    padding: 12px 0;
+    border-right: 1px solid var(--border-soft);
+    background: var(--bg-panel);
+    color: var(--text-muted);
+    font: 12.5px/22px 'Cascadia Code', 'Fira Code', Consolas, monospace;
+    text-align: right;
+    user-select: none;
+  }
+
+  .line-number {
+    height: 22px;
+    padding: 0 12px 0 4px;
+  }
+
+  .editor-surface {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .source-input {
+    display: block;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    resize: none;
+    overflow: auto;
+    outline: none;
+    border: 0;
+    padding: 12px 16px;
+    color: var(--text);
+    background: transparent;
+    font: 12.5px/22px 'Cascadia Code', 'Fira Code', Consolas, monospace;
+    tab-size: 4;
+    white-space: pre;
+    caret-color: var(--accent);
+    user-select: text;
+  }
+
+  .source-input::selection {
+    background: rgba(255, 122, 47, 0.25);
+  }
+
+  .completion-popup {
+    position: absolute;
+    z-index: 20;
+    top: 10px;
+    left: 18px;
+    width: min(520px, calc(100% - 36px));
+    max-height: min(420px, 70%);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    background: var(--bg-panel);
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+  }
+
+  .completion-heading {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+    color: var(--text-muted);
+    font-size: 10px;
+  }
+
+  .completion-heading span {
+    flex: 1;
+  }
+
+  kbd {
+    padding: 2px 4px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    color: var(--text-dim);
+    font: inherit;
+    font-size: 9px;
+  }
+
+  .completion-list {
+    overflow-y: auto;
+    padding: 4px;
+  }
+
+  .completion-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 30px;
+    padding: 5px 7px;
+    border-radius: 5px;
+    text-align: left;
+    color: var(--text-dim);
+    font-size: 11px;
+  }
+
+  .completion-item:hover,
+  .completion-item.selected {
+    background: var(--bg-hover);
+    color: var(--text);
+  }
+
+  .completion-kind {
+    width: 68px;
+    flex-shrink: 0;
+    color: var(--accent);
+    font-size: 9px;
+  }
+
+  .completion-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text);
+    font-family: 'Cascadia Code', Consolas, monospace;
+  }
+
+  .completion-detail {
+    margin-left: auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-muted);
+  }
+
+  .external-label {
+    color: var(--info, #65a9ff);
+    font-size: 9px;
+  }
+
+  .empty-editor {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    color: var(--text-muted);
+  }
+
+  .empty-title {
+    color: var(--text);
+    font-size: 16px;
+    font-weight: 600;
+  }
+
+  .empty-description {
+    font-size: 12px;
+  }
+
+  .empty-hint {
+    font-size: 10px;
+    opacity: 0.65;
+  }
+
+  .intellisense-panel {
+    max-height: 260px;
+    flex-shrink: 0;
+    overflow: hidden;
+    border-top: 1px solid var(--border);
+    background: var(--bg-panel);
+  }
+
+  .panel-heading {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border-soft);
+    color: var(--text-dim);
+    font-size: 11px;
+  }
+
+  .panel-heading span {
+    flex: 1;
+  }
+
+  .panel-heading button {
+    display: grid;
+    place-items: center;
+    color: var(--text-muted);
+  }
+
+  .hover-content {
+    padding: 12px;
+  }
+
+  .hover-name {
+    margin-bottom: 7px;
+    color: var(--accent);
+    font: 600 12px 'Cascadia Code', Consolas, monospace;
+  }
+
+  .hover-content pre {
+    overflow: auto;
+    margin: 0;
+    color: var(--text);
+    font: 11px/1.6 'Cascadia Code', Consolas, monospace;
+    white-space: pre-wrap;
+  }
+
+  .hover-location {
+    margin-top: 8px;
+    color: var(--text-muted);
+    font-size: 10px;
+    overflow-wrap: anywhere;
+  }
+
+  .result-list {
+    max-height: 210px;
+    overflow-y: auto;
+  }
+
+  .result-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border-soft);
+    color: var(--text-dim);
+    text-align: left;
+  }
+
+  .result-item:hover {
+    background: var(--bg-hover);
+    color: var(--text);
+  }
+
+  .result-index {
+    width: 20px;
+    color: var(--text-muted);
+    font-size: 10px;
+  }
+
+  .result-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .result-main strong {
+    color: var(--text);
+    font-size: 11px;
+  }
+
+  .result-main small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-muted);
+    font-size: 9.5px;
+  }
+
+  .result-line {
+    color: var(--text-muted);
+    font: 10px 'Cascadia Code', Consolas, monospace;
+  }
+
+  .empty-result {
+    padding: 16px;
+    color: var(--text-muted);
+    text-align: center;
+    font-size: 11px;
+  }
+
+  .editor-status {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 25px;
+    padding: 4px 10px;
+    border-top: 1px solid var(--border);
+    background: var(--bg-panel);
+    color: var(--text-muted);
+    font-size: 10px;
+  }
+
+  .status-left,
+  .status-right {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+  }
+
+  .status-left span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .status-right {
+    flex-shrink: 0;
+  }
+
+  .warning-icon {
+    color: var(--warning);
+  }
+
+  .success-icon {
+    color: var(--success);
+  }
+
+  .spinning {
+    animation: spin 1s linear infinite;
+  }
+
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+</style>

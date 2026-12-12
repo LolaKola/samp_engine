@@ -87,11 +87,12 @@ impl AppState {
     pub(crate) fn initialize_pawn_workspace(
         &self,
         root: &str,
+        include_dirs: Vec<PathBuf>,
         app: AppHandle,
     ) -> Result<PawnProjectIndexReport, String> {
         self.clear_pawn_workspace()?;
 
-        let mut indexer = PawnProjectIndexer::new(root)?;
+        let mut indexer = PawnProjectIndexer::with_include_dirs(root, include_dirs)?;
 
         let initial_report = indexer.index_project()?;
 

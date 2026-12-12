@@ -6,6 +6,8 @@
     type TreeNode
   } from '$lib/stores/project';
   import { appSettings } from '$lib/stores/app';
+  import { activeModule, editorMode } from '$lib/stores/app';
+  import { openPawnDocument } from '$lib/stores/pawnEditor';
   import Folder from '@lucide/svelte/icons/folder';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
   import FileCode from '@lucide/svelte/icons/file-code';
@@ -37,6 +39,28 @@
       console.error(e);
     }
   }
+
+function isPawnFile(name: string): boolean {
+  return /\.(pwn|inc)$/i.test(name);
+}
+
+async function openFile(path: string, name: string) {
+  try {
+    if (isPawnFile(name)) {
+      await openPawnDocument(path);
+
+      activeModule.set('editor');
+      editorMode.set('pawn');
+
+      return;
+    }
+
+    await openNative(path);
+  } catch (error) {
+    console.error('Не удалось открыть файл:', error);
+    window.alert(String(error));
+  }
+}
 
   function colorFor(name: string) {
     if (name.endsWith('.pwn')) return '#ff7a2f';
@@ -105,12 +129,15 @@
     <button
       class="row file"
       style="padding-left: {8 + depth * 14 + 14}px"
-      title="Открыть в системе"
-      onclick={() => openNative(node.path)}
+      title={isPawnFile(node.name) ? 'Открыть в Pawn Editor' : 'Открыть в системе'}
+      onclick={() => openFile(node.path, node.name)}
     >
       <FileCode size={14} style="color: {colorFor(node.name)}" />
       <span class="name" style="color: {colorFor(node.name)}">{node.name}</span>
-      <ExternalLink size={11} class="ext" />
+
+      {#if !isPawnFile(node.name)}
+        <ExternalLink size={11} class="ext" />
+      {/if}
     </button>
   {/if}
 {/snippet}

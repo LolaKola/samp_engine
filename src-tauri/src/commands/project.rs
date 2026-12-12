@@ -7,7 +7,7 @@ use crate::project::{
     write_project_text, ProjectInfo, ProjectManifest, TreeNode, PROJECT_FILE,
 };
 use crate::server_proc::server_status;
-use crate::{resource_root_dir, AppState};
+use crate::{resource_include_dir, resource_root_dir, AppState};
 
 /// Запрещает переключение проекта при работающем SA-MP сервере.
 fn ensure_server_stopped() -> Result<(), String> {
@@ -18,6 +18,45 @@ fn ensure_server_stopped() -> Result<(), String> {
     }
 
     Ok(())
+}
+
+/// Формирует список каталогов, в которых Pawn Include Index
+/// должен искать подключаемые .inc-файлы.
+fn pawn_include_dirs(info: &ProjectInfo, app: &AppHandle) -> Vec<PathBuf> {
+    let root = PathBuf::from(&info.root);
+
+    let mut directories = Vec::new();
+
+    for configured_path in &info.manifest.settings.include_paths {
+        if configured_path.trim().is_empty() {
+            continue;
+        }
+
+        let path = PathBuf::from(configured_path);
+
+        let resolved = if path.is_absolute() {
+            path
+        } else {
+            root.join(path)
+        };
+
+        if !directories.contains(&resolved) {
+            directories.push(resolved);
+        }
+    }
+
+    // Встроенные include приложения не принадлежат проекту,
+    // поэтому добавляем их отдельным разрешённым каталогом.
+    if let Some(bundled) = resource_include_dir(app) {
+        if !directories.contains(&bundled) {
+            directories.insert(0, bundled);
+        }
+    }
+
+    directories.sort();
+    directories.dedup();
+
+    directories
 }
 
 #[tauri::command]
@@ -42,9 +81,11 @@ pub fn create_new_project(
 
     state.inner().set_active_project_root(&info.root)?;
 
-    state
-        .inner()
-        .initialize_pawn_workspace(&info.root, app.clone())?;
+    state.inner().initialize_pawn_workspace(
+        &info.root,
+        pawn_include_dirs(&info, &app),
+        app.clone(),
+    )?;
 
     Ok(info)
 }
@@ -67,9 +108,11 @@ pub fn open_existing_project(
 
     state.inner().set_active_project_root(&info.root)?;
 
-    state
-        .inner()
-        .initialize_pawn_workspace(&info.root, app.clone())?;
+    state.inner().initialize_pawn_workspace(
+        &info.root,
+        pawn_include_dirs(&info, &app),
+        app.clone(),
+    )?;
 
     Ok(info)
 }

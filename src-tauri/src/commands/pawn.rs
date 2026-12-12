@@ -311,6 +311,22 @@ pub fn pawn_workspace_search_symbols(
         .collect())
 }
 
+/// Открывает Pawn-документ в текущем Workspace.
+///
+/// Передаёт текст редактора в Workspace и регистрирует его версию.
+/// Повторный вызов с той же версией и тем же текстом безопасен.
+#[tauri::command]
+pub fn pawn_document_open(
+    path: String,
+    source: String,
+    version: i64,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let (_indexer, uri) = sync_pawn_document(state.inner(), &path, source, version)?;
+
+    Ok(uri)
+}
+
 /// Закрывает документ редактора и возвращает его к содержимому на диске.
 #[tauri::command]
 pub fn pawn_document_close(path: String, state: State<'_, AppState>) -> Result<(), String> {

@@ -29,9 +29,7 @@ use super::super::language_services::{PawnCompletionItem, PawnCompletionKind, Pa
 
 use super::document::{normalize_uri, path_to_uri, WorkspaceDocumentKind};
 
-use super::project_scanner::{
-    scan_pawn_project, PawnProjectFile, PawnProjectScanOptions, PawnProjectScanResult,
-};
+use super::project_scanner::{scan_pawn_project, PawnProjectFile, PawnProjectScanOptions};
 
 use super::{PawnWorkspaceIndex, WorkspaceReferenceLocation, WorkspaceSymbolLocation};
 
@@ -126,6 +124,25 @@ impl PawnProjectIndexer {
             PawnProjectScanOptions::default(),
             PawnAnalysisOptions::default(),
         )
+    }
+
+    /// Создаёт индексатор с дополнительными каталогами include.
+    ///
+    /// Используется при инициализации Workspace из ProjectManifest.
+    /// Стандартные пути проекта по-прежнему добавляются в with_options().
+    pub fn with_include_dirs(
+        root: impl AsRef<Path>,
+        include_dirs: Vec<PathBuf>,
+    ) -> Result<Self, String> {
+        let analysis_options = PawnAnalysisOptions {
+            include_index: IncludeIndexOptions {
+                include_dirs,
+                ..IncludeIndexOptions::default()
+            },
+            ..PawnAnalysisOptions::default()
+        };
+
+        Self::with_options(root, PawnProjectScanOptions::default(), analysis_options)
     }
 
     /// Создаёт индексатор с пользовательскими настройками.
@@ -1076,5 +1093,42 @@ mod tests {
         assert!(completions
             .iter()
             .any(|item| { item.label == "savedDiskValue" }));
+    }
+
+    #[test]
+    fn resolves_includes_from_additional_configured_directories() {
+        let project = TestProject::new();
+
+        let custom_include_dir = project.root.join("custom_includes");
+
+        fs::create_dir_all(&custom_include_dir).unwrap();
+
+        fs::write(
+            custom_include_dir.join("custom_api.inc"),
+            "native CustomConfiguredFunction(playerid);\n",
+        )
+        .unwrap();
+
+        project.write_main(
+            "#include <custom_api>\n\
+             public OnGameModeInit()\n\
+             {\n\
+                 CustomConfiguredFunction(0);\n\
+                 return 1;\n\
+             }\n",
+        );
+
+        let mut indexer =
+            PawnProjectIndexer::with_include_dirs(&project.root, vec![custom_include_dir]).unwrap();
+
+        let report = indexer.index_project().unwrap();
+
+        assert_eq!(report.failed_files, 0);
+
+        let symbols = indexer.search_symbols("CustomConfiguredFunction", 10);
+
+        assert!(symbols
+            .iter()
+            .any(|symbol| { symbol.name == "CustomConfiguredFunction" }));
     }
 }

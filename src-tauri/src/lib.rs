@@ -117,6 +117,7 @@ pub fn run() {
             commands::pawn::pawn_document_definition,
             commands::pawn::pawn_document_references,
             commands::pawn::pawn_workspace_search_symbols,
+            commands::pawn::pawn_document_open,
             commands::pawn::pawn_document_close,
             commands::compiler::compile_script,
             commands::compiler::detect_pawncc,

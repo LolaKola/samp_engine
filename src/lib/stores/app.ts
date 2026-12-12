@@ -13,7 +13,7 @@ export type ModuleId =
   | 'ui_builder'
   | 'accessories';
 
-export type EditorMode = 'code' | 'visual';
+export type EditorMode = 'code' | 'visual' | 'pawn';
 
 export const activeModule = writable<ModuleId>('editor');
 export const editorMode = writable<EditorMode>('code');
