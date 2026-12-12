@@ -2711,17 +2711,34 @@ fn analyze_visual_execution_graph(
             false,
         )?;
 
-        let source_pins = node_index
+        let source_node = node_index
             .get(from_node)
             .ok_or_else(|| format!("Не найден исходный узел Data Flow: {context}"))?;
 
+        let source_pins = visual_graph_array_field(
+            source_node,
+            "pins",
+            &format!("{context}.nodes.{from_node}"),
+            MAX_VISUAL_GRAPH_PINS,
+        )?;
+
         let source_pin = source_pins
-            .get(from_pin)
-            .ok_or_else(|| format!("Не найден исходный Data pin: {context}"))?;
+            .iter()
+            .find(|pin| {
+                pin.get("id")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(from_pin)
+            })
+            .ok_or_else(|| format!("Не найден исходный пин Data Flow: {context}"))?;
+
+        let source_pin_type = source_pin
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
 
         // Exec-поток анализируется отдельно.
         // В граф зависимостей данных должны попадать только Data-соединения.
-        if source_pin.0 == "exec" {
+        if source_pin_type == "exec" {
             continue;
         }
 
