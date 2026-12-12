@@ -507,14 +507,20 @@ fn lower_graph(
     // FINAL GRAPH IR
     // ---------------------------------------------------------------------
 
-    Ok(IrGraph {
+    let lowered_graph = IrGraph {
         id: graph_id,
         kind: graph_kind,
         operations,
         edges,
         expressions,
         control_flow,
-    })
+    };
+
+    // IR обязан пройти проверку до того, как попадёт в VisualIr
+    // и станет доступен следующим этапам компилятора.
+    super::validation::validate_ir_graph(&lowered_graph)?;
+
+    Ok(lowered_graph)
 }
 
 /// Выполняет полную проверку VisualProject и преобразует его
