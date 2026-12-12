@@ -15,6 +15,7 @@
 pub mod analysis;
 pub mod ast;
 pub mod include_index;
+pub mod language_services;
 pub mod lexer;
 pub mod parser;
 pub mod semantic;
@@ -48,4 +49,13 @@ pub use include_index::{
 pub use analysis::{
     analyze_pawn_document, PawnAnalysisOptions, PawnAnalysisResult, PawnAnalysisSession,
     PawnAnalysisStats,
+};
+
+pub use language_services::{
+    PawnCompletionItem,
+    PawnCompletionKind,
+    PawnDefinitionLocation,
+    PawnDocumentSymbol,
+    PawnHoverInfo,
+    PawnReferenceLocation,
 };
