@@ -9,7 +9,7 @@ use crate::project::{
 };
 use crate::{resource_include_dir, AppState};
 
-use crate::visual::compiler::backend::{PawnGeneratedSource, PawnSourceMapping};
+use crate::visual::compiler::backend::PawnGeneratedSource;
 
 // ============================================================================
 // SOURCE MAP VALIDATION

@@ -237,6 +237,16 @@ fn normalize_integer_literal(raw: &str) -> Result<String, Diagnostic> {
 }
 
 /// Проверяет и нормализует Pawn float literal.
+///
+/// Использует каноническое представление разобранного f64,
+/// чтобы Rust и TypeScript выдавали одинаковый результат.
+///
+/// Примеры:
+/// 12       -> 12.0
+/// .5       -> 0.5
+/// -.5      -> -0.5
+/// 1e-3     -> 0.001
+/// 12.50    -> 12.5
 fn normalize_float_literal(raw: &str) -> Result<String, Diagnostic> {
     let value = raw.trim();
 
@@ -261,7 +271,9 @@ fn normalize_float_literal(raw: &str) -> Result<String, Diagnostic> {
         ));
     }
 
-    let mut normalized = value.to_string();
+    // Важно: форматируем parsed, а не исходный value.
+    // Это нормализует scientific notation и лишние нули.
+    let mut normalized = parsed.to_string();
 
     if normalized.starts_with("-.") {
         normalized.insert(1, '0');
@@ -648,6 +660,19 @@ mod tests {
         assert_eq!(format_pawn_literal(IrType::Float, "12").unwrap(), "12.0");
 
         assert_eq!(format_pawn_literal(IrType::Float, "-0.5").unwrap(), "-0.5");
+
+        assert_eq!(format_pawn_literal(IrType::Float, "1e-3").unwrap(), "0.001");
+
+        assert_eq!(
+            format_pawn_literal(IrType::Float, "1e-7").unwrap(),
+            "0.0000001"
+        );
+
+        assert_eq!(format_pawn_literal(IrType::Float, "12.50").unwrap(), "12.5");
+
+        assert_eq!(format_pawn_literal(IrType::Float, ".5").unwrap(), "0.5");
+
+        assert_eq!(format_pawn_literal(IrType::Float, "-.5").unwrap(), "-0.5");
 
         assert!(format_pawn_literal(IrType::Float, "NaN").is_err());
     }
