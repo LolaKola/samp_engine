@@ -411,7 +411,8 @@
     {/if}
   </div>
 
-  <div
+  <button
+    type="button"
     class="preview-resize-handle"
     role="separator"
     aria-orientation="horizontal"
@@ -419,7 +420,6 @@
     aria-valuemin={220}
     aria-valuemax={getPreviewMaxHeight()}
     aria-valuenow={Math.round(Math.min(previewHeight, getPreviewMaxHeight()))}
-    tabindex="0"
     title="Перетащи, чтобы изменить высоту предпросмотра"
     onpointerdown={startPreviewResize}
     onpointermove={movePreviewResize}
@@ -428,7 +428,7 @@
     onkeydown={onPreviewResizeKeydown}
   >
     <span></span>
-  </div>
+  </button>
 
 </section>
 
@@ -579,6 +579,11 @@
     cursor: ns-resize;
     touch-action: none;
     user-select: none;
+    appearance: none;
+    border: 0;
+    padding: 0;
+    font: inherit;
+    color: inherit;
   }
 
   .preview-resize-handle span {

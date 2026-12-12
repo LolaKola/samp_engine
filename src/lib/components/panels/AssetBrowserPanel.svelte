@@ -388,7 +388,8 @@
       onNextPage={nextPage}
     />
 
-    <div
+    <button
+      type="button"
       class="inspector-resizer"
       role="separator"
       aria-orientation="vertical"
@@ -396,14 +397,13 @@
       aria-valuemin={220}
       aria-valuemax={480}
       aria-valuenow={inspectorWidth}
-      tabindex="0"
       title="Перетащи, чтобы изменить ширину правой панели"
       onpointerdown={startInspectorResize}
       onpointermove={moveInspectorResize}
       onpointerup={endInspectorResize}
       onpointercancel={endInspectorResize}
       onkeydown={onInspectorResizeKeydown}
-    ></div>
+    ></button>
 
     <div class="asset-inspector">
       <AssetPreview
@@ -647,6 +647,11 @@
     background: transparent;
     cursor: col-resize;
     touch-action: none;
+    appearance: none;
+    border: 0;
+    padding: 0;
+    font: inherit;
+    color: inherit;
   }
 
   .inspector-resizer::before {

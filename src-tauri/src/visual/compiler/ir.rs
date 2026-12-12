@@ -1,10 +1,6 @@
 use std::collections::BTreeMap;
 
-use crate::visual::model::{
-    PinDirection,
-    PinType,
-    VisualNode,
-};
+use crate::visual::model::{PinDirection, PinType, VisualNode};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct OperationId {
@@ -121,22 +117,18 @@ pub enum IrOpcode {
 impl IrOpcode {
     pub fn from_visual_node(node: &VisualNode) -> Self {
         match node.kind.as_str() {
-            kind if kind.starts_with("event_") => {
-                Self::Event {
-                    kind: kind.to_string(),
-                }
-            }
+            kind if kind.starts_with("event_") => Self::Event {
+                kind: kind.to_string(),
+            },
 
             "entry" => Self::Entry,
             "return" => Self::Return,
             "branch" => Self::Branch,
             "sequence" => Self::Sequence,
 
-            "call" if node.subtitle.as_deref() == Some("native") => {
-                Self::NativeCall {
-                    symbol: node.title.clone(),
-                }
-            }
+            "call" if node.subtitle.as_deref() == Some("native") => Self::NativeCall {
+                symbol: node.title.clone(),
+            },
 
             "call" => Self::FunctionCall {
                 function_id: node.function_id.clone(),
@@ -151,45 +143,25 @@ impl IrOpcode {
             "var_get" => Self::GetVariable,
             "var_set" => Self::SetVariable,
 
-            "add_int" | "add_float" => {
-                Self::Arithmetic(ArithmeticOperation::Add)
-            }
+            "add_int" | "add_float" => Self::Arithmetic(ArithmeticOperation::Add),
 
-            "sub_int" => {
-                Self::Arithmetic(ArithmeticOperation::Subtract)
-            }
+            "sub_int" => Self::Arithmetic(ArithmeticOperation::Subtract),
 
-            "mul_int" => {
-                Self::Arithmetic(ArithmeticOperation::Multiply)
-            }
+            "mul_int" => Self::Arithmetic(ArithmeticOperation::Multiply),
 
-            "div_int" => {
-                Self::Arithmetic(ArithmeticOperation::Divide)
-            }
+            "div_int" => Self::Arithmetic(ArithmeticOperation::Divide),
 
-            "eq_int" => {
-                Self::Compare(ComparisonOperation::Equal)
-            }
+            "eq_int" => Self::Compare(ComparisonOperation::Equal),
 
-            "neq_int" => {
-                Self::Compare(ComparisonOperation::NotEqual)
-            }
+            "neq_int" => Self::Compare(ComparisonOperation::NotEqual),
 
-            "lt_int" => {
-                Self::Compare(ComparisonOperation::Less)
-            }
+            "lt_int" => Self::Compare(ComparisonOperation::Less),
 
-            "lte_int" => {
-                Self::Compare(ComparisonOperation::LessOrEqual)
-            }
+            "lte_int" => Self::Compare(ComparisonOperation::LessOrEqual),
 
-            "gt_int" => {
-                Self::Compare(ComparisonOperation::Greater)
-            }
+            "gt_int" => Self::Compare(ComparisonOperation::Greater),
 
-            "gte_int" => {
-                Self::Compare(ComparisonOperation::GreaterOrEqual)
-            }
+            "gte_int" => Self::Compare(ComparisonOperation::GreaterOrEqual),
 
             "make_vector" => Self::MakeVector3,
             "break_vector" => Self::BreakVector3,
@@ -214,6 +186,34 @@ pub struct IrPin {
     pub direction: IrPinDirection,
 }
 
+
+/// Источник значения входного Data Pin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IrDataInputSource {
+    /// Значение приходит от другого узла.
+    Connection {
+        source_node_id: String,
+        source_pin_id: String,
+    },
+
+    /// Значение задано непосредственно в Visual Graph.
+    Literal {
+        value: String,
+    },
+
+    /// Вход пока не подключён и не имеет значения по умолчанию.
+    Unbound,
+}
+
+/// Типизированный входной операнд операции.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IrDataInput {
+    pub target_pin_id: String,
+    pub data_type: IrType,
+    pub source: IrDataInputSource,
+}
+
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IrEdgeKind {
     Execution,
@@ -230,13 +230,18 @@ pub struct IrEdge {
     pub kind: IrEdgeKind,
 }
 
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct IrOperation {
     pub id: OperationId,
     pub source_node_id: String,
     pub opcode: IrOpcode,
     pub title: String,
+
     pub pins: Vec<IrPin>,
+
+    /// Типизированные источники значений входных Data Pins.
+    pub data_inputs: Vec<IrDataInput>,
 
     pub pin_values: BTreeMap<String, String>,
 
@@ -244,12 +249,11 @@ pub struct IrOperation {
     pub function_id: Option<String>,
 }
 
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IrGraphKind {
     Event,
-    Function {
-        function_id: String,
-    },
+    Function { function_id: String },
 }
 
 #[derive(Debug, Clone, PartialEq)]

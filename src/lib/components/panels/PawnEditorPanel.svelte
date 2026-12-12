@@ -127,9 +127,9 @@
     issues: string[];
   };
 
-  let editor: HTMLTextAreaElement;
-  let gutter: HTMLDivElement;
-  let syntaxLayer: HTMLPreElement;
+  let editor = $state<HTMLTextAreaElement>(null!);
+  let gutter = $state<HTMLDivElement>(null!);
+  let syntaxLayer = $state<HTMLPreElement>(null!);
 
   let completions = $state<PawnCompletionItem[]>([]);
   let completionVisible = $state(false);

@@ -18,24 +18,15 @@ impl SourceMap {
         Self::default()
     }
 
-    pub fn insert(
-        &mut self,
-        operation_id: OperationId,
-        origin: SourceOrigin,
-    ) {
+    pub fn insert(&mut self, operation_id: OperationId, origin: SourceOrigin) {
         self.entries.insert(operation_id, origin);
     }
 
-    pub fn get(
-        &self,
-        operation_id: &OperationId,
-    ) -> Option<&SourceOrigin> {
+    pub fn get(&self, operation_id: &OperationId) -> Option<&SourceOrigin> {
         self.entries.get(operation_id)
     }
 
-    pub fn iter(
-        &self,
-    ) -> impl Iterator<Item = (&OperationId, &SourceOrigin)> {
+    pub fn iter(&self) -> impl Iterator<Item = (&OperationId, &SourceOrigin)> {
         self.entries.iter()
     }
 

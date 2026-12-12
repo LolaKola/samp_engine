@@ -1,16 +1,6 @@
 export type PinType = 'exec' | 'boolean' | 'integer' | 'float' | 'string' | 'vector' | 'vector2d';
 export type PinDirection = 'input' | 'output';
 
-import type {
-  PinType,
-  PinDirection,
-  Pin,
-  GraphNode,
-  Connection,
-  GraphVariable,
-  GraphFunction,
-  VisualProject
-} from './contracts';
 
 export interface Pin {
   id: string;
@@ -67,6 +57,28 @@ export interface VisualProject {
   eventGraph: { nodes: GraphNode[]; connections: Connection[] };
   functions: GraphFunction[];
 }
+
+import type {
+  PinType,
+  PinDirection,
+  Pin,
+  GraphNode,
+  Connection,
+  GraphVariable,
+  GraphFunction,
+  VisualProject
+} from './contracts';
+
+export type {
+  PinType,
+  PinDirection,
+  Pin,
+  GraphNode,
+  Connection,
+  GraphVariable,
+  GraphFunction,
+  VisualProject
+} from './contracts';
 
 export const PIN_COLORS: Record<PinType, string> = {
   exec: '#ffffff',

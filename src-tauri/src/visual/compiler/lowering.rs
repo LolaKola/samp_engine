@@ -3,7 +3,6 @@ use std::collections::HashMap;
 use crate::visual::model::{
     PinType,
     VisualFunction,
-    VisualGraph,
     VisualPin,
     VisualProject,
     VisualVariable,
@@ -13,6 +12,8 @@ use crate::visual::model::{
 use crate::visual::validator::validate_visual_graph_content;
 
 use super::ir::{
+    IrDataInput,
+    IrDataInputSource,
     IrEdge,
     IrEdgeKind,
     IrFunction,
@@ -44,6 +45,61 @@ fn lower_pin(pin: &VisualPin) -> IrPin {
         data_type: IrType::from(pin.pin_type),
         direction: IrPinDirection::from(pin.direction),
     }
+}
+
+/// Преобразует входные Data Pins в типизированные операнды IR.
+///
+/// Приоритет источников:
+/// 1. Подключённое соединение.
+/// 2. Значение по умолчанию.
+/// 3. Unbound.
+///
+/// Подключённое соединение всегда имеет приоритет над сохранённым
+/// значением по умолчанию, чтобы устаревший pinValues не влиял
+/// на семантику графа.
+fn lower_data_inputs(
+    node: &crate::visual::model::VisualNode,
+    connections: &[crate::visual::model::VisualConnection],
+) -> Vec<IrDataInput> {
+    use crate::visual::model::{PinDirection, PinType};
+
+    node.pins
+        .iter()
+        .filter(|pin| {
+            pin.direction == PinDirection::Input
+                && pin.pin_type != PinType::Exec
+        })
+        .map(|pin| {
+            let source = connections
+                .iter()
+                .find(|connection| {
+                    connection.to_node == node.id
+                        && connection.to_pin == pin.id
+                })
+                .map(|connection| {
+                    IrDataInputSource::Connection {
+                        source_node_id: connection.from_node.clone(),
+                        source_pin_id: connection.from_pin.clone(),
+                    }
+                })
+                .or_else(|| {
+                    node.pin_values
+                        .get(&pin.id)
+                        .map(|value| {
+                            IrDataInputSource::Literal {
+                                value: value.clone(),
+                            }
+                        })
+                })
+                .unwrap_or(IrDataInputSource::Unbound);
+
+            IrDataInput {
+                target_pin_id: pin.id.clone(),
+                data_type: IrType::from(pin.pin_type),
+                source,
+            }
+        })
+        .collect()
 }
 
 fn lower_variable(variable: &VisualVariable) -> IrVariable {
@@ -119,6 +175,8 @@ fn lower_graph(
 
             pins: node.pins.iter().map(lower_pin).collect(),
 
+            data_inputs: lower_data_inputs(node, connections),
+
             pin_values: node.pin_values.clone(),
 
             variable_id: node.var_id.clone(),
@@ -146,12 +204,7 @@ fn lower_graph(
         let target_node = node_index
             .get(connection.to_node.as_str())
             .copied()
-            .ok_or_else(|| {
-                format!(
-                    "IR Lowering: не найден целевой узел {}",
-                    connection.to_node
-                )
-            })?;
+            .ok_or_else(|| format!("IR Lowering: не найден целевой узел {}", connection.to_node))?;
 
         let source_pin = source_node
             .pins
@@ -168,12 +221,7 @@ fn lower_graph(
             .pins
             .iter()
             .find(|pin| pin.id == connection.to_pin)
-            .ok_or_else(|| {
-                format!(
-                    "IR Lowering: не найден целевой пин {}",
-                    connection.to_pin
-                )
-            })?;
+            .ok_or_else(|| format!("IR Lowering: не найден целевой пин {}", connection.to_pin))?;
 
         if source_pin.pin_type != target_pin.pin_type {
             return Err(format!(
@@ -200,7 +248,7 @@ fn lower_graph(
 
     Ok(IrGraph {
         id: graph_id,
-        kind,
+        kind: graph_kind,
         operations,
         edges,
     })
@@ -212,17 +260,12 @@ fn lower_graph(
 /// Входная JSON-схема остаётся совместимой с VisualProject v1.
 ///
 /// IR не зависит от Svelte, TypeScript Codegen и Pawn Backend.
-pub fn lower_visual_project_json(
-    content: &str,
-) -> Result<LoweredVisualProject, String> {
+pub fn lower_visual_project_json(content: &str) -> Result<LoweredVisualProject, String> {
     // Structural and semantic validation must happen first.
     validate_visual_graph_content(content)?;
 
-    let project: VisualProject =
-        serde_json::from_str(content)
-            .map_err(|error| {
-                format!("IR Lowering: ошибка модели VisualProject: {error}")
-            })?;
+    let project: VisualProject = serde_json::from_str(content)
+        .map_err(|error| format!("IR Lowering: ошибка модели VisualProject: {error}"))?;
 
     if project.version != 1 {
         return Err(format!(
@@ -265,25 +308,14 @@ pub fn lower_visual_project_json(
         project_id: project.id,
         project_name: project.name,
 
-        globals: project
-            .globals
-            .iter()
-            .map(lower_variable)
-            .collect(),
+        globals: project.globals.iter().map(lower_variable).collect(),
 
-        functions: project
-            .functions
-            .iter()
-            .map(lower_function)
-            .collect(),
+        functions: project.functions.iter().map(lower_function).collect(),
 
         graphs,
     };
 
-    Ok(LoweredVisualProject {
-        ir,
-        source_map,
-    })
+    Ok(LoweredVisualProject { ir, source_map })
 }
 
 #[cfg(test)]
@@ -292,9 +324,7 @@ mod tests {
 
     #[test]
     fn lowers_codegen_integration_fixture_to_typed_ir() {
-        let content = include_str!(
-            "../../../../tests/fixtures/visual-codegen-integration.json"
-        );
+        let content = include_str!("../../../../tests/fixtures/visual-codegen-integration.json");
 
         let lowered = lower_visual_project_json(content)
             .expect("Integration fixture должен преобразовываться в IR");
@@ -315,20 +345,20 @@ mod tests {
 
     #[test]
     fn function_graph_ids_are_stable() {
-        let content = include_str!(
-            "../../../../tests/fixtures/visual-codegen-integration.json"
-        );
+        let content = include_str!("../../../../tests/fixtures/visual-codegen-integration.json");
 
-        let lowered = lower_visual_project_json(content)
-            .expect("Fixture должен успешно lower-иться");
+        let lowered =
+            lower_visual_project_json(content).expect("Fixture должен успешно lower-иться");
 
         for function in &lowered.ir.functions {
             let expected_id = format!("function:{}", function.id);
 
             assert!(
-                lowered.ir.graphs.iter().any(|graph| {
-                    graph.id == expected_id
-                }),
+                lowered
+                    .ir
+                    .graphs
+                    .iter()
+                    .any(|graph| { graph.id == expected_id }),
                 "Не найден Graph ID функции {}",
                 function.id
             );
