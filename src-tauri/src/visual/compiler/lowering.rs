@@ -7,9 +7,15 @@ use crate::visual::model::{
 use crate::visual::validator::validate_visual_graph_content;
 
 use super::ir::{
-    IrDataInput, IrDataInputSource, IrEdge, IrEdgeKind, IrFunction, IrGraph, IrGraphKind, IrOpcode,
-    IrOperation, IrPin, IrPinDirection, IrType, IrVariable, IrVariableScope, OperationId, VisualIr,
+    IrBasicBlock, IrBlockId, IrBlockTarget, IrControlFlowGraph,
+    IrDataInput, IrDataInputSource,
+    IrEdge, IrEdgeKind,
+    IrExpression, IrExpressionGraph, IrExpressionKind, IrExpressionOperand,
+    IrFunction, IrGraph, IrGraphKind, IrOpcode,
+    IrOperation, IrPin, IrPinDirection, IrTerminator, IrType,
+    IrValueId, IrVariable, IrVariableScope, OperationId, VisualIr,
 };
+
 
 use super::source_map::{SourceMap, SourceOrigin};
 
@@ -71,6 +77,265 @@ fn lower_data_inputs(
             }
         })
         .collect()
+}
+
+
+/// Преобразует Data Input в самостоятельный Expression Operand.
+fn lower_expression_operand(
+    graph_id: &str,
+    input: &IrDataInput,
+) -> IrExpressionOperand {
+    match &input.source {
+        IrDataInputSource::Connection {
+            source_node_id,
+            source_pin_id,
+        } => IrExpressionOperand::Value(IrValueId {
+            graph_id: graph_id.to_string(),
+            node_id: source_node_id.clone(),
+            pin_id: source_pin_id.clone(),
+        }),
+
+        IrDataInputSource::Literal { value } => {
+            IrExpressionOperand::Literal {
+                data_type: input.data_type,
+                value: value.clone(),
+            }
+        }
+
+        IrDataInputSource::Unbound => {
+            IrExpressionOperand::Unbound {
+                data_type: input.data_type,
+            }
+        }
+    }
+}
+
+/// Строит Expression IR для всех выходных Data Pins.
+///
+/// Один узел может производить несколько значений.
+/// Каждое значение получает собственный IrValueId.
+fn lower_expression_graph(
+    graph_id: &str,
+    operations: &[IrOperation],
+) -> IrExpressionGraph {
+    let mut expressions = Vec::new();
+
+    for operation in operations {
+        let operands = operation
+            .data_inputs
+            .iter()
+            .map(|input| lower_expression_operand(graph_id, input))
+            .collect::<Vec<_>>();
+
+        for pin in &operation.pins {
+            if pin.direction != IrPinDirection::Output
+                || pin.data_type == IrType::Execution
+            {
+                continue;
+            }
+
+            let kind = match &operation.opcode {
+                IrOpcode::Event { kind } => {
+                    IrExpressionKind::EventParameter {
+                        event_kind: kind.clone(),
+                        parameter_name: pin.name.clone(),
+                    }
+                }
+
+                IrOpcode::GetVariable => {
+                    IrExpressionKind::VariableRead {
+                        variable_id: operation.variable_id.clone(),
+                    }
+                }
+
+                opcode => IrExpressionKind::Operation {
+                    opcode: opcode.clone(),
+                    operands: operands.clone(),
+                },
+            };
+
+            expressions.push(IrExpression {
+                id: IrValueId {
+                    graph_id: graph_id.to_string(),
+                    node_id: operation.source_node_id.clone(),
+                    pin_id: pin.id.clone(),
+                },
+                data_type: pin.data_type,
+                kind,
+            });
+        }
+    }
+
+    IrExpressionGraph { expressions }
+}
+
+
+/// Возвращает цель перехода для Execution Edge.
+fn lower_block_target(
+    graph_id: &str,
+    edge: &IrEdge,
+) -> IrBlockTarget {
+    IrBlockTarget {
+        block_id: IrBlockId {
+            graph_id: graph_id.to_string(),
+            node_id: edge.to_node.clone(),
+        },
+        source_pin_id: edge.from_pin.clone(),
+    }
+}
+
+/// Находит операнд условия Branch по имени входного пина.
+fn lower_branch_condition(
+    graph_id: &str,
+    operation: &IrOperation,
+) -> IrExpressionOperand {
+    let condition_pin = operation
+        .pins
+        .iter()
+        .find(|pin| {
+            pin.direction == IrPinDirection::Input
+                && pin.name.eq_ignore_ascii_case("condition")
+                && pin.data_type != IrType::Execution
+        });
+
+    if let Some(pin) = condition_pin {
+        if let Some(input) = operation
+            .data_inputs
+            .iter()
+            .find(|input| input.target_pin_id == pin.id)
+        {
+            return lower_expression_operand(graph_id, input);
+        }
+    }
+
+    IrExpressionOperand::Unbound {
+        data_type: IrType::Boolean,
+    }
+}
+
+/// Строит Control Flow IR.
+///
+/// Каждый исходный узел становится отдельным Basic Block.
+/// Execution Edges определяют переходы между блоками.
+fn lower_control_flow_graph(
+    graph_id: &str,
+    graph_kind: &IrGraphKind,
+    operations: &[IrOperation],
+    edges: &[IrEdge],
+) -> IrControlFlowGraph {
+    let execution_edges = edges
+        .iter()
+        .filter(|edge| edge.kind == IrEdgeKind::Execution)
+        .collect::<Vec<_>>();
+
+    let mut entry_blocks = Vec::new();
+
+    for operation in operations {
+        let is_entry = match (&operation.opcode, graph_kind) {
+            (IrOpcode::Event { .. }, IrGraphKind::Event) => true,
+            (IrOpcode::Entry, IrGraphKind::Function { .. }) => true,
+            _ => false,
+        };
+
+        if is_entry {
+            entry_blocks.push(IrBlockId {
+                graph_id: graph_id.to_string(),
+                node_id: operation.source_node_id.clone(),
+            });
+        }
+    }
+
+    let mut blocks = Vec::with_capacity(operations.len());
+
+    for operation in operations {
+        let outgoing = execution_edges
+            .iter()
+            .filter(|edge| edge.from_node == operation.source_node_id)
+            .copied()
+            .collect::<Vec<_>>();
+
+        let terminator = match &operation.opcode {
+            IrOpcode::Return => IrTerminator::Return,
+
+            IrOpcode::Branch => {
+                let mut then_target = None;
+                let mut else_target = None;
+
+                for edge in &outgoing {
+                    let source_pin = operation
+                        .pins
+                        .iter()
+                        .find(|pin| pin.id == edge.from_pin);
+
+                    let Some(source_pin) = source_pin else {
+                        continue;
+                    };
+
+                    if source_pin.name.eq_ignore_ascii_case("true") {
+                        then_target = Some(lower_block_target(graph_id, edge));
+                    } else if source_pin.name.eq_ignore_ascii_case("false") {
+                        else_target = Some(lower_block_target(graph_id, edge));
+                    }
+                }
+
+                IrTerminator::Branch {
+                    condition: lower_branch_condition(graph_id, operation),
+                    then_target,
+                    else_target,
+                }
+            }
+
+            IrOpcode::Sequence => {
+                let targets = operation
+                    .pins
+                    .iter()
+                    .filter(|pin| {
+                        pin.direction == IrPinDirection::Output
+                            && pin.data_type == IrType::Execution
+                    })
+                    .filter_map(|pin| {
+                        outgoing
+                            .iter()
+                            .find(|edge| edge.from_pin == pin.id)
+                            .map(|edge| lower_block_target(graph_id, edge))
+                    })
+                    .collect();
+
+                IrTerminator::Sequence { targets }
+            }
+
+            _ => {
+                let targets = outgoing
+                    .iter()
+                    .map(|edge| lower_block_target(graph_id, edge))
+                    .collect::<Vec<_>>();
+
+                match targets.len() {
+                    0 => IrTerminator::Exit,
+
+                    1 => IrTerminator::Jump {
+                        target: targets.into_iter().next().unwrap(),
+                    },
+
+                    _ => IrTerminator::Dispatch { targets },
+                }
+            }
+        };
+
+        blocks.push(IrBasicBlock {
+            id: IrBlockId {
+                graph_id: graph_id.to_string(),
+                node_id: operation.source_node_id.clone(),
+            },
+            operation_id: operation.id.clone(),
+            terminator,
+        });
+    }
+
+    IrControlFlowGraph {
+        entry_blocks,
+        blocks,
+    }
 }
 
 fn lower_variable(variable: &VisualVariable) -> IrVariable {
@@ -217,11 +482,38 @@ fn lower_graph(
         });
     }
 
+
+    // ---------------------------------------------------------------------
+    // DATA FLOW -> EXPRESSION IR
+    // ---------------------------------------------------------------------
+
+    let expressions = lower_expression_graph(
+        &graph_id,
+        &operations,
+    );
+
+    // ---------------------------------------------------------------------
+    // EXECUTION FLOW -> CONTROL FLOW IR
+    // ---------------------------------------------------------------------
+
+    let control_flow = lower_control_flow_graph(
+        &graph_id,
+        &graph_kind,
+        &operations,
+        &edges,
+    );
+
+    // ---------------------------------------------------------------------
+    // FINAL GRAPH IR
+    // ---------------------------------------------------------------------
+
     Ok(IrGraph {
         id: graph_id,
         kind: graph_kind,
         operations,
         edges,
+        expressions,
+        control_flow,
     })
 }
 
@@ -333,6 +625,195 @@ mod tests {
                 "Не найден Graph ID функции {}",
                 function.id
             );
+        }
+    }
+
+
+    #[test]
+    fn lowers_expression_graph_for_math_nodes() {
+        let content = include_str!(
+            "../../../../tests/fixtures/visual-codegen-integration.json"
+        );
+
+        let lowered = lower_visual_project_json(content)
+            .expect("Fixture должен успешно lower-иться");
+
+        let expressions = lowered
+            .ir
+            .graphs
+            .iter()
+            .flat_map(|graph| graph.expressions.expressions.iter())
+            .collect::<Vec<_>>();
+
+        assert!(
+            !expressions.is_empty(),
+            "Expression IR должен содержать выражения"
+        );
+
+        assert!(
+            expressions.iter().any(|expression| {
+                matches!(
+                    expression.kind,
+                    super::super::ir::IrExpressionKind::Operation {
+                        opcode: super::super::ir::IrOpcode::Arithmetic(_),
+                        ..
+                    }
+                )
+            }),
+            "Математические узлы должны становиться выражениями"
+        );
+    }
+
+    #[test]
+    fn lowers_event_parameters_to_expression_values() {
+        let content = include_str!(
+            "../../../../tests/fixtures/visual-codegen-integration.json"
+        );
+
+        let lowered = lower_visual_project_json(content)
+            .expect("Fixture должен успешно lower-иться");
+
+        let event_graph = &lowered.ir.graphs[0];
+
+        assert!(
+            event_graph.expressions.expressions.iter().any(|expression| {
+                matches!(
+                    &expression.kind,
+                    super::super::ir::IrExpressionKind::EventParameter { .. }
+                )
+            }),
+            "Параметры событий должны попадать в Expression IR"
+        );
+    }
+
+    #[test]
+    fn lowers_control_flow_entry_points() {
+        let content = include_str!(
+            "../../../../tests/fixtures/visual-codegen-integration.json"
+        );
+
+        let lowered = lower_visual_project_json(content)
+            .expect("Fixture должен успешно lower-иться");
+
+        let event_graph = &lowered.ir.graphs[0];
+
+        assert!(
+            !event_graph.control_flow.entry_blocks.is_empty(),
+            "Event Graph должен содержать Entry Points"
+        );
+
+        for function in &lowered.ir.functions {
+            let graph_id = format!("function:{}", function.id);
+
+            let graph = lowered
+                .ir
+                .graphs
+                .iter()
+                .find(|graph| graph.id == graph_id)
+                .expect("Function Graph должен существовать");
+
+            assert!(
+                !graph.control_flow.entry_blocks.is_empty(),
+                "Function Graph {} должен содержать Entry Point",
+                function.name
+            );
+        }
+    }
+
+    #[test]
+    fn lowers_branch_to_conditional_terminator() {
+        let content = include_str!(
+            "../../../../tests/fixtures/visual-codegen-integration.json"
+        );
+
+        let lowered = lower_visual_project_json(content)
+            .expect("Fixture должен успешно lower-иться");
+
+        let has_branch = lowered.ir.graphs.iter().any(|graph| {
+            graph.control_flow.blocks.iter().any(|block| {
+                matches!(
+                    block.terminator,
+                    super::super::ir::IrTerminator::Branch { .. }
+                )
+            })
+        });
+
+        assert!(
+            has_branch,
+            "Branch должен преобразовываться в Conditional Terminator"
+        );
+    }
+
+    #[test]
+    fn lowers_sequence_to_ordered_terminator() {
+        let content = include_str!(
+            "../../../../tests/fixtures/visual-codegen-integration.json"
+        );
+
+        let lowered = lower_visual_project_json(content)
+            .expect("Fixture должен успешно lower-иться");
+
+        let sequence = lowered.ir.graphs.iter().flat_map(|graph| {
+            graph.control_flow.blocks.iter()
+        }).find_map(|block| {
+            match &block.terminator {
+                super::super::ir::IrTerminator::Sequence { targets } => {
+                    Some(targets)
+                }
+                _ => None,
+            }
+        });
+
+        let sequence = sequence.expect(
+            "Sequence должен преобразовываться в Sequence Terminator"
+        );
+
+        assert!(
+            sequence.len() >= 2,
+            "Sequence должен сохранять несколько выходов"
+        );
+    }
+
+    #[test]
+    fn control_flow_blocks_preserve_source_operation_ids() {
+        let content = include_str!(
+            "../../../../tests/fixtures/visual-codegen-integration.json"
+        );
+
+        let lowered = lower_visual_project_json(content)
+            .expect("Fixture должен успешно lower-иться");
+
+        for graph in &lowered.ir.graphs {
+            for block in &graph.control_flow.blocks {
+                assert!(
+                    graph.operations.iter().any(|operation| {
+                        operation.id == block.operation_id
+                    }),
+                    "Basic Block должен ссылаться на существующую операцию"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn expression_ids_are_unique_inside_graph() {
+        let content = include_str!(
+            "../../../../tests/fixtures/visual-codegen-integration.json"
+        );
+
+        let lowered = lower_visual_project_json(content)
+            .expect("Fixture должен успешно lower-иться");
+
+        for graph in &lowered.ir.graphs {
+            let mut ids = std::collections::HashSet::new();
+
+            for expression in &graph.expressions.expressions {
+                assert!(
+                    ids.insert(expression.id.clone()),
+                    "Expression ID должен быть уникальным: {:?}",
+                    expression.id
+                );
+            }
         }
     }
 }

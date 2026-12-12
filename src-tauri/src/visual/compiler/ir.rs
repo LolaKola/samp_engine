@@ -210,6 +210,129 @@ pub struct IrDataInput {
     pub source: IrDataInputSource,
 }
 
+
+/// Стабильный идентификатор значения, произведённого выходным Data Pin.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct IrValueId {
+    pub graph_id: String,
+    pub node_id: String,
+    pub pin_id: String,
+}
+
+/// Операнд Expression IR.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IrExpressionOperand {
+    Value(IrValueId),
+
+    Literal {
+        data_type: IrType,
+        value: String,
+    },
+
+    Unbound {
+        data_type: IrType,
+    },
+}
+
+/// Семантика выражения.
+#[derive(Debug, Clone, PartialEq)]
+pub enum IrExpressionKind {
+    /// Значение, переданное событием.
+    EventParameter {
+        event_kind: String,
+        parameter_name: String,
+    },
+
+    /// Чтение переменной.
+    VariableRead {
+        variable_id: Option<String>,
+    },
+
+    /// Вычисляемая операция.
+    Operation {
+        opcode: IrOpcode,
+        operands: Vec<IrExpressionOperand>,
+    },
+}
+
+/// Самостоятельное типизированное выражение.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IrExpression {
+    pub id: IrValueId,
+    pub data_type: IrType,
+    pub kind: IrExpressionKind,
+}
+
+/// Граф выражений одного Visual Graph.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct IrExpressionGraph {
+    pub expressions: Vec<IrExpression>,
+}
+
+
+/// Идентификатор Basic Block.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct IrBlockId {
+    pub graph_id: String,
+    pub node_id: String,
+}
+
+/// Цель перехода.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IrBlockTarget {
+    pub block_id: IrBlockId,
+    pub source_pin_id: String,
+}
+
+/// Терминальная инструкция Basic Block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IrTerminator {
+    /// Безусловный переход.
+    Jump {
+        target: IrBlockTarget,
+    },
+
+    /// Условный переход.
+    Branch {
+        condition: IrExpressionOperand,
+        then_target: Option<IrBlockTarget>,
+        else_target: Option<IrBlockTarget>,
+    },
+
+    /// Последовательное выполнение нескольких выходов.
+    ///
+    /// Порядок targets соответствует порядку выходных Exec Pins.
+    Sequence {
+        targets: Vec<IrBlockTarget>,
+    },
+
+    /// Возврат из функции.
+    Return,
+
+    /// Конец пути исполнения.
+    Exit,
+
+    /// Несколько независимых выходов.
+    Dispatch {
+        targets: Vec<IrBlockTarget>,
+    },
+}
+
+/// Basic Block, связанный с исходной операцией.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IrBasicBlock {
+    pub id: IrBlockId,
+    pub operation_id: OperationId,
+    pub terminator: IrTerminator,
+}
+
+/// Граф управления исполнением.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct IrControlFlowGraph {
+    pub entry_blocks: Vec<IrBlockId>,
+    pub blocks: Vec<IrBasicBlock>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IrEdgeKind {
     Execution,
@@ -251,11 +374,22 @@ pub enum IrGraphKind {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+
 pub struct IrGraph {
     pub id: String,
     pub kind: IrGraphKind,
+
+    /// Низкоуровневые операции Visual Graph.
     pub operations: Vec<IrOperation>,
+
+    /// Исходные типизированные рёбра.
     pub edges: Vec<IrEdge>,
+
+    /// Типизированные выражения и Data Flow.
+    pub expressions: IrExpressionGraph,
+
+    /// Структура исполнения и переходов.
+    pub control_flow: IrControlFlowGraph,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
