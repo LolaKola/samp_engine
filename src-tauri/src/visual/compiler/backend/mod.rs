@@ -1,6 +1,9 @@
+mod control_flow;
 mod expressions;
 mod types;
 mod writer;
+
+pub use control_flow::PawnControlFlowEmitter;
 
 pub use expressions::{PawnExpression, PawnExpressionEmitter, PawnExpressionStatement};
 

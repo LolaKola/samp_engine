@@ -569,9 +569,6 @@ mod tests {
         IrPin, IrPinDirection, IrType, OperationId,
     };
 
-    const FIXTURE: &str =
-        include_str!("../../../../tests/fixtures/visual-codegen-integration.json");
-
     fn test_pin(id: &str, name: &str, data_type: IrType, direction: IrPinDirection) -> IrPin {
         IrPin {
             id: id.to_string(),
