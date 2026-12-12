@@ -999,7 +999,7 @@ test(
   () => {
     const project = JSON.parse(fixtureContent);
 
-    project.functions = [
+    project.functions.push(
       {
         id: 'fn_branch_print_return',
         name: 'BranchPrintReturn',
@@ -1145,7 +1145,7 @@ test(
         ],
         localVariables: []
       }
-    ];
+    );
 
     const pawn = generatePawnCode(project);
 
@@ -1335,7 +1335,7 @@ test(
 
     assert.throws(
       () => generatePawnCode(project),
-      /массивный тип/i
+      /массивный или Execution тип/i
     );
   }
 );
@@ -1344,6 +1344,31 @@ test(
   'rejects Event Node with incorrect callback parameter ABI',
   () => {
     const project = JSON.parse(fixtureContent);
+
+    // Исходный integration fixture не содержит event_connect.
+    // Создаём корректный callback и затем намеренно ломаем его ABI.
+    project.eventGraph.nodes.push(
+      makeNode(
+        'event_connect_parity',
+        'event_connect',
+        'OnPlayerConnect',
+        [
+          makePin(
+            'event_connect_then',
+            'Then',
+            'exec',
+            'output'
+          ),
+
+          makePin(
+            'event_connect_playerid',
+            'playerid',
+            'integer',
+            'output'
+          )
+        ]
+      )
+    );
 
     const event = project.eventGraph.nodes.find(
       (node) => node.kind === 'event_connect'

@@ -186,14 +186,12 @@ pub fn generate_pawn_with_source_map_from_json(
 mod tests {
     use super::generate_pawn_with_source_map_from_json;
 
-    const FIXTURE: &str =
-        include_str!("../../../tests/fixtures/visual-codegen-integration.json");
+    const FIXTURE: &str = include_str!("../../../tests/fixtures/visual-codegen-integration.json");
 
     #[test]
     fn rust_codegen_command_returns_source_and_source_map() {
-        let generated =
-            generate_pawn_with_source_map_from_json(FIXTURE.to_string())
-                .expect("Rust Codegen Command должен генерировать Pawn Source");
+        let generated = generate_pawn_with_source_map_from_json(FIXTURE.to_string())
+            .expect("Rust Codegen Command должен генерировать Pawn Source");
 
         assert!(
             generated.code.contains("stock CalculateScore"),
@@ -232,8 +230,8 @@ mod tests {
             );
         }
 
-        let serialized = serde_json::to_value(&generated)
-            .expect("PawnGeneratedSource должен сериализоваться");
+        let serialized =
+            serde_json::to_value(&generated).expect("PawnGeneratedSource должен сериализоваться");
 
         assert!(
             serialized["sourceMap"].is_array(),

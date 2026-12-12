@@ -22,8 +22,16 @@ export type ProjectManifest = {
   version: number;
   name: string;
   created_at: string;
+
+  /** Пользовательский Pawn Source. */
   main_script: string;
+
+  /** Отдельный Pawn Source, созданный Visual Compiler. */
+  generated_script: string;
+
+  /** VisualProject JSON. */
   visual_graph: string;
+
   settings: ProjectSettings;
 };
 
@@ -418,10 +426,46 @@ export async function refreshTree() {
 
 export async function saveProjectFiles() {
   const info = get(projectInfo);
-  if (!info) throw new Error('Проект не открыт');
+
+  if (!info) {
+    throw new Error('Проект не открыт');
+  }
+
+  // --------------------------------------------------------------------------
+  // SNAPSHOT
+  // --------------------------------------------------------------------------
 
   const graphJson = toJSON();
-  const code = generatePawnCode();
+
+  const generatedScript = info.manifest.generated_script;
+
+  if (!generatedScript?.trim()) {
+    throw new Error(
+      'В Project Manifest отсутствует generated_script'
+    );
+  }
+
+  // --------------------------------------------------------------------------
+  // RUST CODE GENERATION
+  // --------------------------------------------------------------------------
+
+  const code = await generatePawnCode();
+
+  if (!isActiveProject(info)) {
+    throw new Error(
+      'Активный проект изменился во время Pawn Code Generation'
+    );
+  }
+
+  if (toJSON() !== graphJson) {
+    throw new Error(
+      'Visual Graph изменился во время генерации. Повтори сохранение.'
+    );
+  }
+
+  // --------------------------------------------------------------------------
+  // SAVE VISUAL GRAPH
+  // --------------------------------------------------------------------------
 
   await invoke('write_project_file', {
     root: info.root,
@@ -429,21 +473,49 @@ export async function saveProjectFiles() {
     content: graphJson
   });
 
+  if (!isActiveProject(info) || toJSON() !== graphJson) {
+    throw new Error(
+      'Visual Graph изменился во время сохранения'
+    );
+  }
+
+  // --------------------------------------------------------------------------
+  // SAVE GENERATED PAWN SOURCE
+  // --------------------------------------------------------------------------
+  //
+  // Важно:
+  // main_script принадлежит пользовательскому Pawn Editor.
+  // Visual Codegen сохраняет результат только в generated_script.
+  //
+
   await invoke('write_project_file', {
     root: info.root,
-    relativePath: info.manifest.main_script,
+    relativePath: generatedScript,
     content: code
   });
+
+  if (!isActiveProject(info)) {
+    return;
+  }
+
+  // --------------------------------------------------------------------------
+  // PROJECT LOG
+  // --------------------------------------------------------------------------
 
   await invoke('log_message', {
     root: info.root,
     file: 'engine.log',
-    message: `Saved graph + code (${info.manifest.main_script})`
+    message: `Saved Visual Graph + generated Pawn (${generatedScript})`
   });
 
-  if (!isActiveProject(info)) return;
+  if (!isActiveProject(info)) {
+    return;
+  }
 
-  saveStatus.set(`Сохранено ${new Date().toLocaleTimeString()}`);
+  saveStatus.set(
+    `Сохранено ${new Date().toLocaleTimeString()}`
+  );
+
   await refreshTree();
 }
 
@@ -577,9 +649,13 @@ export async function compileVisualMain(): Promise<CompileResult> {
   // OUTPUT PATH
   // --------------------------------------------------------------------------
 
-  const generatedSourceRel = getRustGeneratedSourcePath(
-    info.manifest.main_script
-  );
+  const generatedSourceRel = info.manifest.generated_script;
+
+  if (!generatedSourceRel?.trim()) {
+    throw new Error(
+      'Project Manifest не содержит generated_script'
+    );
+  }
 
   // --------------------------------------------------------------------------
   // SAVE VISUAL GRAPH

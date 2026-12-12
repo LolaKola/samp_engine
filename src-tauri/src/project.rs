@@ -33,8 +33,21 @@ pub struct ProjectManifest {
     pub version: u32,
     pub name: String,
     pub created_at: String,
+
+    /// Пользовательский Pawn Source.
     pub main_script: String,
+
+    /// Pawn Source, созданный Visual Compiler.
+    ///
+    /// Отдельный файл, не предназначенный для перезаписи main_script.
+    ///
+    /// serde(default) обеспечивает совместимость со старыми manifest.
+    #[serde(default)]
+    pub generated_script: String,
+
+    /// JSON VisualProject.
     pub visual_graph: String,
+
     pub settings: ProjectSettings,
 }
 
@@ -42,6 +55,121 @@ pub struct ProjectManifest {
 pub struct ProjectInfo {
     pub root: String,
     pub manifest: ProjectManifest,
+}
+
+// ============================================================================
+// GENERATED PAWN SOURCE PATH
+// ============================================================================
+
+/// Создаёт путь Generated Pawn Source на основании основного скрипта.
+///
+/// Примеры:
+///
+/// gamemodes/main.pwn
+/// -> gamemodes/main.rust-generated.pwn
+///
+/// scripts/core.pwn
+/// -> scripts/core.rust-generated.pwn
+///
+/// Поддерживает пути с Windows-разделителями.
+fn default_generated_script_path(main_script: &str) -> String {
+    let normalized = main_script.replace('\\', "/");
+
+    let separator_index = normalized.rfind('/');
+
+    let extension_index = normalized.rfind('.').filter(|index| {
+        separator_index.map_or(true, |separator| *index > separator)
+    });
+
+    let stem = extension_index.map_or(
+        normalized.as_str(),
+        |index| &normalized[..index]
+    );
+
+    format!("{stem}.rust-generated.pwn")
+}
+
+/// Нормализует путь для сравнения.
+///
+/// Сравнение без учёта регистра намеренно строже на Unix,
+/// чтобы проект не создавал конфликтующие пути при переносе на Windows.
+fn project_path_identity(path: &str) -> String {
+    path.replace('\\', "/")
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect::<Vec<_>>()
+        .join("/")
+        .to_ascii_lowercase()
+}
+
+/// Проверяет и при необходимости восстанавливает Generated Source Path.
+///
+/// Защищает пользовательские файлы:
+/// - main_script;
+/// - visual_graph;
+/// - root manifest;
+/// - internal manifest.
+///
+/// Абсолютные пути, traversal и Windows drive-prefix отклоняются.
+fn normalize_manifest_generated_script(
+    manifest: &mut ProjectManifest,
+) -> Result<(), String> {
+    let generated_identity = project_path_identity(
+        &manifest.generated_script
+    );
+
+    let main_identity = project_path_identity(
+        &manifest.main_script
+    );
+
+    // Миграция старого manifest или исправление совпадающего пути.
+    if generated_identity.is_empty()
+        || generated_identity == main_identity
+    {
+        manifest.generated_script =
+            default_generated_script_path(&manifest.main_script);
+    }
+
+    let generated_identity = project_path_identity(
+        &manifest.generated_script
+    );
+
+    let protected_paths = [
+        manifest.main_script.as_str(),
+        manifest.visual_graph.as_str(),
+        PROJECT_FILE,
+        ".samp_engine/project.json",
+    ];
+
+    for protected_path in protected_paths {
+        if generated_identity == project_path_identity(protected_path) {
+            return Err(format!(
+                "Generated Pawn Source не может перезаписывать защищённый файл: {}",
+                protected_path
+            ));
+        }
+    }
+
+    let normalized = manifest.generated_script.replace('\\', "/");
+    let path = Path::new(&normalized);
+
+    if normalized.trim().is_empty()
+        || normalized.contains(':')
+        || path.is_absolute()
+        || path.components().any(|component| {
+            !matches!(
+                component,
+                std::path::Component::Normal(_)
+            )
+        })
+    {
+        return Err(format!(
+            "Недопустимый Generated Pawn Source path: {}",
+            manifest.generated_script
+        ));
+    }
+
+    Ok(())
 }
 
 fn now_iso() -> String {
@@ -206,18 +334,30 @@ pub fn create_project(
     // Prefer project-local includes
     settings.include_paths = vec!["pawno/include".into(), "include".into(), "includes".into()];
 
-    let manifest = ProjectManifest {
+    let main_script = "gamemodes/main.pwn".to_string();
+
+    let mut manifest = ProjectManifest {
         version: 1,
         name: name.into(),
         created_at: now_iso(),
-        main_script: "gamemodes/main.pwn".into(),
+
+        main_script: main_script.clone(),
+
+        generated_script: default_generated_script_path(
+            &main_script
+        ),
+
         visual_graph: "gamemodes/main.graph.json".into(),
+
         settings,
     };
 
+    normalize_manifest_generated_script(&mut manifest)?;
+
     // Manifest lives in .samp_engine/
     write_json(&root.join(".samp_engine/project.json"), &manifest)?;
-    // Compatibility symlink-like copy at root
+
+    // Compatibility copy at project root.
     write_json(&root.join(PROJECT_FILE), &manifest)?;
 
     // Default pwn from template if missing
@@ -320,17 +460,38 @@ pub fn open_project(root: &Path) -> Result<ProjectInfo, String> {
             vec!["pawno/include".into(), "include".into(), "includes".into()];
     }
 
+    // ------------------------------------------------------------------------
+    // GENERATED SOURCE MANIFEST MIGRATION
+    // ------------------------------------------------------------------------
+    //
+    // Старые проекты не содержат generated_script.
+    // Восстанавливаем его без перезаписи main_script.
+    //
+
+    normalize_manifest_generated_script(&mut manifest)?;
+
     Ok(ProjectInfo {
         root: canonical_root.display().to_string(),
         manifest,
     })
 }
 
-pub fn save_manifest(root: &Path, manifest: &ProjectManifest) -> Result<(), String> {
+pub fn save_manifest(
+    root: &Path,
+    manifest: &ProjectManifest,
+) -> Result<(), String> {
     let canonical_root = canonical_project_root(root)?;
 
-    let metadata_dir = resolve_project_directory_path(&canonical_root, ".samp_engine", true)?;
+    let mut manifest = manifest.clone();
 
+    normalize_manifest_generated_script(&mut manifest)?;
+
+    let metadata_dir = resolve_project_directory_path(
+        &canonical_root,
+        ".samp_engine",
+        true,
+    )?;
+    
     match fs::symlink_metadata(&metadata_dir) {
         Ok(metadata) => {
             if metadata.file_type().is_symlink() {
@@ -354,8 +515,8 @@ pub fn save_manifest(root: &Path, manifest: &ProjectManifest) -> Result<(), Stri
 
     let compatibility_manifest = resolve_project_file_path(&canonical_root, PROJECT_FILE, true)?;
 
-    write_json(&internal_manifest, manifest)?;
-    write_json(&compatibility_manifest, manifest)
+    write_json(&internal_manifest, &manifest)?;
+    write_json(&compatibility_manifest, &manifest)
 }
 
 fn validate_log_file_name(file: &str) -> Result<(), String> {
@@ -742,7 +903,82 @@ mod manifest_path_tests {
             main_script: "gamemodes/main.pwn".into(),
             visual_graph: "gamemodes/main.graph.json".into(),
             settings: ProjectSettings::default(),
+            generated_script: "gamemodes/main.rust-generated.pwn".into(),
         }
+    }
+
+    #[test]
+    fn migrates_legacy_manifest_without_generated_script() {
+        let root = temp_project_root();
+
+        fs::create_dir_all(root.join(".samp_engine")).unwrap();
+        fs::create_dir_all(root.join("gamemodes")).unwrap();
+
+        let mut value = serde_json::to_value(sample_manifest()).unwrap();
+
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("generated_script");
+
+        fs::write(
+            root.join(".samp_engine/project.json"),
+            serde_json::to_vec_pretty(&value).unwrap(),
+        )
+        .unwrap();
+
+        let opened = open_project(&root)
+            .expect("Старый manifest должен открываться");
+
+        assert_eq!(
+            opened.manifest.generated_script,
+            "gamemodes/main.rust-generated.pwn"
+        );
+
+        assert_ne!(
+            opened.manifest.generated_script,
+            opened.manifest.main_script
+        );
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_generated_script_colliding_with_visual_graph_or_manifest() {
+        let root = temp_project_root();
+
+        for invalid_path in [
+            "gamemodes/main.graph.json",
+            "samp_engine.project.json",
+            ".samp_engine/project.json",
+        ] {
+            let mut manifest = sample_manifest();
+
+            manifest.generated_script = invalid_path.to_string();
+
+            assert!(
+                save_manifest(&root, &manifest).is_err(),
+                "Generated Source не должен перезаписывать {invalid_path}"
+            );
+        }
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_generated_script_parent_traversal() {
+        let root = temp_project_root();
+
+        let mut manifest = sample_manifest();
+
+        manifest.generated_script = "../outside.pwn".into();
+
+        assert!(
+            save_manifest(&root, &manifest).is_err(),
+            "Generated Source path не должен выходить за корень проекта"
+        );
+
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

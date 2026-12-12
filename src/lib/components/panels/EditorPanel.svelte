@@ -13,15 +13,12 @@
   import PawnEditorPanel from '$lib/components/panels/PawnEditorPanel.svelte';
   import {
     project,
-    toJSON,
     loadProject
   } from '$lib/visual/store';
   import { projectInfo, saveProjectFiles, saveStatus } from '$lib/stores/project';
   import { onMount } from 'svelte';
-  import type {
-    VisualProject,
-    PawnGeneratedSource
-  } from '$lib/visual/types';
+  import type { VisualProject } from '$lib/visual/types';
+  import type { PawnGeneratedSource } from '$lib/visual/contracts';
   import NodeGraph from '$lib/visual/NodeGraph.svelte';
   import GraphSidebar from '$lib/visual/GraphSidebar.svelte';
   import DetailsPanel from '$lib/visual/DetailsPanel.svelte';
@@ -269,6 +266,7 @@
 
   {#if mode === 'pawn'}
     <PawnEditorPanel />
+
   {:else if mode === 'code'}
 
     {#if generationError}
@@ -313,29 +311,21 @@
 
       Переключись в Визуал, чтобы менять логику.
     </div>
-      <div class="gutter">
-        {#each codeLines as _, i}
-          <div class="ln">{i + 1}</div>
-        {/each}
-      </div>
-      <div class="code" role="textbox" aria-readonly="true" tabindex="0">
-        {#each codeLines as line, i}
-          <div class="code-line">
-            {#each tokenize(line) as tok}<span class={tok.cls}>{tok.text}</span>{/each}{#if line.length === 0}&nbsp;{/if}
-          </div>
-        {/each}
-      </div>
-    </div>
-    <div class="code-note">Код генерируется из визуального графа · stock/public по правилам Pawn · переключись в Визуал чтобы менять логику</div>
+
   {:else}
+
     <GraphTabs />
+
     <div class="visual-root">
       <DetailsPanel />
+
       <div class="visual-main">
         <NodeGraph />
       </div>
+
       <GraphSidebar />
     </div>
+
   {/if}
 </div>
 
