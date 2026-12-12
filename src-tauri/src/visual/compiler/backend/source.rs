@@ -1,0 +1,708 @@
+use super::super::ir::{IrGraphKind, IrOpcode, VisualIr};
+use super::super::source_map::SourceMap;
+
+use super::events::PawnEventCallbackEmitter;
+use super::functions::PawnFunctionModuleEmitter;
+use super::types::emit_variable_declaration;
+use super::writer::{PawnGeneratedSource, PawnWriter};
+
+use crate::diagnostics::Diagnostic;
+
+/// Стандартный текст SA-MP Game Mode.
+///
+/// Сохраняет поведение существующего TypeScript Codegen.
+const DEFAULT_GAME_MODE_TEXT: &str = "Samp Engine";
+
+/// Генерирует полный Pawn Source из Visual IR.
+///
+/// Отвечает за:
+/// - Generated Header;
+/// - Includes;
+/// - Global Variables;
+/// - Function Modules;
+/// - Event Callbacks;
+/// - Default OnGameModeInit;
+/// - Pawn Entry Point;
+/// - объединение SourceMap.
+///
+/// PawnSourceGenerator не занимается генерацией отдельных выражений
+/// или Control Flow. Для этого используются уже существующие Emitter.
+pub struct PawnSourceGenerator;
+
+impl PawnSourceGenerator {
+    // ------------------------------------------------------------------------
+    // PUBLIC API
+    // ------------------------------------------------------------------------
+
+    /// Полностью генерирует Pawn Source.
+    ///
+    /// Возвращает:
+    /// - готовый .pwn source;
+    /// - SourceMap с координатами исходных Visual Nodes.
+    ///
+    /// Для записи во внешний файл можно использовать PawnGeneratedSource.code.
+    pub fn generate(
+        ir: &VisualIr,
+        source_map: &SourceMap,
+    ) -> Result<PawnGeneratedSource, Vec<Diagnostic>> {
+        let mut writer = PawnWriter::new();
+
+        Self::emit(ir, source_map, &mut writer)?;
+
+        Ok(writer.finish())
+    }
+
+    /// Генерирует полный Pawn Source в переданный Writer.
+    ///
+    /// Гарантии:
+    /// - Backend Preflight выполняется до генерации;
+    /// - все модули сначала собираются отдельно;
+    /// - при ошибке основной Writer остаётся нетронутым;
+    /// - SourceMap сохраняет правильные номера строк;
+    /// - порядок секций детерминирован.
+    pub fn emit(
+        ir: &VisualIr,
+        source_map: &SourceMap,
+        writer: &mut PawnWriter,
+    ) -> Result<(), Vec<Diagnostic>> {
+        // --------------------------------------------------------------------
+        // BACKEND PREFLIGHT
+        // --------------------------------------------------------------------
+        //
+        // Не начинаем генерацию, если IR содержит неподдерживаемые
+        // операции, неправильные типы, Pawn ABI или Event Contracts.
+        //
+
+        super::validate_backend_input(ir, source_map)?;
+
+        // --------------------------------------------------------------------
+        // EVENT GRAPH CONTRACT
+        // --------------------------------------------------------------------
+
+        let event_graph = ir
+            .graphs
+            .iter()
+            .find(|graph| matches!(&graph.kind, IrGraphKind::Event))
+            .ok_or_else(|| {
+                vec![
+                    super::backend_diagnostic(
+                        "VISUAL_BACKEND_EVENT_GRAPH_NOT_FOUND",
+                        "Visual IR не содержит Event Graph",
+                    )
+                    .with_graph_context("VisualProject".to_string(), None),
+                ]
+            })?;
+
+        let has_event_callbacks = event_graph
+            .operations
+            .iter()
+            .any(|operation| matches!(&operation.opcode, IrOpcode::Event { .. }));
+
+        let has_game_mode_init = event_graph.operations.iter().any(|operation| {
+            matches!(
+                &operation.opcode,
+                IrOpcode::Event { kind } if kind == "event_init"
+            )
+        });
+
+        // --------------------------------------------------------------------
+        // TRANSACTIONAL SOURCE GENERATION
+        // --------------------------------------------------------------------
+        //
+        // До завершения всех этапов не изменяем переданный Writer.
+        //
+
+        let mut generated = PawnWriter::new();
+
+        Self::emit_header(&mut generated)?;
+
+        Self::emit_global_variables(
+            ir,
+            &mut generated,
+        )?;
+
+        Self::emit_function_modules(
+            ir,
+            source_map,
+            &mut generated,
+        )?;
+
+        Self::emit_event_callbacks(
+            ir,
+            source_map,
+            has_game_mode_init,
+            has_event_callbacks,
+            &mut generated,
+        )?;
+
+        Self::emit_entry_point(&mut generated);
+
+        // Единственное место, где меняется внешний Writer.
+        writer.append(generated);
+
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------------
+    // HEADER
+    // ------------------------------------------------------------------------
+
+    /// Генерирует заголовок Pawn файла и стандартные Includes.
+    fn emit_header(writer: &mut PawnWriter) -> Result<(), Vec<Diagnostic>> {
+        writer.push_line("// Generated by Samp Engine Visual Graph");
+        writer.push_line("#include <a_samp>");
+        writer.push_blank_line();
+
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------------
+    // GLOBAL VARIABLES
+    // ------------------------------------------------------------------------
+
+    /// Генерирует глобальные Pawn Variables.
+    ///
+    /// Порядок соответствует VisualIr.globals.
+    fn emit_global_variables(
+        ir: &VisualIr,
+        writer: &mut PawnWriter,
+    ) -> Result<(), Vec<Diagnostic>> {
+        for variable in &ir.globals {
+            let declaration = emit_variable_declaration(variable)
+                .map_err(|diagnostic| {
+                    vec![
+                        diagnostic.with_graph_context(
+                            "project".to_string(),
+                            None,
+                        ),
+                    ]
+                })?;
+
+            writer.push_line(declaration);
+        }
+
+        if !ir.globals.is_empty() {
+            writer.push_blank_line();
+        }
+
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------------
+    // FUNCTION MODULES
+    // ------------------------------------------------------------------------
+
+    /// Подключает генерацию пользовательских Pawn Functions.
+    ///
+    /// PawnFunctionModuleEmitter отвечает за:
+    /// - stock signature;
+    /// - ref/out parameters;
+    /// - local variables;
+    /// - Function Entry;
+    /// - Control Flow;
+    /// - Return;
+    /// - fallback return.
+    fn emit_function_modules(
+        ir: &VisualIr,
+        source_map: &SourceMap,
+        writer: &mut PawnWriter,
+    ) -> Result<(), Vec<Diagnostic>> {
+        if ir.functions.is_empty() {
+            return Ok(());
+        }
+
+        PawnFunctionModuleEmitter::emit(
+            ir,
+            source_map,
+            writer,
+        )?;
+
+        writer.push_blank_line();
+
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------------
+    // EVENT CALLBACKS
+    // ------------------------------------------------------------------------
+
+    /// Генерирует пользовательские SA-MP callbacks.
+    ///
+    /// Если event_init отсутствует, создаёт стандартный OnGameModeInit,
+    /// как это делает старый TypeScript Codegen.
+    ///
+    /// Пользовательский OnGameModeInit всегда имеет приоритет.
+    fn emit_event_callbacks(
+        ir: &VisualIr,
+        source_map: &SourceMap,
+        has_game_mode_init: bool,
+        has_event_callbacks: bool,
+        writer: &mut PawnWriter,
+    ) -> Result<(), Vec<Diagnostic>> {
+        PawnEventCallbackEmitter::emit(
+            ir,
+            source_map,
+            writer,
+        )?;
+
+        // --------------------------------------------------------------------
+        // DEFAULT GAME MODE INIT
+        // --------------------------------------------------------------------
+
+        if !has_game_mode_init {
+            // Если пользовательские callbacks уже были записаны,
+            // отделяем стандартный callback пустой строкой.
+            if has_event_callbacks {
+                writer.push_blank_line();
+            }
+
+            Self::emit_default_game_mode_init(writer);
+        }
+
+        Ok(())
+    }
+
+    /// Генерирует стандартный OnGameModeInit.
+    ///
+    /// Сохраняет совместимость с TypeScript Codegen.
+    fn emit_default_game_mode_init(writer: &mut PawnWriter) {
+        writer.push_line("public OnGameModeInit()");
+        writer.push_line("{");
+
+        writer.push_line(format!(
+            "    SetGameModeText(\"{}\");",
+            DEFAULT_GAME_MODE_TEXT
+        ));
+
+        writer.push_line("    return 1;");
+        writer.push_line("}");
+    }
+
+    // ------------------------------------------------------------------------
+    // PAWN ENTRY POINT
+    // ------------------------------------------------------------------------
+
+    /// Генерирует Pawn main().
+    ///
+    /// SA-MP Game Mode должен содержать entry point.
+    fn emit_entry_point(writer: &mut PawnWriter) {
+        writer.push_blank_line();
+        writer.push_line("main() {}");
+    }
+}
+
+// ============================================================================
+// TESTS
+// ============================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::PawnSourceGenerator;
+
+    use crate::visual::compiler::backend::PawnWriter;
+
+    use crate::visual::compiler::ir::{
+        IrGraphKind,
+        IrOpcode,
+    };
+
+    use crate::visual::compiler::lowering::lower_visual_project_json;
+
+    const FIXTURE: &str =
+        include_str!("../../../../../tests/fixtures/visual-codegen-integration.json");
+
+    // ------------------------------------------------------------------------
+    // COMPLETE PAWN SOURCE
+    // ------------------------------------------------------------------------
+
+    #[test]
+    fn generates_complete_pawn_source() {
+        let lowered = lower_visual_project_json(FIXTURE)
+            .expect("Fixture должен успешно преобразовываться в IR");
+
+        let generated = PawnSourceGenerator::generate(
+            &lowered.ir,
+            &lowered.source_map,
+        )
+        .expect("Full Pawn Source должен успешно генерироваться");
+
+        let code = &generated.code;
+
+        assert!(
+            code.starts_with(
+                "// Generated by Samp Engine Visual Graph\n#include <a_samp>\n"
+            ),
+            "Pawn Source должен начинаться с Generated Header и Include"
+        );
+
+        assert!(
+            code.contains("new score = 5;"),
+            "Global Integer должен генерироваться"
+        );
+
+        assert!(
+            code.contains("new welcome[144] = "),
+            "Global String должен генерироваться как Pawn Array"
+        );
+
+        assert!(
+            code.contains("stock CalculateScore(base, &bonus)"),
+            "Function Module должен генерировать Pawn Signature"
+        );
+
+        assert!(
+            code.contains("public OnGameModeInit()"),
+            "Event Callback должен генерироваться"
+        );
+
+        assert!(
+            code.contains("main() {}"),
+            "Pawn Source должен иметь main()"
+        );
+
+        assert_eq!(
+            code.lines().last(),
+            Some("main() {}"),
+            "main() должен быть последней строкой Generated Source"
+        );
+
+        assert_eq!(
+            code.matches("main() {}").count(),
+            1,
+            "Должен генерироваться ровно один main()"
+        );
+    }
+
+    // ------------------------------------------------------------------------
+    // SECTION ORDER
+    // ------------------------------------------------------------------------
+
+    #[test]
+    fn emits_source_sections_in_deterministic_order() {
+        let lowered = lower_visual_project_json(FIXTURE)
+            .expect("Fixture должен успешно преобразовываться в IR");
+
+        let generated = PawnSourceGenerator::generate(
+            &lowered.ir,
+            &lowered.source_map,
+        )
+        .expect("Pawn Source должен успешно генерироваться");
+
+        let code = &generated.code;
+
+        let header_position = code
+            .find("// Generated by Samp Engine Visual Graph")
+            .expect("Header должен существовать");
+
+        let include_position = code
+            .find("#include <a_samp>")
+            .expect("Include должен существовать");
+
+        let global_position = code
+            .find("new score = 5;")
+            .expect("Global должен существовать");
+
+        let function_position = code
+            .find("stock CalculateScore")
+            .expect("Function должен существовать");
+
+        let event_position = code
+            .find("public OnGameModeInit()")
+            .expect("Event Callback должен существовать");
+
+        let main_position = code
+            .find("main() {}")
+            .expect("main() должен существовать");
+
+        assert!(
+            header_position < include_position
+                && include_position < global_position
+                && global_position < function_position
+                && function_position < event_position
+                && event_position < main_position,
+            "Секции должны идти в порядке Header -> Includes -> Globals -> Functions -> Events -> main"
+        );
+    }
+
+    // ------------------------------------------------------------------------
+    // EVENT INIT FALLBACK
+    // ------------------------------------------------------------------------
+
+    #[test]
+    fn creates_default_game_mode_init_when_user_event_is_missing() {
+        let mut lowered = lower_visual_project_json(FIXTURE)
+            .expect("Fixture должен успешно преобразовываться в IR");
+
+        let event_graph = lowered
+            .ir
+            .graphs
+            .iter_mut()
+            .find(|graph| matches!(&graph.kind, IrGraphKind::Event))
+            .expect("Event Graph должен существовать");
+
+        let event_operation = event_graph
+            .operations
+            .iter_mut()
+            .find(|operation| {
+                matches!(
+                    &operation.opcode,
+                    IrOpcode::Event { kind } if kind == "event_init"
+                )
+            })
+            .expect("Fixture должен содержать event_init");
+
+        let IrOpcode::Event { kind } = &mut event_operation.opcode else {
+            unreachable!();
+        };
+
+        // event_exit имеет ту же структуру параметров, что и event_init.
+        // Меняем только callback kind.
+        *kind = "event_exit".to_string();
+
+        let generated = PawnSourceGenerator::generate(
+            &lowered.ir,
+            &lowered.source_map,
+        )
+        .expect("Проект должен генерироваться с Default Game Mode Init");
+
+        assert!(
+            generated.code.contains("public OnGameModeExit()"),
+            "Пользовательский event_exit должен остаться"
+        );
+
+        assert!(
+            generated.code.contains("public OnGameModeInit()"),
+            "При отсутствии event_init должен появиться стандартный callback"
+        );
+
+        assert!(
+            generated.code.contains(
+                "SetGameModeText(\"Samp Engine\");"
+            ),
+            "Default Game Mode должен устанавливать название режима"
+        );
+
+        assert_eq!(
+            generated
+                .code
+                .matches("public OnGameModeInit()")
+                .count(),
+            1,
+            "Должен существовать ровно один default OnGameModeInit"
+        );
+    }
+
+    // ------------------------------------------------------------------------
+    // CUSTOM EVENT INIT PRIORITY
+    // ------------------------------------------------------------------------
+
+    #[test]
+    fn does_not_override_custom_game_mode_init() {
+        let lowered = lower_visual_project_json(FIXTURE)
+            .expect("Fixture должен успешно преобразовываться в IR");
+
+        let generated = PawnSourceGenerator::generate(
+            &lowered.ir,
+            &lowered.source_map,
+        )
+        .expect("Pawn Source должен успешно генерироваться");
+
+        assert_eq!(
+            generated
+                .code
+                .matches("public OnGameModeInit()")
+                .count(),
+            1,
+            "Пользовательский callback не должен дублироваться"
+        );
+
+        assert!(
+            !generated.code.contains(
+                "SetGameModeText(\"Samp Engine\");"
+            ),
+            "Default Game Mode Text не должен добавляться при пользовательском event_init"
+        );
+    }
+
+    // ------------------------------------------------------------------------
+    // SOURCE MAP
+    // ------------------------------------------------------------------------
+
+    #[test]
+    fn preserves_source_map_for_function_and_event_nodes() {
+        let lowered = lower_visual_project_json(FIXTURE)
+            .expect("Fixture должен успешно преобразовываться в IR");
+
+        let generated = PawnSourceGenerator::generate(
+            &lowered.ir,
+            &lowered.source_map,
+        )
+        .expect("Pawn Source должен успешно генерироваться");
+
+        let function_mapping = generated
+            .source_map
+            .iter()
+            .find(|mapping| {
+                mapping.source_graph_id == "function:fn_calculate_score"
+                    && mapping.source_node_id == "function_branch"
+            })
+            .expect("Function Branch должен иметь SourceMap");
+
+        let line_count = generated.code.lines().count();
+
+        assert!(
+            function_mapping.generated_line_start > 0
+                && function_mapping.generated_line_end >= function_mapping.generated_line_start
+                && function_mapping.generated_line_end <= line_count,
+            "Function SourceMap должен указывать на реальные строки Pawn Source"
+        );
+
+        let mapped_line = generated
+            .code
+            .lines()
+            .nth(function_mapping.generated_line_start - 1)
+            .expect("Mapped line должен существовать");
+
+        assert_eq!(
+            mapped_line,
+            "    if (true)"
+        );
+
+        for mapping in &generated.source_map {
+            assert!(
+                mapping.generated_line_start > 0
+                    && mapping.generated_line_end <= line_count,
+                "Каждый SourceMap range должен находиться внутри Generated Source"
+            );
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // EXISTING WRITER OFFSET
+    // ------------------------------------------------------------------------
+
+    #[test]
+    fn appends_full_source_after_existing_writer_content() {
+        let lowered = lower_visual_project_json(FIXTURE)
+            .expect("Fixture должен успешно преобразовываться в IR");
+
+        let mut writer = PawnWriter::new();
+
+        writer.push_line("// Existing generated header");
+
+        PawnSourceGenerator::emit(
+            &lowered.ir,
+            &lowered.source_map,
+            &mut writer,
+        )
+        .expect("Full Source должен добавляться в существующий Writer");
+
+        let generated = writer.finish();
+
+        assert!(
+            generated
+                .code
+                .starts_with("// Existing generated header\n// Generated by Samp Engine"),
+            "Старый Writer content должен оставаться перед новым Source"
+        );
+
+        let function_mapping = generated
+            .source_map
+            .iter()
+            .find(|mapping| {
+                mapping.source_node_id == "function_branch"
+            })
+            .expect("Function Branch должен иметь SourceMap");
+
+        assert!(
+            function_mapping.generated_line_start > 2,
+            "SourceMap должен учитывать строки существующего Writer"
+        );
+    }
+
+    // ------------------------------------------------------------------------
+    // TRANSACTIONAL GENERATION
+    // ------------------------------------------------------------------------
+
+    #[test]
+    fn keeps_destination_writer_unchanged_when_generation_fails() {
+        let mut lowered = lower_visual_project_json(FIXTURE)
+            .expect("Fixture должен успешно преобразовываться в IR");
+
+        let event_graph = lowered
+            .ir
+            .graphs
+            .iter_mut()
+            .find(|graph| matches!(&graph.kind, IrGraphKind::Event))
+            .expect("Event Graph должен существовать");
+
+        let event_operation = event_graph
+            .operations
+            .iter_mut()
+            .find(|operation| {
+                matches!(&operation.opcode, IrOpcode::Event { .. })
+            })
+            .expect("Event Node должен существовать");
+
+        let IrOpcode::Event { kind } = &mut event_operation.opcode else {
+            unreachable!();
+        };
+
+        *kind = "event_unknown".to_string();
+
+        let mut writer = PawnWriter::new();
+
+        writer.push_line("// Existing source must survive");
+
+        let result = PawnSourceGenerator::emit(
+            &lowered.ir,
+            &lowered.source_map,
+            &mut writer,
+        );
+
+        assert!(
+            result.is_err(),
+            "Неизвестный Event должен отклоняться Backend"
+        );
+
+        assert_eq!(
+            writer.finish().code,
+            "// Existing source must survive\n",
+            "При ошибке генерации внешний Writer не должен изменяться"
+        );
+    }
+
+    // ------------------------------------------------------------------------
+    // DETERMINISTIC OUTPUT
+    // ------------------------------------------------------------------------
+
+    #[test]
+    fn generates_deterministic_output_for_same_visual_ir() {
+        let lowered = lower_visual_project_json(FIXTURE)
+            .expect("Fixture должен успешно преобразовываться в IR");
+
+        let first = PawnSourceGenerator::generate(
+            &lowered.ir,
+            &lowered.source_map,
+        )
+        .expect("Первая генерация должна пройти");
+
+        let second = PawnSourceGenerator::generate(
+            &lowered.ir,
+            &lowered.source_map,
+        )
+        .expect("Вторая генерация должна пройти");
+
+        assert_eq!(
+            first.code,
+            second.code,
+            "Генератор должен выдавать одинаковый Pawn Source для одинакового IR"
+        );
+
+        assert_eq!(
+            first.source_map,
+            second.source_map,
+            "SourceMap должен быть детерминированным"
+        );
+    }
+}

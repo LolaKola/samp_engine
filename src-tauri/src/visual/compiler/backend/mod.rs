@@ -2,17 +2,21 @@ mod control_flow;
 mod events;
 mod expressions;
 mod functions;
+mod source;
 mod types;
 mod writer;
 
 pub use control_flow::PawnControlFlowEmitter;
 pub use events::PawnEventCallbackEmitter;
+
 pub use expressions::{
     PawnExpression,
     PawnExpressionEmitter,
     PawnExpressionStatement,
 };
+
 pub use functions::PawnFunctionModuleEmitter;
+pub use source::PawnSourceGenerator;
 
 pub use types::{
     emit_function_signature,
