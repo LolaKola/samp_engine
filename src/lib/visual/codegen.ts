@@ -25,27 +25,48 @@ function pinById(node: GraphNode, pinId: string) {
 }
 
 function literal(type: PinType, raw?: string): string {
-  const v = (raw ?? defaultValueFor(type)).trim();
+  const value = (raw ?? defaultValueFor(type)).trim();
+
   switch (type) {
     case 'string':
-      if (v.startsWith('"') && v.endsWith('"')) return v;
-      return `"${v.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+      if (value.startsWith('"') && value.endsWith('"')) {
+        return value;
+      }
+
+      return `"${value
+        .replace(/\\/g, '\\\\')
+        .replace(/"/g, '\\"')
+        .replace(/\r/g, '\\r')
+        .replace(/\n/g, '\\n')}"`;
+
     case 'boolean':
-      return v === 'true' || v === '1' ? 'true' : 'false';
+      return value === 'true' || value === '1' ? 'true' : 'false';
+
     case 'float':
-      return v.includes('.') ? v : `${v || '0'}.0`;
+      return value.includes('.') ? value : `${value || '0'}.0`;
+
     case 'vector': {
-      const p = v.split(',').map((s) => s.trim());
-      while (p.length < 3) p.push('0.0');
-      return `{${p.slice(0, 3).join(', ')}}`;
+      const parts = value.split(',').map((part) => part.trim());
+
+      while (parts.length < 3) {
+        parts.push('0.0');
+      }
+
+      return `{${parts.slice(0, 3).join(', ')}}`;
     }
+
     case 'vector2d': {
-      const p = v.split(',').map((s) => s.trim());
-      while (p.length < 2) p.push('0.0');
-      return `{${p.slice(0, 2).join(', ')}}`;
+      const parts = value.split(',').map((part) => part.trim());
+
+      while (parts.length < 2) {
+        parts.push('0.0');
+      }
+
+      return `{${parts.slice(0, 2).join(', ')}}`;
     }
+
     default:
-      return v || '0';
+      return value || '0';
   }
 }
 
@@ -65,6 +86,64 @@ function tempKey(nodeId: string, pinId: string) {
   return `${nodeId}:${pinId}`;
 }
 
+function pawnTempDeclaration(pin: Pin, name: string): string {
+  switch (pin.type) {
+    case 'string':
+      return `new ${name}[144];`;
+
+    case 'float':
+      return `new Float:${name};`;
+
+    case 'boolean':
+      return `new bool:${name};`;
+
+    case 'vector':
+      return `new Float:${name}[3];`;
+
+    case 'vector2d':
+      return `new Float:${name}[2];`;
+
+    default:
+      return `new ${name};`;
+  }
+}
+
+/**
+ * Создаёт временную переменную для выходного пина.
+ *
+ * initializer используется только для scalar return values.
+ * Pawn не возвращает массивы как обычные значения функций.
+ */
+function createCallTemp(
+  pin: Pin,
+  ctx: EmitCtx,
+  initializer?: string
+): string {
+  if (
+    initializer !== undefined &&
+    ['string', 'vector', 'vector2d'].includes(pin.type)
+  ) {
+    throw new Error(
+      `Pawn Codegen: нельзя использовать массивный тип "${pin.type}" ` +
+      `как возвращаемое значение пина "${pin.name}". Используй ref/out.`
+    );
+  }
+
+  const name = `_${pin.name}_${ctx.tempCount++}`;
+
+  const declaration = pawnTempDeclaration(pin, name);
+
+  if (initializer === undefined) {
+    ctx.lines.push(`${ctx.indent}${declaration}`);
+  } else {
+    ctx.lines.push(
+      `${ctx.indent}${declaration.replace(/;$/, '')} = ${initializer};`
+    );
+  }
+
+  return name;
+}
+
 function resolveInput(
   g: Graph,
   node: GraphNode,
@@ -72,17 +151,58 @@ function resolveInput(
   pinDefaults: Record<string, string>,
   ctx: EmitCtx
 ): string {
-  const pin = node.pins.find((p) => p.direction === 'input' && p.name === pinName);
-  if (!pin) return '0';
+  const pin = node.pins.find(
+    (candidate) =>
+      candidate.direction === 'input' &&
+      candidate.name === pinName
+  );
 
-  const conn = g.connections.find((c) => c.toNode === node.id && c.toPin === pin.id);
-  if (conn) {
-    const src = findNode(g, conn.fromNode);
-    if (!src) return literal(pin.type, pinDefault(node, pin, pinDefaults));
-    const srcPin = pinById(src, conn.fromPin);
-    return exprFromOutput(g, src, srcPin, pinDefaults, ctx);
+  if (!pin) {
+    throw new Error(
+      `Codegen: узел "${node.kind}" (${node.id}) ` +
+      `не содержит input pin "${pinName}".`
+    );
   }
-  return literal(pin.type, pinDefault(node, pin, pinDefaults));
+
+  const connection = g.connections.find(
+    (candidate) =>
+      candidate.toNode === node.id &&
+      candidate.toPin === pin.id
+  );
+
+  if (connection) {
+    const sourceNode = findNode(g, connection.fromNode);
+
+    if (!sourceNode) {
+      throw new Error(
+        `Codegen: не найден исходный узел "${connection.fromNode}".`
+      );
+    }
+
+    const sourcePin = pinById(
+      sourceNode,
+      connection.fromPin
+    );
+
+    if (!sourcePin) {
+      throw new Error(
+        `Codegen: не найден исходный пин "${connection.fromPin}".`
+      );
+    }
+
+    return exprFromOutput(
+      g,
+      sourceNode,
+      sourcePin,
+      pinDefaults,
+      ctx
+    );
+  }
+
+  return literal(
+    pin.type,
+    pinDefault(node, pin, pinDefaults)
+  );
 }
 
 function ensureCallEmitted(
@@ -92,67 +212,196 @@ function ensureCallEmitted(
   ctx: EmitCtx
 ) {
   const marker = `call:${node.id}`;
-  if (ctx.temps.has(marker)) return;
-  ctx.temps.set(marker, '1');
 
-  if (node.kind === 'get_name') {
-    const pid = resolveInput(g, node, 'playerid', pinDefaults, ctx);
-    const buf = `_name_${ctx.tempCount++}`;
-    ctx.lines.push(`${ctx.indent}new ${buf}[MAX_PLAYER_NAME];`);
-    ctx.lines.push(`${ctx.indent}GetPlayerName(${pid}, ${buf}, sizeof ${buf});`);
-    const namePin = node.pins.find((p) => p.direction === 'output' && p.name === 'Name');
-    if (namePin) ctx.temps.set(tempKey(node.id, namePin.id), buf);
+  if (ctx.temps.has(marker)) {
     return;
   }
 
-  if (node.kind === 'call') {
-    const inArgs = node.pins.filter((p) => p.direction === 'input' && p.type !== 'exec');
-    const outData = node.pins.filter((p) => p.direction === 'output' && p.type !== 'exec');
-    const args = inArgs.map((p) => resolveInput(g, node, p.name, pinDefaults, ctx));
+  ctx.temps.set(marker, '1');
 
-    // Prepare out buffers / vars for extra outputs (all except first used as return)
-    const retPin = outData[0];
-    const extraOuts = outData.slice(1);
-    const extraArgNames: string[] = [];
+  // ------------------------------------------------------------------------
+  // GET PLAYER NAME
+  // ------------------------------------------------------------------------
 
-    for (const op of extraOuts) {
-      const tname = `_${op.name}_${ctx.tempCount++}`;
-      if (op.type === 'string') {
-        ctx.lines.push(`${ctx.indent}new ${tname}[144];`);
-      } else if (op.type === 'float') {
-        ctx.lines.push(`${ctx.indent}new Float:${tname};`);
-      } else if (op.type === 'boolean') {
-        ctx.lines.push(`${ctx.indent}new bool:${tname};`);
-      } else if (op.type === 'vector') {
-        // вектор — массив Float[3], а не скаляр (иначе error 035 при передаче)
-        ctx.lines.push(`${ctx.indent}new Float:${tname}[3];`);
-      } else if (op.type === 'vector2d') {
-        ctx.lines.push(`${ctx.indent}new Float:${tname}[2];`);
-      } else {
-        ctx.lines.push(`${ctx.indent}new ${tname};`);
-      }
-      extraArgNames.push(tname);
-      ctx.temps.set(tempKey(node.id, op.id), tname);
+  if (node.kind === 'get_name') {
+    const playerId = resolveInput(
+      g,
+      node,
+      'playerid',
+      pinDefaults,
+      ctx
+    );
+
+    const bufferName = `_name_${ctx.tempCount++}`;
+
+    ctx.lines.push(
+      `${ctx.indent}new ${bufferName}[MAX_PLAYER_NAME];`
+    );
+
+    ctx.lines.push(
+      `${ctx.indent}GetPlayerName(${playerId}, ${bufferName}, sizeof ${bufferName});`
+    );
+
+    const namePin = node.pins.find(
+      (pin) => pin.direction === 'output' && pin.name === 'Name'
+    );
+
+    if (namePin) {
+      ctx.temps.set(
+        tempKey(node.id, namePin.id),
+        bufferName
+      );
     }
 
-    const callArgs = [...args, ...extraArgNames].join(', ');
-    if (retPin) {
-      const rname = `_${retPin.name}_${ctx.tempCount++}`;
-      if (retPin.type === 'string') {
-        // rare as return
-        ctx.lines.push(`${ctx.indent}new ${rname}[144];`);
-        ctx.lines.push(`${ctx.indent}${rname} = ${node.title}(${callArgs});`);
-      } else if (retPin.type === 'float') {
-        ctx.lines.push(`${ctx.indent}new Float:${rname} = ${node.title}(${callArgs});`);
-      } else if (retPin.type === 'boolean') {
-        ctx.lines.push(`${ctx.indent}new bool:${rname} = ${node.title}(${callArgs});`);
-      } else {
-        ctx.lines.push(`${ctx.indent}new ${rname} = ${node.title}(${callArgs});`);
-      }
-      ctx.temps.set(tempKey(node.id, retPin.id), rname);
+    return;
+  }
+
+  if (node.kind !== 'call') {
+    return;
+  }
+
+  // ------------------------------------------------------------------------
+  // INPUT ARGUMENTS
+  // ------------------------------------------------------------------------
+
+  const inputPins = node.pins.filter(
+    (pin) => pin.direction === 'input' && pin.type !== 'exec'
+  );
+
+  const outputPins = node.pins.filter(
+    (pin) => pin.direction === 'output' && pin.type !== 'exec'
+  );
+
+  const inputArguments = inputPins.map((pin) =>
+    resolveInput(g, node, pin.name, pinDefaults, ctx)
+  );
+
+  // ------------------------------------------------------------------------
+  // NATIVE PAWN CALL
+  //
+  // Layout:
+  // In
+  // Input arguments...
+  // Then
+  // Ref/out outputs...
+  // Success / ReturnValue
+  // ------------------------------------------------------------------------
+
+  if (node.subtitle === 'native') {
+    const resultPins = outputPins.filter(
+      (pin) => pin.name === 'ReturnValue' || pin.name === 'Success'
+    );
+
+    if (resultPins.length > 1) {
+      throw new Error(
+        `Native call "${node.title}" содержит несколько result-пинов.`
+      );
+    }
+
+    const resultPin = resultPins[0];
+
+    if (
+      resultPin &&
+      outputPins[outputPins.length - 1] !== resultPin
+    ) {
+      throw new Error(
+        `Native call "${node.title}" должен размещать Success/ReturnValue ` +
+        `последним выходным пином.`
+      );
+    }
+
+    // Все выходы, кроме синтетического ReturnValue/Success,
+    // являются настоящими Pawn ref/out параметрами.
+    const refOutPins = outputPins.filter(
+      (pin) => pin !== resultPin
+    );
+
+    const refOutArguments: string[] = [];
+
+    for (const pin of refOutPins) {
+      const tempName = createCallTemp(pin, ctx);
+
+      refOutArguments.push(tempName);
+
+      ctx.temps.set(
+        tempKey(node.id, pin.id),
+        tempName
+      );
+    }
+
+    const callArguments = [
+      ...inputArguments,
+      ...refOutArguments
+    ].join(', ');
+
+    if (resultPin) {
+      const resultName = createCallTemp(
+        resultPin,
+        ctx,
+        `${node.title}(${callArguments})`
+      );
+
+      ctx.temps.set(
+        tempKey(node.id, resultPin.id),
+        resultName
+      );
     } else {
-      ctx.lines.push(`${ctx.indent}${node.title}(${callArgs});`);
+      ctx.lines.push(
+        `${ctx.indent}${node.title}(${callArguments});`
+      );
     }
+
+    return;
+  }
+
+  // ------------------------------------------------------------------------
+  // USER FUNCTION CALL
+  //
+  // Layout:
+  // In
+  // Input arguments...
+  // Then
+  // Return value
+  // Ref/out parameters...
+  // ------------------------------------------------------------------------
+
+  const returnPin = outputPins[0];
+
+  const refOutPins = outputPins.slice(1);
+
+  const refOutArguments: string[] = [];
+
+  for (const pin of refOutPins) {
+    const tempName = createCallTemp(pin, ctx);
+
+    refOutArguments.push(tempName);
+
+    ctx.temps.set(
+      tempKey(node.id, pin.id),
+      tempName
+    );
+  }
+
+  const callArguments = [
+    ...inputArguments,
+    ...refOutArguments
+  ].join(', ');
+
+  if (returnPin) {
+    const resultName = createCallTemp(
+      returnPin,
+      ctx,
+      `${node.title}(${callArguments})`
+    );
+
+    ctx.temps.set(
+      tempKey(node.id, returnPin.id),
+      resultName
+    );
+  } else {
+    ctx.lines.push(
+      `${ctx.indent}${node.title}(${callArguments});`
+    );
   }
 }
 
@@ -163,63 +412,127 @@ function exprFromOutput(
   pinDefaults: Record<string, string>,
   ctx: EmitCtx
 ): string {
-  if (!pin) return '0';
+  if (!pin) {
+    throw new Error(
+      `Codegen: отсутствует выходной пин узла "${node.title}".`
+    );
+  }
 
-  const cached = ctx.temps.get(tempKey(node.id, pin.id));
-  if (cached) return cached;
+  const key = tempKey(node.id, pin.id);
 
-  switch (node.kind) {
-    case 'var_get':
-      return node.subtitle || 'unknown_var';
-    case 'entry':
-      return pin.name;
-    case 'add_int':
-      return `(${resolveInput(g, node, 'A', pinDefaults, ctx)} + ${resolveInput(g, node, 'B', pinDefaults, ctx)})`;
-    case 'sub_int':
-      return `(${resolveInput(g, node, 'A', pinDefaults, ctx)} - ${resolveInput(g, node, 'B', pinDefaults, ctx)})`;
-    case 'mul_int':
-      return `(${resolveInput(g, node, 'A', pinDefaults, ctx)} * ${resolveInput(g, node, 'B', pinDefaults, ctx)})`;
-    case 'div_int':
-      return `(${resolveInput(g, node, 'A', pinDefaults, ctx)} / ${resolveInput(g, node, 'B', pinDefaults, ctx)})`;
-    case 'add_float':
-      return `(${resolveInput(g, node, 'A', pinDefaults, ctx)} + ${resolveInput(g, node, 'B', pinDefaults, ctx)})`;
-    case 'eq_int':
-      return `(${resolveInput(g, node, 'A', pinDefaults, ctx)} == ${resolveInput(g, node, 'B', pinDefaults, ctx)})`;
-    case 'neq_int':
-      return `(${resolveInput(g, node, 'A', pinDefaults, ctx)} != ${resolveInput(g, node, 'B', pinDefaults, ctx)})`;
-    case 'lt_int':
-      return `(${resolveInput(g, node, 'A', pinDefaults, ctx)} < ${resolveInput(g, node, 'B', pinDefaults, ctx)})`;
-    case 'lte_int':
-      return `(${resolveInput(g, node, 'A', pinDefaults, ctx)} <= ${resolveInput(g, node, 'B', pinDefaults, ctx)})`;
-    case 'gt_int':
-      return `(${resolveInput(g, node, 'A', pinDefaults, ctx)} > ${resolveInput(g, node, 'B', pinDefaults, ctx)})`;
-    case 'gte_int':
-      return `(${resolveInput(g, node, 'A', pinDefaults, ctx)} >= ${resolveInput(g, node, 'B', pinDefaults, ctx)})`;
-    case 'make_vector':
-      return `{${resolveInput(g, node, 'X', pinDefaults, ctx)}, ${resolveInput(g, node, 'Y', pinDefaults, ctx)}, ${resolveInput(g, node, 'Z', pinDefaults, ctx)}}`;
-    case 'make_vector2d':
-      return `{${resolveInput(g, node, 'X', pinDefaults, ctx)}, ${resolveInput(g, node, 'Y', pinDefaults, ctx)}}`;
-    case 'break_vector':
-    case 'break_vector2d': {
-      const src = resolveInput(
-        g,
-        node,
-        node.kind === 'break_vector' ? 'Vector' : 'Vector2D',
-        pinDefaults,
-        ctx
-      );
-      if (pin.name === 'X') return `${src}[0]`;
-      if (pin.name === 'Y') return `${src}[1]`;
-      if (pin.name === 'Z') return `${src}[2]`;
-      return '0.0';
+  const cached = ctx.temps.get(key);
+
+  if (cached) {
+    return cached;
+  }
+
+  const resolvingKey = `resolving:${key}`;
+
+  if (ctx.temps.has(resolvingKey)) {
+    throw new Error(
+      `Обнаружена циклическая зависимость Data Flow: ` +
+      `node=${node.id}, pin=${pin.name}.`
+    );
+  }
+
+  ctx.temps.set(resolvingKey, '1');
+
+  try {
+    switch (node.kind) {
+      case 'var_get':
+        return node.subtitle || 'unknown_var';
+
+      case 'entry':
+        return pin.name;
+
+      case 'add_int':
+        return `(${resolveInput(g, node, 'A', pinDefaults, ctx)} + ${resolveInput(g, node, 'B', pinDefaults, ctx)})`;
+
+      case 'sub_int':
+        return `(${resolveInput(g, node, 'A', pinDefaults, ctx)} - ${resolveInput(g, node, 'B', pinDefaults, ctx)})`;
+
+      case 'mul_int':
+        return `(${resolveInput(g, node, 'A', pinDefaults, ctx)} * ${resolveInput(g, node, 'B', pinDefaults, ctx)})`;
+
+      case 'div_int':
+        return `(${resolveInput(g, node, 'A', pinDefaults, ctx)} / ${resolveInput(g, node, 'B', pinDefaults, ctx)})`;
+
+      case 'add_float':
+        return `(${resolveInput(g, node, 'A', pinDefaults, ctx)} + ${resolveInput(g, node, 'B', pinDefaults, ctx)})`;
+
+      case 'eq_int':
+        return `(${resolveInput(g, node, 'A', pinDefaults, ctx)} == ${resolveInput(g, node, 'B', pinDefaults, ctx)})`;
+
+      case 'neq_int':
+        return `(${resolveInput(g, node, 'A', pinDefaults, ctx)} != ${resolveInput(g, node, 'B', pinDefaults, ctx)})`;
+
+      case 'lt_int':
+        return `(${resolveInput(g, node, 'A', pinDefaults, ctx)} < ${resolveInput(g, node, 'B', pinDefaults, ctx)})`;
+
+      case 'lte_int':
+        return `(${resolveInput(g, node, 'A', pinDefaults, ctx)} <= ${resolveInput(g, node, 'B', pinDefaults, ctx)})`;
+
+      case 'gt_int':
+        return `(${resolveInput(g, node, 'A', pinDefaults, ctx)} > ${resolveInput(g, node, 'B', pinDefaults, ctx)})`;
+
+      case 'gte_int':
+        return `(${resolveInput(g, node, 'A', pinDefaults, ctx)} >= ${resolveInput(g, node, 'B', pinDefaults, ctx)})`;
+
+      case 'make_vector':
+        return `{${resolveInput(g, node, 'X', pinDefaults, ctx)}, ${resolveInput(g, node, 'Y', pinDefaults, ctx)}, ${resolveInput(g, node, 'Z', pinDefaults, ctx)}}`;
+
+      case 'make_vector2d':
+        return `{${resolveInput(g, node, 'X', pinDefaults, ctx)}, ${resolveInput(g, node, 'Y', pinDefaults, ctx)}}`;
+
+      case 'break_vector':
+      case 'break_vector2d': {
+        const source = resolveInput(
+          g,
+          node,
+          node.kind === 'break_vector' ? 'Vector' : 'Vector2D',
+          pinDefaults,
+          ctx
+        );
+
+        if (pin.name === 'X') {
+          return `${source}[0]`;
+        }
+
+        if (pin.name === 'Y') {
+          return `${source}[1]`;
+        }
+
+        if (pin.name === 'Z') {
+          return `${source}[2]`;
+        }
+
+        throw new Error(
+          `Неизвестный выходной пин ${pin.name} узла ${node.kind}.`
+        );
+      }
+
+      case 'get_name':
+      case 'call': {
+        ensureCallEmitted(g, node, pinDefaults, ctx);
+
+        const result = ctx.temps.get(key);
+
+        if (!result) {
+          throw new Error(
+            `Codegen не смог получить результат ${node.title}.${pin.name}.`
+          );
+        }
+
+        return result;
+      }
+
+      default:
+        throw new Error(
+          `Не реализована генерация Data output для узла "${node.kind}".`
+        );
     }
-    case 'get_name':
-    case 'call': {
-      ensureCallEmitted(g, node, pinDefaults, ctx);
-      return ctx.temps.get(tempKey(node.id, pin.id)) ?? '0';
-    }
-    default:
-      return pin.name;
+  } finally {
+    ctx.temps.delete(resolvingKey);
   }
 }
 
@@ -241,6 +554,18 @@ function execTargets(g: Graph, nodeId: string, outPinName?: string): string[] {
   return result;
 }
 
+const EXEC_CODEGEN_NODE_KINDS = new Set([
+  'branch',
+  'sequence',
+  'print',
+  'send_message',
+  'set_pos',
+  'var_set',
+  'call',
+  'get_name',
+  'return'
+]);
+
 function emitNode(
 	g: Graph,
 	nodeId: string,
@@ -255,15 +580,28 @@ function emitNode(
 	const node = findNode(g, nodeId);
 	if (!node) return;
 
-	if (node.kind === 'return') {
-		// handled by parent function emitter
-		return;
-	}
+  if (node.kind === 'return') {
+    emitReturn(
+      g,
+      node,
+      pinDefaults,
+      ctx,
+      isEvent
+    );
+
+    return;
+  }
 
 	// Ensure pure side of call nodes still emit if on exec chain
 	if (node.kind === 'call' || node.kind === 'get_name') {
 		ensureCallEmitted(g, node, pinDefaults, ctx);
 	}
+
+  if (!EXEC_CODEGEN_NODE_KINDS.has(node.kind)) {
+    throw new Error(
+      `Pawn Codegen: отсутствует Execution lowering для узла "${node.kind}".`
+    );
+  }
 
 	switch (node.kind) {
 		case 'sequence': {
@@ -421,7 +759,7 @@ function paramDecl(p: Pin, asRef = false): string {
 function pawnVarDecl(v: GraphVariable): string {
   const def = v.defaultValue ?? defaultValueFor(v.type);
   if (v.type === 'string') {
-    const s = def.includes('"') ? def : `"${def}"`;
+    const s = literal('string', def);
     return `new ${v.name}[144] = ${s};`;
   }
   if (v.type === 'vector') {
@@ -467,7 +805,7 @@ function generateFunction(fn: GraphFunction, pinDefaults: Record<string, string>
       if (n?.kind === 'return') {
         emitReturn(g, n, pinDefaults, ctx);
       } else {
-        emitNode(g, t, pinDefaults, ctx, new Set(retNode ? [retNode.id] : []));
+        emitNode(g, t, pinDefaults, ctx, new Set());
       }
     }
   }
@@ -540,10 +878,103 @@ const EVENT_MAP: Record<string, { sig: string; footer?: string[] }> = {
   event_click_player: { sig: 'public OnPlayerClickPlayer(playerid, clickedplayerid, source)', footer: ['    return 1;'] }
 };
 
+function assertVisualCodegenContracts(project: VisualProject): void {
+  const graphs = [
+    project.eventGraph,
+    ...project.functions
+  ];
+
+  const nodes = graphs.flatMap((graph) => graph.nodes);
+
+  // ------------------------------------------------------------------------
+  // DELAY
+  // ------------------------------------------------------------------------
+
+  const delayNode = nodes.find(
+    (node) => node.kind === 'delay'
+  );
+
+  if (delayNode) {
+    throw new Error(
+      `Pawn Codegen: Delay node "${delayNode.id}" пока не поддерживается. ` +
+      `Асинхронная реализация через SetTimerEx ещё не подключена.`
+    );
+  }
+
+  // ------------------------------------------------------------------------
+  // PAWN FUNCTION RETURN ABI
+  //
+  // Pawn не возвращает массивы обычным return.
+  // Строки и векторы должны использовать ref/out.
+  // ------------------------------------------------------------------------
+
+  for (const fn of project.functions) {
+    const returnPin = fn.outputs.find(
+      (pin) => pin.type !== 'exec'
+    );
+
+    if (
+      returnPin &&
+      ['string', 'vector', 'vector2d'].includes(returnPin.type)
+    ) {
+      throw new Error(
+        `Pawn Codegen: функция "${fn.name}" не может возвращать ` +
+        `массивный тип "${returnPin.type}". Используй ref/out-параметр.`
+      );
+    }
+  }
+
+  // ------------------------------------------------------------------------
+  // NATIVE RETURN ABI
+  // ------------------------------------------------------------------------
+
+  for (const node of nodes) {
+    if (
+      node.kind !== 'call' ||
+      node.subtitle !== 'native'
+    ) {
+      continue;
+    }
+
+    const resultPin = node.pins.find(
+      (pin) =>
+        pin.direction === 'output' &&
+        (pin.name === 'ReturnValue' || pin.name === 'Success')
+    );
+
+    if (
+      resultPin &&
+      ['string', 'vector', 'vector2d'].includes(resultPin.type)
+    ) {
+      throw new Error(
+        `Pawn Codegen: native call "${node.title}" содержит ` +
+        `недопустимый массивный return type "${resultPin.type}".`
+      );
+    }
+  }
+
+  // ------------------------------------------------------------------------
+  // EVENT MAP
+  // ------------------------------------------------------------------------
+
+  for (const node of project.eventGraph.nodes) {
+    if (
+      node.kind.startsWith('event_') &&
+      !EVENT_MAP[node.kind]
+    ) {
+      throw new Error(
+        `Pawn Codegen: событие "${node.kind}" не имеет EVENT_MAP contract.`
+      );
+    }
+  }
+}
+
 export function generatePawnCode(
   project: VisualProject,
   pinDefaults: Record<string, string> = {}
 ): string {
+  assertVisualCodegenContracts(project);
+
   const lines: string[] = [];
   lines.push('// Generated by Samp Engine Visual Graph');
   lines.push('#include <a_samp>');

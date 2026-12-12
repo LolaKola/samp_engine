@@ -15,6 +15,10 @@
     "check:backend": "cargo fmt --manifest-path src-tauri/Cargo.toml && cargo test --manifest-path src-tauri/Cargo.toml --lib && cargo check --manifest-path src-tauri/Cargo.toml",
     "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
 
+    "test:visual:validator": "cargo test --manifest-path src-tauri/Cargo.toml --lib accepts_codegen_integration_fixture",
+    "test:visual:codegen": "node --test tests/visual-codegen.integration.test.mjs",
+    "test:visual": "npm run test:visual:validator && npm run test:visual:codegen",
+
     "git:status": "git status --short",
 
     "tauri:dev": "tauri dev",

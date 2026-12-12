@@ -1,0 +1,641 @@
+{
+  "version": 1,
+  "name": "Visual Codegen Integration",
+  "globals": [
+    {
+      "id": "global_score",
+      "name": "score",
+      "type": "integer",
+      "scope": "global",
+      "defaultValue": "5"
+    },
+    {
+      "id": "global_welcome",
+      "name": "welcome",
+      "type": "string",
+      "scope": "global",
+      "defaultValue": "Welcome to \"Samp Engine\""
+    }
+  ],
+  "eventGraph": {
+    "nodes": [
+      {
+        "id": "event_init",
+        "kind": "event_init",
+        "title": "OnGameModeInit",
+        "x": 80,
+        "y": 80,
+        "pins": [
+          {
+            "id": "event_init_then",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "score_set",
+        "kind": "var_set",
+        "title": "Set",
+        "subtitle": "score",
+        "varId": "global_score",
+        "x": 300,
+        "y": 80,
+        "pins": [
+          {
+            "id": "set_exec_in",
+            "name": "In",
+            "type": "exec",
+            "direction": "input"
+          },
+          {
+            "id": "set_score_value",
+            "name": "score",
+            "type": "integer",
+            "direction": "input"
+          },
+          {
+            "id": "set_exec_out",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {
+          "set_score_value": "12"
+        }
+      },
+      {
+        "id": "score_get",
+        "kind": "var_get",
+        "title": "Get",
+        "subtitle": "score",
+        "varId": "global_score",
+        "x": 300,
+        "y": 260,
+        "pins": [
+          {
+            "id": "get_score_value",
+            "name": "score",
+            "type": "integer",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "native_set_score",
+        "kind": "call",
+        "title": "SetPlayerScore",
+        "subtitle": "native",
+        "x": 540,
+        "y": 80,
+        "pins": [
+          {
+            "id": "set_score_exec_in",
+            "name": "In",
+            "type": "exec",
+            "direction": "input"
+          },
+          {
+            "id": "set_score_playerid",
+            "name": "playerid",
+            "type": "integer",
+            "direction": "input"
+          },
+          {
+            "id": "set_score_argument",
+            "name": "score",
+            "type": "integer",
+            "direction": "input"
+          },
+          {
+            "id": "set_score_exec_out",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+          },
+          {
+            "id": "set_score_return",
+            "name": "ReturnValue",
+            "type": "integer",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {
+          "set_score_playerid": "0"
+        }
+      },
+      {
+        "id": "native_get_pos",
+        "kind": "call",
+        "title": "GetPlayerPos",
+        "subtitle": "native",
+        "x": 780,
+        "y": 80,
+        "pins": [
+          {
+            "id": "get_pos_exec_in",
+            "name": "In",
+            "type": "exec",
+            "direction": "input"
+          },
+          {
+            "id": "get_pos_playerid",
+            "name": "playerid",
+            "type": "integer",
+            "direction": "input"
+          },
+          {
+            "id": "get_pos_exec_out",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+          },
+          {
+            "id": "get_pos_x",
+            "name": "X",
+            "type": "float",
+            "direction": "output"
+          },
+          {
+            "id": "get_pos_y",
+            "name": "Y",
+            "type": "float",
+            "direction": "output"
+          },
+          {
+            "id": "get_pos_z",
+            "name": "Z",
+            "type": "float",
+            "direction": "output"
+          },
+          {
+            "id": "get_pos_success",
+            "name": "Success",
+            "type": "integer",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {
+          "get_pos_playerid": "0"
+        }
+      },
+      {
+        "id": "user_call_calculate",
+        "kind": "call",
+        "title": "CalculateScore",
+        "subtitle": "Function",
+        "functionId": "fn_calculate_score",
+        "x": 1040,
+        "y": 80,
+        "pins": [
+          {
+            "id": "calculate_exec_in",
+            "name": "In",
+            "type": "exec",
+            "direction": "input"
+          },
+          {
+            "id": "calculate_base",
+            "name": "base",
+            "type": "integer",
+            "direction": "input"
+          },
+          {
+            "id": "calculate_exec_out",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+          },
+          {
+            "id": "calculate_result",
+            "name": "result",
+            "type": "integer",
+            "direction": "output"
+          },
+          {
+            "id": "calculate_bonus",
+            "name": "bonus",
+            "type": "integer",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {
+          "calculate_base": "7"
+        }
+      },
+      {
+        "id": "sequence_main",
+        "kind": "sequence",
+        "title": "Sequence",
+        "x": 1300,
+        "y": 80,
+        "pins": [
+          {
+            "id": "sequence_in",
+            "name": "In",
+            "type": "exec",
+            "direction": "input"
+          },
+          {
+            "id": "sequence_then_0",
+            "name": "Then 0",
+            "type": "exec",
+            "direction": "output"
+          },
+          {
+            "id": "sequence_then_1",
+            "name": "Then 1",
+            "type": "exec",
+            "direction": "output"
+          },
+          {
+            "id": "sequence_then_2",
+            "name": "Then 2",
+            "type": "exec",
+            "direction": "output"
+          },
+          {
+            "id": "sequence_then_3",
+            "name": "Then 3",
+            "type": "exec",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "print_0",
+        "kind": "print",
+        "title": "print",
+        "x": 1540,
+        "y": 0,
+        "pins": [
+          {
+            "id": "print_0_in",
+            "name": "In",
+            "type": "exec",
+            "direction": "input"
+          },
+          {
+            "id": "print_0_text",
+            "name": "Text",
+            "type": "string",
+            "direction": "input"
+          },
+          {
+            "id": "print_0_out",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {
+          "print_0_text": "Sequence output 0"
+        }
+      },
+      {
+        "id": "print_1",
+        "kind": "print",
+        "title": "print",
+        "x": 1540,
+        "y": 120,
+        "pins": [
+          {
+            "id": "print_1_in",
+            "name": "In",
+            "type": "exec",
+            "direction": "input"
+          },
+          {
+            "id": "print_1_text",
+            "name": "Text",
+            "type": "string",
+            "direction": "input"
+          },
+          {
+            "id": "print_1_out",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {
+          "print_1_text": "Sequence output 1"
+        }
+      },
+      {
+        "id": "print_2",
+        "kind": "print",
+        "title": "print",
+        "x": 1540,
+        "y": 240,
+        "pins": [
+          {
+            "id": "print_2_in",
+            "name": "In",
+            "type": "exec",
+            "direction": "input"
+          },
+          {
+            "id": "print_2_text",
+            "name": "Text",
+            "type": "string",
+            "direction": "input"
+          },
+          {
+            "id": "print_2_out",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {
+          "print_2_text": "Sequence output 2"
+        }
+      },
+      {
+        "id": "print_3",
+        "kind": "print",
+        "title": "print",
+        "x": 1540,
+        "y": 360,
+        "pins": [
+          {
+            "id": "print_3_in",
+            "name": "In",
+            "type": "exec",
+            "direction": "input"
+          },
+          {
+            "id": "print_3_text",
+            "name": "Text",
+            "type": "string",
+            "direction": "input"
+          },
+          {
+            "id": "print_3_out",
+            "name": "Then",
+            "type": "exec",
+            "direction": "output"
+          }
+        ],
+        "pinValues": {
+          "print_3_text": "Sequence output 3"
+        }
+      }
+    ],
+    "connections": [
+      {
+        "id": "event_to_set",
+        "fromNode": "event_init",
+        "fromPin": "event_init_then",
+        "toNode": "score_set",
+        "toPin": "set_exec_in"
+      },
+      {
+        "id": "set_to_native_score",
+        "fromNode": "score_set",
+        "fromPin": "set_exec_out",
+        "toNode": "native_set_score",
+        "toPin": "set_score_exec_in"
+      },
+      {
+        "id": "get_score_to_native",
+        "fromNode": "score_get",
+        "fromPin": "get_score_value",
+        "toNode": "native_set_score",
+        "toPin": "set_score_argument"
+      },
+      {
+        "id": "native_score_to_position",
+        "fromNode": "native_set_score",
+        "fromPin": "set_score_exec_out",
+        "toNode": "native_get_pos",
+        "toPin": "get_pos_exec_in"
+      },
+      {
+        "id": "position_to_function",
+        "fromNode": "native_get_pos",
+        "fromPin": "get_pos_exec_out",
+        "toNode": "user_call_calculate",
+        "toPin": "calculate_exec_in"
+      },
+      {
+        "id": "function_to_sequence",
+        "fromNode": "user_call_calculate",
+        "fromPin": "calculate_exec_out",
+        "toNode": "sequence_main",
+        "toPin": "sequence_in"
+      },
+      {
+        "id": "sequence_to_print_0",
+        "fromNode": "sequence_main",
+        "fromPin": "sequence_then_0",
+        "toNode": "print_0",
+        "toPin": "print_0_in"
+      },
+      {
+        "id": "sequence_to_print_1",
+        "fromNode": "sequence_main",
+        "fromPin": "sequence_then_1",
+        "toNode": "print_1",
+        "toPin": "print_1_in"
+      },
+      {
+        "id": "sequence_to_print_2",
+        "fromNode": "sequence_main",
+        "fromPin": "sequence_then_2",
+        "toNode": "print_2",
+        "toPin": "print_2_in"
+      },
+      {
+        "id": "sequence_to_print_3",
+        "fromNode": "sequence_main",
+        "fromPin": "sequence_then_3",
+        "toNode": "print_3",
+        "toPin": "print_3_in"
+      }
+    ]
+  },
+  "functions": [
+    {
+      "id": "fn_calculate_score",
+      "name": "CalculateScore",
+      "inputs": [
+        {
+          "id": "signature_base",
+          "name": "base",
+          "type": "integer",
+          "direction": "input"
+        }
+      ],
+      "outputs": [
+        {
+          "id": "signature_result",
+          "name": "result",
+          "type": "integer",
+          "direction": "output"
+        },
+        {
+          "id": "signature_bonus",
+          "name": "bonus",
+          "type": "integer",
+          "direction": "output"
+        }
+      ],
+      "nodes": [
+        {
+          "id": "function_entry",
+          "kind": "entry",
+          "title": "CalculateScore",
+          "subtitle": "Entry",
+          "x": 80,
+          "y": 80,
+          "pins": [
+            {
+              "id": "function_entry_then",
+              "name": "Then",
+              "type": "exec",
+              "direction": "output"
+            },
+            {
+              "id": "function_entry_base",
+              "name": "base",
+              "type": "integer",
+              "direction": "output"
+            }
+          ],
+          "pinValues": {}
+        },
+        {
+          "id": "function_branch",
+          "kind": "branch",
+          "title": "Branch",
+          "x": 300,
+          "y": 80,
+          "pins": [
+            {
+              "id": "function_branch_in",
+              "name": "In",
+              "type": "exec",
+              "direction": "input"
+            },
+            {
+              "id": "function_branch_condition",
+              "name": "Condition",
+              "type": "boolean",
+              "direction": "input"
+            },
+            {
+              "id": "function_branch_true",
+              "name": "True",
+              "type": "exec",
+              "direction": "output"
+            },
+            {
+              "id": "function_branch_false",
+              "name": "False",
+              "type": "exec",
+              "direction": "output"
+            }
+          ],
+          "pinValues": {
+            "function_branch_condition": "true"
+          }
+        },
+        {
+          "id": "function_return_true",
+          "kind": "return",
+          "title": "Return",
+          "subtitle": "CalculateScore",
+          "x": 540,
+          "y": 0,
+          "pins": [
+            {
+              "id": "return_true_in",
+              "name": "In",
+              "type": "exec",
+              "direction": "input"
+            },
+            {
+              "id": "return_true_result",
+              "name": "result",
+              "type": "integer",
+              "direction": "input"
+            },
+            {
+              "id": "return_true_bonus",
+              "name": "bonus",
+              "type": "integer",
+              "direction": "input"
+            }
+          ],
+          "pinValues": {
+            "return_true_result": "10",
+            "return_true_bonus": "1"
+          }
+        },
+        {
+          "id": "function_return_false",
+          "kind": "return",
+          "title": "Return",
+          "subtitle": "CalculateScore",
+          "x": 540,
+          "y": 180,
+          "pins": [
+            {
+              "id": "return_false_in",
+              "name": "In",
+              "type": "exec",
+              "direction": "input"
+            },
+            {
+              "id": "return_false_result",
+              "name": "result",
+              "type": "integer",
+              "direction": "input"
+            },
+            {
+              "id": "return_false_bonus",
+              "name": "bonus",
+              "type": "integer",
+              "direction": "input"
+            }
+          ],
+          "pinValues": {
+            "return_false_result": "20",
+            "return_false_bonus": "2"
+          }
+        }
+      ],
+      "connections": [
+        {
+          "id": "function_entry_to_branch",
+          "fromNode": "function_entry",
+          "fromPin": "function_entry_then",
+          "toNode": "function_branch",
+          "toPin": "function_branch_in"
+        },
+        {
+          "id": "function_branch_true_return",
+          "fromNode": "function_branch",
+          "fromPin": "function_branch_true",
+          "toNode": "function_return_true",
+          "toPin": "return_true_in"
+        },
+        {
+          "id": "function_branch_false_return",
+          "fromNode": "function_branch",
+          "fromPin": "function_branch_false",
+          "toNode": "function_return_false",
+          "toPin": "return_false_in"
+        }
+      ],
+      "localVariables": []
+    }
+  ]
+}
