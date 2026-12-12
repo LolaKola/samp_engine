@@ -52,10 +52,6 @@ pub use analysis::{
 };
 
 pub use language_services::{
-    PawnCompletionItem,
-    PawnCompletionKind,
-    PawnDefinitionLocation,
-    PawnDocumentSymbol,
-    PawnHoverInfo,
-    PawnReferenceLocation,
+    PawnCompletionItem, PawnCompletionKind, PawnDefinitionLocation, PawnDocumentSymbol,
+    PawnHoverInfo, PawnReferenceLocation,
 };

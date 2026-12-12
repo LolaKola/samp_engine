@@ -1,4 +1,3 @@
-
 use std::collections::HashSet;
 
 use crate::diagnostics::{SourcePosition, SourceRange};
@@ -136,10 +135,7 @@ impl PawnAnalysisResult {
     /// - объявления функций;
     /// - внешние символы из Include Index;
     /// - макросы из include-файлов.
-    pub fn definition_at(
-        &self,
-        position: SourcePosition,
-    ) -> Option<PawnDefinitionLocation> {
+    pub fn definition_at(&self, position: SourcePosition) -> Option<PawnDefinitionLocation> {
         if let Some(symbol) = self.local_symbol_at(position) {
             return Some(self.local_definition(symbol));
         }
@@ -161,8 +157,7 @@ impl PawnAnalysisResult {
 
         // Макросы не представлены обычными Symbol.
         if let Some(token) = self.lex.tokens.iter().find(|token| {
-            token.kind == super::lexer::TokenKind::Identifier
-                && token.range.contains(position)
+            token.kind == super::lexer::TokenKind::Identifier && token.range.contains(position)
         }) {
             if let Some(macro_decl) = self.includes.lookup_macro(&token.lexeme) {
                 return Some(PawnDefinitionLocation {
@@ -178,9 +173,22 @@ impl PawnAnalysisResult {
         None
     }
 
+
     /// Ищет локальный символ по позиции объявления или ссылки.
+    ///
+    /// Важно:
+    /// Диапазоны объявлений функций могут охватывать всё тело функции.
+    /// Поэтому нельзя считать любой курсор внутри такого диапазона
+    /// курсором на имени объявленного символа.
+    ///
+    /// Сначала проверяем точные диапазоны ссылок из Symbol Table.
+    /// Затем проверяем, находится ли курсор непосредственно на
+    /// идентификаторе объявления и совпадает ли его имя с символом.
     fn local_symbol_at(&self, position: SourcePosition) -> Option<&Symbol> {
-        // Сначала проверяем ссылки.
+        // 1. Сначала проверяем ссылки на локальные символы.
+        //
+        // Это также важно для рекурсивных вызовов функций:
+        // ссылка должна иметь приоритет над диапазоном объявления.
         for reference in self.symbols.table.references() {
             if !reference.range.contains(position) {
                 continue;
@@ -193,17 +201,40 @@ impl PawnAnalysisResult {
             }
         }
 
-        // Затем объявления.
+        // 2. Получаем идентификатор непосредственно под курсором.
+        //
+        // Не используем диапазон объявления как область поиска курсора:
+        // он может включать тело функции и вложенные выражения.
+        let token = self.lex.tokens.iter().find(|token| {
+            token.kind == super::lexer::TokenKind::Identifier
+                && token.range.contains(position)
+        })?;
+
+        // 3. Ищем символ только по совпадающему имени и диапазону
+        // его объявления.
+        //
+        // Проверяем начало токена, чтобы удостовериться, что сам
+        // идентификатор находится внутри диапазона объявления.
         self.symbols.table.symbols().iter().find(|symbol| {
-            symbol
+            if symbol.name != token.lexeme {
+                return false;
+            }
+
+            let token_start = token.range.start;
+
+            let is_declaration = symbol
                 .declarations
                 .iter()
-                .any(|range| range.contains(position))
-                || symbol
-                    .definition
-                    .is_some_and(|range| range.contains(position))
+                .any(|range| range.contains(token_start));
+
+            let is_definition = symbol
+                .definition
+                .is_some_and(|range| range.contains(token_start));
+
+            is_declaration || is_definition
         })
     }
+
 
     fn local_definition(&self, symbol: &Symbol) -> PawnDefinitionLocation {
         PawnDefinitionLocation {
@@ -335,9 +366,7 @@ fn sort_references(references: &mut Vec<PawnReferenceLocation>) {
             .then_with(|| left.range.start.cmp(&right.range.start))
     });
 
-    references.dedup_by(|left, right| {
-        left.uri == right.uri && left.range == right.range
-    });
+    references.dedup_by(|left, right| left.uri == right.uri && left.range == right.range);
 }
 
 // ============================================================================
@@ -352,9 +381,9 @@ impl PawnAnalysisResult {
 
             return Some(PawnHoverInfo {
                 name: symbol.name.clone(),
-                contents: self.local_symbol_detail(symbol).unwrap_or_else(|| {
-                    format_symbol_kind(symbol.kind)
-                }),
+                contents: self
+                    .local_symbol_detail(symbol)
+                    .unwrap_or_else(|| format_symbol_kind(symbol.kind)),
                 range: self.symbol_range(symbol),
                 definition: Some(definition),
             });
@@ -397,8 +426,7 @@ impl PawnAnalysisResult {
 
         // Hover для #define.
         let token = self.lex.tokens.iter().find(|token| {
-            token.kind == super::lexer::TokenKind::Identifier
-                && token.range.contains(position)
+            token.kind == super::lexer::TokenKind::Identifier && token.range.contains(position)
         })?;
 
         let macro_decl = self.includes.lookup_macro(&token.lexeme)?;
@@ -596,8 +624,7 @@ impl PawnAnalysisResult {
             .scopes()
             .iter()
             .filter(|scope| {
-                scope.kind != super::symbols::ScopeKind::Global
-                    && scope.range.contains(position)
+                scope.kind != super::symbols::ScopeKind::Global && scope.range.contains(position)
             })
             .max_by(|left, right| {
                 left.range
@@ -767,25 +794,20 @@ fn completion_kind(kind: SymbolKind) -> PawnCompletionKind {
     }
 }
 
-fn completion_from_local(
-    symbol: &Symbol,
-    analysis: &PawnAnalysisResult,
-) -> PawnCompletionItem {
-    let detail = analysis
-        .local_function_signature(&symbol.name)
-        .or_else(|| {
-            let mut parts = vec![format_symbol_kind(symbol.kind)];
+fn completion_from_local(symbol: &Symbol, analysis: &PawnAnalysisResult) -> PawnCompletionItem {
+    let detail = analysis.local_function_signature(&symbol.name).or_else(|| {
+        let mut parts = vec![format_symbol_kind(symbol.kind)];
 
-            if let Some(tag) = &symbol.tag {
-                parts.push(format!("tag: {tag}"));
-            }
+        if let Some(tag) = &symbol.tag {
+            parts.push(format!("tag: {tag}"));
+        }
 
-            if symbol.dimensions > 0 {
-                parts.push(format!("dimensions: {}", symbol.dimensions));
-            }
+        if symbol.dimensions > 0 {
+            parts.push(format!("dimensions: {}", symbol.dimensions));
+        }
 
-            Some(parts.join(" · "))
-        });
+        Some(parts.join(" · "))
+    });
 
     PawnCompletionItem {
         label: symbol.name.clone(),
@@ -819,8 +841,7 @@ mod tests {
 
     use crate::diagnostics::SourcePosition;
     use crate::pawn::{
-        IncludeIndexOptions, PawnAnalysisOptions, PawnAnalysisSession,
-        SemanticAnalysisOptions,
+        IncludeIndexOptions, PawnAnalysisOptions, PawnAnalysisSession, SemanticAnalysisOptions,
     };
 
     struct TestProject {
@@ -961,7 +982,8 @@ mod tests {
     fn resolves_local_definition_from_reference() {
         let project = TestProject::new();
 
-        let source = "new health = 100;\npublic OnGameModeInit()\n{\n    health = 50;\n    return 1;\n}\n";
+        let source =
+            "new health = 100;\npublic OnGameModeInit()\n{\n    health = 50;\n    return 1;\n}\n";
 
         let mut session = PawnAnalysisSession::new(project.options());
         let result = analyze(&project, &mut session, source);
@@ -1054,7 +1076,8 @@ mod tests {
     fn hover_returns_local_symbol_information() {
         let project = TestProject::new();
 
-        let source = "new Float:health;\npublic OnGameModeInit()\n{\n    health = 50.0;\n    return 1;\n}\n";
+        let source =
+            "new Float:health;\npublic OnGameModeInit()\n{\n    health = 50.0;\n    return 1;\n}\n";
 
         let mut session = PawnAnalysisSession::new(project.options());
         let result = analyze(&project, &mut session, source);
@@ -1107,7 +1130,9 @@ mod tests {
 
         assert!(completions.iter().any(|item| item.label == "globalHealth"));
         assert!(completions.iter().any(|item| item.label == "localHealth"));
-        assert!(completions.iter().any(|item| item.label == "OnGameModeInit"));
+        assert!(completions
+            .iter()
+            .any(|item| item.label == "OnGameModeInit"));
     }
 
     #[test]
@@ -1128,13 +1153,12 @@ mod tests {
 
         let completions = result.completions_at(position(3, 4), None);
 
-        assert!(completions.iter().any(|item| {
-            item.label == "GivePlayerMoney" && item.is_external
-        }));
+        assert!(completions
+            .iter()
+            .any(|item| { item.label == "GivePlayerMoney" && item.is_external }));
 
         assert!(completions.iter().any(|item| {
-            item.label == "MAX_PLAYERS"
-                && item.kind == super::PawnCompletionKind::Macro
+            item.label == "MAX_PLAYERS" && item.kind == super::PawnCompletionKind::Macro
         }));
     }
 
