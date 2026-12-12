@@ -20,7 +20,8 @@ pub mod pawn;
 
 mod vulkan;
 
-mod visual;
+/// Visual Graph: модель данных, валидация и типизированный compiler IR.
+pub mod visual;
 
 use server_proc::stop_server;
 use std::path::PathBuf;

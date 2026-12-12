@@ -2724,11 +2724,7 @@ fn analyze_visual_execution_graph(
 
         let source_pin = source_pins
             .iter()
-            .find(|pin| {
-                pin.get("id")
-                    .and_then(serde_json::Value::as_str)
-                    == Some(from_pin)
-            })
+            .find(|pin| pin.get("id").and_then(serde_json::Value::as_str) == Some(from_pin))
             .ok_or_else(|| format!("Не найден исходный пин Data Flow: {context}"))?;
 
         let source_pin_type = source_pin
