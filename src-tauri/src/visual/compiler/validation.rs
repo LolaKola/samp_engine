@@ -112,6 +112,42 @@ fn validate_block_target(
         }
     }
 
+
+    // CFG Target обязан соответствовать реальному Execution Edge.
+    //
+    // Одного существования Basic Block недостаточно:
+    // проверяем точную пару исходного Exec Pin и целевого узла.
+    let mut matching_edges = graph.edges.iter().filter(|edge| {
+        edge.kind == IrEdgeKind::Execution
+            && edge.from_node == source_operation.source_node_id
+            && edge.from_pin == target.source_pin_id
+            && edge.to_node == target.block_id.node_id
+    });
+
+    if matching_edges.next().is_none() {
+        return fail(
+            graph,
+            format!(
+                "CFG Target {} узла {} не соответствует Execution Edge",
+                target.block_id.node_id,
+                source_operation.source_node_id
+            ),
+        );
+    }
+
+    // Текущий IrBlockTarget не содержит Edge ID и Target Pin ID.
+    // Поэтому неоднозначное соответствие нескольких рёбер запрещено.
+    if matching_edges.next().is_some() {
+        return fail(
+            graph,
+            format!(
+                "CFG Target {} узла {} соответствует нескольким Execution Edges",
+                target.block_id.node_id,
+                source_operation.source_node_id
+            ),
+        );
+    }
+
     Ok(pin_index)
 }
 
@@ -149,6 +185,102 @@ fn validate_operand_type(
     };
 
     Ok(data_type)
+}
+
+
+/// Проверяет, что Branch использует именно значение входного Condition Pin.
+///
+/// Проверки:
+/// - существует ровно один входной пин Condition;
+/// - его тип Boolean;
+/// - для него создан IrDataInput;
+/// - Terminator Condition совпадает с реальным источником значения;
+/// - Value Operand ссылается на существующее выражение.
+fn validate_branch_condition(
+    graph: &IrGraph,
+    operation: &IrOperation,
+    condition: &IrExpressionOperand,
+    value_types: &HashMap<IrValueId, IrType>,
+) -> Result<(), String> {
+    let mut condition_pins = operation.pins.iter().filter(|pin| {
+        pin.direction == IrPinDirection::Input
+            && pin.name.eq_ignore_ascii_case("condition")
+    });
+
+    let Some(condition_pin) = condition_pins.next() else {
+        return fail(
+            graph,
+            format!(
+                "Branch {} не содержит входной Condition Pin",
+                operation.source_node_id
+            ),
+        );
+    };
+
+    if condition_pins.next().is_some() {
+        return fail(
+            graph,
+            format!(
+                "Branch {} содержит несколько Condition Pins",
+                operation.source_node_id
+            ),
+        );
+    }
+
+    if condition_pin.data_type != IrType::Boolean {
+        return fail(
+            graph,
+            format!(
+                "Condition Pin узла {} должен иметь Boolean-тип",
+                operation.source_node_id
+            ),
+        );
+    }
+
+    let Some(condition_input) = operation
+        .data_inputs
+        .iter()
+        .find(|input| input.target_pin_id == condition_pin.id)
+    else {
+        return fail(
+            graph,
+            format!(
+                "Branch {} не содержит Data Input для Condition",
+                operation.source_node_id
+            ),
+        );
+    };
+
+    let expected_condition = operand_from_input(&graph.id, condition_input);
+
+    if condition != &expected_condition {
+        return fail(
+            graph,
+            format!(
+                "Branch {} использует значение Condition, не соответствующее Data Input",
+                operation.source_node_id
+            ),
+        );
+    }
+
+    let condition_type = validate_operand_type(
+        graph,
+        condition,
+        value_types,
+        &format!("Branch Condition {}", operation.source_node_id),
+    )?;
+
+    if condition_type != IrType::Boolean {
+        return fail(
+            graph,
+            format!(
+                "Branch Condition узла {} должна быть Boolean",
+                operation.source_node_id
+            ),
+        );
+    }
+
+    Ok(())
 }
 
 /// Проверяет внутреннюю согласованность одного пониженного IR-графа.
@@ -786,22 +918,12 @@ pub fn validate_ir_graph(graph: &IrGraph) -> Result<(), String> {
                     else_target,
                 },
             ) => {
-                let condition_type = validate_operand_type(
+                validate_branch_condition(
                     graph,
+                    operation,
                     condition,
                     &value_types,
-                    &format!("Branch Condition {}", operation.source_node_id),
                 )?;
-
-                if condition_type != IrType::Boolean {
-                    return fail(
-                        graph,
-                        format!(
-                            "Branch Condition узла {} должна быть Boolean",
-                            operation.source_node_id
-                        ),
-                    );
-                }
 
                 let mut target_pin_ids = HashSet::new();
                 let mut target_count = 0usize;
@@ -1014,7 +1136,10 @@ mod tests {
     use super::validate_ir_graph;
 
     use crate::visual::compiler::ir::{
-        IrExpressionKind, IrExpressionOperand, IrTerminator,
+        IrExpressionKind,
+        IrExpressionOperand,
+        IrTerminator,
+        IrType,
     };
     use crate::visual::compiler::lowering::lower_visual_project_json;
 
@@ -1121,4 +1246,105 @@ mod tests {
             "IR Validation должен отклонить отсутствующий Basic Block"
         );
     }
+
+
+    #[test]
+    fn rejects_cfg_target_redirected_to_another_existing_block() {
+        let mut lowered =
+            lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
+
+        let graph_index = lowered
+            .ir
+            .graphs
+            .iter()
+            .position(|graph| {
+                graph.control_flow.blocks.iter().any(|block| {
+                    matches!(
+                        &block.terminator,
+                        IrTerminator::Branch {
+                            then_target: Some(_),
+                            else_target: Some(_),
+                            ..
+                        }
+                    )
+                })
+            })
+            .expect("Fixture должен содержать Branch с двумя переходами");
+
+        let graph = &mut lowered.ir.graphs[graph_index];
+        let mut corrupted = false;
+
+        for block in &mut graph.control_flow.blocks {
+            if let IrTerminator::Branch {
+                then_target: Some(then_target),
+                else_target: Some(else_target),
+                ..
+            } = &mut block.terminator
+            {
+                // Цель существует, но не соответствует исходному True Edge.
+                let redirected_block = else_target.block_id.clone();
+
+                then_target.block_id = redirected_block;
+                corrupted = true;
+                break;
+            }
+        }
+
+        assert!(corrupted, "Тест должен перенаправить Branch Target");
+
+        let result = validate_ir_graph(graph);
+
+        assert!(
+            result.is_err(),
+            "IR Validation должен отклонять переход на неправильный Basic Block"
+        );
+    }
+
+
+    #[test]
+    fn rejects_branch_condition_not_matching_data_input() {
+        let mut lowered =
+            lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
+
+        let graph_index = lowered
+            .ir
+            .graphs
+            .iter()
+            .position(|graph| {
+                graph.control_flow.blocks.iter().any(|block| {
+                    matches!(
+                        &block.terminator,
+                        IrTerminator::Branch { .. }
+                    )
+                })
+            })
+            .expect("Fixture должен содержать Branch");
+
+        let graph = &mut lowered.ir.graphs[graph_index];
+        let mut corrupted = false;
+
+        for block in &mut graph.control_flow.blocks {
+            if let IrTerminator::Branch { condition, .. } = &mut block.terminator {
+                // Оставляем Boolean-тип, но подменяем источник значения.
+                // Существующая проверка только типа такую ошибку не поймала бы.
+                *condition = IrExpressionOperand::Literal {
+                    data_type: IrType::Boolean,
+                    value: "false".to_string(),
+                };
+
+                corrupted = true;
+                break;
+            }
+        }
+
+        assert!(corrupted, "Тест должен изменить Branch Condition");
+
+        let result = validate_ir_graph(graph);
+
+        assert!(
+            result.is_err(),
+            "IR Validation должен отклонять Condition, не соответствующий Data Input"
+        );
+    }
+
 }
