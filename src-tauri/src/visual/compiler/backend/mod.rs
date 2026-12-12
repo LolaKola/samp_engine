@@ -1,9 +1,11 @@
 mod control_flow;
+mod events;
 mod expressions;
 mod types;
 mod writer;
 
 pub use control_flow::PawnControlFlowEmitter;
+pub use events::PawnEventCallbackEmitter;
 
 pub use expressions::{PawnExpression, PawnExpressionEmitter, PawnExpressionStatement};
 
@@ -37,34 +39,9 @@ fn backend_diagnostic(code: &str, message: impl Into<String>) -> Diagnostic {
 
 /// Проверяет, поддерживается ли событие текущим Pawn Backend.
 ///
-/// Контракты соответствуют EVENT_MAP старого TypeScript Codegen.
-/// Неизвестные события не должны молча исчезать из результата.
+/// Единственный источник callback contracts находится в events.rs.
 fn is_supported_event(kind: &str) -> bool {
-    matches!(
-        kind,
-        "event_init"
-            | "event_exit"
-            | "event_request_class"
-            | "event_connect"
-            | "event_disconnect"
-            | "event_spawn"
-            | "event_death"
-            | "event_text"
-            | "event_command"
-            | "event_state"
-            | "event_enter_vehicle"
-            | "event_dialog"
-            | "event_key"
-            | "event_update"
-            | "event_vehicle_spawn"
-            | "event_vehicle_death"
-            | "event_exit_vehicle"
-            | "event_checkpoint"
-            | "event_leave_cp"
-            | "event_rcon"
-            | "event_request_spawn"
-            | "event_click_player"
-    )
+    events::is_supported_event(kind)
 }
 
 /// Привязывает диагностику к исходному Visual Graph.
@@ -135,6 +112,8 @@ pub fn validate_backend_input(
                     "VISUAL_BACKEND_UNSUPPORTED_EVENT",
                     format!("Событие {} пока не поддерживается Pawn Backend", kind),
                 )),
+
+                IrOpcode::Event { .. } => events::validate_event_operation(operation).err(),
 
                 IrOpcode::NativeCall { symbol } => validate_pawn_identifier(symbol).err(),
 

@@ -1,30 +1,13 @@
 use std::collections::{HashMap, HashSet};
 
 use super::super::ir::{
-    IrBlockId,
-    IrDataInput,
-    IrDataInputSource,
-    IrExpressionOperand,
-    IrFunction,
-    IrGraph,
-    IrGraphKind,
-    IrOpcode,
-    IrOperation,
-    IrPin,
-    IrPinDirection,
-    IrTerminator,
-    IrType,
-    IrVariable,
-    OperationId,
-    VisualIr,
+    IrBlockId, IrDataInput, IrDataInputSource, IrExpressionOperand, IrFunction, IrGraph,
+    IrGraphKind, IrOpcode, IrOperation, IrPinDirection, IrTerminator, IrType, IrVariable, VisualIr,
 };
 
 use super::super::source_map::SourceMap;
 
-use super::expressions::{
-    PawnExpressionEmitter,
-    PawnExpressionStatement,
-};
+use super::expressions::{PawnExpressionEmitter, PawnExpressionStatement};
 
 use super::writer::PawnWriter;
 
@@ -50,11 +33,7 @@ pub struct PawnControlFlowEmitter {
 
 impl PawnControlFlowEmitter {
     /// Создаёт Control Flow Emitter для конкретного графа.
-    pub fn new(
-        ir: &VisualIr,
-        graph_id: &str,
-        source_map: &SourceMap,
-    ) -> Result<Self, Diagnostic> {
+    pub fn new(ir: &VisualIr, graph_id: &str, source_map: &SourceMap) -> Result<Self, Diagnostic> {
         let graph = ir
             .graphs
             .iter()
@@ -63,73 +42,48 @@ impl PawnControlFlowEmitter {
             .ok_or_else(|| {
                 backend_diagnostic(
                     "VISUAL_BACKEND_GRAPH_NOT_FOUND",
-                    format!(
-                        "Pawn Control Flow Emitter: Graph {} не найден",
-                        graph_id
-                    ),
+                    format!("Pawn Control Flow Emitter: Graph {} не найден", graph_id),
                 )
             })?;
 
         let function = match &graph.kind {
             IrGraphKind::Event => None,
 
-            IrGraphKind::Function { function_id } => {
-                Some(
-                    ir.functions
-                        .iter()
-                        .find(|function| function.id == *function_id)
-                        .cloned()
-                        .ok_or_else(|| {
-                            backend_diagnostic(
-                                "VISUAL_BACKEND_FUNCTION_NOT_FOUND",
-                                format!(
-                                    "Для Graph {} не найдена Function {}",
-                                    graph_id,
-                                    function_id
-                                ),
-                            )
-                        })?,
-                )
-            }
+            IrGraphKind::Function { function_id } => Some(
+                ir.functions
+                    .iter()
+                    .find(|function| function.id == *function_id)
+                    .cloned()
+                    .ok_or_else(|| {
+                        backend_diagnostic(
+                            "VISUAL_BACKEND_FUNCTION_NOT_FOUND",
+                            format!("Для Graph {} не найдена Function {}", graph_id, function_id),
+                        )
+                    })?,
+            ),
         };
 
         let operations = graph
             .operations
             .iter()
             .cloned()
-            .map(|operation| {
-                (
-                    operation.source_node_id.clone(),
-                    operation,
-                )
-            })
+            .map(|operation| (operation.source_node_id.clone(), operation))
             .collect::<HashMap<_, _>>();
 
         let mut variables = ir
             .globals
             .iter()
             .cloned()
-            .map(|variable| {
-                (
-                    variable.id.clone(),
-                    variable,
-                )
-            })
+            .map(|variable| (variable.id.clone(), variable))
             .collect::<HashMap<_, _>>();
 
         if let Some(function) = &function {
             for variable in &function.local_variables {
-                variables.insert(
-                    variable.id.clone(),
-                    variable.clone(),
-                );
+                variables.insert(variable.id.clone(), variable.clone());
             }
         }
 
-        let expressions = PawnExpressionEmitter::new(
-            ir,
-            graph_id,
-        )?;
+        let expressions = PawnExpressionEmitter::new(ir, graph_id)?;
 
         Ok(Self {
             graph,
@@ -147,10 +101,8 @@ impl PawnControlFlowEmitter {
         message: impl Into<String>,
         node_id: Option<&str>,
     ) -> Diagnostic {
-        backend_diagnostic(code, message).with_graph_context(
-            self.graph.id.clone(),
-            node_id.map(str::to_string),
-        )
+        backend_diagnostic(code, message)
+            .with_graph_context(self.graph.id.clone(), node_id.map(str::to_string))
     }
 
     fn operation_diagnostic(
@@ -159,11 +111,7 @@ impl PawnControlFlowEmitter {
         code: &str,
         message: impl Into<String>,
     ) -> Diagnostic {
-        self.diagnostic(
-            code,
-            message,
-            Some(&operation.source_node_id),
-        )
+        self.diagnostic(code, message, Some(&operation.source_node_id))
     }
 
     /// Генерирует тело исполнения от конкретной Entry Operation.
@@ -186,8 +134,7 @@ impl PawnControlFlowEmitter {
                 "VISUAL_BACKEND_ENTRY_NOT_FOUND",
                 format!(
                     "Узел {} не является Entry Point графа {}",
-                    entry_node_id,
-                    self.graph.id
+                    entry_node_id, self.graph.id
                 ),
                 Some(entry_node_id),
             ));
@@ -195,45 +142,29 @@ impl PawnControlFlowEmitter {
 
         let mut active_path = HashSet::new();
 
-        self.emit_block(
-            &entry_id,
-            writer,
-            indent,
-            &mut active_path,
-        )
+        self.emit_block(&entry_id, writer, indent, &mut active_path)
     }
 
     /// Преобразует Data Input в Expression Operand.
-    fn operand_from_input(
-        &self,
-        input: &IrDataInput,
-    ) -> IrExpressionOperand {
+    fn operand_from_input(&self, input: &IrDataInput) -> IrExpressionOperand {
         match &input.source {
             IrDataInputSource::Connection {
                 source_node_id,
                 source_pin_id,
-            } => {
-                IrExpressionOperand::Value(
-                    super::super::ir::IrValueId {
-                        graph_id: self.graph.id.clone(),
-                        node_id: source_node_id.clone(),
-                        pin_id: source_pin_id.clone(),
-                    },
-                )
-            }
+            } => IrExpressionOperand::Value(super::super::ir::IrValueId {
+                graph_id: self.graph.id.clone(),
+                node_id: source_node_id.clone(),
+                pin_id: source_pin_id.clone(),
+            }),
 
-            IrDataInputSource::Literal { value } => {
-                IrExpressionOperand::Literal {
-                    data_type: input.data_type,
-                    value: value.clone(),
-                }
-            }
+            IrDataInputSource::Literal { value } => IrExpressionOperand::Literal {
+                data_type: input.data_type,
+                value: value.clone(),
+            },
 
-            IrDataInputSource::Unbound => {
-                IrExpressionOperand::Unbound {
-                    data_type: input.data_type,
-                }
-            }
+            IrDataInputSource::Unbound => IrExpressionOperand::Unbound {
+                data_type: input.data_type,
+            },
         }
     }
 
@@ -252,10 +183,7 @@ impl PawnControlFlowEmitter {
                 self.operation_diagnostic(
                     operation,
                     "VISUAL_BACKEND_MISSING_DATA_INPUT",
-                    format!(
-                        "Для входного пина {} отсутствует Data Input",
-                        pin_id
-                    ),
+                    format!("Для входного пина {} отсутствует Data Input", pin_id),
                 )
             })?;
 
@@ -285,8 +213,7 @@ impl PawnControlFlowEmitter {
                     "VISUAL_BACKEND_MISSING_INPUT_PIN",
                     format!(
                         "Узел {} не содержит входной пин {}",
-                        operation.source_node_id,
-                        pin_name
+                        operation.source_node_id, pin_name
                     ),
                 )
             })?;
@@ -302,22 +229,17 @@ impl PawnControlFlowEmitter {
         line: impl Into<String>,
         indent: &str,
     ) -> Result<(), Diagnostic> {
-        let origin = self
-            .source_map
-            .get(&operation.id)
-            .ok_or_else(|| {
-                self.operation_diagnostic(
-                    operation,
-                    "VISUAL_BACKEND_SOURCE_MAP_MISSING",
-                    "Для Pawn-инструкции отсутствует Source Map Entry",
-                )
-            })?;
+        let origin = self.source_map.get(&operation.id).ok_or_else(|| {
+            self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_SOURCE_MAP_MISSING",
+                "Для Pawn-инструкции отсутствует Source Map Entry",
+            )
+        })?;
 
-        writer.push_mapped_line(
-            format!("{}{}", indent, line.into()),
-            &operation.id,
-            origin,
-        );
+        let line = line.into();
+
+        writer.push_mapped_line(format!("{}{}", indent, line), &operation.id, origin);
 
         Ok(())
     }
@@ -361,12 +283,7 @@ impl PawnControlFlowEmitter {
                 ));
             }
 
-            self.write_operation_line(
-                writer,
-                &operation,
-                &statement.code,
-                indent,
-            )?;
+            self.write_operation_line(writer, &operation, &statement.code, indent)?;
         }
 
         Ok(())
@@ -379,15 +296,9 @@ impl PawnControlFlowEmitter {
         expression: &super::expressions::PawnExpression,
         indent: &str,
     ) -> Result<String, Diagnostic> {
-        self.write_expression_prelude(
-            writer,
-            &expression.prelude,
-            indent,
-        )?;
+        self.write_expression_prelude(writer, &expression.prelude, indent)?;
 
-        if expression.data_type != IrType::Execution
-            && expression.value.trim().is_empty()
-        {
+        if expression.data_type != IrType::Execution && expression.value.trim().is_empty() {
             return Err(self.operation_diagnostic(
                 operation,
                 "VISUAL_BACKEND_EMPTY_EXPRESSION",
@@ -413,134 +324,69 @@ impl PawnControlFlowEmitter {
             | IrOpcode::Return => Ok(()),
 
             IrOpcode::Print => {
-                let expression = self.resolve_named_input(
-                    operation,
-                    "Text",
-                )?;
+                let expression = self.resolve_named_input(operation, "Text")?;
 
-                let value = self.write_expression_value(
-                    writer,
-                    operation,
-                    &expression,
-                    indent,
-                )?;
+                let value = self.write_expression_value(writer, operation, &expression, indent)?;
 
-                self.write_operation_line(
-                    writer,
-                    operation,
-                    format!("print({});", value),
-                    indent,
-                )
+                self.write_operation_line(writer, operation, format!("print({});", value), indent)
             }
 
             IrOpcode::SendClientMessage => {
-                let player_id = self.resolve_named_input(
-                    operation,
-                    "playerid",
-                )?;
+                let player_id = self.resolve_named_input(operation, "playerid")?;
 
-                let player_id_value = self.write_expression_value(
-                    writer,
-                    operation,
-                    &player_id,
-                    indent,
-                )?;
+                let player_id_value =
+                    self.write_expression_value(writer, operation, &player_id, indent)?;
 
-                let message = self.resolve_named_input(
-                    operation,
-                    "message",
-                )?;
+                let message = self.resolve_named_input(operation, "message")?;
 
-                let message_value = self.write_expression_value(
-                    writer,
-                    operation,
-                    &message,
-                    indent,
-                )?;
+                let message_value =
+                    self.write_expression_value(writer, operation, &message, indent)?;
 
                 self.write_operation_line(
                     writer,
                     operation,
                     format!(
                         "SendClientMessage({}, -1, {});",
-                        player_id_value,
-                        message_value
+                        player_id_value, message_value
                     ),
                     indent,
                 )
             }
 
             IrOpcode::SetPlayerPosition => {
-                let player_id = self.resolve_named_input(
-                    operation,
-                    "playerid",
-                )?;
+                let player_id = self.resolve_named_input(operation, "playerid")?;
 
-                let player_id_value = self.write_expression_value(
-                    writer,
-                    operation,
-                    &player_id,
-                    indent,
-                )?;
+                let player_id_value =
+                    self.write_expression_value(writer, operation, &player_id, indent)?;
 
                 let x = self.resolve_named_input(operation, "X")?;
-                let x_value = self.write_expression_value(
-                    writer,
-                    operation,
-                    &x,
-                    indent,
-                )?;
+                let x_value = self.write_expression_value(writer, operation, &x, indent)?;
 
                 let y = self.resolve_named_input(operation, "Y")?;
-                let y_value = self.write_expression_value(
-                    writer,
-                    operation,
-                    &y,
-                    indent,
-                )?;
+                let y_value = self.write_expression_value(writer, operation, &y, indent)?;
 
                 let z = self.resolve_named_input(operation, "Z")?;
-                let z_value = self.write_expression_value(
-                    writer,
-                    operation,
-                    &z,
-                    indent,
-                )?;
+                let z_value = self.write_expression_value(writer, operation, &z, indent)?;
 
                 self.write_operation_line(
                     writer,
                     operation,
                     format!(
                         "SetPlayerPos({}, {}, {}, {});",
-                        player_id_value,
-                        x_value,
-                        y_value,
-                        z_value
+                        player_id_value, x_value, y_value, z_value
                     ),
                     indent,
                 )
             }
 
-            IrOpcode::SetVariable => {
-                self.emit_set_variable(
-                    operation,
-                    writer,
-                    indent,
-                )
-            }
+            IrOpcode::SetVariable => self.emit_set_variable(operation, writer, indent),
 
             IrOpcode::NativeCall { .. }
             | IrOpcode::FunctionCall { .. }
             | IrOpcode::GetPlayerName => {
-                let statements = self
-                    .expressions
-                    .emit_call_operation(&operation.id)?;
+                let statements = self.expressions.emit_call_operation(&operation.id)?;
 
-                self.write_expression_prelude(
-                    writer,
-                    &statements,
-                    indent,
-                )
+                self.write_expression_prelude(writer, &statements, indent)
             }
 
             IrOpcode::Delay => Err(self.operation_diagnostic(
@@ -552,19 +398,13 @@ impl PawnControlFlowEmitter {
             IrOpcode::Custom { kind } => Err(self.operation_diagnostic(
                 operation,
                 "VISUAL_BACKEND_UNSUPPORTED_OPERATION",
-                format!(
-                    "Узел типа {} пока не поддерживается в Execution Flow",
-                    kind
-                ),
+                format!("Узел типа {} пока не поддерживается в Execution Flow", kind),
             )),
 
             opcode => Err(self.operation_diagnostic(
                 operation,
                 "VISUAL_BACKEND_UNSUPPORTED_FLOW_OPERATION",
-                format!(
-                    "Операция {:?} не имеет Execution lowering",
-                    opcode
-                ),
+                format!("Операция {:?} не имеет Execution lowering", opcode),
             )),
         }
     }
@@ -576,38 +416,27 @@ impl PawnControlFlowEmitter {
         writer: &mut PawnWriter,
         indent: &str,
     ) -> Result<(), Diagnostic> {
-        let variable_id = operation
-            .variable_id
-            .as_deref()
-            .ok_or_else(|| {
-                self.operation_diagnostic(
-                    operation,
-                    "VISUAL_BACKEND_MISSING_VARIABLE_ID",
-                    "SetVariable не содержит Variable ID",
-                )
-            })?;
+        let variable_id = operation.variable_id.as_deref().ok_or_else(|| {
+            self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_MISSING_VARIABLE_ID",
+                "SetVariable не содержит Variable ID",
+            )
+        })?;
 
-        let variable = self
-            .variables
-            .get(variable_id)
-            .cloned()
-            .ok_or_else(|| {
-                self.operation_diagnostic(
-                    operation,
-                    "VISUAL_BACKEND_VARIABLE_NOT_FOUND",
-                    format!(
-                        "Переменная {} не найдена",
-                        variable_id
-                    ),
-                )
-            })?;
+        let variable = self.variables.get(variable_id).cloned().ok_or_else(|| {
+            self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_VARIABLE_NOT_FOUND",
+                format!("Переменная {} не найдена", variable_id),
+            )
+        })?;
 
         let input_pin = operation
             .pins
             .iter()
             .find(|pin| {
-                pin.direction == IrPinDirection::Input
-                    && pin.data_type != IrType::Execution
+                pin.direction == IrPinDirection::Input && pin.data_type != IrType::Execution
             })
             .cloned()
             .ok_or_else(|| {
@@ -626,17 +455,9 @@ impl PawnControlFlowEmitter {
             ));
         }
 
-        let expression = self.resolve_input_pin(
-            operation,
-            &input_pin.id,
-        )?;
+        let expression = self.resolve_input_pin(operation, &input_pin.id)?;
 
-        let value = self.write_expression_value(
-            writer,
-            operation,
-            &expression,
-            indent,
-        )?;
+        let value = self.write_expression_value(writer, operation, &expression, indent)?;
 
         self.emit_assignment(
             operation,
@@ -662,43 +483,26 @@ impl PawnControlFlowEmitter {
         indent: &str,
     ) -> Result<(), Diagnostic> {
         match data_type {
-            IrType::String => {
-                self.write_operation_line(
-                    writer,
-                    operation,
-                    format!(
-                        "format({}, sizeof {}, \"%s\", {});",
-                        destination,
-                        destination,
-                        value
-                    ),
-                    indent,
-                )
-            }
+            IrType::String => self.write_operation_line(
+                writer,
+                operation,
+                format!(
+                    "format({}, sizeof {}, \"%s\", {});",
+                    destination, destination, value
+                ),
+                indent,
+            ),
 
             IrType::Vector3 | IrType::Vector2 => {
-                let component_count = if data_type == IrType::Vector3 {
-                    3
-                } else {
-                    2
-                };
+                let component_count = if data_type == IrType::Vector3 { 3 } else { 2 };
 
                 for index in 0..component_count {
-                    let component = self.vector_component(
-                        operation,
-                        value,
-                        index,
-                    )?;
+                    let component = self.vector_component(operation, value, index)?;
 
                     self.write_operation_line(
                         writer,
                         operation,
-                        format!(
-                            "{}[{}] = {};",
-                            destination,
-                            index,
-                            component
-                        ),
+                        format!("{}[{}] = {};", destination, index, component),
                         indent,
                     )?;
                 }
@@ -712,18 +516,12 @@ impl PawnControlFlowEmitter {
                 "Нельзя присвоить значение Execution-типа",
             )),
 
-            _ => {
-                self.write_operation_line(
-                    writer,
-                    operation,
-                    format!(
-                        "{} = {};",
-                        destination,
-                        value
-                    ),
-                    indent,
-                )
-            }
+            _ => self.write_operation_line(
+                writer,
+                operation,
+                format!("{} = {};", destination, value),
+                indent,
+            ),
         }
     }
 
@@ -744,10 +542,7 @@ impl PawnControlFlowEmitter {
             .strip_prefix('{')
             .and_then(|value| value.strip_suffix('}'))
         {
-            let components = inner
-                .split(',')
-                .map(str::trim)
-                .collect::<Vec<_>>();
+            let components = inner.split(',').map(str::trim).collect::<Vec<_>>();
 
             return components
                 .get(index)
@@ -757,10 +552,7 @@ impl PawnControlFlowEmitter {
                     self.operation_diagnostic(
                         operation,
                         "VISUAL_BACKEND_INVALID_VECTOR_LITERAL",
-                        format!(
-                            "В Vector Literal отсутствует компонент {}",
-                            index
-                        ),
+                        format!("В Vector Literal отсутствует компонент {}", index),
                     )
                 });
         }
@@ -788,23 +580,13 @@ impl PawnControlFlowEmitter {
     ) -> Result<(), Diagnostic> {
         let Some(function) = self.function.clone() else {
             // Callback SA-MP возвращает значение.
-            self.write_operation_line(
-                writer,
-                operation,
-                "return 1;",
-                indent,
-            )?;
+            self.write_operation_line(writer, operation, "return 1;", indent)?;
 
             return Ok(());
         };
 
         if function.outputs.is_empty() {
-            self.write_operation_line(
-                writer,
-                operation,
-                "return;",
-                indent,
-            )?;
+            self.write_operation_line(writer, operation, "return;", indent)?;
 
             return Ok(());
         }
@@ -824,35 +606,21 @@ impl PawnControlFlowEmitter {
                     self.operation_diagnostic(
                         operation,
                         "VISUAL_BACKEND_RETURN_OUTPUT_NOT_FOUND",
-                        format!(
-                            "Return Node не содержит вход {}",
-                            output.name
-                        ),
+                        format!("Return Node не содержит вход {}", output.name),
                     )
                 })?;
 
-            let expression = self.resolve_input_pin(
-                operation,
-                &input_pin.id,
-            )?;
+            let expression = self.resolve_input_pin(operation, &input_pin.id)?;
 
             if expression.data_type != output.data_type {
                 return Err(self.operation_diagnostic(
                     operation,
                     "VISUAL_BACKEND_RETURN_TYPE_MISMATCH",
-                    format!(
-                        "Return Output {} имеет несовместимый тип",
-                        output.name
-                    ),
+                    format!("Return Output {} имеет несовместимый тип", output.name),
                 ));
             }
 
-            let value = self.write_expression_value(
-                writer,
-                operation,
-                &expression,
-                indent,
-            )?;
+            let value = self.write_expression_value(writer, operation, &expression, indent)?;
 
             self.emit_assignment(
                 operation,
@@ -880,17 +648,11 @@ impl PawnControlFlowEmitter {
                 self.operation_diagnostic(
                     operation,
                     "VISUAL_BACKEND_RETURN_VALUE_NOT_FOUND",
-                    format!(
-                        "Return Node не содержит вход {}",
-                        return_pin.name
-                    ),
+                    format!("Return Node не содержит вход {}", return_pin.name),
                 )
             })?;
 
-        let expression = self.resolve_input_pin(
-            operation,
-            &input_pin.id,
-        )?;
+        let expression = self.resolve_input_pin(operation, &input_pin.id)?;
 
         if expression.data_type != return_pin.data_type {
             return Err(self.operation_diagnostic(
@@ -900,19 +662,9 @@ impl PawnControlFlowEmitter {
             ));
         }
 
-        let value = self.write_expression_value(
-            writer,
-            operation,
-            &expression,
-            indent,
-        )?;
+        let value = self.write_expression_value(writer, operation, &expression, indent)?;
 
-        self.write_operation_line(
-            writer,
-            operation,
-            format!("return {};", value),
-            indent,
-        )
+        self.write_operation_line(writer, operation, format!("return {};", value), indent)
     }
 
     /// Рекурсивный обход Basic Blocks.
@@ -946,12 +698,7 @@ impl PawnControlFlowEmitter {
             ));
         }
 
-        let result = self.emit_block_inner(
-            block_id,
-            writer,
-            indent,
-            active_path,
-        );
+        let result = self.emit_block_inner(block_id, writer, indent, active_path);
 
         active_path.remove(block_id);
 
@@ -975,10 +722,7 @@ impl PawnControlFlowEmitter {
             .ok_or_else(|| {
                 self.diagnostic(
                     "VISUAL_BACKEND_BASIC_BLOCK_NOT_FOUND",
-                    format!(
-                        "Basic Block {} не найден",
-                        block_id.node_id
-                    ),
+                    format!("Basic Block {} не найден", block_id.node_id),
                     Some(&block_id.node_id),
                 )
             })?;
@@ -990,10 +734,7 @@ impl PawnControlFlowEmitter {
             .ok_or_else(|| {
                 self.diagnostic(
                     "VISUAL_BACKEND_OPERATION_NOT_FOUND",
-                    format!(
-                        "Operation {} не найдена",
-                        block_id.node_id
-                    ),
+                    format!("Operation {} не найдена", block_id.node_id),
                     Some(&block_id.node_id),
                 )
             })?;
@@ -1006,68 +747,44 @@ impl PawnControlFlowEmitter {
             ));
         }
 
-        self.emit_operation(
-            &operation,
-            writer,
-            indent,
-        )?;
+        self.emit_operation(&operation, writer, indent)?;
 
         match block.terminator {
             IrTerminator::Jump { target } => {
-                self.emit_block(
-                    &target.block_id,
-                    writer,
-                    indent,
-                    active_path,
-                )
+                self.emit_block(&target.block_id, writer, indent, active_path)
             }
 
             IrTerminator::Branch {
                 condition,
                 then_target,
                 else_target,
-            } => {
-                self.emit_branch(
-                    &operation,
-                    &condition,
-                    then_target.as_ref(),
-                    else_target.as_ref(),
-                    writer,
-                    indent,
-                    active_path,
-                )
-            }
+            } => self.emit_branch(
+                &operation,
+                &condition,
+                then_target.as_ref(),
+                else_target.as_ref(),
+                writer,
+                indent,
+                active_path,
+            ),
 
             IrTerminator::Sequence { targets } => {
                 for target in targets {
-                    self.emit_block(
-                        &target.block_id,
-                        writer,
-                        indent,
-                        active_path,
-                    )?;
+                    self.emit_block(&target.block_id, writer, indent, active_path)?;
                 }
 
                 Ok(())
             }
 
-            IrTerminator::Return => {
-                self.emit_return(
-                    &operation,
-                    writer,
-                    indent,
-                )
-            }
+            IrTerminator::Return => self.emit_return(&operation, writer, indent),
 
             IrTerminator::Exit => Ok(()),
 
-            IrTerminator::Dispatch { .. } => Err(
-                self.operation_diagnostic(
-                    &operation,
-                    "VISUAL_BACKEND_AMBIGUOUS_CONTROL_FLOW",
-                    "Dispatch Terminator пока не поддерживается",
-                ),
-            ),
+            IrTerminator::Dispatch { .. } => Err(self.operation_diagnostic(
+                &operation,
+                "VISUAL_BACKEND_AMBIGUOUS_CONTROL_FLOW",
+                "Dispatch Terminator пока не поддерживается",
+            )),
         }
     }
 
@@ -1096,12 +813,8 @@ impl PawnControlFlowEmitter {
             ));
         }
 
-        let condition_value = self.write_expression_value(
-            writer,
-            operation,
-            &expression,
-            indent,
-        )?;
+        let condition_value =
+            self.write_expression_value(writer, operation, &expression, indent)?;
 
         self.write_operation_line(
             writer,
@@ -1110,12 +823,7 @@ impl PawnControlFlowEmitter {
             indent,
         )?;
 
-        self.write_operation_line(
-            writer,
-            operation,
-            "{",
-            indent,
-        )?;
+        self.write_operation_line(writer, operation, "{", indent)?;
 
         if let Some(target) = then_target {
             self.emit_block(
@@ -1126,27 +834,12 @@ impl PawnControlFlowEmitter {
             )?;
         }
 
-        self.write_operation_line(
-            writer,
-            operation,
-            "}",
-            indent,
-        )?;
+        self.write_operation_line(writer, operation, "}", indent)?;
 
         if let Some(target) = else_target {
-            self.write_operation_line(
-                writer,
-                operation,
-                "else",
-                indent,
-            )?;
+            self.write_operation_line(writer, operation, "else", indent)?;
 
-            self.write_operation_line(
-                writer,
-                operation,
-                "{",
-                indent,
-            )?;
+            self.write_operation_line(writer, operation, "{", indent)?;
 
             self.emit_block(
                 &target.block_id,
@@ -1155,12 +848,7 @@ impl PawnControlFlowEmitter {
                 active_path,
             )?;
 
-            self.write_operation_line(
-                writer,
-                operation,
-                "}",
-                indent,
-            )?;
+            self.write_operation_line(writer, operation, "}", indent)?;
         }
 
         Ok(())
@@ -1180,24 +868,17 @@ mod tests {
 
     #[test]
     fn emits_sequence_in_execution_pin_order() {
-        let lowered = lower_visual_project_json(FIXTURE)
-            .expect("Fixture должен успешно lower-иться");
+        let lowered =
+            lower_visual_project_json(FIXTURE).expect("Fixture должен успешно lower-иться");
 
-        let mut emitter = PawnControlFlowEmitter::new(
-            &lowered.ir,
-            "eventGraph",
-            &lowered.source_map,
-        )
-        .expect("Control Flow Emitter должен создаться");
+        let mut emitter =
+            PawnControlFlowEmitter::new(&lowered.ir, "eventGraph", &lowered.source_map)
+                .expect("Control Flow Emitter должен создаться");
 
         let mut writer = PawnWriter::new();
 
         emitter
-            .emit_entry(
-                "event_init",
-                &mut writer,
-                "    ",
-            )
+            .emit_entry("event_init", &mut writer, "    ")
             .expect("Event Flow должен генерироваться");
 
         let generated = writer.finish();
@@ -1233,17 +914,18 @@ mod tests {
         );
 
         assert!(
-            generated.source_map.iter().any(|mapping| {
-                mapping.source_node_id == "print_0"
-            }),
+            generated
+                .source_map
+                .iter()
+                .any(|mapping| { mapping.source_node_id == "print_0" }),
             "Source Map должен ссылаться на исходный Print Node"
         );
     }
 
     #[test]
     fn emits_branch_with_ref_outputs_and_scalar_returns() {
-        let lowered = lower_visual_project_json(FIXTURE)
-            .expect("Fixture должен успешно lower-иться");
+        let lowered =
+            lower_visual_project_json(FIXTURE).expect("Fixture должен успешно lower-иться");
 
         let mut emitter = PawnControlFlowEmitter::new(
             &lowered.ir,
@@ -1255,11 +937,7 @@ mod tests {
         let mut writer = PawnWriter::new();
 
         emitter
-            .emit_entry(
-                "function_entry",
-                &mut writer,
-                "    ",
-            )
+            .emit_entry("function_entry", &mut writer, "    ")
             .expect("Function Flow должен генерироваться");
 
         let generated = writer.finish();
@@ -1295,16 +973,18 @@ mod tests {
         );
 
         assert!(
-            generated.source_map.iter().any(|mapping| {
-                mapping.source_node_id == "function_branch"
-            }),
+            generated
+                .source_map
+                .iter()
+                .any(|mapping| { mapping.source_node_id == "function_branch" }),
             "Условия и блоки Branch должны иметь Source Map"
         );
 
         assert!(
-            generated.source_map.iter().any(|mapping| {
-                mapping.source_node_id == "function_return_true"
-            }),
+            generated
+                .source_map
+                .iter()
+                .any(|mapping| { mapping.source_node_id == "function_return_true" }),
             "Return должен иметь Source Map"
         );
     }
