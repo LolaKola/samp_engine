@@ -52,6 +52,47 @@ impl PawnWriter {
         self.lines.push(String::new());
     }
 
+    /// Добавляет содержимое другого Writer в текущий Writer.
+    ///
+    /// Все SourceMap ranges автоматически смещаются
+    /// относительно текущего количества строк.
+    ///
+    /// Соседние диапазоны одной Operation объединяются,
+    /// если между ними нет разрыва.
+    ///
+    /// Метод нужен для безопасной сборки отдельных модулей:
+    /// - Global declarations;
+    /// - Function modules;
+    /// - Event callbacks;
+    /// - Generated Pawn source.
+    pub fn append(&mut self, mut other: Self) {
+        let line_offset = self.lines.len();
+
+        self.lines.append(&mut other.lines);
+
+        for mut mapping in other.source_map.drain(..) {
+            mapping.generated_line_start += line_offset;
+            mapping.generated_line_end += line_offset;
+
+            if let Some(previous) = self.source_map.last_mut() {
+                let is_same_operation =
+                    previous.operation_id == mapping.operation_id
+                        && previous.source_graph_id == mapping.source_graph_id
+                        && previous.source_node_id == mapping.source_node_id;
+
+                let is_contiguous =
+                    previous.generated_line_end + 1 == mapping.generated_line_start;
+
+                if is_same_operation && is_contiguous {
+                    previous.generated_line_end = mapping.generated_line_end;
+                    continue;
+                }
+            }
+
+            self.source_map.push(mapping);
+        }
+    }
+
     /// Текущий номер следующей генерируемой строки.
     ///
     /// Строки нумеруются с единицы.
@@ -220,5 +261,87 @@ mod tests {
         assert_eq!(generated.source_map[1].generated_line_start, 4);
 
         assert_eq!(generated.source_map[1].generated_line_end, 4);
+    }
+
+    #[test]
+    fn writer_appends_fragments_and_offsets_source_mapping() {
+        let mut writer = PawnWriter::new();
+
+        writer.push_line("#include <a_samp>");
+
+        let mut fragment = PawnWriter::new();
+
+        let operation_id = operation_id();
+        let origin = source_origin();
+
+        fragment.push_mapped_line(
+            "print(\"Fragment\");",
+            &operation_id,
+            &origin,
+        );
+
+        writer.append(fragment);
+
+        let generated = writer.finish();
+
+        assert_eq!(
+            generated.code,
+            "#include <a_samp>\nprint(\"Fragment\");\n"
+        );
+
+        assert_eq!(generated.source_map.len(), 1);
+
+        assert_eq!(
+            generated.source_map[0].generated_line_start,
+            2,
+        );
+
+        assert_eq!(
+            generated.source_map[0].generated_line_end,
+            2,
+        );
+
+        assert_eq!(
+            generated.source_map[0].source_node_id,
+            "print_0",
+        );
+    }
+
+    #[test]
+    fn writer_merges_contiguous_ranges_after_append() {
+        let mut writer = PawnWriter::new();
+
+        let operation_id = operation_id();
+        let origin = source_origin();
+
+        writer.push_mapped_line(
+            "print(\"First\");",
+            &operation_id,
+            &origin,
+        );
+
+        let mut fragment = PawnWriter::new();
+
+        fragment.push_mapped_line(
+            "print(\"Second\");",
+            &operation_id,
+            &origin,
+        );
+
+        writer.append(fragment);
+
+        let generated = writer.finish();
+
+        assert_eq!(generated.source_map.len(), 1);
+
+        assert_eq!(
+            generated.source_map[0].generated_line_start,
+            1,
+        );
+
+        assert_eq!(
+            generated.source_map[0].generated_line_end,
+            2,
+        );
     }
 }
