@@ -388,10 +388,11 @@
       onNextPage={nextPage}
     />
 
-    <button
-      type="button"
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (фокусируемый separator реализует управляемый с клавиатуры resize-разделитель) -->
+    <div
       class="inspector-resizer"
       role="separator"
+      tabindex="0"
       aria-orientation="vertical"
       aria-label="Изменить ширину правой панели"
       aria-valuemin={220}
@@ -403,7 +404,7 @@
       onpointerup={endInspectorResize}
       onpointercancel={endInspectorResize}
       onkeydown={onInspectorResizeKeydown}
-    ></button>
+    ></div>
 
     <div class="asset-inspector">
       <AssetPreview

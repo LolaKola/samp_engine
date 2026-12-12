@@ -1,33 +1,14 @@
 use std::collections::HashMap;
 
 use crate::visual::model::{
-    PinType,
-    VisualFunction,
-    VisualPin,
-    VisualProject,
-    VisualVariable,
-    VariableScope,
+    PinType, VariableScope, VisualFunction, VisualPin, VisualProject, VisualVariable,
 };
 
 use crate::visual::validator::validate_visual_graph_content;
 
 use super::ir::{
-    IrDataInput,
-    IrDataInputSource,
-    IrEdge,
-    IrEdgeKind,
-    IrFunction,
-    IrGraph,
-    IrGraphKind,
-    IrOpcode,
-    IrOperation,
-    IrPin,
-    IrPinDirection,
-    IrType,
-    IrVariable,
-    IrVariableScope,
-    OperationId,
-    VisualIr,
+    IrDataInput, IrDataInputSource, IrEdge, IrEdgeKind, IrFunction, IrGraph, IrGraphKind, IrOpcode,
+    IrOperation, IrPin, IrPinDirection, IrType, IrVariable, IrVariableScope, OperationId, VisualIr,
 };
 
 use super::source_map::{SourceMap, SourceOrigin};
@@ -65,30 +46,20 @@ fn lower_data_inputs(
 
     node.pins
         .iter()
-        .filter(|pin| {
-            pin.direction == PinDirection::Input
-                && pin.pin_type != PinType::Exec
-        })
+        .filter(|pin| pin.direction == PinDirection::Input && pin.pin_type != PinType::Exec)
         .map(|pin| {
             let source = connections
                 .iter()
-                .find(|connection| {
-                    connection.to_node == node.id
-                        && connection.to_pin == pin.id
-                })
-                .map(|connection| {
-                    IrDataInputSource::Connection {
-                        source_node_id: connection.from_node.clone(),
-                        source_pin_id: connection.from_pin.clone(),
-                    }
+                .find(|connection| connection.to_node == node.id && connection.to_pin == pin.id)
+                .map(|connection| IrDataInputSource::Connection {
+                    source_node_id: connection.from_node.clone(),
+                    source_pin_id: connection.from_pin.clone(),
                 })
                 .or_else(|| {
                     node.pin_values
                         .get(&pin.id)
-                        .map(|value| {
-                            IrDataInputSource::Literal {
-                                value: value.clone(),
-                            }
+                        .map(|value| IrDataInputSource::Literal {
+                            value: value.clone(),
                         })
                 })
                 .unwrap_or(IrDataInputSource::Unbound);

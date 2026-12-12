@@ -411,10 +411,11 @@
     {/if}
   </div>
 
-  <button
-    type="button"
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (фокусируемый separator реализует управляемый с клавиатуры resize-разделитель) -->
+  <div
     class="preview-resize-handle"
     role="separator"
+    tabindex="0"
     aria-orientation="horizontal"
     aria-label="Изменить высоту предпросмотра"
     aria-valuemin={220}
@@ -428,7 +429,7 @@
     onkeydown={onPreviewResizeKeydown}
   >
     <span></span>
-  </button>
+  </div>
 
 </section>
 

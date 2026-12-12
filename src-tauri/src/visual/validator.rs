@@ -2719,9 +2719,11 @@ fn analyze_visual_execution_graph(
             .get(from_pin)
             .ok_or_else(|| format!("Не найден исходный Data pin: {context}"))?;
 
-        // if source_pin.0 == "exec" {
-        //     continue;
-        // }
+        // Exec-поток анализируется отдельно.
+        // В граф зависимостей данных должны попадать только Data-соединения.
+        if source_pin.0 == "exec" {
+            continue;
+        }
 
         let targets = data_adjacency.entry(from_node.to_string()).or_default();
 
@@ -3545,6 +3547,10 @@ mod visual_graph_io_tests {
     #[test]
     fn accepts_native_call_without_function_id() {
         let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        // Удаляем исходные соединения, потому что ниже полностью
+        // заменяем набор пинов первого узла.
+        value["eventGraph"]["connections"] = serde_json::json!([]);
 
         let native_node = &mut value["eventGraph"]["nodes"][0];
 

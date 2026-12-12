@@ -186,7 +186,6 @@ pub struct IrPin {
     pub direction: IrPinDirection,
 }
 
-
 /// Источник значения входного Data Pin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IrDataInputSource {
@@ -197,9 +196,7 @@ pub enum IrDataInputSource {
     },
 
     /// Значение задано непосредственно в Visual Graph.
-    Literal {
-        value: String,
-    },
+    Literal { value: String },
 
     /// Вход пока не подключён и не имеет значения по умолчанию.
     Unbound,
@@ -212,7 +209,6 @@ pub struct IrDataInput {
     pub data_type: IrType,
     pub source: IrDataInputSource,
 }
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IrEdgeKind {
@@ -229,7 +225,6 @@ pub struct IrEdge {
     pub to_pin: String,
     pub kind: IrEdgeKind,
 }
-
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct IrOperation {
@@ -248,7 +243,6 @@ pub struct IrOperation {
     pub variable_id: Option<String>,
     pub function_id: Option<String>,
 }
-
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IrGraphKind {
