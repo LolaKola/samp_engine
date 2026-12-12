@@ -1,0 +1,110 @@
+{
+  "valid": [
+    {
+      "type": "integer",
+      "raw": "42",
+      "expected": "42"
+    },
+    {
+      "type": "integer",
+      "raw": "0xFF",
+      "expected": "0xFF"
+    },
+    {
+      "type": "boolean",
+      "raw": "TRUE",
+      "expected": "true"
+    },
+    {
+      "type": "boolean",
+      "raw": " 0 ",
+      "expected": "false"
+    },
+    {
+      "type": "float",
+      "raw": "12",
+      "expected": "12.0"
+    },
+    {
+      "type": "float",
+      "raw": ".5",
+      "expected": "0.5"
+    },
+    {
+      "type": "float",
+      "raw": "-.5",
+      "expected": "-0.5"
+    },
+    {
+      "type": "float",
+      "raw": "1e-3",
+      "expected": "0.001"
+    },
+    {
+      "type": "float",
+      "raw": "12.50",
+      "expected": "12.5"
+    },
+    {
+      "type": "string",
+      "raw": "Welcome to \"Samp Engine\"",
+      "expected": "\"Welcome to \\\"Samp Engine\\\"\""
+    },
+    {
+      "type": "string",
+      "raw": "\"Already escaped\\\" text\"",
+      "expected": "\"Already escaped\\\" text\""
+    },
+    {
+      "type": "string",
+      "raw": "line 1\nline 2\tend",
+      "expected": "\"line 1\\nline 2\\tend\""
+    },
+    {
+      "type": "string",
+      "raw": "nul\u0000byte",
+      "expected": "\"nul\\0byte\""
+    },
+    {
+      "type": "vector",
+      "raw": "1, 2",
+      "expected": "{1.0, 2.0, 0.0}"
+    },
+    {
+      "type": "vector2d",
+      "raw": "5, 7",
+      "expected": "{5.0, 7.0}"
+    },
+    {
+      "type": "vector",
+      "raw": "",
+      "expected": "{0.0, 0.0, 0.0}"
+    }
+  ],
+  "invalid": [
+    {
+      "type": "integer",
+      "raw": "1.5"
+    },
+    {
+      "type": "boolean",
+      "raw": "yes"
+    },
+    {
+      "type": "float",
+      "raw": "NaN"
+    },
+    {
+      "type": "vector",
+      "raw": "1, 2, 3, 4"
+    },
+    {
+      "type": "vector2d",
+      "raw": "1, "
+    },
+    {
+      "type": "exec",
+      "raw": "1"
+    }
+  ]
+}

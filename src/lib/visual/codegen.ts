@@ -24,51 +24,369 @@ function pinById(node: GraphNode, pinId: string) {
   return node.pins.find((p) => p.id === pinId);
 }
 
-function literal(type: PinType, raw?: string): string {
-  const value = (raw ?? defaultValueFor(type)).trim();
+const PAWN_STRING_CAPACITY = 144;
+
+function invalidPawnLiteral(
+  type: PinType,
+  value: string,
+  reason: string
+): never {
+  throw new Error(
+    `Pawn Codegen: invalid ${type} literal "${value}": ${reason}`
+  );
+}
+
+/**
+ * Разворачивает scientific notation в обычную десятичную запись.
+ *
+ * Это важно для совместимости с Rust f64::to_string():
+ * TypeScript String(number) может вернуть 1e-7,
+ * тогда как Rust Display возвращает десятичную запись.
+ */
+function expandPawnScientificNotation(value: string): string {
+  const match = /^(-?)(\d+)(?:\.(\d*))?[eE]([+-]?\d+)$/.exec(value);
+
+  if (!match) {
+    return value;
+  }
+
+  const sign = match[1];
+  const integerPart = match[2];
+  const fractionPart = match[3] ?? '';
+  const exponent = Number(match[4]);
+
+  const digits = integerPart + fractionPart;
+  const decimalPosition = integerPart.length + exponent;
+
+  if (decimalPosition <= 0) {
+    return (
+      sign +
+      '0.' +
+      '0'.repeat(-decimalPosition) +
+      digits
+    );
+  }
+
+  if (decimalPosition >= digits.length) {
+    return (
+      sign +
+      digits +
+      '0'.repeat(decimalPosition - digits.length)
+    );
+  }
+
+  return (
+    sign +
+    digits.slice(0, decimalPosition) +
+    '.' +
+    digits.slice(decimalPosition)
+  );
+}
+
+/**
+ * Нормализует Pawn Integer.
+ *
+ * Сохраняет исходную запись числа после trim.
+ * Поддерживает десятичные int32 и hexadecimal literals.
+ */
+function normalizePawnIntegerLiteral(raw: string): string {
+  const value = raw.trim();
+
+  if (!value) {
+    return invalidPawnLiteral(
+      'integer',
+      value,
+      'Integer literal cannot be empty'
+    );
+  }
+
+  if (/^0[xX][0-9a-fA-F]+$/.test(value)) {
+    return value;
+  }
+
+  if (!/^[+-]?\d+$/.test(value)) {
+    return invalidPawnLiteral(
+      'integer',
+      value,
+      'Expected a decimal integer or hexadecimal literal'
+    );
+  }
+
+  const parsed = Number(value);
+
+  if (
+    !Number.isInteger(parsed) ||
+    parsed < -2147483648 ||
+    parsed > 2147483647
+  ) {
+    return invalidPawnLiteral(
+      'integer',
+      value,
+      'Integer literal is outside the Pawn int32 range'
+    );
+  }
+
+  return value;
+}
+
+/**
+ * Нормализует Pawn Float.
+ *
+ * Поведение синхронизировано с Rust normalize_float_literal:
+ * - проверка корректного числового значения;
+ * - запрет NaN и Infinity;
+ * - нормализация .5 -> 0.5;
+ * - нормализация 12 -> 12.0;
+ * - сохранение отрицательного нуля.
+ */
+function normalizePawnFloatLiteral(raw: string): string {
+  const value = raw.trim();
+
+  if (!value) {
+    return invalidPawnLiteral(
+      'float',
+      value,
+      'Float literal cannot be empty'
+    );
+  }
+
+  const validFloat =
+    /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value);
+
+  if (!validFloat) {
+    return invalidPawnLiteral(
+      'float',
+      value,
+      'Expected a finite decimal floating-point value'
+    );
+  }
+
+  const parsed = Number(value);
+
+  if (!Number.isFinite(parsed)) {
+    return invalidPawnLiteral(
+      'float',
+      value,
+      'Float literal must be finite'
+    );
+  }
+
+  let normalized =
+    parsed === 0 && value.startsWith('-')
+      ? '-0'
+      : expandPawnScientificNotation(parsed.toString());
+
+  if (normalized.startsWith('-.')) {
+    normalized = normalized.replace(/^-\./, '-0.');
+  } else if (normalized.startsWith('+.')) {
+    normalized = normalized.replace(/^\+\./, '0.');
+  } else if (normalized.startsWith('.')) {
+    normalized = `0${normalized}`;
+  }
+
+  if (normalized.endsWith('.')) {
+    normalized += '0';
+  } else if (
+    !normalized.includes('.') &&
+    !/[eE]/.test(normalized)
+  ) {
+    normalized += '.0';
+  }
+
+  return normalized;
+}
+
+/**
+ * Проверяет, является ли значение уже заключённой
+ * в кавычки Pawn string constant.
+ */
+function isQuotedPawnString(value: string): boolean {
+  if (
+    value.length < 2 ||
+    value[0] !== '"' ||
+    value[value.length - 1] !== '"'
+  ) {
+    return false;
+  }
+
+  let index = 1;
+
+  while (index < value.length - 1) {
+    const character = value[index];
+
+    if (character === '\\') {
+      index += 2;
+
+      if (index > value.length - 1) {
+        return false;
+      }
+
+      continue;
+    }
+
+    if (
+      character === '"' ||
+      character === '\n' ||
+      character === '\r'
+    ) {
+      return false;
+    }
+
+    index++;
+  }
+
+  return true;
+}
+
+/**
+ * Форматирует строку как Pawn string literal.
+ *
+ * Не удаляет пробелы по краям: они являются частью
+ * пользовательского строкового значения.
+ */
+function formatPawnStringLiteral(raw: string): string {
+  if (isQuotedPawnString(raw)) {
+    return raw;
+  }
+
+  let result = '"';
+
+  for (const character of raw) {
+    switch (character) {
+      case '\\':
+        result += '\\\\';
+        break;
+
+      case '"':
+        result += '\\"';
+        break;
+
+      case '\n':
+        result += '\\n';
+        break;
+
+      case '\r':
+        result += '\\r';
+        break;
+
+      case '\t':
+        result += '\\t';
+        break;
+
+      case '\0':
+        result += '\\0';
+        break;
+
+      default:
+        result += character;
+        break;
+    }
+  }
+
+  return `${result}"`;
+}
+
+/**
+ * Форматирует Vector / Vector2D.
+ *
+ * Отсутствующие компоненты дополняются нулями.
+ * Лишние и пустые компоненты запрещены.
+ */
+function formatPawnVectorLiteral(
+  raw: string,
+  components: number,
+  type: 'vector' | 'vector2d'
+): string {
+  const value = raw.trim();
+
+  const parts =
+    value.length === 0
+      ? []
+      : value.split(',');
+
+  if (parts.length > components) {
+    return invalidPawnLiteral(
+      type,
+      value,
+      `Expected ${components} components, received ${parts.length}`
+    );
+  }
+
+  const normalized = parts.map((part) =>
+    normalizePawnFloatLiteral(part)
+  );
+
+  while (normalized.length < components) {
+    normalized.push('0.0');
+  }
+
+  return `{${normalized.join(', ')}}`;
+}
+
+/**
+ * Единый публичный контракт Pawn literal formatting.
+ *
+ * Используется TypeScript Codegen и parity tests.
+ * Поведение должно совпадать с Rust format_pawn_literal().
+ */
+export function formatPawnLiteral(
+  type: PinType,
+  raw?: string
+): string {
+  const rawValue = raw ?? defaultValueFor(type);
 
   switch (type) {
-    case 'string':
-      if (value.startsWith('"') && value.endsWith('"')) {
-        return value;
+    case 'exec':
+      return invalidPawnLiteral(
+        type,
+        rawValue,
+        'Execution cannot be used as a Pawn value'
+      );
+
+    case 'integer':
+      return normalizePawnIntegerLiteral(rawValue);
+
+    case 'boolean': {
+      const value = rawValue.trim().toLowerCase();
+
+      if (value === 'true' || value === '1') {
+        return 'true';
       }
 
-      return `"${value
-        .replace(/\\/g, '\\\\')
-        .replace(/"/g, '\\"')
-        .replace(/\r/g, '\\r')
-        .replace(/\n/g, '\\n')}"`;
+      if (value === 'false' || value === '0') {
+        return 'false';
+      }
 
-    case 'boolean':
-      return value === 'true' || value === '1' ? 'true' : 'false';
+      return invalidPawnLiteral(
+        type,
+        value,
+        'Expected true, false, 1 or 0'
+      );
+    }
 
     case 'float':
-      return value.includes('.') ? value : `${value || '0'}.0`;
+      return normalizePawnFloatLiteral(rawValue);
 
-    case 'vector': {
-      const parts = value.split(',').map((part) => part.trim());
+    case 'string':
+      return formatPawnStringLiteral(rawValue);
 
-      while (parts.length < 3) {
-        parts.push('0.0');
-      }
+    case 'vector':
+      return formatPawnVectorLiteral(rawValue, 3, 'vector');
 
-      return `{${parts.slice(0, 3).join(', ')}}`;
-    }
-
-    case 'vector2d': {
-      const parts = value.split(',').map((part) => part.trim());
-
-      while (parts.length < 2) {
-        parts.push('0.0');
-      }
-
-      return `{${parts.slice(0, 2).join(', ')}}`;
-    }
+    case 'vector2d':
+      return formatPawnVectorLiteral(rawValue, 2, 'vector2d');
 
     default:
-      return value || '0';
+      return invalidPawnLiteral(
+        type,
+        rawValue,
+        'Unsupported Pawn literal type'
+      );
   }
 }
+
+// Сохраняем существующие внутренние места вызова генератора.
+const literal = formatPawnLiteral;
 
 function pinDefault(node: GraphNode, pin: Pin, pinDefaults: Record<string, string>): string {
   return pinDefaults[pin.id] ?? node.pinValues?.[pin.id] ?? defaultValueFor(pin.type);
@@ -89,7 +407,7 @@ function tempKey(nodeId: string, pinId: string) {
 function pawnTempDeclaration(pin: Pin, name: string): string {
   switch (pin.type) {
     case 'string':
-      return `new ${name}[144];`;
+      return `new ${name}[${PAWN_STRING_CAPACITY}];`;
 
     case 'float':
       return `new Float:${name};`;
@@ -758,24 +1076,41 @@ function paramDecl(p: Pin, asRef = false): string {
 
 function pawnVarDecl(v: GraphVariable): string {
   const def = v.defaultValue ?? defaultValueFor(v.type);
-  if (v.type === 'string') {
-    const s = literal('string', def);
-    return `new ${v.name}[144] = ${s};`;
+
+  if (v.type === 'exec') {
+    throw new Error(
+      `Pawn Codegen: переменная "${v.name}" не может иметь тип Execution.`
+    );
   }
-  if (v.type === 'vector') {
-    const parts = def.split(',').map((x) => x.trim());
-    while (parts.length < 3) parts.push('0.0');
-    return `new Float:${v.name}[3] = {${parts.slice(0, 3).join(', ')}};`;
+
+  const initializer = formatPawnLiteral(v.type, def);
+
+  switch (v.type) {
+    case 'string':
+      return (
+        `new ${v.name}[${PAWN_STRING_CAPACITY}] = ${initializer};`
+      );
+
+    case 'vector':
+      return `new Float:${v.name}[3] = ${initializer};`;
+
+    case 'vector2d':
+      return `new Float:${v.name}[2] = ${initializer};`;
+
+    case 'float':
+      return `new Float:${v.name} = ${initializer};`;
+
+    case 'boolean':
+      return `new bool:${v.name} = ${initializer};`;
+
+    case 'integer':
+      return `new ${v.name} = ${initializer};`;
+
+    default:
+      throw new Error(
+        `Pawn Codegen: неизвестный тип переменной "${v.name}".`
+      );
   }
-  if (v.type === 'vector2d') {
-    const parts = def.split(',').map((x) => x.trim());
-    while (parts.length < 2) parts.push('0.0');
-    return `new Float:${v.name}[2] = {${parts.slice(0, 2).join(', ')}};`;
-  }
-  if (v.type === 'float') return `new Float:${v.name} = ${def.includes('.') ? def : def + '.0'};`;
-  if (v.type === 'boolean')
-    return `new bool:${v.name} = ${def === 'true' || def === '1' ? 'true' : 'false'};`;
-  return `new ${v.name} = ${def || '0'};`;
 }
 
 function generateFunction(fn: GraphFunction, pinDefaults: Record<string, string>): string[] {

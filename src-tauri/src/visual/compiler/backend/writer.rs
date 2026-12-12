@@ -57,8 +57,7 @@ impl PawnSourceMapping {
             return false;
         };
 
-        generated_line >= self.generated_line_start
-            && generated_line <= self.generated_line_end
+        generated_line >= self.generated_line_start && generated_line <= self.generated_line_end
     }
 }
 
@@ -73,10 +72,7 @@ impl PawnGeneratedSource {
     ///
     /// Column пока намеренно не используется:
     /// текущий SourceMap отслеживает диапазоны строк целиком.
-    pub fn mapping_at_lsp_position(
-        &self,
-        position: SourcePosition,
-    ) -> Option<&PawnSourceMapping> {
+    pub fn mapping_at_lsp_position(&self, position: SourcePosition) -> Option<&PawnSourceMapping> {
         self.source_map
             .iter()
             .find(|mapping| mapping.contains_lsp_line(position.line))
@@ -98,8 +94,7 @@ impl PawnGeneratedSource {
         node_id: &'a str,
     ) -> impl Iterator<Item = &'a PawnSourceMapping> + 'a {
         self.source_map.iter().filter(move |mapping| {
-            mapping.source_graph_id == graph_id
-                && mapping.source_node_id == node_id
+            mapping.source_graph_id == graph_id && mapping.source_node_id == node_id
         })
     }
 
@@ -121,9 +116,7 @@ impl PawnGeneratedSource {
             .location
             .as_ref()
             .filter(|location| location.uri == generated_uri)
-            .and_then(|location| {
-                self.mapping_at_lsp_position(location.range.start)
-            });
+            .and_then(|location| self.mapping_at_lsp_position(location.range.start));
 
         let Some(mapping) = mapping else {
             return diagnostic;
@@ -146,12 +139,7 @@ impl PawnGeneratedSource {
     ) -> Vec<Diagnostic> {
         diagnostics
             .into_iter()
-            .map(|diagnostic| {
-                self.map_diagnostic_to_visual(
-                    diagnostic,
-                    generated_uri,
-                )
-            })
+            .map(|diagnostic| self.map_diagnostic_to_visual(diagnostic, generated_uri))
             .collect()
     }
 }
@@ -207,13 +195,11 @@ impl PawnWriter {
             mapping.generated_line_end += line_offset;
 
             if let Some(previous) = self.source_map.last_mut() {
-                let is_same_operation =
-                    previous.operation_id == mapping.operation_id
-                        && previous.source_graph_id == mapping.source_graph_id
-                        && previous.source_node_id == mapping.source_node_id;
+                let is_same_operation = previous.operation_id == mapping.operation_id
+                    && previous.source_graph_id == mapping.source_graph_id
+                    && previous.source_node_id == mapping.source_node_id;
 
-                let is_contiguous =
-                    previous.generated_line_end + 1 == mapping.generated_line_start;
+                let is_contiguous = previous.generated_line_end + 1 == mapping.generated_line_start;
 
                 if is_same_operation && is_contiguous {
                     previous.generated_line_end = mapping.generated_line_end;
@@ -309,19 +295,11 @@ impl PawnWriter {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        PawnGeneratedSource,
-        PawnWriter,
-    };
+    use super::{PawnGeneratedSource, PawnWriter};
 
     use crate::diagnostics::{
-        Diagnostic,
-        DiagnosticCode,
-        DiagnosticSeverity,
-        DiagnosticSource,
-        SourceLocation,
-        SourcePosition,
-        SourceRange,
+        Diagnostic, DiagnosticCode, DiagnosticSeverity, DiagnosticSource, SourceLocation,
+        SourcePosition, SourceRange,
     };
 
     use crate::visual::compiler::ir::OperationId;
@@ -419,37 +397,21 @@ mod tests {
         let operation_id = operation_id();
         let origin = source_origin();
 
-        fragment.push_mapped_line(
-            "print(\"Fragment\");",
-            &operation_id,
-            &origin,
-        );
+        fragment.push_mapped_line("print(\"Fragment\");", &operation_id, &origin);
 
         writer.append(fragment);
 
         let generated = writer.finish();
 
-        assert_eq!(
-            generated.code,
-            "#include <a_samp>\nprint(\"Fragment\");\n"
-        );
+        assert_eq!(generated.code, "#include <a_samp>\nprint(\"Fragment\");\n");
 
         assert_eq!(generated.source_map.len(), 1);
 
-        assert_eq!(
-            generated.source_map[0].generated_line_start,
-            2,
-        );
+        assert_eq!(generated.source_map[0].generated_line_start, 2,);
 
-        assert_eq!(
-            generated.source_map[0].generated_line_end,
-            2,
-        );
+        assert_eq!(generated.source_map[0].generated_line_end, 2,);
 
-        assert_eq!(
-            generated.source_map[0].source_node_id,
-            "print_0",
-        );
+        assert_eq!(generated.source_map[0].source_node_id, "print_0",);
     }
 
     #[test]
@@ -459,19 +421,11 @@ mod tests {
         let operation_id = operation_id();
         let origin = source_origin();
 
-        writer.push_mapped_line(
-            "print(\"First\");",
-            &operation_id,
-            &origin,
-        );
+        writer.push_mapped_line("print(\"First\");", &operation_id, &origin);
 
         let mut fragment = PawnWriter::new();
 
-        fragment.push_mapped_line(
-            "print(\"Second\");",
-            &operation_id,
-            &origin,
-        );
+        fragment.push_mapped_line("print(\"Second\");", &operation_id, &origin);
 
         writer.append(fragment);
 
@@ -479,15 +433,9 @@ mod tests {
 
         assert_eq!(generated.source_map.len(), 1);
 
-        assert_eq!(
-            generated.source_map[0].generated_line_start,
-            1,
-        );
+        assert_eq!(generated.source_map[0].generated_line_start, 1,);
 
-        assert_eq!(
-            generated.source_map[0].generated_line_end,
-            2,
-        );
+        assert_eq!(generated.source_map[0].generated_line_end, 2,);
     }
 
     // ========================================================================
@@ -502,11 +450,7 @@ mod tests {
 
         writer.push_line("#include <a_samp>");
 
-        writer.push_mapped_line(
-            "if (playerid == INVALID_PLAYER_ID)",
-            &operation_id,
-            &origin,
-        );
+        writer.push_mapped_line("if (playerid == INVALID_PLAYER_ID)", &operation_id, &origin);
 
         writer.push_blank_line();
 
@@ -521,18 +465,11 @@ mod tests {
         writer.finish()
     }
 
-    fn compiler_diagnostic(
-        uri: &str,
-        line: u32,
-        character: u32,
-    ) -> Diagnostic {
+    fn compiler_diagnostic(uri: &str, line: u32, character: u32) -> Diagnostic {
         let position = SourcePosition::new(line, character);
 
-        let location = SourceLocation::new(
-            uri,
-            SourceRange::empty(position),
-        )
-        .expect("Compiler diagnostic должен иметь корректный URI");
+        let location = SourceLocation::new(uri, SourceRange::empty(position))
+            .expect("Compiler diagnostic должен иметь корректный URI");
 
         Diagnostic::new(
             DiagnosticSeverity::Error,
@@ -552,20 +489,11 @@ mod tests {
             .mapping_at_lsp_position(SourcePosition::new(1, 0))
             .expect("LSP line 1 должна находить Pawn mapping");
 
-        assert_eq!(
-            mapping.source_graph_id,
-            "eventGraph",
-        );
+        assert_eq!(mapping.source_graph_id, "eventGraph",);
 
-        assert_eq!(
-            mapping.source_node_id,
-            "print_0",
-        );
+        assert_eq!(mapping.source_node_id, "print_0",);
 
-        assert_eq!(
-            mapping.generated_line_start,
-            2,
-        );
+        assert_eq!(mapping.generated_line_start, 2,);
     }
 
     #[test]
@@ -594,10 +522,7 @@ mod tests {
         let generated = generated_source_with_multiple_ranges();
 
         let mappings = generated
-            .mappings_for_source_node(
-                "eventGraph",
-                "print_0",
-            )
+            .mappings_for_source_node("eventGraph", "print_0")
             .collect::<Vec<_>>();
 
         assert_eq!(
@@ -606,25 +531,13 @@ mod tests {
             "Один Visual Node может создавать несколько диапазонов"
         );
 
-        assert_eq!(
-            mappings[0].generated_line_start,
-            2,
-        );
+        assert_eq!(mappings[0].generated_line_start, 2,);
 
-        assert_eq!(
-            mappings[0].generated_line_end,
-            2,
-        );
+        assert_eq!(mappings[0].generated_line_end, 2,);
 
-        assert_eq!(
-            mappings[1].generated_line_start,
-            5,
-        );
+        assert_eq!(mappings[1].generated_line_start, 5,);
 
-        assert_eq!(
-            mappings[1].generated_line_end,
-            5,
-        );
+        assert_eq!(mappings[1].generated_line_end, 5,);
     }
 
     #[test]
@@ -633,39 +546,21 @@ mod tests {
 
         let uri = "file:///gamemodes/test.pwn";
 
-        let diagnostic = compiler_diagnostic(
-            uri,
-            1,
-            5,
-        );
+        let diagnostic = compiler_diagnostic(uri, 1, 5);
 
-        let mapped = generated.map_diagnostic_to_visual(
-            diagnostic,
-            uri,
-        );
+        let mapped = generated.map_diagnostic_to_visual(diagnostic, uri);
 
-        assert_eq!(
-            mapped.graph_id.as_deref(),
-            Some("eventGraph"),
-        );
+        assert_eq!(mapped.graph_id.as_deref(), Some("eventGraph"),);
+
+        assert_eq!(mapped.node_id.as_deref(), Some("print_0"),);
+
+        assert_eq!(mapped.code.as_str(), "PAWNCC_ERROR",);
+
+        assert_eq!(mapped.message, "Invalid expression",);
 
         assert_eq!(
-            mapped.node_id.as_deref(),
-            Some("print_0"),
-        );
-
-        assert_eq!(
-            mapped.code.as_str(),
-            "PAWNCC_ERROR",
-        );
-
-        assert_eq!(
-            mapped.message,
-            "Invalid expression",
-        );
-
-        assert_eq!(
-            mapped.location
+            mapped
+                .location
                 .as_ref()
                 .map(|location| location.uri.as_str()),
             Some(uri),
@@ -677,16 +572,9 @@ mod tests {
     fn does_not_map_diagnostics_from_another_document() {
         let generated = generated_source_with_multiple_ranges();
 
-        let diagnostic = compiler_diagnostic(
-            "file:///gamemodes/another.pwn",
-            1,
-            0,
-        );
+        let diagnostic = compiler_diagnostic("file:///gamemodes/another.pwn", 1, 0);
 
-        let mapped = generated.map_diagnostic_to_visual(
-            diagnostic,
-            "file:///gamemodes/test.pwn",
-        );
+        let mapped = generated.map_diagnostic_to_visual(diagnostic, "file:///gamemodes/test.pwn");
 
         assert!(
             mapped.graph_id.is_none(),
@@ -711,35 +599,26 @@ mod tests {
             compiler_diagnostic(uri, 4, 0),
         ];
 
-        let mapped = generated.map_diagnostics_to_visual(
-            diagnostics,
-            uri,
-        );
+        let mapped = generated.map_diagnostics_to_visual(diagnostics, uri);
 
         assert_eq!(mapped.len(), 3);
 
-        assert_eq!(
-            mapped[0].node_id.as_deref(),
-            Some("print_0"),
-        );
+        assert_eq!(mapped[0].node_id.as_deref(), Some("print_0"),);
 
         assert!(
             mapped[1].node_id.is_none(),
             "Диагностика на незамапленной строке должна остаться без Node"
         );
 
-        assert_eq!(
-            mapped[2].node_id.as_deref(),
-            Some("print_0"),
-        );
+        assert_eq!(mapped[2].node_id.as_deref(), Some("print_0"),);
     }
 
     #[test]
     fn serializes_and_deserializes_generated_source_with_source_map() {
         let generated = generated_source_with_multiple_ranges();
 
-        let serialized = serde_json::to_string(&generated)
-            .expect("Generated Source должен сериализоваться");
+        let serialized =
+            serde_json::to_string(&generated).expect("Generated Source должен сериализоваться");
 
         assert!(
             serialized.contains("\"sourceMap\""),
@@ -757,12 +636,10 @@ mod tests {
         );
 
         let deserialized: PawnGeneratedSource =
-            serde_json::from_str(&serialized)
-                .expect("Generated Source должен десериализоваться");
+            serde_json::from_str(&serialized).expect("Generated Source должен десериализоваться");
 
         assert_eq!(
-            deserialized,
-            generated,
+            deserialized, generated,
             "После сериализации Source и SourceMap должны сохраняться"
         );
     }

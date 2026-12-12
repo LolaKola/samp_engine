@@ -11,17 +11,7 @@ use crate::visual::model::{PinDirection, PinType, VisualNode};
 /// - связывания SourceMap;
 /// - трассировки сгенерированного Pawn-кода;
 /// - передачи mapping-информации через Tauri.
-#[derive(
-    Debug,
-    Clone,
-    PartialEq,
-    Eq,
-    Hash,
-    PartialOrd,
-    Ord,
-    Serialize,
-    Deserialize,
-)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OperationId {
     pub graph_id: String,

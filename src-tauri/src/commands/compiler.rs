@@ -2,21 +2,14 @@ use std::path::{Path, PathBuf};
 
 use tauri::{AppHandle, State};
 
-use crate::compile::{
-    compile_pwn,
-    file_path_to_uri,
-    CompileResult,
-};
+use crate::compile::{compile_pwn, file_path_to_uri, CompileResult};
 use crate::project::{
     append_log, find_pawncc_near, resolve_pawncc, resolve_project_directory_path,
     resolve_project_file_path,
 };
 use crate::{resource_include_dir, AppState};
 
-use crate::visual::compiler::backend::{
-    PawnGeneratedSource,
-    PawnSourceMapping,
-};
+use crate::visual::compiler::backend::{PawnGeneratedSource, PawnSourceMapping};
 
 // ============================================================================
 // SOURCE MAP VALIDATION
@@ -45,10 +38,7 @@ fn validate_generated_source_for_compile(
         {
             return Err(format!(
                 "SourceMap содержит недопустимый диапазон #{}: {}..{} при {} строках",
-                index,
-                mapping.generated_line_start,
-                mapping.generated_line_end,
-                line_count,
+                index, mapping.generated_line_start, mapping.generated_line_end, line_count,
             ));
         }
 
@@ -62,9 +52,7 @@ fn validate_generated_source_for_compile(
             ));
         }
 
-        if mapping.source_graph_id.trim().is_empty()
-            || mapping.source_node_id.trim().is_empty()
-        {
+        if mapping.source_graph_id.trim().is_empty() || mapping.source_node_id.trim().is_empty() {
             return Err(format!(
                 "SourceMap содержит пустой Graph или Node ID в диапазоне #{}",
                 index,
@@ -85,11 +73,9 @@ fn validate_generated_source_for_compile(
     })?;
 
     if current_source.as_slice() != generated_source.code.as_bytes() {
-        return Err(
-            "Pawn Source изменился после генерации SourceMap. \
+        return Err("Pawn Source изменился после генерации SourceMap. \
              Повторно сгенерируй код перед компиляцией с SourceMap."
-                .to_string(),
-        );
+            .to_string());
     }
 
     Ok(())
@@ -106,20 +92,16 @@ fn attach_visual_source_map(
 ) -> Result<(), String> {
     let source_path = source_path.to_string_lossy();
 
-    let generated_uri = file_path_to_uri(&source_path)
-        .ok_or_else(|| {
-            format!(
-                "Не удалось создать file URI для Generated Pawn Source: {}",
-                source_path,
-            )
-        })?;
+    let generated_uri = file_path_to_uri(&source_path).ok_or_else(|| {
+        format!(
+            "Не удалось создать file URI для Generated Pawn Source: {}",
+            source_path,
+        )
+    })?;
 
     let diagnostics = std::mem::take(&mut result.diagnostics);
 
-    result.diagnostics = generated_source.map_diagnostics_to_visual(
-        diagnostics,
-        &generated_uri,
-    );
+    result.diagnostics = generated_source.map_diagnostics_to_visual(diagnostics, &generated_uri);
 
     Ok(())
 }
@@ -226,11 +208,7 @@ fn compile_script_internal(
     // SOURCE FILE
     // ------------------------------------------------------------------------
 
-    let source = resolve_project_file_path(
-        &root_pb,
-        source_rel,
-        false,
-    )?;
+    let source = resolve_project_file_path(&root_pb, source_rel, false)?;
 
     // ------------------------------------------------------------------------
     // SOURCE MAP CONSISTENCY
@@ -241,30 +219,20 @@ fn compile_script_internal(
     //
 
     if let Some(generated_source) = generated_source {
-        validate_generated_source_for_compile(
-            &source,
-            generated_source,
-        )?;
+        validate_generated_source_for_compile(&source, generated_source)?;
     }
 
     // ------------------------------------------------------------------------
     // OUTPUT FILE
     // ------------------------------------------------------------------------
 
-    let output_rel = PathBuf::from(source_rel)
-        .with_extension("amx");
+    let output_rel = PathBuf::from(source_rel).with_extension("amx");
 
     let output_rel = output_rel
         .to_str()
-        .ok_or_else(|| {
-            "Некорректный путь выходного AMX".to_string()
-        })?;
+        .ok_or_else(|| "Некорректный путь выходного AMX".to_string())?;
 
-    let _output = resolve_project_file_path(
-        &root_pb,
-        output_rel,
-        true,
-    )?;
+    let _output = resolve_project_file_path(&root_pb, output_rel, true)?;
 
     // ------------------------------------------------------------------------
     // INCLUDE DIRECTORIES
@@ -272,24 +240,14 @@ fn compile_script_internal(
 
     let mut incs: Vec<PathBuf> = Vec::new();
 
-    let mut requested_includes = vec![
-        "pawno/include".to_string(),
-    ];
+    let mut requested_includes = vec!["pawno/include".to_string()];
 
-    requested_includes.extend(
-        include_paths.iter().cloned(),
-    );
+    requested_includes.extend(include_paths.iter().cloned());
 
-    requested_includes.push(
-        "includes".to_string(),
-    );
+    requested_includes.push("includes".to_string());
 
     for relative in requested_includes {
-        let path = resolve_project_directory_path(
-            &root_pb,
-            &relative,
-            true,
-        )?;
+        let path = resolve_project_directory_path(&root_pb, &relative, true)?;
 
         // Несуществующие конечные каталоги пропускаем.
         if path.is_dir() && !incs.contains(&path) {
@@ -304,14 +262,10 @@ fn compile_script_internal(
     if let Some(bundled) = resource_include_dir(app) {
         let bundled = bundled
             .canonicalize()
-            .map_err(|error| {
-                format!("Ошибка bundled includes: {error}")
-            })?;
+            .map_err(|error| format!("Ошибка bundled includes: {error}"))?;
 
         if !bundled.is_dir() {
-            return Err(
-                "Bundled include path не является папкой".into(),
-            );
+            return Err("Bundled include path не является папкой".into());
         }
 
         if !incs.contains(&bundled) {
@@ -325,56 +279,32 @@ fn compile_script_internal(
 
     let requested_pawncc = PathBuf::from(pawncc_path);
 
-    let pawncc_candidate = resolve_pawncc(
-        &root_pb,
-        pawncc_path,
-    );
+    let pawncc_candidate = resolve_pawncc(&root_pb, pawncc_path);
 
     let pawncc = pawncc_candidate
         .canonicalize()
-        .map_err(|error| {
-            format!(
-                "Не удалось найти pawncc: {error}"
-            )
-        })?;
+        .map_err(|error| format!("Не удалось найти pawncc: {error}"))?;
 
-    if !requested_pawncc.is_absolute()
-        && !pawncc.starts_with(&root_pb)
-    {
-        return Err(
-            "Относительный путь pawncc должен находиться внутри проекта"
-                .into(),
-        );
+    if !requested_pawncc.is_absolute() && !pawncc.starts_with(&root_pb) {
+        return Err("Относительный путь pawncc должен находиться внутри проекта".into());
     }
 
     if !pawncc.is_file() {
-        return Err(format!(
-            "Файл pawncc не найден: {}",
-            pawncc.display(),
-        ));
+        return Err(format!("Файл pawncc не найден: {}", pawncc.display(),));
     }
 
     // ------------------------------------------------------------------------
     // COMPILATION
     // ------------------------------------------------------------------------
 
-    let mut result = compile_pwn(
-        &pawncc,
-        &source,
-        &incs,
-        extra_args,
-    )?;
+    let mut result = compile_pwn(&pawncc, &source, &incs, extra_args)?;
 
     // ------------------------------------------------------------------------
     // SOURCE MAP RESOLUTION
     // ------------------------------------------------------------------------
 
     if let Some(generated_source) = generated_source {
-        attach_visual_source_map(
-            &mut result,
-            &source,
-            generated_source,
-        )?;
+        attach_visual_source_map(&mut result, &source, generated_source)?;
     }
 
     // ------------------------------------------------------------------------
@@ -388,26 +318,14 @@ fn compile_script_internal(
         result.output_amx,
     );
 
-    let _ = append_log(
-        &root_pb,
-        "compile.log",
-        &log_line,
-    );
+    let _ = append_log(&root_pb, "compile.log", &log_line);
 
     if !result.stdout.is_empty() {
-        let _ = append_log(
-            &root_pb,
-            "compile.log",
-            &result.stdout,
-        );
+        let _ = append_log(&root_pb, "compile.log", &result.stdout);
     }
 
     if !result.stderr.is_empty() {
-        let _ = append_log(
-            &root_pb,
-            "compile.log",
-            &result.stderr,
-        );
+        let _ = append_log(&root_pb, "compile.log", &result.stderr);
     }
 
     Ok(result)
@@ -439,32 +357,18 @@ pub fn detect_pawncc(
 
 #[cfg(test)]
 mod source_map_tests {
-    use super::{
-        attach_visual_source_map,
-        validate_generated_source_for_compile,
-    };
+    use super::{attach_visual_source_map, validate_generated_source_for_compile};
 
     use std::path::Path;
 
-    use crate::compile::{
-        file_path_to_uri,
-        CompileResult,
-    };
+    use crate::compile::{file_path_to_uri, CompileResult};
 
     use crate::diagnostics::{
-        Diagnostic,
-        DiagnosticCode,
-        DiagnosticSeverity,
-        DiagnosticSource,
-        SourceLocation,
-        SourcePosition,
-        SourceRange,
+        Diagnostic, DiagnosticCode, DiagnosticSeverity, DiagnosticSource, SourceLocation,
+        SourcePosition, SourceRange,
     };
 
-    use crate::visual::compiler::backend::{
-        PawnGeneratedSource,
-        PawnSourceMapping,
-    };
+    use crate::visual::compiler::backend::{PawnGeneratedSource, PawnSourceMapping};
 
     use crate::visual::compiler::ir::OperationId;
 
@@ -492,21 +396,19 @@ mod source_map_tests {
             )
             .to_string(),
 
-            source_map: vec![
-                PawnSourceMapping {
-                    generated_line_start: 5,
-                    generated_line_end: 5,
+            source_map: vec![PawnSourceMapping {
+                generated_line_start: 5,
+                generated_line_end: 5,
 
-                    operation_id: OperationId {
-                        graph_id: graph_id.clone(),
-                        node_id: node_id.clone(),
-                        ordinal: 0,
-                    },
-
-                    source_graph_id: graph_id,
-                    source_node_id: node_id,
+                operation_id: OperationId {
+                    graph_id: graph_id.clone(),
+                    node_id: node_id.clone(),
+                    ordinal: 0,
                 },
-            ],
+
+                source_graph_id: graph_id,
+                source_node_id: node_id,
+            }],
         }
     }
 
@@ -545,30 +447,19 @@ mod source_map_tests {
 
     #[test]
     fn attaches_visual_context_to_pawncc_diagnostics() {
-        let source_path = Path::new(
-            r"C:\Projects\Samp Engine\gamemodes\main.pwn",
-        );
+        let source_path = Path::new(r"C:\Projects\Samp Engine\gamemodes\main.pwn");
 
-        let source_uri = file_path_to_uri(
-            &source_path.to_string_lossy(),
-        )
-        .expect("Windows source path должен преобразовываться в file URI");
+        let source_uri = file_path_to_uri(&source_path.to_string_lossy())
+            .expect("Windows source path должен преобразовываться в file URI");
 
         let generated = generated_source();
 
         let mut result = compiler_result(&source_uri);
 
-        attach_visual_source_map(
-            &mut result,
-            source_path,
-            &generated,
-        )
-        .expect("SourceMap должен обогащать диагностики");
+        attach_visual_source_map(&mut result, source_path, &generated)
+            .expect("SourceMap должен обогащать диагностики");
 
-        assert_eq!(
-            result.diagnostics.len(),
-            1,
-        );
+        assert_eq!(result.diagnostics.len(), 1,);
 
         let diagnostic = &result.diagnostics[0];
 
@@ -577,23 +468,15 @@ mod source_map_tests {
             Some("function:fn_calculate_score"),
         );
 
-        assert_eq!(
-            diagnostic.node_id.as_deref(),
-            Some("function_branch"),
-        );
+        assert_eq!(diagnostic.node_id.as_deref(), Some("function_branch"),);
+
+        assert_eq!(diagnostic.code.as_str(), "PAWNCC_ERROR",);
+
+        assert_eq!(diagnostic.message, "Invalid expression",);
 
         assert_eq!(
-            diagnostic.code.as_str(),
-            "PAWNCC_ERROR",
-        );
-
-        assert_eq!(
-            diagnostic.message,
-            "Invalid expression",
-        );
-
-        assert_eq!(
-            diagnostic.location
+            diagnostic
+                .location
                 .as_ref()
                 .map(|location| location.uri.as_str()),
             Some(source_uri.as_str()),
@@ -607,47 +490,30 @@ mod source_map_tests {
 
     #[test]
     fn rejects_source_map_when_generated_file_was_modified() {
-        let source_path = std::env::temp_dir().join(
-            format!(
-                "samp_engine_source_map_test_{}.pwn",
-                std::process::id(),
-            ),
-        );
+        let source_path = std::env::temp_dir().join(format!(
+            "samp_engine_source_map_test_{}.pwn",
+            std::process::id(),
+        ));
 
         let generated = generated_source();
 
         // Удаляем остаток от возможного предыдущего прерванного теста.
         let _ = std::fs::remove_file(&source_path);
 
-        std::fs::write(
-            &source_path,
-            generated.code.as_bytes(),
-        )
-        .expect("Test Pawn Source должен записываться");
+        std::fs::write(&source_path, generated.code.as_bytes())
+            .expect("Test Pawn Source должен записываться");
 
         assert!(
-            validate_generated_source_for_compile(
-                &source_path,
-                &generated,
-            )
-            .is_ok(),
+            validate_generated_source_for_compile(&source_path, &generated,).is_ok(),
             "Неизменённый Pawn Source должен проходить проверку",
         );
 
         // Изменяем файл после генерации SourceMap.
-        std::fs::write(
-            &source_path,
-            b"// Modified source\nmain() {}\n",
-        )
-        .expect("Изменённый Pawn Source должен записываться");
+        std::fs::write(&source_path, b"// Modified source\nmain() {}\n")
+            .expect("Изменённый Pawn Source должен записываться");
 
-        let error = validate_generated_source_for_compile(
-            &source_path,
-            &generated,
-        )
-        .expect_err(
-            "Устаревший SourceMap должен отклоняться",
-        );
+        let error = validate_generated_source_for_compile(&source_path, &generated)
+            .expect_err("Устаревший SourceMap должен отклоняться");
 
         assert!(
             error.contains("изменился после генерации SourceMap"),
@@ -667,13 +533,8 @@ mod source_map_tests {
 
         generated.source_map[0].generated_line_end = 10_000;
 
-        let error = validate_generated_source_for_compile(
-            Path::new("unused.pwn"),
-            &generated,
-        )
-        .expect_err(
-            "Диапазон за пределами Generated Source должен отклоняться",
-        );
+        let error = validate_generated_source_for_compile(Path::new("unused.pwn"), &generated)
+            .expect_err("Диапазон за пределами Generated Source должен отклоняться");
 
         assert!(
             error.contains("недопустимый диапазон"),
@@ -689,16 +550,10 @@ mod source_map_tests {
     fn rejects_source_map_with_mismatched_operation_identity() {
         let mut generated = generated_source();
 
-        generated.source_map[0].operation_id.node_id =
-            "another_node".to_string();
+        generated.source_map[0].operation_id.node_id = "another_node".to_string();
 
-        let error = validate_generated_source_for_compile(
-            Path::new("unused.pwn"),
-            &generated,
-        )
-        .expect_err(
-            "Несовпадающий OperationId должен отклоняться",
-        );
+        let error = validate_generated_source_for_compile(Path::new("unused.pwn"), &generated)
+            .expect_err("Несовпадающий OperationId должен отклоняться");
 
         assert!(
             error.contains("несовпадающий OperationId"),

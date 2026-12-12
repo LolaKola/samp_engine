@@ -11,6 +11,7 @@ import { createServer } from 'vite';
 
 let vite;
 let generatePawnCode;
+let formatPawnLiteral;
 
 const fixtureContent = await readFile(
   new URL(
@@ -21,6 +22,81 @@ const fixtureContent = await readFile(
 );
 
 const fixture = JSON.parse(fixtureContent);
+
+const pawnLiteralFixtureContent = await readFile(
+  new URL(
+    './fixtures/pawn-literal-parity.json',
+    import.meta.url
+  ),
+  'utf8'
+);
+
+const pawnLiteralFixture = JSON.parse(
+  pawnLiteralFixtureContent
+);
+
+before(async () => {
+  vite = await createServer({
+    configFile: false,
+    root: process.cwd(),
+    server: {
+      middlewareMode: true
+    },
+    appType: 'custom'
+  });
+
+  const codegenModule = await vite.ssrLoadModule(
+    '/src/lib/visual/codegen.ts'
+  );
+
+  generatePawnCode = codegenModule.generatePawnCode;
+  formatPawnLiteral = codegenModule.formatPawnLiteral;
+});
+
+after(async () => {
+  if (vite) {
+    await vite.close();
+  }
+});
+
+// ============================================================================
+// SHARED RUST / TYPESCRIPT PAWN LITERAL PARITY
+// ============================================================================
+
+test(
+  'matches shared Pawn literal parity fixture',
+  () => {
+    assert.equal(
+      typeof formatPawnLiteral,
+      'function',
+      'TypeScript Codegen должен экспортировать formatPawnLiteral'
+    );
+
+    for (const sample of pawnLiteralFixture.valid) {
+      const actual = formatPawnLiteral(
+        sample.type,
+        sample.raw
+      );
+
+      assert.equal(
+        actual,
+        sample.expected,
+        `Некорректное форматирование ${sample.type}: ${JSON.stringify(sample.raw)}`
+      );
+    }
+
+    for (const sample of pawnLiteralFixture.invalid) {
+      assert.throws(
+        () => formatPawnLiteral(
+          sample.type,
+          sample.raw
+        ),
+        undefined,
+        `Некорректный ${sample.type} literal должен отклоняться: ${JSON.stringify(sample.raw)}`
+      );
+    }
+  }
+);
 
 before(async () => {
   vite = await createServer({

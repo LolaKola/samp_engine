@@ -6,10 +6,7 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::codegen_rs;
 
-use crate::visual::compiler::backend::{
-    PawnGeneratedSource,
-    PawnSourceGenerator,
-};
+use crate::visual::compiler::backend::{PawnGeneratedSource, PawnSourceGenerator};
 
 use crate::visual::compiler::lowering::lower_visual_project_json;
 
@@ -150,11 +147,7 @@ pub fn generate_pawn_with_source_map_from_json(
     // PAWN SOURCE GENERATION
     // ------------------------------------------------------------------------
 
-    PawnSourceGenerator::generate(
-        &lowered.ir,
-        &lowered.source_map,
-    )
-    .map_err(|diagnostics| {
+    PawnSourceGenerator::generate(&lowered.ir, &lowered.source_map).map_err(|diagnostics| {
         diagnostics
             .into_iter()
             .map(|diagnostic| {
@@ -163,18 +156,11 @@ pub fn generate_pawn_with_source_map_from_json(
                     diagnostic.node_id.as_deref(),
                 ) {
                     (Some(graph_id), Some(node_id)) => {
-                        format!(
-                            " [graph={}, node={}]",
-                            graph_id,
-                            node_id
-                        )
+                        format!(" [graph={}, node={}]", graph_id, node_id)
                     }
 
                     (Some(graph_id), None) => {
-                        format!(
-                            " [graph={}]",
-                            graph_id
-                        )
+                        format!(" [graph={}]", graph_id)
                     }
 
                     _ => String::new(),

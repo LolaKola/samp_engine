@@ -1,14 +1,7 @@
 use std::collections::HashSet;
 
 use super::super::ir::{
-    IrBlockId,
-    IrFunction,
-    IrGraph,
-    IrGraphKind,
-    IrOpcode,
-    IrTerminator,
-    IrType,
-    VisualIr,
+    IrBlockId, IrFunction, IrGraph, IrGraphKind, IrOpcode, IrTerminator, IrType, VisualIr,
 };
 
 use super::super::source_map::SourceMap;
@@ -17,11 +10,7 @@ use super::backend_diagnostic;
 
 use super::control_flow::PawnControlFlowEmitter;
 
-use super::types::{
-    emit_function_signature,
-    emit_variable_declaration,
-    format_pawn_literal,
-};
+use super::types::{emit_function_signature, emit_variable_declaration, format_pawn_literal};
 
 use super::writer::PawnWriter;
 
@@ -66,12 +55,7 @@ impl PawnFunctionModuleEmitter {
                 module_writer.push_blank_line();
             }
 
-            Self::emit_function(
-                ir,
-                function,
-                source_map,
-                &mut module_writer,
-            )?;
+            Self::emit_function(ir, function, source_map, &mut module_writer)?;
         }
 
         // Атомарно добавляем готовый Function Module.
@@ -111,8 +95,7 @@ impl PawnFunctionModuleEmitter {
                     "VISUAL_BACKEND_FUNCTION_GRAPH_NOT_FOUND",
                     format!(
                         "Для функции {} отсутствует Function Graph {}",
-                        function.name,
-                        graph_id
+                        function.name, graph_id
                     ),
                 )]
             })?;
@@ -146,17 +129,12 @@ impl PawnFunctionModuleEmitter {
         let entry_operation = graph
             .operations
             .iter()
-            .find(|operation| {
-                operation.source_node_id == entry_block.node_id
-            })
+            .find(|operation| operation.source_node_id == entry_block.node_id)
             .ok_or_else(|| {
                 vec![Self::diagnostic(
                     &graph_id,
                     "VISUAL_BACKEND_FUNCTION_ENTRY_NOT_FOUND",
-                    format!(
-                        "Entry Operation {} не найдена",
-                        entry_block.node_id
-                    ),
+                    format!("Entry Operation {} не найдена", entry_block.node_id),
                 )]
             })?;
 
@@ -176,29 +154,18 @@ impl PawnFunctionModuleEmitter {
         // -----------------------------------------------------------------
 
         let signature = emit_function_signature(function)
-            .map_err(|diagnostic| {
-                vec![diagnostic.with_graph_context(
-                    graph_id.clone(),
-                    None,
-                )]
-            })?;
+            .map_err(|diagnostic| vec![diagnostic.with_graph_context(graph_id.clone(), None)])?;
 
         // -----------------------------------------------------------------
         // LOCAL VARIABLES
         // -----------------------------------------------------------------
 
-        let mut local_declarations = Vec::with_capacity(
-            function.local_variables.len(),
-        );
+        let mut local_declarations = Vec::with_capacity(function.local_variables.len());
 
         for variable in &function.local_variables {
-            let declaration = emit_variable_declaration(variable)
-                .map_err(|diagnostic| {
-                    vec![diagnostic.with_graph_context(
-                        graph_id.clone(),
-                        None,
-                    )]
-                })?;
+            let declaration = emit_variable_declaration(variable).map_err(|diagnostic| {
+                vec![diagnostic.with_graph_context(graph_id.clone(), None)]
+            })?;
 
             local_declarations.push(declaration);
         }
@@ -222,24 +189,11 @@ impl PawnFunctionModuleEmitter {
         // CONTROL FLOW
         // -----------------------------------------------------------------
 
-        let mut control_flow = PawnControlFlowEmitter::new(
-            ir,
-            &graph_id,
-            source_map,
-        )
-        .map_err(|diagnostic| {
-            vec![diagnostic.with_graph_context(
-                graph_id.clone(),
-                None,
-            )]
-        })?;
+        let mut control_flow = PawnControlFlowEmitter::new(ir, &graph_id, source_map)
+            .map_err(|diagnostic| vec![diagnostic.with_graph_context(graph_id.clone(), None)])?;
 
         control_flow
-            .emit_entry(
-                &entry_block.node_id,
-                writer,
-                "    ",
-            )
+            .emit_entry(&entry_block.node_id, writer, "    ")
             .map_err(|diagnostic| vec![diagnostic])?;
 
         // -----------------------------------------------------------------
@@ -256,13 +210,9 @@ impl PawnFunctionModuleEmitter {
         //
 
         if Self::can_reach_fallthrough(graph, entry_block) {
-            let fallback = Self::default_return_statement(function)
-                .map_err(|diagnostic| {
-                    vec![diagnostic.with_graph_context(
-                        graph_id.clone(),
-                        None,
-                    )]
-                })?;
+            let fallback = Self::default_return_statement(function).map_err(|diagnostic| {
+                vec![diagnostic.with_graph_context(graph_id.clone(), None)]
+            })?;
 
             writer.push_line(format!("    {}", fallback));
         }
@@ -277,13 +227,8 @@ impl PawnFunctionModuleEmitter {
     }
 
     /// Создаёт структурированную Backend Diagnostic.
-    fn diagnostic(
-        graph_id: &str,
-        code: &str,
-        message: impl Into<String>,
-    ) -> Diagnostic {
-        backend_diagnostic(code, message)
-            .with_graph_context(graph_id.to_string(), None)
+    fn diagnostic(graph_id: &str, code: &str, message: impl Into<String>) -> Diagnostic {
+        backend_diagnostic(code, message).with_graph_context(graph_id.to_string(), None)
     }
 
     // ------------------------------------------------------------------------
@@ -300,9 +245,7 @@ impl PawnFunctionModuleEmitter {
     ///
     /// Если функция не возвращает scalar value,
     /// используется обычный `return;`.
-    fn default_return_statement(
-        function: &IrFunction,
-    ) -> Result<String, Diagnostic> {
+    fn default_return_statement(function: &IrFunction) -> Result<String, Diagnostic> {
         let Some(return_pin) = function.outputs.first() else {
             return Ok("return;".to_string());
         };
@@ -312,10 +255,7 @@ impl PawnFunctionModuleEmitter {
             IrType::Integer => "0",
             IrType::Float => "0.0",
 
-            IrType::String
-            | IrType::Vector3
-            | IrType::Vector2
-            | IrType::Execution => {
+            IrType::String | IrType::Vector3 | IrType::Vector2 | IrType::Execution => {
                 return Err(backend_diagnostic(
                     "VISUAL_BACKEND_INVALID_RETURN_ABI",
                     format!(
@@ -326,10 +266,7 @@ impl PawnFunctionModuleEmitter {
             }
         };
 
-        let value = format_pawn_literal(
-            return_pin.data_type,
-            default_value,
-        )?;
+        let value = format_pawn_literal(return_pin.data_type, default_value)?;
 
         Ok(format!("return {};", value))
     }
@@ -345,17 +282,10 @@ impl PawnFunctionModuleEmitter {
     /// лишнего `return` в функции, где все ветки уже возвращают значение.
     ///
     /// active_path защищает от циклических CFG.
-    fn can_reach_fallthrough(
-        graph: &IrGraph,
-        entry: &IrBlockId,
-    ) -> bool {
+    fn can_reach_fallthrough(graph: &IrGraph, entry: &IrBlockId) -> bool {
         let mut active_path = HashSet::new();
 
-        Self::block_can_fall_through(
-            graph,
-            entry,
-            &mut active_path,
-        )
+        Self::block_can_fall_through(graph, entry, &mut active_path)
     }
 
     /// Анализирует возможность завершения Basic Block без Return.
@@ -385,19 +315,13 @@ impl PawnFunctionModuleEmitter {
                     // -----------------------------------------------------
                     // JUMP
                     // -----------------------------------------------------
-
                     IrTerminator::Jump { target } => {
-                        Self::block_can_fall_through(
-                            graph,
-                            &target.block_id,
-                            active_path,
-                        )
+                        Self::block_can_fall_through(graph, &target.block_id, active_path)
                     }
 
                     // -----------------------------------------------------
                     // BRANCH
                     // -----------------------------------------------------
-
                     IrTerminator::Branch {
                         then_target,
                         else_target,
@@ -405,38 +329,26 @@ impl PawnFunctionModuleEmitter {
                     } => {
                         // Отсутствующая ветка означает, что выполнение
                         // продолжится после if/else.
-                        let then_can_fall_through =
-                            then_target
-                                .as_ref()
-                                .map(|target| {
-                                    Self::block_can_fall_through(
-                                        graph,
-                                        &target.block_id,
-                                        active_path,
-                                    )
-                                })
-                                .unwrap_or(true);
+                        let then_can_fall_through = then_target
+                            .as_ref()
+                            .map(|target| {
+                                Self::block_can_fall_through(graph, &target.block_id, active_path)
+                            })
+                            .unwrap_or(true);
 
-                        let else_can_fall_through =
-                            else_target
-                                .as_ref()
-                                .map(|target| {
-                                    Self::block_can_fall_through(
-                                        graph,
-                                        &target.block_id,
-                                        active_path,
-                                    )
-                                })
-                                .unwrap_or(true);
+                        let else_can_fall_through = else_target
+                            .as_ref()
+                            .map(|target| {
+                                Self::block_can_fall_through(graph, &target.block_id, active_path)
+                            })
+                            .unwrap_or(true);
 
-                        then_can_fall_through
-                            || else_can_fall_through
+                        then_can_fall_through || else_can_fall_through
                     }
 
                     // -----------------------------------------------------
                     // SEQUENCE
                     // -----------------------------------------------------
-
                     IrTerminator::Sequence { targets } => {
                         // Sequence выполняет выходы последовательно.
                         //
@@ -444,24 +356,18 @@ impl PawnFunctionModuleEmitter {
                         // управление из функции, остальные после него
                         // не смогут завершить обычный fallthrough.
                         targets.iter().all(|target| {
-                            Self::block_can_fall_through(
-                                graph,
-                                &target.block_id,
-                                active_path,
-                            )
+                            Self::block_can_fall_through(graph, &target.block_id, active_path)
                         })
                     }
 
                     // -----------------------------------------------------
                     // RETURN
                     // -----------------------------------------------------
-
                     IrTerminator::Return => false,
 
                     // -----------------------------------------------------
                     // EXIT
                     // -----------------------------------------------------
-
                     IrTerminator::Exit => true,
 
                     // -----------------------------------------------------
@@ -471,16 +377,9 @@ impl PawnFunctionModuleEmitter {
                     // Dispatch будет отклонён Backend Preflight.
                     // Здесь сохраняем консервативную оценку.
                     //
-
-                    IrTerminator::Dispatch { targets } => {
-                        targets.iter().any(|target| {
-                            Self::block_can_fall_through(
-                                graph,
-                                &target.block_id,
-                                active_path,
-                            )
-                        })
-                    }
+                    IrTerminator::Dispatch { targets } => targets.iter().any(|target| {
+                        Self::block_can_fall_through(graph, &target.block_id, active_path)
+                    }),
                 }
             })
             .unwrap_or(false);
@@ -502,11 +401,7 @@ mod tests {
     use crate::visual::compiler::backend::PawnWriter;
 
     use crate::visual::compiler::ir::{
-        IrGraphKind,
-        IrTerminator,
-        IrType,
-        IrVariable,
-        IrVariableScope,
+        IrGraphKind, IrTerminator, IrType, IrVariable, IrVariableScope,
     };
 
     use crate::visual::compiler::lowering::lower_visual_project_json;
@@ -525,19 +420,15 @@ mod tests {
 
         let mut writer = PawnWriter::new();
 
-        PawnFunctionModuleEmitter::emit(
-            &lowered.ir,
-            &lowered.source_map,
-            &mut writer,
-        )
-        .expect("Function Module Generator должен обработать fixture");
+        PawnFunctionModuleEmitter::emit(&lowered.ir, &lowered.source_map, &mut writer)
+            .expect("Function Module Generator должен обработать fixture");
 
         let generated = writer.finish();
 
         assert!(
-            generated.code.contains(
-                "stock CalculateScore(base, &bonus)"
-            ),
+            generated
+                .code
+                .contains("stock CalculateScore(base, &bonus)"),
             "Function Signature должна учитывать Pawn ref/out ABI"
         );
 
@@ -593,27 +484,19 @@ mod tests {
             name: "bonus_cache".to_string(),
             data_type: IrType::Integer,
             scope: IrVariableScope::Local,
-            owner_function_id: Some(
-                "fn_calculate_score".to_string(),
-            ),
+            owner_function_id: Some("fn_calculate_score".to_string()),
             default_value: Some("15".to_string()),
         });
 
         let mut writer = PawnWriter::new();
 
-        PawnFunctionModuleEmitter::emit(
-            &lowered.ir,
-            &lowered.source_map,
-            &mut writer,
-        )
-        .expect("Local Variables должны генерироваться");
+        PawnFunctionModuleEmitter::emit(&lowered.ir, &lowered.source_map, &mut writer)
+            .expect("Local Variables должны генерироваться");
 
         let generated = writer.finish();
 
         assert!(
-            generated.code.contains(
-                "new bonus_cache = 15;"
-            ),
+            generated.code.contains("new bonus_cache = 15;"),
             "Local Variable должна иметь корректное Pawn declaration"
         );
 
@@ -633,8 +516,7 @@ mod tests {
             .expect("Function Body должен существовать");
 
         assert!(
-            signature_position < local_position
-                && local_position < body_position,
+            signature_position < local_position && local_position < body_position,
             "Порядок должен быть Signature -> Locals -> Body"
         );
     }
@@ -682,12 +564,8 @@ mod tests {
 
         let mut writer = PawnWriter::new();
 
-        PawnFunctionModuleEmitter::emit(
-            &lowered.ir,
-            &lowered.source_map,
-            &mut writer,
-        )
-        .expect("Fallback Return должен генерироваться");
+        PawnFunctionModuleEmitter::emit(&lowered.ir, &lowered.source_map, &mut writer)
+            .expect("Fallback Return должен генерироваться");
 
         let generated = writer.finish();
 
@@ -717,12 +595,8 @@ mod tests {
 
         let mut writer = PawnWriter::new();
 
-        PawnFunctionModuleEmitter::emit(
-            &lowered.ir,
-            &lowered.source_map,
-            &mut writer,
-        )
-        .expect("Void Function должна генерироваться");
+        PawnFunctionModuleEmitter::emit(&lowered.ir, &lowered.source_map, &mut writer)
+            .expect("Void Function должна генерироваться");
 
         let generated = writer.finish();
 
@@ -761,17 +635,13 @@ mod tests {
 
         writer.push_line("// Existing source");
 
-        let diagnostics = PawnFunctionModuleEmitter::emit(
-            &lowered.ir,
-            &lowered.source_map,
-            &mut writer,
-        )
-        .expect_err("Функция без Entry не должна генерироваться");
+        let diagnostics =
+            PawnFunctionModuleEmitter::emit(&lowered.ir, &lowered.source_map, &mut writer)
+                .expect_err("Функция без Entry не должна генерироваться");
 
         assert!(
             diagnostics.iter().any(|diagnostic| {
-                diagnostic.code.as_str()
-                    == "VISUAL_BACKEND_INVALID_FUNCTION_ENTRY_COUNT"
+                diagnostic.code.as_str() == "VISUAL_BACKEND_INVALID_FUNCTION_ENTRY_COUNT"
             }),
             "Нужна точная диагностика отсутствующего Entry"
         );
@@ -779,10 +649,7 @@ mod tests {
         // Генератор не должен частично менять основной Writer.
         let generated = writer.finish();
 
-        assert_eq!(
-            generated.code,
-            "// Existing source\n"
-        );
+        assert_eq!(generated.code, "// Existing source\n");
     }
 
     // ------------------------------------------------------------------------
@@ -799,12 +666,8 @@ mod tests {
         writer.push_line("#include <a_samp>");
         writer.push_blank_line();
 
-        PawnFunctionModuleEmitter::emit(
-            &lowered.ir,
-            &lowered.source_map,
-            &mut writer,
-        )
-        .expect("Function Module должен генерироваться");
+        PawnFunctionModuleEmitter::emit(&lowered.ir, &lowered.source_map, &mut writer)
+            .expect("Function Module должен генерироваться");
 
         let generated = writer.finish();
 
@@ -828,9 +691,6 @@ mod tests {
             .get(branch_mapping.generated_line_start - 1)
             .expect("Mapped line должен находиться в Generated Source");
 
-        assert_eq!(
-            *mapped_line,
-            "    if (true)"
-        );
+        assert_eq!(*mapped_line, "    if (true)");
     }
 }

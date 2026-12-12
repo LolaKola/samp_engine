@@ -9,29 +9,17 @@ mod writer;
 pub use control_flow::PawnControlFlowEmitter;
 pub use events::PawnEventCallbackEmitter;
 
-pub use expressions::{
-    PawnExpression,
-    PawnExpressionEmitter,
-    PawnExpressionStatement,
-};
+pub use expressions::{PawnExpression, PawnExpressionEmitter, PawnExpressionStatement};
 
 pub use functions::PawnFunctionModuleEmitter;
 pub use source::PawnSourceGenerator;
 
 pub use types::{
-    emit_function_signature,
-    emit_variable_declaration,
-    format_pawn_literal,
-    validate_pawn_identifier,
-    PawnType,
-    PAWN_STRING_CAPACITY,
+    emit_function_signature, emit_variable_declaration, format_pawn_literal,
+    validate_pawn_identifier, PawnType, PAWN_STRING_CAPACITY,
 };
 
-pub use writer::{
-    PawnGeneratedSource,
-    PawnSourceMapping,
-    PawnWriter,
-};
+pub use writer::{PawnGeneratedSource, PawnSourceMapping, PawnWriter};
 
 use super::ir::{IrOpcode, IrTerminator, VisualIr};
 

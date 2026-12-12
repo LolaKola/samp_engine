@@ -544,6 +544,86 @@ mod tests {
         IrFunction, IrPin, IrPinDirection, IrType, IrVariable, IrVariableScope,
     };
 
+    const PAWN_LITERAL_FIXTURE: &str =
+        include_str!("../../../../../tests/fixtures/pawn-literal-parity.json");
+
+    fn parse_fixture_type(type_name: &str) -> IrType {
+        match type_name {
+            "exec" => IrType::Execution,
+            "boolean" => IrType::Boolean,
+            "integer" => IrType::Integer,
+            "float" => IrType::Float,
+            "string" => IrType::String,
+            "vector" => IrType::Vector3,
+            "vector2d" => IrType::Vector2,
+
+            unknown => {
+                panic!("Неизвестный тип в Pawn literal fixture: {}", unknown);
+            }
+        }
+    }
+
+    #[test]
+    fn matches_shared_pawn_literal_parity_fixture() {
+        let fixture: serde_json::Value = serde_json::from_str(PAWN_LITERAL_FIXTURE)
+            .expect("Pawn literal parity fixture должен быть корректным JSON");
+
+        let valid_cases = fixture["valid"]
+            .as_array()
+            .expect("Fixture должен содержать valid array");
+
+        for (index, case) in valid_cases.iter().enumerate() {
+            let type_name = case["type"]
+                .as_str()
+                .expect("У valid case должен быть type");
+
+            let raw = case["raw"].as_str().expect("У valid case должен быть raw");
+
+            let expected = case["expected"]
+                .as_str()
+                .expect("У valid case должен быть expected");
+
+            let data_type = parse_fixture_type(type_name);
+
+            let actual = format_pawn_literal(data_type, raw).unwrap_or_else(|diagnostic| {
+                panic!(
+                    "Valid case #{} отклонён Rust Backend: {:?}",
+                    index, diagnostic
+                );
+            });
+
+            assert_eq!(
+                actual, expected,
+                "Rust literal parity mismatch: type={}, raw={:?}",
+                type_name, raw
+            );
+        }
+
+        let invalid_cases = fixture["invalid"]
+            .as_array()
+            .expect("Fixture должен содержать invalid array");
+
+        for (index, case) in invalid_cases.iter().enumerate() {
+            let type_name = case["type"]
+                .as_str()
+                .expect("У invalid case должен быть type");
+
+            let raw = case["raw"]
+                .as_str()
+                .expect("У invalid case должен быть raw");
+
+            let data_type = parse_fixture_type(type_name);
+
+            assert!(
+                format_pawn_literal(data_type, raw).is_err(),
+                "Invalid case #{} должен отклоняться Rust Backend: type={}, raw={:?}",
+                index,
+                type_name,
+                raw
+            );
+        }
+    }
+
     #[test]
     fn formats_boolean_literals() {
         assert_eq!(
