@@ -1215,6 +1215,489 @@ fn validate_visual_function_interfaces(
     Ok(())
 }
 
+
+/// Проверяет, соответствует ли имя правилам идентификатора Pawn.
+///
+/// Pawn чувствителен к ASCII-правилам идентификаторов:
+/// - первый символ: A-Z, a-z или _;
+/// - остальные символы: A-Z, a-z, 0-9 или _;
+/// - пробелы, дефисы и Unicode-символы запрещены.
+fn validate_pawn_identifier(
+    name: &str,
+    context: &str,
+) -> Result<(), String> {
+    let mut chars = name.chars();
+
+    let Some(first) = chars.next() else {
+        return Err(format!("Пустой Pawn-идентификатор: {context}"));
+    };
+
+    let valid_first = first.is_ascii_alphabetic() || first == '_';
+
+    if !valid_first {
+        return Err(format!(
+            "Недопустимый Pawn-идентификатор {name}: {context}"
+        ));
+    }
+
+    if !chars.all(|character| {
+        character.is_ascii_alphanumeric() || character == '_'
+    }) {
+        return Err(format!(
+            "Недопустимый Pawn-идентификатор {name}: {context}"
+        ));
+    }
+
+    // Зарезервированные ключевые слова Pawn.
+    //
+    // Сравнение без учёта регистра соответствует правилам языка.
+    const RESERVED_KEYWORDS: &[&str] = &[
+        "assert",
+        "break",
+        "case",
+        "const",
+        "continue",
+        "default",
+        "defined",
+        "do",
+        "else",
+        "enum",
+        "exit",
+        "for",
+        "forward",
+        "goto",
+        "if",
+        "native",
+        "new",
+        "operator",
+        "public",
+        "return",
+        "sizeof",
+        "state",
+        "stock",
+        "switch",
+        "tagof",
+        "while",
+    ];
+
+    if RESERVED_KEYWORDS
+        .iter()
+        .any(|keyword| name.eq_ignore_ascii_case(keyword))
+    {
+        return Err(format!(
+            "Имя {name} является зарезервированным словом Pawn: {context}"
+        ));
+    }
+
+    Ok(())
+}
+
+/// Добавляет имя в таблицу символов.
+///
+/// Pawn не различает регистр идентификаторов.
+/// Например, PlayerScore и playerscore считаются одним именем.
+fn insert_visual_symbol_name(
+    names: &mut std::collections::HashSet<String>,
+    name: &str,
+    context: &str,
+    symbol_kind: &str,
+) -> Result<(), String> {
+    validate_pawn_identifier(name, context)?;
+
+    let normalized = name.to_ascii_lowercase();
+
+    if !names.insert(normalized) {
+        return Err(format!(
+            "Повторяющееся имя {symbol_kind} {name}: {context}"
+        ));
+    }
+
+    Ok(())
+}
+
+/// Проверяет имена глобальных символов и локальных областей.
+///
+/// Глобальная область:
+/// - глобальные переменные;
+/// - пользовательские функции.
+///
+/// Область конкретной функции:
+/// - входные параметры;
+/// - ref/out параметры;
+/// - локальные переменные.
+///
+/// outputs[0] — возвращаемое значение, а не аргумент функции.
+/// Поэтому в таблицу параметров включаются только outputs[1..].
+fn validate_visual_symbol_names(
+    globals: &[serde_json::Value],
+    functions: &[serde_json::Value],
+) -> Result<(), String> {
+    let mut global_names =
+        std::collections::HashSet::<String>::new();
+
+    // ------------------------------------------------------------------------
+    // GLOBAL VARIABLES
+    // ------------------------------------------------------------------------
+
+    for (index, variable) in globals.iter().enumerate() {
+        let context = format!("project.globals[{index}]");
+
+        let name = visual_graph_string_field(
+            variable,
+            "name",
+            &context,
+            256,
+            false,
+        )?;
+
+        insert_visual_symbol_name(
+            &mut global_names,
+            name,
+            &context,
+            "глобального символа",
+        )?;
+    }
+
+    // ------------------------------------------------------------------------
+    // FUNCTION NAMES
+    // ------------------------------------------------------------------------
+
+    for (index, function) in functions.iter().enumerate() {
+        let context = format!("project.functions[{index}]");
+
+        let name = visual_graph_string_field(
+            function,
+            "name",
+            &context,
+            256,
+            false,
+        )?;
+
+        insert_visual_symbol_name(
+            &mut global_names,
+            name,
+            &context,
+            "глобального символа",
+        )?;
+    }
+
+    // ------------------------------------------------------------------------
+    // FUNCTION LOCAL SYMBOLS
+    // ------------------------------------------------------------------------
+
+    for (function_index, function) in functions.iter().enumerate() {
+        let context = format!("project.functions[{function_index}]");
+
+        let mut local_names =
+            std::collections::HashSet::<String>::new();
+
+        let inputs = visual_graph_array_field(
+            function,
+            "inputs",
+            &context,
+            MAX_VISUAL_GRAPH_PINS,
+        )?;
+
+        let outputs = visual_graph_array_field(
+            function,
+            "outputs",
+            &context,
+            MAX_VISUAL_GRAPH_PINS,
+        )?;
+
+        // Входные параметры функции.
+        for (index, pin) in inputs.iter().enumerate() {
+            let pin_context =
+                format!("{context}.inputs[{index}]");
+
+            let name = visual_graph_string_field(
+                pin,
+                "name",
+                &pin_context,
+                256,
+                false,
+            )?;
+
+            insert_visual_symbol_name(
+                &mut local_names,
+                name,
+                &pin_context,
+                "параметра функции",
+            )?;
+        }
+
+        // Первый output — return value.
+        // Остальные outputs являются ref/out параметрами.
+        for (index, pin) in outputs.iter().enumerate().skip(1) {
+            let pin_context =
+                format!("{context}.outputs[{index}]");
+
+            let name = visual_graph_string_field(
+                pin,
+                "name",
+                &pin_context,
+                256,
+                false,
+            )?;
+
+            insert_visual_symbol_name(
+                &mut local_names,
+                name,
+                &pin_context,
+                "параметра функции",
+            )?;
+        }
+
+        // Локальные переменные не должны конфликтовать
+        // с параметрами функции или другими локальными переменными.
+        let local_variables = visual_graph_array_field(
+            function,
+            "localVariables",
+            &context,
+            MAX_VISUAL_GRAPH_VARIABLES,
+        )?;
+
+        for (index, variable) in local_variables.iter().enumerate() {
+            let variable_context =
+                format!("{context}.localVariables[{index}]");
+
+            let name = visual_graph_string_field(
+                variable,
+                "name",
+                &variable_context,
+                256,
+                false,
+            )?;
+
+            insert_visual_symbol_name(
+                &mut local_names,
+                name,
+                &variable_context,
+                "локального символа",
+            )?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Проверяет циклы в исполнительном потоке.
+///
+/// Текущий Pawn Codegen не генерирует циклы while/for из Visual Graph.
+/// При обнаружении цикла генератор может пропустить часть узлов
+/// из-за механизма visited.
+///
+/// Используется алгоритм Кана:
+/// O(V + E), без рекурсивного обхода графа.
+///
+/// Проверяются только связи между Exec-пинами.
+/// Циклы в потоках данных здесь не рассматриваются.
+fn validate_visual_execution_flow(
+    graph: &serde_json::Value,
+    context: &str,
+) -> Result<(), String> {
+    use std::collections::{HashMap, VecDeque};
+
+    let nodes = visual_graph_array_field(
+        graph,
+        "nodes",
+        context,
+        MAX_VISUAL_GRAPH_NODES,
+    )?;
+
+    let connections = visual_graph_array_field(
+        graph,
+        "connections",
+        context,
+        MAX_VISUAL_GRAPH_CONNECTIONS,
+    )?;
+
+    let mut node_index =
+        HashMap::<String, &serde_json::Value>::new();
+
+    let mut adjacency =
+        HashMap::<String, Vec<String>>::new();
+
+    let mut in_degree =
+        HashMap::<String, usize>::new();
+
+    for (index, node) in nodes.iter().enumerate() {
+        let node_context =
+            format!("{context}.nodes[{index}]");
+
+        let node_id = visual_graph_string_field(
+            node,
+            "id",
+            &node_context,
+            MAX_VISUAL_GRAPH_ID_BYTES,
+            false,
+        )?;
+
+        node_index.insert(node_id.to_string(), node);
+
+        adjacency.entry(node_id.to_string()).or_default();
+        in_degree.insert(node_id.to_string(), 0);
+    }
+
+    // Строим граф только по Exec-соединениям.
+    for (index, connection) in connections.iter().enumerate() {
+        let connection_context =
+            format!("{context}.connections[{index}]");
+
+        let from_node = visual_graph_string_field(
+            connection,
+            "fromNode",
+            &connection_context,
+            MAX_VISUAL_GRAPH_ID_BYTES,
+            false,
+        )?;
+
+        let from_pin = visual_graph_string_field(
+            connection,
+            "fromPin",
+            &connection_context,
+            MAX_VISUAL_GRAPH_ID_BYTES,
+            false,
+        )?;
+
+        let to_node = visual_graph_string_field(
+            connection,
+            "toNode",
+            &connection_context,
+            MAX_VISUAL_GRAPH_ID_BYTES,
+            false,
+        )?;
+
+        let source_node = node_index
+            .get(from_node)
+            .ok_or_else(|| {
+                format!(
+                    "Не найден исходный узел Execution Flow: {connection_context}"
+                )
+            })?;
+
+        let source_pins = visual_graph_array_field(
+            source_node,
+            "pins",
+            &format!("{context}.nodes.{from_node}"),
+            MAX_VISUAL_GRAPH_PINS,
+        )?;
+
+        let source_pin = source_pins
+            .iter()
+            .find(|pin| {
+                pin.get("id").and_then(serde_json::Value::as_str)
+                    == Some(from_pin)
+            })
+            .ok_or_else(|| {
+                format!(
+                    "Не найден исходный Exec-пин: {connection_context}"
+                )
+            })?;
+
+        let source_type = source_pin
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+
+        // Data-соединения не влияют на Execution Flow.
+        if source_type != "exec" {
+            continue;
+        }
+
+        let targets = adjacency
+            .get_mut(from_node)
+            .ok_or_else(|| {
+                format!(
+                    "Не найден исходный узел Execution Flow: {connection_context}"
+                )
+            })?;
+
+        targets.push(to_node.to_string());
+
+        let degree = in_degree
+            .get_mut(to_node)
+            .ok_or_else(|| {
+                format!(
+                    "Не найден целевой узел Execution Flow: {connection_context}"
+                )
+            })?;
+
+        *degree = degree
+            .checked_add(1)
+            .ok_or_else(|| {
+                "Переполнение счётчика Execution Flow".to_string()
+            })?;
+    }
+
+    // Узлы без входящих Exec-связей — стартовые вершины
+    // топологической сортировки.
+    let mut queue = VecDeque::<String>::new();
+
+    for (node_id, degree) in &in_degree {
+        if *degree == 0 {
+            queue.push_back(node_id.clone());
+        }
+    }
+
+    let mut processed = 0usize;
+
+    while let Some(node_id) = queue.pop_front() {
+        processed += 1;
+
+        if let Some(targets) = adjacency.get(&node_id) {
+            for target in targets {
+                let degree = in_degree
+                    .get_mut(target)
+                    .ok_or_else(|| {
+                        format!(
+                            "Нарушена структура Execution Flow: {context}"
+                        )
+                    })?;
+
+                *degree -= 1;
+
+                if *degree == 0 {
+                    queue.push_back(target.clone());
+                }
+            }
+        }
+    }
+
+    if processed != nodes.len() {
+        return Err(format!(
+            "Обнаружен цикл Execution Flow в {context}. \
+             Циклы пока не поддерживаются Pawn Codegen"
+        ));
+    }
+
+    Ok(())
+}
+
+/// Проверяет Execution Flow всех графов проекта.
+fn validate_visual_project_execution_paths(
+    event_graph: &serde_json::Value,
+    functions: &[serde_json::Value],
+) -> Result<(), String> {
+    validate_visual_execution_flow(
+        event_graph,
+        "project.eventGraph",
+    )?;
+
+    for (index, function) in functions.iter().enumerate() {
+        let context =
+            format!("project.functions[{index}]");
+
+        validate_visual_execution_flow(
+            function,
+            &context,
+        )?;
+    }
+
+    Ok(())
+}
+
+
 pub fn validate_visual_graph_content(content: &str) -> Result<(), String> {
     if content.len() > MAX_VISUAL_GRAPH_BYTES {
         return Err("Размер визуального графа превышает 8 MiB".into());
@@ -1447,6 +1930,35 @@ pub fn validate_visual_graph_content(content: &str) -> Result<(), String> {
         event_graph,
         functions,
     )?;
+
+
+    // ------------------------------------------------------------------------
+    // 11. VALIDATE PAWN SYMBOL NAMES
+    // ------------------------------------------------------------------------
+
+    // Проверяем:
+    // - корректность Pawn-идентификаторов;
+    // - зарезервированные слова;
+    // - уникальность глобальных символов;
+    // - уникальность параметров функций;
+    // - уникальность локальных переменных;
+    // - конфликты параметров и локальных переменных.
+    validate_visual_symbol_names(
+        globals,
+        functions,
+    )?;
+
+    // ------------------------------------------------------------------------
+    // 12. VALIDATE EXECUTION PATHS
+    // ------------------------------------------------------------------------
+
+    // Проверяем исполнительные связи всех графов.
+    // Циклы не поддерживаются текущей реализацией Codegen.
+    validate_visual_project_execution_paths(
+        event_graph,
+        functions,
+    )?;
+
 
     Ok(())
 }
@@ -2294,6 +2806,349 @@ mod visual_graph_io_tests {
             "Function Graph не должен содержать несколько Entry nodes"
         );
     }
+
+
+    // ========================================================================
+    // PAWN SYMBOL VALIDATION TESTS
+    // ========================================================================
+
+    #[test]
+    fn rejects_invalid_pawn_function_identifier() {
+        let mut value = graph_with_function_signature();
+
+        value["functions"][0]["name"] =
+            serde_json::json!("Calculate-Score");
+
+        let error =
+            validate_visual_graph_content(&value.to_string())
+                .unwrap_err();
+
+        assert!(error.contains("Pawn-идентификатор"));
+    }
+
+    #[test]
+    fn rejects_pawn_identifier_starting_with_digit() {
+        let mut value = graph_with_function_signature();
+
+        value["functions"][0]["name"] =
+            serde_json::json!("123Function");
+
+        let error =
+            validate_visual_graph_content(&value.to_string())
+                .unwrap_err();
+
+        assert!(error.contains("Pawn-идентификатор"));
+    }
+
+    #[test]
+    fn rejects_reserved_pawn_function_identifier() {
+        let mut value = graph_with_function_signature();
+
+        value["functions"][0]["name"] =
+            serde_json::json!("return");
+
+        let error =
+            validate_visual_graph_content(&value.to_string())
+                .unwrap_err();
+
+        assert!(error.contains("зарезервированным словом"));
+    }
+
+    #[test]
+    fn rejects_duplicate_function_names_case_insensitive() {
+        let mut value = graph_with_function_signature();
+
+        let mut second_function =
+            value["functions"][0].clone();
+
+        second_function["id"] =
+            serde_json::json!("fn_second");
+
+        second_function["name"] =
+            serde_json::json!("compute");
+
+        value["functions"]
+            .as_array_mut()
+            .unwrap()
+            .push(second_function);
+
+        let error =
+            validate_visual_graph_content(&value.to_string())
+                .unwrap_err();
+
+        assert!(error.contains("Повторяющееся имя"));
+    }
+
+    #[test]
+    fn rejects_global_variable_and_function_name_collision() {
+        let mut value = graph_with_function_signature();
+
+        value["globals"] = serde_json::json!([
+            {
+                "id": "var_compute",
+                "name": "compute",
+                "type": "integer",
+                "scope": "global",
+                "defaultValue": "0"
+            }
+        ]);
+
+        let error =
+            validate_visual_graph_content(&value.to_string())
+                .unwrap_err();
+
+        assert!(error.contains("Повторяющееся имя"));
+    }
+
+    #[test]
+    fn rejects_duplicate_local_and_input_parameter_names() {
+        let mut value = graph_with_function_signature();
+
+        value["functions"][0]["localVariables"] =
+            serde_json::json!([
+                {
+                    "id": "var_value",
+                    "name": "VALUE",
+                    "type": "integer",
+                    "scope": "local",
+                    "functionId": "fn_compute",
+                    "defaultValue": "0"
+                }
+            ]);
+
+        let error =
+            validate_visual_graph_content(&value.to_string())
+                .unwrap_err();
+
+        assert!(error.contains("Повторяющееся имя"));
+    }
+
+    #[test]
+    fn rejects_duplicate_local_variable_names_case_insensitive() {
+        let mut value = graph_with_local_variable();
+
+        value["functions"][0]["localVariables"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "var_second",
+                "name": "SCORE",
+                "type": "integer",
+                "scope": "local",
+                "functionId": "fn_test",
+                "defaultValue": "0"
+            }));
+
+        let error =
+            validate_visual_graph_content(&value.to_string())
+                .unwrap_err();
+
+        assert!(error.contains("Повторяющееся имя"));
+    }
+
+    #[test]
+    fn rejects_invalid_global_variable_identifier() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        value["globals"] = serde_json::json!([
+            {
+                "id": "var_invalid",
+                "name": "player-score",
+                "type": "integer",
+                "scope": "global",
+                "defaultValue": "0"
+            }
+        ]);
+
+        let error =
+            validate_visual_graph_content(&value.to_string())
+                .unwrap_err();
+
+        assert!(error.contains("Pawn-идентификатор"));
+    }
+
+    #[test]
+    fn rejects_invalid_function_parameter_identifier() {
+        let mut value = graph_with_function_signature();
+
+        value["functions"][0]["inputs"][0]["name"] =
+            serde_json::json!("player value");
+
+        let error =
+            validate_visual_graph_content(&value.to_string())
+                .unwrap_err();
+
+        assert!(error.contains("Pawn-идентификатор"));
+    }
+
+    #[test]
+    fn accepts_valid_pawn_identifiers() {
+        let mut value = graph_with_function_signature();
+
+        value["functions"][0]["name"] =
+            serde_json::json!("Calculate_PlayerScore");
+
+        value["functions"][0]["inputs"][0]["name"] =
+            serde_json::json!("player_id");
+
+        value["functions"][0]["outputs"][0]["name"] =
+            serde_json::json!("result_value");
+
+        // Codegen использует title Function Call и Entry.
+        value["eventGraph"]["nodes"][0]["title"] =
+            serde_json::json!("Calculate_PlayerScore");
+
+        value["functions"][0]["nodes"][0]["title"] =
+            serde_json::json!("Calculate_PlayerScore");
+
+        assert!(
+            validate_visual_graph_content(&value.to_string()).is_ok()
+        );
+    }
+
+    // ========================================================================
+    // EXECUTION FLOW TESTS
+    // ========================================================================
+
+    #[test]
+    fn rejects_execution_flow_cycle() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        // Добавляем входящий Exec-пин в event_init.
+        value["eventGraph"]["nodes"][0]["pins"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "pin_event_input",
+                "name": "In",
+                "type": "exec",
+                "direction": "input"
+            }));
+
+        // Добавляем исходящий Exec-пин в custom node.
+        value["eventGraph"]["nodes"][1]["pins"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "pin_custom_output",
+                "name": "Then",
+                "type": "exec",
+                "direction": "output"
+            }));
+
+        // Получается цикл:
+        //
+        // event_init -> custom -> event_init
+        value["eventGraph"]["connections"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "connection_cycle",
+                "fromNode": "node_in",
+                "fromPin": "pin_custom_output",
+                "toNode": "node_out",
+                "toPin": "pin_event_input"
+            }));
+
+        let error =
+            validate_visual_graph_content(&value.to_string())
+                .unwrap_err();
+
+        assert!(error.contains("цикл Execution Flow"));
+    }
+
+    #[test]
+    fn accepts_acyclic_execution_flow() {
+        let value = valid_visual_graph();
+
+        assert!(
+            validate_visual_graph_content(&value).is_ok()
+        );
+    }
+
+    #[test]
+    fn accepts_multiple_independent_event_roots() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        value["eventGraph"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "node_second_event",
+                "kind": "event_connect",
+                "title": "OnPlayerConnect",
+                "x": 400.0,
+                "y": 300.0,
+                "pins": [
+                    {
+                        "id": "pin_second_event_out",
+                        "name": "Then",
+                        "type": "exec",
+                        "direction": "output"
+                    }
+                ]
+            }));
+
+        assert!(
+            validate_visual_graph_content(&value.to_string()).is_ok()
+        );
+    }
+
+    #[test]
+    fn rejects_execution_flow_cycle_inside_function_graph() {
+        let mut value = graph_with_function_signature();
+
+        // Entry получает дополнительный входящий Exec-пин.
+        value["functions"][0]["nodes"][0]["pins"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "pin_entry_input",
+                "name": "In",
+                "type": "exec",
+                "direction": "input"
+            }));
+
+        // Return получает дополнительный исходящий Exec-пин.
+        value["functions"][0]["nodes"][1]["pins"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "pin_return_output",
+                "name": "Then",
+                "type": "exec",
+                "direction": "output"
+            }));
+
+        // Entry -> Return -> Entry.
+        value["functions"][0]["connections"] =
+            serde_json::json!([
+                {
+                    "id": "connection_entry_return",
+                    "fromNode": "node_entry",
+                    "fromPin": "pin_entry_then",
+                    "toNode": "node_return",
+                    "toPin": "pin_return_in"
+                },
+                {
+                    "id": "connection_return_entry",
+                    "fromNode": "node_return",
+                    "fromPin": "pin_return_output",
+                    "toNode": "node_entry",
+                    "toPin": "pin_entry_input"
+                }
+            ]);
+
+        let error =
+            validate_visual_graph_content(&value.to_string())
+                .unwrap_err();
+
+        assert!(error.contains("цикл Execution Flow"));
+    }
+
 
     // ---------------------------------------------------------
     // Diagnostics adapter tests
