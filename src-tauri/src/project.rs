@@ -1,8 +1,11 @@
 //! Project create / open / save for Samp Engine.
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::visual::compiler::backend::PawnGeneratedSource;
 
 pub const PROJECT_FILE: &str = "samp_engine.project.json";
 
@@ -52,10 +55,54 @@ pub struct ProjectManifest {
     #[serde(default)]
     pub generated_source_map: String,
 
+    /// Зафиксированное состояние Generated Artifact Bundle.
+    ///
+    /// None означает, что проект ещё не имеет подтверждённого
+    /// набора Graph + Pawn Source + SourceMap.
+    #[serde(default)]
+    pub generated_artifacts: Option<GeneratedArtifactsState>,
+
     /// JSON VisualProject.
     pub visual_graph: String,
 
     pub settings: ProjectSettings,
+}
+
+// ============================================================================
+// GENERATED ARTIFACT LIFECYCLE
+// ============================================================================
+
+/// Контрольные отпечатки согласованного набора Generated Artifacts.
+///
+/// Fingerprints нужны для обнаружения случайного изменения,
+/// повреждения или рассинхронизации файлов.
+///
+/// Это не криптографическая подпись и не механизм защиты от
+/// намеренной подмены файлов.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneratedArtifactsState {
+    pub revision: u64,
+
+    pub graph_fingerprint: String,
+    pub source_fingerprint: String,
+    pub source_map_fingerprint: String,
+
+    pub committed_at: String,
+}
+
+/// Результат проверки Generated Artifact Bundle.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneratedArtifactsValidation {
+    /// current | stale | missing | untracked
+    pub status: String,
+
+    pub revision: Option<u64>,
+
+    pub mismatches: Vec<String>,
+
+    pub state: Option<GeneratedArtifactsState>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -262,6 +309,32 @@ fn normalize_manifest_generated_script(
     }
 
     normalize_manifest_generated_source_map(manifest)
+}
+
+// ============================================================================
+// GENERATED ARTIFACT FINGERPRINT
+// ============================================================================
+
+/// Детерминированный FNV-1a 64-bit fingerprint.
+///
+/// Используется для обнаружения случайных изменений содержимого.
+/// Не предназначен для криптографической защиты.
+fn artifact_fingerprint(kind: &str, content: &[u8]) -> String {
+    const OFFSET_BASIS: u64 = 0xcbf29ce484222325;
+    const FNV_PRIME: u64 = 0x100000001b3;
+
+    let mut hash = OFFSET_BASIS;
+
+    for byte in kind
+        .bytes()
+        .chain(std::iter::once(0xff))
+        .chain(content.iter().copied())
+    {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+
+    format!("fnv1a64:{hash:016x}")
 }
 
 fn now_iso() -> String {
@@ -611,8 +684,21 @@ pub fn save_manifest(
 
     let compatibility_manifest = resolve_project_file_path(&canonical_root, PROJECT_FILE, true)?;
 
-    write_json(&internal_manifest, &manifest)?;
-    write_json(&compatibility_manifest, &manifest)
+    let serialized_manifest =
+        serde_json::to_vec_pretty(&manifest)
+            .map_err(|error| {
+                format!("Не удалось сериализовать Project Manifest: {error}")
+            })?;
+
+    atomic_write_resolved_file(
+        &internal_manifest,
+        &serialized_manifest,
+    )?;
+
+    atomic_write_resolved_file(
+        &compatibility_manifest,
+        &serialized_manifest,
+    )
 }
 
 fn validate_log_file_name(file: &str) -> Result<(), String> {
@@ -717,6 +803,474 @@ pub fn write_project_text(root: &Path, relative_path: &str, content: &str) -> Re
     let path = resolve_project_file_path(root, relative_path, true)?;
 
     fs::write(&path, content).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+// ============================================================================
+// ATOMIC PROJECT FILE WRITE
+// ============================================================================
+
+static NEXT_ATOMIC_WRITE_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Записывает файл через временный файл в той же директории.
+///
+/// Последовательность:
+/// 1. Создать уникальный временный файл.
+/// 2. Записать содержимое и выполнить sync_all().
+/// 3. Существующий файл временно переименовать в backup.
+/// 4. Переместить временный файл на целевой путь.
+/// 5. Удалить backup.
+///
+/// При ошибке установки выполняется попытка восстановить backup.
+///
+/// Это атомарная замена отдельного файла. Согласованность всего
+/// набора обеспечивается дополнительными fingerprint в Manifest.
+fn atomic_write_resolved_file(
+    destination: &Path,
+    content: &[u8],
+) -> Result<(), String> {
+    let parent = destination
+        .parent()
+        .ok_or_else(|| {
+            format!(
+                "Не удалось определить директорию файла: {}",
+                destination.display()
+            )
+        })?;
+
+    if !parent.is_dir() {
+        return Err(format!(
+            "Директория Generated Artifact отсутствует: {}",
+            parent.display()
+        ));
+    }
+
+    let file_name = destination
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "Некорректное имя Generated Artifact".to_string())?;
+
+    let write_id = NEXT_ATOMIC_WRITE_ID.fetch_add(1, Ordering::Relaxed);
+
+    let temporary = parent.join(format!(
+        ".{file_name}.{}.{}.tmp",
+        std::process::id(),
+        write_id
+    ));
+
+    let backup = parent.join(format!(
+        ".{file_name}.{}.{}.bak",
+        std::process::id(),
+        write_id
+    ));
+
+    let mut temporary_file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(|error| {
+            format!(
+                "Не удалось создать временный файл {}: {error}",
+                temporary.display()
+            )
+        })?;
+
+    if let Err(error) = temporary_file
+        .write_all(content)
+        .and_then(|_| temporary_file.sync_all())
+    {
+        drop(temporary_file);
+        let _ = fs::remove_file(&temporary);
+
+        return Err(format!(
+            "Не удалось записать временный файл {}: {error}",
+            temporary.display()
+        ));
+    }
+
+    drop(temporary_file);
+
+    let had_destination = match fs::symlink_metadata(&destination) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                let _ = fs::remove_file(&temporary);
+
+                return Err(format!(
+                    "Целевой Generated Artifact не является обычным файлом: {}",
+                    destination.display()
+                ));
+            }
+
+            true
+        }
+
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound =>
+        {
+            false
+        }
+
+        Err(error) => {
+            let _ = fs::remove_file(&temporary);
+
+            return Err(format!(
+                "Не удалось проверить целевой файл {}: {error}",
+                destination.display()
+            ));
+        }
+    };
+
+    if had_destination {
+        if let Err(error) = fs::rename(&destination, &backup) {
+            let _ = fs::remove_file(&temporary);
+
+            return Err(format!(
+                "Не удалось создать backup {}: {error}",
+                destination.display()
+            ));
+        }
+    }
+
+    if let Err(error) = fs::rename(&temporary, &destination) {
+        let restore_error = if had_destination {
+            fs::rename(&backup, &destination).err()
+        } else {
+            None
+        };
+
+        let _ = fs::remove_file(&temporary);
+
+        return Err(match restore_error {
+            Some(restore_error) => format!(
+                "Не удалось установить {}: {error}. \
+                 Также не удалось восстановить backup: {restore_error}",
+                destination.display()
+            ),
+
+            None => format!(
+                "Не удалось установить Generated Artifact {}: {error}",
+                destination.display()
+            ),
+        });
+    }
+
+    if had_destination {
+        fs::remove_file(&backup).map_err(|error| {
+            format!(
+                "Файл обновлён, но backup {} не удалось удалить: {error}",
+                backup.display()
+            )
+        })?;
+    }
+
+    Ok(())
+}
+
+// ============================================================================
+// GENERATED ARTIFACT BUNDLE SAVE
+// ============================================================================
+
+/// Сохраняет Graph, Generated Pawn и SourceMap.
+///
+/// Сначала записывает три артефакта.
+/// Затем фиксирует их fingerprints в Project Manifest.
+///
+/// Manifest является commit marker:
+/// если приложение завершится до обновления Manifest,
+/// старое состояние не сможет ошибочно подтвердить новый набор.
+pub fn save_generated_artifact_bundle(
+    root: &Path,
+    graph_content: &str,
+    generated_source: &PawnGeneratedSource,
+) -> Result<GeneratedArtifactsValidation, String> {
+    let info = open_project(root)?;
+
+    let canonical_root = PathBuf::from(&info.root);
+
+    let mut manifest = info.manifest;
+
+    normalize_manifest_generated_script(&mut manifest)?;
+
+    // ------------------------------------------------------------------------
+    // SERIALIZE SOURCE MAP
+    // ------------------------------------------------------------------------
+
+    let source_map_content =
+        serde_json::to_string_pretty(&generated_source.source_map)
+            .map_err(|error| {
+                format!("Не удалось сериализовать SourceMap: {error}")
+            })?;
+
+    // Дополнительная проверка сериализованного контракта.
+    let parsed_source_map: serde_json::Value =
+        serde_json::from_str(&source_map_content)
+            .map_err(|error| {
+                format!("Некорректный SourceMap JSON: {error}")
+            })?;
+
+    if !parsed_source_map.is_array() {
+        return Err(
+            "Generated SourceMap должен содержать JSON Array".into()
+        );
+    }
+
+    // ------------------------------------------------------------------------
+    // NEXT REVISION
+    // ------------------------------------------------------------------------
+
+    let revision = manifest
+        .generated_artifacts
+        .as_ref()
+        .map(|state| state.revision)
+        .unwrap_or(0)
+        .saturating_add(1);
+
+    // ------------------------------------------------------------------------
+    // WRITE GRAPH
+    // ------------------------------------------------------------------------
+
+    atomic_write_project_file(
+        &canonical_root,
+        &manifest.visual_graph,
+        graph_content.as_bytes(),
+    )?;
+
+    // ------------------------------------------------------------------------
+    // WRITE GENERATED PAWN
+    // ------------------------------------------------------------------------
+
+    atomic_write_project_file(
+        &canonical_root,
+        &manifest.generated_script,
+        generated_source.code.as_bytes(),
+    )?;
+
+    // ------------------------------------------------------------------------
+    // WRITE SOURCE MAP
+    // ------------------------------------------------------------------------
+
+    atomic_write_project_file(
+        &canonical_root,
+        &manifest.generated_source_map,
+        source_map_content.as_bytes(),
+    )?;
+
+    // ------------------------------------------------------------------------
+    // COMMIT MANIFEST STATE
+    // ------------------------------------------------------------------------
+
+    let artifact_state = GeneratedArtifactsState {
+        revision,
+
+        graph_fingerprint: artifact_fingerprint(
+            "visual-graph",
+            graph_content.as_bytes(),
+        ),
+
+        source_fingerprint: artifact_fingerprint(
+            "generated-pawn",
+            generated_source.code.as_bytes(),
+        ),
+
+        source_map_fingerprint: artifact_fingerprint(
+            "generated-source-map",
+            source_map_content.as_bytes(),
+        ),
+
+        committed_at: now_iso(),
+    };
+
+    manifest.generated_artifacts = Some(artifact_state.clone());
+
+    save_manifest(&canonical_root, &manifest)?;
+
+    // ------------------------------------------------------------------------
+    // VERIFY COMMITTED STATE
+    // ------------------------------------------------------------------------
+
+    let validation =
+        validate_generated_artifacts(&canonical_root, None, None)?;
+
+    if validation.status != "current" {
+        return Err(format!(
+            "Generated Artifact Bundle не прошёл контрольную проверку: {:?}",
+            validation.mismatches
+        ));
+    }
+
+    Ok(validation)
+}
+
+// ============================================================================
+// GENERATED ARTIFACT BUNDLE VALIDATION
+// ============================================================================
+
+/// Проверяет актуальность сохранённых Generated Artifacts.
+///
+/// expected_source_rel и expected_source передаются компилятором.
+/// При обычной проверке проекта они равны None.
+pub fn validate_generated_artifacts(
+    root: &Path,
+    expected_source_rel: Option<&str>,
+    expected_source: Option<&PawnGeneratedSource>,
+) -> Result<GeneratedArtifactsValidation, String> {
+    let info = open_project(root)?;
+
+    let canonical_root = PathBuf::from(&info.root);
+
+    let Some(state) = info.manifest.generated_artifacts.clone() else {
+        return Ok(GeneratedArtifactsValidation {
+            status: "untracked".into(),
+            revision: None,
+            mismatches: vec!["manifest.generated_artifacts".into()],
+            state: None,
+        });
+    };
+
+    // ------------------------------------------------------------------------
+    // READ ARTIFACTS
+    // ------------------------------------------------------------------------
+
+    let mut mismatches = Vec::new();
+
+    let graph_content = match read_project_text(
+        &canonical_root,
+        &info.manifest.visual_graph,
+    ) {
+        Ok(content) => Some(content),
+
+        Err(_) => {
+            mismatches.push("visualGraph".into());
+            None
+        }
+    };
+
+    let source_content = match read_project_text(
+        &canonical_root,
+        &info.manifest.generated_script,
+    ) {
+        Ok(content) => Some(content),
+
+        Err(_) => {
+            mismatches.push("generatedScript".into());
+            None
+        }
+    };
+
+    let source_map_content = match read_project_text(
+        &canonical_root,
+        &info.manifest.generated_source_map,
+    ) {
+        Ok(content) => Some(content),
+
+        Err(_) => {
+            mismatches.push("sourceMap".into());
+            None
+        }
+    };
+
+    if graph_content.is_none()
+        || source_content.is_none()
+        || source_map_content.is_none()
+    {
+        return Ok(GeneratedArtifactsValidation {
+            status: "missing".into(),
+            revision: Some(state.revision),
+            mismatches,
+            state: Some(state),
+        });
+    }
+
+    let graph_content = graph_content.expect("Проверено выше");
+    let source_content = source_content.expect("Проверено выше");
+    let source_map_content =
+        source_map_content.expect("Проверено выше");
+
+    // ------------------------------------------------------------------------
+    // FINGERPRINT VALIDATION
+    // ------------------------------------------------------------------------
+
+    if artifact_fingerprint(
+        "visual-graph",
+        graph_content.as_bytes(),
+    ) != state.graph_fingerprint
+    {
+        mismatches.push("visualGraph".into());
+    }
+
+    if artifact_fingerprint(
+        "generated-pawn",
+        source_content.as_bytes(),
+    ) != state.source_fingerprint
+    {
+        mismatches.push("generatedScript".into());
+    }
+
+    if artifact_fingerprint(
+        "generated-source-map",
+        source_map_content.as_bytes(),
+    ) != state.source_map_fingerprint
+    {
+        mismatches.push("sourceMap".into());
+    }
+
+    // ------------------------------------------------------------------------
+    // SOURCE MAP JSON VALIDATION
+    // ------------------------------------------------------------------------
+
+    let source_map_value: Option<serde_json::Value> =
+        match serde_json::from_str(&source_map_content) {
+            Ok(value) if value.is_array() => Some(value),
+
+            _ => {
+                mismatches.push("sourceMap.invalidJson".into());
+                None
+            }
+        };
+
+    // ------------------------------------------------------------------------
+    // COMPILER EXPECTED SOURCE VALIDATION
+    // ------------------------------------------------------------------------
+
+    if let Some(expected_source_rel) = expected_source_rel {
+        if project_path_identity(expected_source_rel)
+            != project_path_identity(&info.manifest.generated_script)
+        {
+            mismatches.push("generatedScript.path".into());
+        }
+    }
+
+    if let Some(expected_source) = expected_source {
+        if source_content != expected_source.code {
+            mismatches.push("generatedScript.payload".into());
+        }
+
+        let expected_map =
+            serde_json::to_value(&expected_source.source_map)
+                .map_err(|error| {
+                    format!("Не удалось проверить SourceMap payload: {error}")
+                })?;
+
+        if source_map_value.as_ref() != Some(&expected_map) {
+            mismatches.push("sourceMap.payload".into());
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // RESULT
+    // ------------------------------------------------------------------------
+
+    let status = if mismatches.is_empty() {
+        "current"
+    } else {
+        "stale"
+    };
+
+    Ok(GeneratedArtifactsValidation {
+        status: status.into(),
+        revision: Some(state.revision),
+        mismatches,
+        state: Some(state),
+    })
 }
 
 pub fn list_project_tree(root: &Path, max_depth: u32) -> Result<Vec<TreeNode>, String> {

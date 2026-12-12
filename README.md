@@ -1,100 +1,148 @@
-# 🛠️ Samp Engine
+<div align="center">
+  <h1>🛠️ Samp Engine</h1>
+  <p><strong>Desktop IDE для разработки SA-MP / Pawn-проектов</strong></p>
+  <p>Pawn IDE · Rust Visual Compiler · GTA SA Asset Browser · Vulkan 3D Editor · SA-MP Server Manager</p>
+  <p>
+    <a href="https://github.com/LolaKola/samp_engine"><img src="https://img.shields.io/badge/Project-Samp%20Engine-6f42c1?style=for-the-badge" alt="Samp Engine"></a>
+    <img src="https://img.shields.io/badge/Version-0.1.1-blue?style=for-the-badge" alt="Version 0.1.1">
+    <img src="https://img.shields.io/badge/Status-Alpha-orange?style=for-the-badge" alt="Alpha">
+    <img src="https://img.shields.io/badge/Rust-2021-orange?style=for-the-badge&logo=rust&logoColor=white" alt="Rust 2021">
+    <img src="https://img.shields.io/badge/Tauri-2-24C8DB?style=for-the-badge&logo=tauri&logoColor=white" alt="Tauri 2">
+    <img src="https://img.shields.io/badge/Svelte-5-FF3E00?style=for-the-badge&logo=svelte&logoColor=white" alt="Svelte 5">
+  </p>
+  <p>
+    <a href="#-возможности">Возможности</a> ·
+    <a href="#-архитектура">Архитектура</a> ·
+    <a href="#-установка-и-запуск">Установка</a> ·
+    <a href="#-roadmap">Roadmap</a>
+  </p>
+</div>
 
-**Samp Engine** — desktop IDE для разработки SA-MP / Pawn-проектов. Приложение объединяет редактор Pawn, анализатор и индексатор проекта, визуальное программирование с генерацией Pawn через Rust, компилятор `pawncc`, менеджер SA-MP-сервера, каталог GTA SA-ресурсов и нативный 3D viewport на Vulkan.
+---
 
-Проект находится в активной разработке (**Alpha**). Некоторые инструменты являются генераторами кода или рабочими прототипами, а не законченными редакторами игрового runtime.
+**Samp Engine** — IDE, объединяющая инструменты для Pawn-разработки и SA-MP в одном desktop-приложении. Проект сочетает Rust backend, Svelte-интерфейс, собственные языковые сервисы Pawn, визуальный редактор графов, каталог ресурсов GTA San Andreas и нативный Vulkan viewport.
+
+> 🚧 Проект находится в активной Alpha-разработке. Некоторые инструменты уже работают, другие находятся в стадии расширения. В README отдельно отмечены реализованные возможности и ограничения — без обещаний несуществующего функционала.
 
 
 <div align="center">
-  <img src="https://s6.iimage.su/s/06/u4fe4pox8w3M7D2KDRTlU0rjcBfFzXlyWu6pe9kLQ.png" alt="Samp Engine Main Interface" width="100%">
+  <img src="https://s6.iimage.su/s/06/u4fe4pox8w3M7D2KDRTlU0rjcBfFzXlyWu6pe9kLQ.png" alt="Samp Engine — Main Interface" width="100%">
+  <sub>Главное окно Samp Engine</sub>
 </div>
 
 ## 🤖 Разработка с помощью ИИ
 
 Данный проект разрабатывается с частичным использованием искусственного интеллекта. ИИ выступает в роли помощника при написании кода, генерации архитектуры компонентов и оптимизации рутинных задач, однако вся ключевая логика, дизайн системы и финальные решения принимаю я. Это позволяет мне ускорить разработку сложного функционала (парсеры ассетов, визуальный скриптинг) без потери качества и контроля над проектом.
 
-## Возможности
+## 📊 Roadmap Progress
 
-### Pawn IDE и инструменты языка
+**15 из 22 основных этапов завершены — 68%.** Процент показывает долю закрытых пунктов текущего Roadmap, а не процент готовности всего продукта.
 
-- Редактор `.pwn` и `.inc` с подсветкой синтаксиса.
-- Лексер, парсер и AST Pawn на Rust.
-- Сбор таблицы символов и семантический анализ: объявления, области видимости, типы выражений, вызовы функций и диагностики.
+| Направление | Статус |
+|---|---|
+| 🧠 Pawn Backend и Language Services | ✅ Реализовано |
+| 🧩 Visual IR и Rust Pawn Codegen | ✅ Основные подсистемы реализованы |
+| 🔗 SourceMap и `pawncc` Diagnostics | ✅ Интегрировано |
+| 🔄 Rust Codegen в Editor | 🧪 Финальная проверка Frontend |
+| 📦 Source Ownership / Manifest Migration | ⚙️ Текущий этап |
+| 🎨 Blueprint Editor и Debugger | 🗓️ В планах |
+| 🏁 Production Quality | 🗓️ В планах |
+
+Подробный список этапов находится в разделе [Roadmap](#-roadmap).
+
+## ✨ Возможности
+
+### 🧠 Pawn IDE и языковые сервисы
+
+- Редактирование `.pwn` и `.inc` с подсветкой синтаксиса.
+- Собственные Rust Lexer, Parser, AST и Semantic Engine.
+- Таблицы символов, области видимости, типы выражений и семантические диагностики.
 - Индексация `#include`, `#tryinclude`, `#define`, native/forward-прототипов и параметров.
 - Рекурсивное разрешение include-зависимостей, обнаружение циклов и кэширование индекса.
 - Completion, hover, document symbols, переход к определению и поиск ссылок.
-- Индексатор Pawn-проекта и file watcher: отслеживание изменений файлов и повторный анализ зависимых документов.
+- Pawn Workspace с отслеживанием изменений файлов и повторным анализом зависимых документов.
 
-Поддерживаемые языковые конструкции и внешние символы определяются текущей реализацией Pawn parser/semantic engine. Это не заявление о полной совместимости со всеми расширениями Pawn и всеми сторонними include-файлами.
+Поддержка языковых конструкций определяется текущей реализацией parser/semantic engine и подключёнными include-файлами. Это не заявление о полной совместимости со всеми расширениями Pawn.
 
-### Visual Scripting и Rust Codegen
+### 🧩 Visual Scripting и Rust Visual Compiler
 
 - Event Graph и отдельные Function Graphs.
-- Узлы событий SA-MP, вызовов Native и пользовательских функций, переменных, Branch, Sequence, арифметики и Vector.
-- Связи Exec/Data pins, редактирование параметров, глобальные и локальные переменные.
-- Rust Validator проверяет структуру графа, связи и направления пинов, совместимость типов, идентификаторы Pawn, function/event ABI, циклы Data Flow и Execution Flow.
-- VisualProject преобразуется в typed Visual IR: expressions, operations, control-flow blocks и terminators.
-- Rust Backend генерирует функции, callbacks и полный Pawn Source.
-- `PawnGeneratedSource` содержит Pawn-код и `SourceMap`, связывающий сгенерированные диапазоны с исходными Visual Nodes.
-- Диагностики `pawncc` могут быть сопоставлены с Visual Nodes; из панели компилятора можно перейти к проблемному узлу.
+- SA-MP Event Callback nodes, Native Calls и User Function Calls.
+- Variables, Branch, Sequence, арифметические операции и Vector/Vector2D.
+- Exec/Data pins, редактирование значений и соединений.
+- Проверка целостности графа, направлений и типов пинов, Pawn identifiers, Function/Event ABI и циклов.
+- Lowering `VisualProject` в типизированный Visual IR: expressions, operations, control-flow blocks и terminators.
+- Генерация Pawn functions, callbacks и полного Pawn Source на Rust.
+- `PawnGeneratedSource` объединяет сгенерированный код и SourceMap.
 
-**Основной генератор — Rust Visual Compiler.** Frontend вызывает Tauri-команду `generate_pawn_with_source_map_from_json`. TypeScript `src/lib/visual/codegen.ts` оставлен для parity-проверок и миграционной совместимости, но не является production source of truth.
-
-Ограничения текущего Backend: `Delay` пока отклоняется как неподдерживаемая операция; для него потребуется отдельное асинхронное lowering-поведение, например на основе `SetTimerEx`. Другие узлы, не имеющие Rust lowering, также должны явно считаться неподдерживаемыми, а не предполагаться реализованными.
+**Основной production-генератор — Rust Visual Compiler.** Frontend вызывает Tauri-команду `generate_pawn_with_source_map_from_json`. TypeScript `src/lib/visual/codegen.ts` остаётся для parity/regression tests и миграционной совместимости.
 
 <div align="center">
-  <img src="https://s6.iimage.su/s/06/uzzLVbOxuljbXHrXCNHEz82481o2rws9AtrI9q0E8.png" alt="Visual Scripting Graph" width="100%">
+  <img src="https://s6.iimage.su/s/06/uzzLVbOxuljbXHrXCNHEz82481o2rws9AtrI9q0E8.png" alt="Samp Engine — Visual Scripting" width="100%">
+  <sub>Visual Scripting Graph</sub>
 </div>
 
-### Компиляция Pawn
+**Текущие ограничения:** `Delay` пока отклоняется Rust Backend как неподдерживаемая операция. Для него потребуется отдельная модель асинхронного исполнения, например на основе `SetTimerEx`. Любой узел без Rust lowering должен считаться неподдерживаемым, пока для него не реализован backend.
+
+### 🧪 Pawn Compiler и Diagnostics
 
 - Поиск и настройка `pawncc.exe`.
-- Настройка include paths и дополнительных аргументов компилятора.
-- Запуск обычной компиляции и отдельного Rust Visual Compiler pipeline.
+- Include paths и дополнительные аргументы компилятора.
+- Обычная компиляция пользовательского Pawn-файла.
+- Отдельный Rust Visual Compiler pipeline.
 - Разбор stdout/stderr `pawncc` в структурированные diagnostics.
-- Compile-with-SourceMap проверяет, что исходный `.pwn` на диске соответствует переданному Generated Source, чтобы не применять устаревшие координаты.
-- Диагностики сохраняют контекст Graph/Node, когда исходная строка сопоставлена с SourceMap.
+- SourceMap связывает диапазоны Generated Pawn с исходными Graph/Node.
+- Компилятор проверяет, что `.pwn` на диске совпадает с `generated_source.code`, прежде чем использовать переданный SourceMap.
+- Диагностики могут содержать Graph/Node identity и вести к проблемному узлу.
 
-При запуске **Rust + SourceMap** Visual Graph сохраняется, Rust Codegen создаёт отдельный файл рядом с основным скриптом: например, `gamemodes/main.rust-generated.pwn`, после чего этот файл компилируется. Это отделяет результат Visual Codegen от основного пользовательского `.pwn` файла в данном compile pipeline.
-
-### Проекты и файловая система
+### 📁 Project System и Source Ownership
 
 - Создание и открытие Samp Engine project.
-- Manifest с настройками компилятора, include paths, основным Pawn-файлом и Visual Graph.
-- Автосохранение изменённого Visual Project.
-- Дерево файлов проекта и чтение/запись project files.
-- Начальный шаблон включает основной `.pwn`, Visual Graph, `server.cfg`, папки логов и служебную metadata-папку.
-- При наличии bundled resources шаблон проекта копирует Pawno, серверные файлы, includes и плагины.
-- Backend нормализует корень проекта и проверяет пути; операции с файлами ограничены корнем проекта, с проверками traversal и символических ссылок в чувствительных местах.
+- Project Manifest в `.samp_engine/project.json` и совместимая копия `samp_engine.project.json`.
+- Project Explorer, дерево файлов и чтение/запись файлов внутри корня проекта.
+- Автосохранение Visual Graph и обновление generated Pawn.
+- Нормализация путей и проверки на traversal; обход символических ссылок ограничен.
 
-Manifest хранится в `.samp_engine/project.json`. Для совместимости также поддерживается копия `samp_engine.project.json` в корне проекта. Ключевые пути: `main_script` — пользовательский Pawn-файл, `generated_script` — generated Pawn из Visual Graph, `visual_graph` — JSON визуального проекта. При открытии старых manifest поле `generated_script` восстанавливается из `main_script` по отдельному имени `*.rust-generated.pwn`.
+**Файлы имеют разное назначение:**
 
-### SA-MP Server Manager
+| Manifest field | Назначение |
+|---|---|
+| `main_script` | Пользовательский Pawn Source, например `gamemodes/main.pwn` |
+| `generated_script` | Pawn Source из Visual Compiler, например `gamemodes/main.rust-generated.pwn` |
+| `generated_source_map` | Sidecar SourceMap для generated Pawn |
+| `visual_graph` | JSON исходного Visual Project |
+
+Обычная компиляция использует `main_script`. Rust Visual Compile генерирует и компилирует `generated_script`. SourceMap сохраняется отдельно для связи generated-файла с Visual Graph; компиляция использует свежий результат Rust Codegen и проверяет соответствие кода на диске.
+
+Старые Manifest без новых generated-полей мигрируют при открытии проекта. Пользовательский `main_script` не должен перезаписываться Visual Codegen.
+
+### 🖥️ SA-MP Server Manager
 
 - Запуск и остановка `samp-server` как дочернего процесса.
-- Отображение состояния, PID и пути к бинарнику.
-- Сбор CPU и memory metrics через `sysinfo`.
-- Перехват stdout/stderr и просмотр серверного лога с ограничением объёма читаемого лога.
-- Редактор `server.cfg` с формой и raw-режимом.
+- Статус процесса и PID.
+- CPU и memory metrics через `sysinfo`.
+- Перехват stdout/stderr и просмотр серверного лога с ограничением читаемого объёма.
+- Редактирование `server.cfg` через форму и raw-режим.
 
 <div align="center">
-  <img src="https://s6.iimage.su/s/06/u7asNUGxKkBygJKQtUAOroJ0c0lKnoXZpnTeZwebO.png" alt="Server and Config Panel" width="100%">
+  <img src="https://s6.iimage.su/s/06/u7asNUGxKkBygJKQtUAOroJ0c0lKnoXZpnTeZwebO.png" alt="Samp Engine — Server Manager" width="100%">
+  <sub>Server Manager и конфигурация сервера</sub>
 </div>
 
 ### GTA SA Asset Browser и форматы RenderWare
 
 Asset Browser индексирует ресурсы из loose-файлов и IMG-архивов. Текущие категории:
 
-| Категория | Расширения |
+| Категория | Форматы |
 |---|---|
 | 3D-модели | `.dff` |
 | Texture Dictionary | `.txd` |
 | Collision | `.col` |
-| Map placement | `.ipl` |
+| Размещение объектов | `.ipl` |
 | Object definitions | `.ide` |
 | Изображения | `.bmp`, `.png`, `.jpg`, `.jpeg` |
-| Pawn | `.pwn`, `.inc` |
-| Audio | `.wav`, `.mp3`, `.ogg`, `.flac`, `.aac`, `.m4a`, `.wma`, `.aif`, `.aiff`, `.voc`, `.mp2` |
+| Pawn source | `.pwn`, `.inc` |
+| Аудио | `.wav`, `.mp3`, `.ogg`, `.flac`, `.aac`, `.m4a`, `.wma`, `.aif`, `.aiff`, `.voc`, `.mp2` |
 
 Каталог хранит источник каждого ресурса: относительный путь к файлу или запись IMG-архива. IDE-данные используются для сопоставления model ID, TXD name и категории там, где такие сведения доступны. В UI есть поиск, фильтры, постраничный список и inspector.
 
@@ -107,88 +155,97 @@ Asset Browser индексирует ресурсы из loose-файлов и I
 
 Для сканирования установлены лимиты глубины, количества просмотренных записей, архивов, ресурсов и предупреждений. Это защищает каталог от неограниченного обхода больших или некорректных деревьев.
 
-### Native Vulkan Map Editor
+### 🗺️ Native Vulkan Map Editor
 
 - Нативный Win32 child viewport с Vulkan renderer на `ash`.
-- Swapchain, depth buffer, render pass, graphics pipelines, descriptor sets и синхронизация кадров.
+- Swapchain, depth buffer, render pass, graphics pipelines и синхронизация кадров.
 - Процедурная сетка и orbit camera.
-- Загрузка DFF-моделей, GPU vertex/index buffers, текстуры и группировка геометрии по материалам.
-- Список объектов сцены, выбор и редактирование position/rotation/scale.
-- Отдельное хранилище Preview Scene для Asset Browser, не смешиваемое со сценой редактора.
-- Undo/redo истории объектов сцены в Frontend store.
+- Загрузка DFF-моделей, GPU vertex/index buffers и текстур.
+- Список объектов сцены и редактирование position/rotation/scale.
+- Изолированная Preview Scene для Asset Browser, не смешиваемая со сценой редактора.
+- Undo/redo истории объектов сцены во Frontend store.
 
-**Навигация:** средняя кнопка мыши — orbit; `Shift` + средняя кнопка — pan; колесо мыши — zoom.
+**Управление камерой:** средняя кнопка мыши — orbit; `Shift` + средняя кнопка — pan; колесо мыши — zoom.
 
-Native viewport использует Win32 API. Поэтому текущая реализация 3D Map Editor ориентирована на Windows, даже если отдельные модули приложения могут быть переносимыми.
+Native viewport использует Win32 API, поэтому текущая реализация 3D Map Editor ориентирована на Windows.
 
 <div align="center">
-  <img src="https://s6.iimage.su/s/06/u4xgtI8xDn9FY3CcAGJzB8mlTHpRPae0ZRMbOAqmK.png" alt="Map and 3D tools" width="100%">
+  <img src="https://s6.iimage.su/s/06/u4xgtI8xDn9FY3CcAGJzB8mlTHpRPae0ZRMbOAqmK.png" alt="Samp Engine — 3D Map Editor" width="100%">
+  <sub>Map Editor и 3D viewport</sub>
 </div>
 
-### Дополнительные визуальные инструменты
+### 🧰 Дополнительные визуальные инструменты
 
-- **Dialog Builder:** предпросмотр параметров `ShowPlayerDialog` и экспорт Pawn-snippet в `scriptfiles/dialogs_export.pwn`.
-- **TextDraw / HUD Builder:** редактирование текста, координат, размера букв, цвета и box-параметров с предпросмотром и генерацией Pawn-кода.
-- **Accessories Builder:** настройка параметров `SetPlayerAttachedObject` — model ID, bone, offset, rotation и scale. Раздел помечен как WIP; полноценный Vulkan preview персонажа/аксессуара пока не реализован.
+- **Dialog Builder** — настройка параметров `ShowPlayerDialog`, preview и экспорт Pawn snippet.
+- **TextDraw / HUD Builder** — текст, координаты, размеры, цвета и box-параметры с preview и генерацией Pawn-кода.
+- **Accessories Builder** — настройка `SetPlayerAttachedObject`: model ID, bone, offset, rotation и scale. Полноценный нативный preview персонажа и аксессуаров ещё WIP.
 
-## Технологии
+Эти инструменты являются специализированными builders/snippet generators, а не полноценным игровым GUI/runtime designer.
 
-| Технология | Назначение |
+## 🧱 Технологии
+
+| Технология | Роль |
 |---|---|
-| Rust 2021 | Backend, Pawn tooling, Visual Compiler, проектная файловая система, парсеры |
-| Tauri v2 | Desktop runtime и IPC между Rust и Frontend |
+| Rust 2021 | Backend, Pawn tooling, Visual Compiler, parsers и filesystem |
+| Tauri 2 | Desktop runtime и IPC |
 | SvelteKit / Svelte 5 | Интерфейс и реактивные панели |
-| TypeScript | Frontend contracts, stores, parity/reference codegen |
+| TypeScript | Frontend contracts, stores и UI integration |
 | Vulkan / `ash` 0.38 | Нативный 3D renderer |
-| `cgmath` | Матрицы и математика камеры/сцены |
+| `cgmath` | Camera и scene math |
 | `windows` crate | Win32 window/input integration |
-| `glslangValidator` | GLSL → SPIR-V для Vulkan shaders |
-| `serde` / `serde_json` | Сериализация project, IR и Tauri contracts |
+| `serde` / `serde_json` | Project, IR и Tauri contracts |
+| `glslangValidator` | GLSL → SPIR-V |
 
-## Архитектура
+## 🏗️ Архитектура
 
 ```text
 src/
 ├── lib/
 │   ├── components/
-│   │   ├── panels/              # Editor, Compiler, Map, Assets, Server, CFG, HUD...
-│   │   └── asset-browser/       # Каталог, фильтры, список, preview и inspector
-│   ├── stores/                  # Project, Pawn Editor, scene и app state
-│   ├── visual/
-│   │   ├── codegen.ts           # TypeScript parity/reference generator
-│   │   ├── api.ts               # Tauri Visual Compiler API и runtime contracts
-│   │   ├── store.ts             # VisualProject и graph editing state
-│   │   └── *.svelte             # Node Graph, Nodes, Tabs, Details, Sidebar
+│   │   ├── panels/              # Editor, Compiler, Map, Assets, Server, CFG, HUD
+│   │   └── asset-browser/       # Asset catalog UI, filters, list, inspector
+│   ├── stores/                  # Project, Pawn Editor, scene и application state
+│   ├── visual/                  # Visual Graph contracts, API, store, nodes и editor
 │   └── routes/                  # Start screen и workspace
 │
-├── tests/
-│   ├── fixtures/                # VisualProject и Rust/TS ABI parity fixtures
-│   └── visual-codegen.integration.test.mjs
-│
-└── src-tauri/
-    ├── capabilities/            # Tauri v2 permissions
-    ├── resources/                # Bundled Pawno, SA-MP server, plugins, includes
-    ├── shaders/                  # GLSL shaders
-    └── src/
-        ├── app/                  # AppState и активный workspace
-        ├── asset_browser/        # Scanner и asset catalog types
-        ├── commands/             # Tauri IPC handlers
-        ├── diagnostics/          # Structured diagnostics и source locations
-        ├── pawn/                 # Lexer, parser, AST, semantic, includes, workspace
-        ├── visual/
-        │   └── compiler/
-        │       ├── backend/      # Pawn emitters, source generator, writer и SourceMap
-        │       ├── ir.rs         # Typed Visual IR
-        │       ├── lowering.rs   # VisualProject → IR
-        │       └── validation.rs # IR validation
-        ├── vulkan/               # Camera, swapchain, renderer, scene, textures, meshes
-        ├── project.rs            # Manifest и project operations
-        ├── filesystem.rs         # Защищённое разрешение путей
-        ├── server_proc.rs        # Управление SA-MP server process
-        ├── gta_assets.rs         # IMG/IDE и GTA asset discovery
-        ├── dff_parser.rs         # RenderWare DFF
-        ├── txd_parser.rs         # RenderWare TXD
-        └── inc_parser.rs         # Native/include index
+└── tests/                       # Fixtures и Visual Codegen integration tests
+
+src-tauri/
+├── capabilities/                # Tauri v2 permissions
+├── resources/                   # Bundled Pawno / SA-MP resources, если доступны
+├── shaders/                     # GLSL shaders
+└── src/
+    ├── app/                      # AppState и active workspace
+    ├── asset_browser/            # Scanner, catalog и cache layers
+    ├── commands/                 # Tauri IPC handlers
+    ├── diagnostics/              # Diagnostic model и source locations
+    ├── pawn/                     # Lexer, Parser, AST, semantic и Workspace
+    ├── visual/compiler/          # Validator, IR, lowering, Pawn backend, SourceMap
+    ├── vulkan/                   # Renderer, swapchain, scene, mesh, texture, camera
+    ├── project.rs                # Project Manifest и project lifecycle
+    ├── filesystem.rs             # Защищённое разрешение project paths
+    ├── server_proc.rs             # SA-MP server process management
+    ├── gta_assets.rs              # IMG/IDE discovery
+    ├── dff_parser.rs              # RenderWare DFF parser
+    ├── txd_parser.rs              # RenderWare TXD parser
+    └── inc_parser.rs              # Pawn include index
+```
+---
+
+```mermaid
+flowchart TD
+    A[Visual Graph / VisualProject] --> B[Tauri Command]
+    B --> C[Rust Graph Validator]
+    C --> D[Visual IR Lowering]
+    D --> E[Typed IR Validation]
+    E --> F[Pawn Source Generator]
+    F --> G[Generated Pawn Source]
+    F --> H[SourceMap]
+    G --> I[pawncc]
+    H --> I
+    I --> J[Compiler Diagnostics]
+    H --> K[Visual Node Diagnostics]
+    J --> K
 ```
 
 ## Формат проекта
@@ -217,17 +274,44 @@ MyGamemode/
 
 `main_script` предназначен для пользовательского Pawn Source, а `generated_script` — для результата Visual Codegen. Сохранение Visual Graph записывает JSON графа и код в `generated_script`, не перезаписывая `main_script`. Кнопка обычной компиляции собирает `main_script`; Rust + SourceMap pipeline собирает `generated_script`. Для старых manifest без `generated_script` Backend выводит отдельный путь из `main_script` при открытии проекта. Состав ресурсов проекта зависит от доступных bundled resources и содержимого конкретного проекта.
 
-## Установка и запуск
+## 📦 Формат Samp Engine Project
+
+Типовая структура проекта:
+
+```text
+MyGamemode/
+├── .samp_engine/
+│   └── project.json
+├── samp_engine.project.json
+├── gamemodes/
+│   ├── main.pwn
+│   ├── main.graph.json
+│   ├── main.rust-generated.pwn
+│   └── main.rust-generated.source-map.json
+├── pawno/
+│   ├── pawncc.exe                # Если включён bundled Pawno
+│   └── include/
+├── plugins/
+├── filterscripts/
+├── includes/
+├── scriptfiles/
+├── logs/
+└── server.cfg
+```
+
+Набор bundled resources зависит от содержимого `src-tauri/resources` и конкретной сборки. Generated Pawn и SourceMap являются отдельными артефактами Visual Compiler; `main.pwn` остаётся пользовательским файлом.
+
+## 🚀 Установка и запуск
 
 ### Требования
 
-- Windows 10/11 для полного набора функций, особенно нативного Win32/Vulkan viewport.
-- Node.js и npm — версии, совместимые с установленными SvelteKit/Vite пакетами.
+- Windows 10/11 для полного набора возможностей, особенно нативного Win32/Vulkan viewport.
+- Node.js и npm — версии, совместимые с зависимостями проекта.
 - Rust stable toolchain.
-- Visual C++ Build Tools и прочие системные зависимости Tauri для Windows (см. [Tauri prerequisites](https://tauri.app/start/prerequisites/)).
-- Vulkan SDK с `glslangValidator` и GPU-драйвер с поддержкой Vulkan 1.2 для сборки и запуска 3D renderer.
+- Visual C++ Build Tools и системные зависимости Tauri для Windows: [Tauri prerequisites](https://tauri.app/start/prerequisites/).
+- Vulkan SDK с `glslangValidator` и GPU-драйвер с поддержкой Vulkan 1.2 для сборки/запуска renderer.
 
-Build script ищет `glslangValidator` в `$VULKAN_SDK/Bin` на Windows или в `PATH`, затем компилирует четыре shader-файла в SPIR-V. Если SDK установлен в нестандартное место, задай `VULKAN_SDK`.
+Build script ищет `glslangValidator` в `$VULKAN_SDK/Bin` на Windows или в `PATH`, затем компилирует shader-файлы в SPIR-V. Для нестандартного расположения SDK задай `VULKAN_SDK`.
 
 ### Получение исходников
 
@@ -237,7 +321,7 @@ cd samp_engine
 npm install
 ```
 
-### Разработка
+### Режим разработки
 
 ```bash
 npm run tauri:dev
@@ -249,23 +333,21 @@ npm run tauri:dev
 npm run tauri:build
 ```
 
-Для отдельной проверки Frontend/Rust и Visual Compiler используй команды ниже.
+## 🧪 Проверки и тесты
 
-## Проверки и тесты
-
-Из корня репозитория:
+Запускаются из корня репозитория:
 
 ```bash
-# SvelteKit sync + TypeScript/Svelte diagnostics
+# Frontend: SvelteKit sync + TypeScript/Svelte diagnostics
 npm run check:frontend
 
-# Rust formatting + все library tests + cargo check
+# Rust: fmt + library tests + cargo check
 npm run check:backend
 
-# Полный набор Frontend и Backend checks
+# Полные Frontend и Backend checks
 npm run check
 
-# Rust Visual Validator tests + TypeScript Codegen parity tests
+# Rust Visual Validator + TypeScript Codegen parity tests
 npm run test:visual
 
 # Frontend production bundle
@@ -292,41 +374,60 @@ cargo check --manifest-path src-tauri/Cargo.toml
 - Для Vulkan viewport требуется Windows/Win32 и Vulkan 1.2-capable graphics stack.
 - В package metadata указана лицензия MIT, однако файл `LICENSE` в текущем дереве репозитория отсутствует. Перед публичным распространением следует добавить фактический license file.
 
-## Roadmap
+## 🗺️ Roadmap
 
 ### Базовые системы и Visual Compiler
+#### ✅ Завершено — 15 этапов
 
-- ✅ Rust/Tauri/Svelte desktop foundation.
-- ✅ Pawn lexer, parser, semantic analysis и language services.
-- ✅ Pawn project workspace, include indexing, dependency tracking и file watcher.
-- ✅ Project manifest, project file operations и базовые path-safety checks.
-- ✅ Visual Graph structure validation и typed Visual IR.
-- ✅ Expression и Control Flow lowering/validation.
-- ✅ Pawn type/ABI formatting, event callback contracts и shared parity fixtures.
-- ✅ Rust Pawn Source Generator и SourceMap.
-- ✅ `pawncc` diagnostics → Visual Node SourceMap integration.
-- ✅ Rust Visual Compiler как основной генератор в Visual Editor.
+1. ✅ Architecture Audit
+2. ✅ Pawn Backend / Language Services
+3. ✅ Workspace / IntelliSense / File Watcher
+4. ✅ Pawn Editor / Diagnostics UI
+5. ✅ Visual Graph Validator
+6. ✅ Typed Visual Graph IR
+7. ✅ Expression / Control Flow IR
+8. ✅ Graph Integrity / Project Validation
+9. ✅ Pawn Type System
+10. ✅ Full Pawn Source Generator
+11. ✅ SourceMap / pawncc Integration
+12. ✅ Frontend Visual Diagnostics
+13. ✅ Function / Event ABI Parity
+14. ✅ Native / User Function Calls
+15. ✅ Expression / Control Flow Parity
 
-### Следующие этапы
+### ⚙️ Активные этапы
 
-- ⚙️ **Source Ownership / Manifest Migration:** формализовать владение generated `.pwn`, разделить пользовательские и generated source, закрепить manifest/output metadata и актуальность SourceMap.
-- ⚙️ **Blueprint Editor:** расширить UX графа, навигацию, редактирование связей и диагностики, улучшить масштабируемость больших графов.
-- ⚙️ **Pawn Debugger:** подготовить debug pipeline, breakpoints и сопоставление исполнения с Pawn/Visual Source.
-- ⚙️ **Asset Browser expansion:** довести catalog/index/cache слои, добавить устойчивое thumbnail pipeline и улучшить работу с крупными IMG.
-- ⚙️ **Character accessories:** полноценный нативный preview персонажа, skeleton mapping и attached-object editing.
-- ⚙️ **Animation:** skeleton parsing, skinning и воспроизведение анимации.
-- ⚙️ **Production quality:** UX polish, crash/error handling, тесты интеграционных сценариев, документация и release packaging.
+16. 🧪 **Rust Codegen as Primary** — основной Rust pipeline подключён; завершается проверка Frontend-интеграции.
+17. ⚙️ **Source Ownership / Manifest Migration** — закрепить владение generated Pawn/SourceMap, связь Graph snapshot → Generated Source → SourceMap и проверку актуальности артефактов.
 
-Отмеченные `✅` пункты отражают реализованные подсистемы в текущем дереве исходников, но не означают, что весь продукт уже имеет production-ready статус.
+### 🗓️ Запланировано
 
-## Вклад в проект
+18. 🎨 **Blueprint Editor** — UX больших графов, навигация, редактирование связей и диагностики.
+19. 🐞 **Pawn Debugger** — debug pipeline, breakpoints и сопоставление исполнения с Pawn/Visual Source.
+20. 🗂️ **Asset Browser cache / thumbnails** — закончить catalog/index/cache layers, persistent thumbnails и работу с крупными IMG.
+21. 🧍 **Character Accessories / Animation** — нативный preview персонажа, skeleton mapping, attached objects, skeletal animation и skinning.
+22. 🏁 **Production Quality** — UX polish, error/crash handling, интеграционные сценарии, документация и release packaging.
+
+Процент увеличивается после завершения и проверки целого этапа, а не после добавления отдельных файлов или прототипов.
+
+## 🤝 Вклад в проект
 
 1. Создай fork репозитория.
 2. Создай отдельную feature-ветку.
 3. Внеси изменения и добавь тесты для нового поведения.
 4. Выполни `npm run check` и `npm run test:visual`.
-5. Открой Pull Request с описанием изменений и результатов проверок.
+5. Открой Pull Request с описанием изменений и результатами проверок.
+
+## 📄 Лицензия
+
+В `package.json` указано `MIT`. На текущем дереве репозитория отдельный файл `LICENSE` отсутствует; перед публичным распространением лицензионный файл необходимо добавить и проверить.
 
 ---
 
 **Статус:** Alpha · **Версия приложения:** 0.1.1 · **Основной Visual Codegen:** Rust Visual Compiler.
+
+
+<div align="center">
+  <strong>🛠️ Samp Engine</strong><br>
+  <sub>Built with Rust · Tauri · Svelte · Vulkan</sub>
+</div>

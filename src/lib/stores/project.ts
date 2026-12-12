@@ -36,6 +36,9 @@ export type ProjectManifest = {
   /** Отдельный Pawn Source, созданный Visual Compiler. */
   generated_script: string;
 
+  /** Отдельный JSON-файл с SourceMap сгенерированного Pawn Source. */
+  generated_source_map: string;
+
   /** VisualProject JSON. */
   visual_graph: string;
 
