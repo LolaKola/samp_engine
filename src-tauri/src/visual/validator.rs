@@ -612,6 +612,609 @@ fn validate_graph_node_references(
     Ok(())
 }
 
+// ============================================================================
+// FUNCTION SIGNATURE CONTRACTS
+// ============================================================================
+
+/// Описание интерфейса пользовательской функции.
+///
+/// Сохраняем только данные, необходимые для проверки:
+/// - имени функции;
+/// - входных параметров;
+/// - выходных параметров.
+///
+/// Pin ID здесь не используется: ID пинов определения функции
+/// и ID пинов отдельных Call nodes являются разными сущностями.
+#[derive(Debug, Clone)]
+struct VisualFunctionContract {
+    name: String,
+    inputs: Vec<(String, String)>,
+    outputs: Vec<(String, String)>,
+}
+
+/// Читает и проверяет сигнатуру функции.
+///
+/// expected_direction:
+/// - inputs -> input;
+/// - outputs -> output.
+///
+/// Exec-пины не являются параметрами Pawn-функций.
+fn read_visual_function_signature(
+    function: &serde_json::Value,
+    key: &str,
+    context: &str,
+    expected_direction: &str,
+) -> Result<Vec<(String, String)>, String> {
+    let pins = visual_graph_array_field(
+        function,
+        key,
+        context,
+        MAX_VISUAL_GRAPH_PINS,
+    )?;
+
+    let mut names = std::collections::HashSet::<String>::new();
+    let mut result = Vec::with_capacity(pins.len());
+
+    for (index, pin) in pins.iter().enumerate() {
+        let pin_context = format!("{context}.{key}[{index}]");
+
+        let (_, pin_type, direction) =
+            validate_visual_graph_pin(pin, &pin_context)?;
+
+        let name = visual_graph_string_field(
+            pin,
+            "name",
+            &pin_context,
+            256,
+            false,
+        )?;
+
+        if direction != expected_direction {
+            return Err(format!(
+                "Неверное направление параметра {pin_context}: \
+                 ожидалось {expected_direction}, получено {direction}"
+            ));
+        }
+
+        if pin_type == "exec" {
+            return Err(format!(
+                "Exec не может использоваться как параметр Pawn-функции: \
+                 {pin_context}"
+            ));
+        }
+
+        // Pawn не должен получать повторяющиеся имена параметров.
+        // Сравниваем без учёта ASCII-регистра.
+        let normalized_name = name.to_ascii_lowercase();
+
+        if !names.insert(normalized_name) {
+            return Err(format!(
+                "Повторяющееся имя параметра {name}: {pin_context}"
+            ));
+        }
+
+        result.push((
+            name.to_string(),
+            pin_type,
+        ));
+    }
+
+    Ok(result)
+}
+
+/// Формирует ожидаемый набор пинов узла.
+///
+/// Каждая запись:
+/// (name, type, direction)
+fn expected_visual_node_pin(
+    name: &str,
+    pin_type: &str,
+    direction: &str,
+) -> (String, String, String) {
+    (
+        name.to_string(),
+        pin_type.to_string(),
+        direction.to_string(),
+    )
+}
+
+/// Добавляет сигнатуру параметров в ожидаемое описание пинов.
+fn append_visual_signature_pins(
+    target: &mut Vec<(String, String, String)>,
+    signature: &[(String, String)],
+    direction: &str,
+) {
+    for (name, pin_type) in signature {
+        target.push(expected_visual_node_pin(
+            name,
+            pin_type,
+            direction,
+        ));
+    }
+}
+
+/// Строит ожидаемую структуру Function Call.
+///
+/// Порядок соответствует addFunctionCall():
+///
+/// In
+/// Inputs...
+/// Then
+/// Outputs...
+fn expected_visual_function_call_pins(
+    contract: &VisualFunctionContract,
+) -> Vec<(String, String, String)> {
+    let mut expected = Vec::new();
+
+    expected.push(expected_visual_node_pin(
+        "In",
+        "exec",
+        "input",
+    ));
+
+    append_visual_signature_pins(
+        &mut expected,
+        &contract.inputs,
+        "input",
+    );
+
+    expected.push(expected_visual_node_pin(
+        "Then",
+        "exec",
+        "output",
+    ));
+
+    append_visual_signature_pins(
+        &mut expected,
+        &contract.outputs,
+        "output",
+    );
+
+    expected
+}
+
+/// Строит ожидаемую структуру Entry node.
+///
+/// Entry передаёт входные параметры функции наружу:
+/// - Exec Then: output;
+/// - каждый входной параметр: output.
+fn expected_visual_function_entry_pins(
+    contract: &VisualFunctionContract,
+) -> Vec<(String, String, String)> {
+    let mut expected = Vec::new();
+
+    expected.push(expected_visual_node_pin(
+        "Then",
+        "exec",
+        "output",
+    ));
+
+    append_visual_signature_pins(
+        &mut expected,
+        &contract.inputs,
+        "output",
+    );
+
+    expected
+}
+
+/// Строит ожидаемую структуру Return node.
+///
+/// Return получает выходные значения:
+/// - Exec In: input;
+/// - каждый выход функции: input.
+fn expected_visual_function_return_pins(
+    contract: &VisualFunctionContract,
+) -> Vec<(String, String, String)> {
+    let mut expected = Vec::new();
+
+    expected.push(expected_visual_node_pin(
+        "In",
+        "exec",
+        "input",
+    ));
+
+    append_visual_signature_pins(
+        &mut expected,
+        &contract.outputs,
+        "input",
+    );
+
+    expected
+}
+
+/// Проверяет точное соответствие пинов узла ожидаемому интерфейсу.
+///
+/// Проверяются:
+/// - количество пинов;
+/// - порядок;
+/// - имена;
+/// - типы;
+/// - направления.
+///
+/// Порядок важен: Codegen использует порядок параметров
+/// при формировании аргументов Pawn-функции.
+fn validate_visual_node_pin_layout(
+    node: &serde_json::Value,
+    context: &str,
+    expected: &[(String, String, String)],
+) -> Result<(), String> {
+    let pins = visual_graph_array_field(
+        node,
+        "pins",
+        context,
+        MAX_VISUAL_GRAPH_PINS,
+    )?;
+
+    if pins.len() != expected.len() {
+        return Err(format!(
+            "Неверное количество пинов {context}: \
+             ожидалось {}, получено {}",
+            expected.len(),
+            pins.len()
+        ));
+    }
+
+    for (index, (actual, expected)) in
+        pins.iter().zip(expected.iter()).enumerate()
+    {
+        let pin_context = format!("{context}.pins[{index}]");
+
+        let (_, actual_type, actual_direction) =
+            validate_visual_graph_pin(actual, &pin_context)?;
+
+        let actual_name = visual_graph_string_field(
+            actual,
+            "name",
+            &pin_context,
+            256,
+            false,
+        )?;
+
+        let (expected_name, expected_type, expected_direction) =
+            expected;
+
+        if actual_name != expected_name.as_str() {
+            return Err(format!(
+                "Неверное имя пина {pin_context}: \
+                 ожидалось {expected_name}, получено {actual_name}"
+            ));
+        }
+
+        if actual_type.as_str() != expected_type.as_str() {
+            return Err(format!(
+                "Неверный тип пина {pin_context}: \
+                 ожидалось {expected_type}, получено {actual_type}"
+            ));
+        }
+
+        if actual_direction.as_str() != expected_direction.as_str() {
+            return Err(format!(
+                "Неверное направление пина {pin_context}: \
+                 ожидалось {expected_direction}, получено {actual_direction}"
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+/// Проверяет имя узла и его соответствие функции.
+///
+/// TypeScript Codegen использует node.title как имя вызываемой функции.
+/// Поэтому устаревшее имя нельзя считать безвредным.
+fn validate_visual_function_node_title(
+    node: &serde_json::Value,
+    context: &str,
+    contract: &VisualFunctionContract,
+) -> Result<(), String> {
+    let title = visual_graph_string_field(
+        node,
+        "title",
+        context,
+        256,
+        false,
+    )?;
+
+    if title != contract.name.as_str() {
+        return Err(format!(
+            "Имя узла {context} не соответствует функции: \
+             ожидалось {}, получено {}",
+            contract.name,
+            title
+        ));
+    }
+
+    Ok(())
+}
+
+/// Проверяет Function Call node относительно контракта функции.
+fn validate_visual_function_call_node(
+    node: &serde_json::Value,
+    context: &str,
+    contracts: &std::collections::HashMap<String, VisualFunctionContract>,
+) -> Result<(), String> {
+    let function_id = match node
+        .get("functionId")
+        .and_then(serde_json::Value::as_str)
+    {
+        Some(function_id) => function_id,
+
+        // Нативный Pawn-вызов не имеет контракта VisualProject.
+        None => {
+            let subtitle = node
+                .get("subtitle")
+                .and_then(serde_json::Value::as_str);
+
+            if subtitle == Some("native") {
+                return Ok(());
+            }
+
+            return Err(format!(
+                "Function Call {context} не имеет functionId"
+            ));
+        }
+    };
+
+    let contract = contracts
+        .get(function_id)
+        .ok_or_else(|| {
+            format!(
+                "Не найден контракт функции {function_id}: {context}"
+            )
+        })?;
+
+    validate_visual_function_node_title(
+        node,
+        context,
+        contract,
+    )?;
+
+    let expected = expected_visual_function_call_pins(contract);
+
+    validate_visual_node_pin_layout(
+        node,
+        context,
+        &expected,
+    )
+}
+
+/// Создаёт контракты всех функций проекта.
+fn build_visual_function_contracts(
+    functions: &[serde_json::Value],
+) -> Result<std::collections::HashMap<String, VisualFunctionContract>, String> {
+    let mut contracts =
+        std::collections::HashMap::<String, VisualFunctionContract>::new();
+
+    for (index, function) in functions.iter().enumerate() {
+        let context = format!("project.functions[{index}]");
+
+        let id = visual_graph_string_field(
+            function,
+            "id",
+            &context,
+            MAX_VISUAL_GRAPH_ID_BYTES,
+            false,
+        )?;
+
+        let name = visual_graph_string_field(
+            function,
+            "name",
+            &context,
+            256,
+            false,
+        )?;
+
+        let inputs = read_visual_function_signature(
+            function,
+            "inputs",
+            &context,
+            "input",
+        )?;
+
+        let outputs = read_visual_function_signature(
+            function,
+            "outputs",
+            &context,
+            "output",
+        )?;
+
+        // outputs[0] — возвращаемое значение функции.
+        // outputs[1..] — дополнительные ref/out параметры.
+        //
+        // Pawn-функция не должна получать одинаковые имена
+        // у обычных входных и дополнительных выходных параметров.
+        let mut parameter_names = std::collections::HashSet::<String>::new();
+
+        for (parameter_name, _) in &inputs {
+            parameter_names.insert(parameter_name.to_ascii_lowercase());
+        }
+
+        for (parameter_name, _) in outputs.iter().skip(1) {
+            if !parameter_names.insert(parameter_name.to_ascii_lowercase()) {
+                return Err(format!(
+                    "Повторяющееся имя параметра функции {name}: {parameter_name}"
+                ));
+            }
+        }
+
+        contracts.insert(
+            id.to_string(),
+            VisualFunctionContract {
+                name: name.to_string(),
+                inputs,
+                outputs,
+            },
+        );
+    }
+
+    Ok(contracts)
+}
+
+/// Проверяет все Function Call nodes в произвольном графе.
+fn validate_visual_function_calls_in_graph(
+    graph: &serde_json::Value,
+    context: &str,
+    contracts: &std::collections::HashMap<String, VisualFunctionContract>,
+) -> Result<(), String> {
+    let nodes = visual_graph_array_field(
+        graph,
+        "nodes",
+        context,
+        MAX_VISUAL_GRAPH_NODES,
+    )?;
+
+    for (index, node) in nodes.iter().enumerate() {
+        let node_context = format!("{context}.nodes[{index}]");
+
+        let kind = visual_graph_string_field(
+            node,
+            "kind",
+            &node_context,
+            128,
+            false,
+        )?;
+
+        if kind != "call" {
+            continue;
+        }
+
+        validate_visual_function_call_node(
+            node,
+            &node_context,
+            contracts,
+        )?;
+    }
+
+    Ok(())
+}
+
+/// Проверяет Entry, Return и Function Call nodes внутри Function Graph.
+fn validate_visual_function_graph_contract(
+    function: &serde_json::Value,
+    context: &str,
+    contract: &VisualFunctionContract,
+    contracts: &std::collections::HashMap<String, VisualFunctionContract>,
+) -> Result<(), String> {
+    let nodes = visual_graph_array_field(
+        function,
+        "nodes",
+        context,
+        MAX_VISUAL_GRAPH_NODES,
+    )?;
+
+    let mut entry_count = 0usize;
+
+    for (index, node) in nodes.iter().enumerate() {
+        let node_context = format!("{context}.nodes[{index}]");
+
+        let kind = visual_graph_string_field(
+            node,
+            "kind",
+            &node_context,
+            128,
+            false,
+        )?;
+
+        match kind {
+            "entry" => {
+                entry_count += 1;
+
+                if entry_count > 1 {
+                    return Err(format!(
+                        "Function Graph {context} содержит несколько Entry nodes"
+                    ));
+                }
+
+                validate_visual_function_node_title(
+                    node,
+                    &node_context,
+                    contract,
+                )?;
+
+                let expected =
+                    expected_visual_function_entry_pins(contract);
+
+                validate_visual_node_pin_layout(
+                    node,
+                    &node_context,
+                    &expected,
+                )?;
+            }
+
+            "return" => {
+                // Return nodes могут быть несколькими:
+                // например, отдельный Return в каждой ветке Branch.
+                let expected =
+                    expected_visual_function_return_pins(contract);
+
+                validate_visual_node_pin_layout(
+                    node,
+                    &node_context,
+                    &expected,
+                )?;
+            }
+
+            "call" => {
+                validate_visual_function_call_node(
+                    node,
+                    &node_context,
+                    contracts,
+                )?;
+            }
+
+            _ => {}
+        }
+    }
+
+    // Entry может отсутствовать, если пользователь удалил его
+    // из графа. Но два Entry недопустимы: Codegen выбирает первый.
+    Ok(())
+}
+
+/// Проверяет интерфейсы функций и всех узлов, которые их используют.
+fn validate_visual_function_interfaces(
+    event_graph: &serde_json::Value,
+    functions: &[serde_json::Value],
+) -> Result<(), String> {
+    let contracts = build_visual_function_contracts(functions)?;
+
+    // Вызовы функций из Event Graph.
+    validate_visual_function_calls_in_graph(
+        event_graph,
+        "project.eventGraph",
+        &contracts,
+    )?;
+
+    // Entry / Return и вызовы из Function Graph.
+    for (index, function) in functions.iter().enumerate() {
+        let context = format!("project.functions[{index}]");
+
+        let function_id = visual_graph_string_field(
+            function,
+            "id",
+            &context,
+            MAX_VISUAL_GRAPH_ID_BYTES,
+            false,
+        )?;
+
+        let contract = contracts
+            .get(function_id)
+            .ok_or_else(|| {
+                format!("Не найден контракт функции {function_id}")
+            })?;
+
+        validate_visual_function_graph_contract(
+            function,
+            &context,
+            contract,
+            &contracts,
+        )?;
+    }
+
+    Ok(())
+}
+
 pub fn validate_visual_graph_content(content: &str) -> Result<(), String> {
     if content.len() > MAX_VISUAL_GRAPH_BYTES {
         return Err("Размер визуального графа превышает 8 MiB".into());
@@ -828,6 +1431,23 @@ pub fn validate_visual_graph_content(content: &str) -> Result<(), String> {
         )?;
     }
 
+    // ------------------------------------------------------------------------
+    // 10. VALIDATE FUNCTION INTERFACES
+    // ------------------------------------------------------------------------
+
+    // После проверки ссылок убеждаемся, что интерфейсы узлов
+    // полностью соответствуют определениям функций.
+    //
+    // Проверяем:
+    // - Function Call nodes;
+    // - Entry nodes;
+    // - Return nodes;
+    // - порядок, имена, типы и направления параметров.
+    validate_visual_function_interfaces(
+        event_graph,
+        functions,
+    )?;
+
     Ok(())
 }
 
@@ -990,6 +1610,136 @@ mod visual_graph_io_tests {
                         "defaultValue": "0"
                     }
                 ]
+            }
+        ]);
+
+        value
+    }
+
+    /// Проект с полноценной сигнатурой пользовательской функции.
+    ///
+    /// Функция:
+    /// Compute(value: integer) -> result: integer
+    ///
+    /// Содержит:
+    /// - Entry node;
+    /// - Return node;
+    /// - Function Call node в Event Graph.
+    fn graph_with_function_signature() -> serde_json::Value {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        value["eventGraph"]["nodes"] = serde_json::json!([
+            {
+                "id": "node_call",
+                "kind": "call",
+                "title": "Compute",
+                "subtitle": "Function",
+                "x": 400.0,
+                "y": 120.0,
+                "functionId": "fn_compute",
+                "pins": [
+                    {
+                        "id": "call_exec_in",
+                        "name": "In",
+                        "type": "exec",
+                        "direction": "input"
+                    },
+                    {
+                        "id": "call_value",
+                        "name": "value",
+                        "type": "integer",
+                        "direction": "input"
+                    },
+                    {
+                        "id": "call_exec_out",
+                        "name": "Then",
+                        "type": "exec",
+                        "direction": "output"
+                    },
+                    {
+                        "id": "call_result",
+                        "name": "result",
+                        "type": "integer",
+                        "direction": "output"
+                    }
+                ],
+                "pinValues": {}
+            }
+        ]);
+
+        value["eventGraph"]["connections"] = serde_json::json!([]);
+
+        value["functions"] = serde_json::json!([
+            {
+                "id": "fn_compute",
+                "name": "Compute",
+                "inputs": [
+                    {
+                        "id": "signature_input_value",
+                        "name": "value",
+                        "type": "integer",
+                        "direction": "input"
+                    }
+                ],
+                "outputs": [
+                    {
+                        "id": "signature_output_result",
+                        "name": "result",
+                        "type": "integer",
+                        "direction": "output"
+                    }
+                ],
+                "nodes": [
+                    {
+                        "id": "node_entry",
+                        "kind": "entry",
+                        "title": "Compute",
+                        "subtitle": "Entry",
+                        "x": 80.0,
+                        "y": 120.0,
+                        "pins": [
+                            {
+                                "id": "entry_exec",
+                                "name": "Then",
+                                "type": "exec",
+                                "direction": "output"
+                            },
+                            {
+                                "id": "entry_value",
+                                "name": "value",
+                                "type": "integer",
+                                "direction": "output"
+                            }
+                        ],
+                        "pinValues": {}
+                    },
+                    {
+                        "id": "node_return",
+                        "kind": "return",
+                        "title": "Return",
+                        "subtitle": "Compute",
+                        "x": 480.0,
+                        "y": 120.0,
+                        "pins": [
+                            {
+                                "id": "return_exec",
+                                "name": "In",
+                                "type": "exec",
+                                "direction": "input"
+                            },
+                            {
+                                "id": "return_result",
+                                "name": "result",
+                                "type": "integer",
+                                "direction": "input"
+                            }
+                        ],
+                        "pinValues": {}
+                    }
+                ],
+                "connections": [],
+                "localVariables": []
             }
         ]);
 
@@ -1384,6 +2134,164 @@ mod visual_graph_io_tests {
         assert!(
             result.is_err(),
             "functionId разрешён только для Function Call"
+        );
+    }
+
+    // ---------------------------------------------------------
+    // Function signature contract tests
+    // ---------------------------------------------------------
+
+    #[test]
+    fn accepts_valid_function_signature_contracts() {
+        let value = graph_with_function_signature();
+
+        assert!(
+            validate_visual_graph_content(&value.to_string()).is_ok(),
+            "Корректные Call, Entry и Return nodes должны проходить валидацию"
+        );
+    }
+
+    #[test]
+    fn rejects_function_call_with_missing_parameter_pin() {
+        let mut value = graph_with_function_signature();
+
+        value["eventGraph"]["nodes"][0]["pins"]
+            .as_array_mut()
+            .unwrap()
+            .remove(1);
+
+        let result = validate_visual_graph_content(&value.to_string());
+
+        assert!(
+            result.is_err(),
+            "Function Call не должен пропускать параметры функции"
+        );
+    }
+
+    #[test]
+    fn rejects_function_call_with_incompatible_parameter_type() {
+        let mut value = graph_with_function_signature();
+
+        value["eventGraph"]["nodes"][0]["pins"][1]["type"] =
+            serde_json::json!("string");
+
+        let result = validate_visual_graph_content(&value.to_string());
+
+        assert!(
+            result.is_err(),
+            "Тип параметра Call node должен совпадать с сигнатурой функции"
+        );
+    }
+
+    #[test]
+    fn rejects_function_call_with_wrong_parameter_name() {
+        let mut value = graph_with_function_signature();
+
+        value["eventGraph"]["nodes"][0]["pins"][1]["name"] =
+            serde_json::json!("wrongValue");
+
+        let result = validate_visual_graph_content(&value.to_string());
+
+        assert!(
+            result.is_err(),
+            "Имя параметра Call node должно совпадать с сигнатурой"
+        );
+    }
+
+    #[test]
+    fn rejects_function_call_with_stale_function_name() {
+        let mut value = graph_with_function_signature();
+
+        value["eventGraph"]["nodes"][0]["title"] =
+            serde_json::json!("OldComputeName");
+
+        let result = validate_visual_graph_content(&value.to_string());
+
+        assert!(
+            result.is_err(),
+            "Call node не должен использовать устаревшее имя функции"
+        );
+    }
+
+    #[test]
+    fn rejects_entry_node_with_incompatible_parameter() {
+        let mut value = graph_with_function_signature();
+
+        value["functions"][0]["nodes"][0]["pins"][1]["type"] =
+            serde_json::json!("float");
+
+        let result = validate_visual_graph_content(&value.to_string());
+
+        assert!(
+            result.is_err(),
+            "Entry node должен соответствовать входной сигнатуре функции"
+        );
+    }
+
+    #[test]
+    fn rejects_return_node_with_incompatible_output() {
+        let mut value = graph_with_function_signature();
+
+        value["functions"][0]["nodes"][1]["pins"][1]["type"] =
+            serde_json::json!("string");
+
+        let result = validate_visual_graph_content(&value.to_string());
+
+        assert!(
+            result.is_err(),
+            "Return node должен соответствовать выходной сигнатуре функции"
+        );
+    }
+
+    #[test]
+    fn rejects_function_signature_with_wrong_input_direction() {
+        let mut value = graph_with_function_signature();
+
+        value["functions"][0]["inputs"][0]["direction"] =
+            serde_json::json!("output");
+
+        let result = validate_visual_graph_content(&value.to_string());
+
+        assert!(
+            result.is_err(),
+            "Входные параметры функции обязаны иметь направление input"
+        );
+    }
+
+    #[test]
+    fn rejects_exec_as_function_parameter() {
+        let mut value = graph_with_function_signature();
+
+        value["functions"][0]["inputs"][0]["type"] =
+            serde_json::json!("exec");
+
+        let result = validate_visual_graph_content(&value.to_string());
+
+        assert!(
+            result.is_err(),
+            "Exec не является допустимым типом параметра Pawn-функции"
+        );
+    }
+
+    #[test]
+    fn rejects_duplicate_entry_nodes() {
+        let mut value = graph_with_function_signature();
+
+        let mut duplicate =
+            value["functions"][0]["nodes"][0].clone();
+
+        duplicate["id"] = serde_json::json!("node_entry_duplicate");
+
+        value["functions"][0]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(duplicate);
+
+        let result = validate_visual_graph_content(&value.to_string());
+
+        assert!(
+            result.is_err(),
+            "Function Graph не должен содержать несколько Entry nodes"
         );
     }
 
