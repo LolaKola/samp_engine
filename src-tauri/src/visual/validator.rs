@@ -1426,9 +1426,13 @@ fn validate_visual_symbol_names(
             )?;
         }
 
+
         // Первый output — return value.
         // Остальные outputs являются ref/out параметрами.
-        for (index, pin) in outputs.iter().enumerate().skip(1) {
+        //
+        // Даже return pin должен иметь корректное имя:
+        // Codegen использует его при формировании временной переменной.
+        for (index, pin) in outputs.iter().enumerate() {
             let pin_context =
                 format!("{context}.outputs[{index}]");
 
@@ -1440,6 +1444,17 @@ fn validate_visual_symbol_names(
                 false,
             )?;
 
+            if index == 0 {
+                // Возвращаемое значение не является аргументом функции,
+                // поэтому не добавляем его в локальную таблицу символов.
+                validate_pawn_identifier(
+                    name,
+                    &pin_context,
+                )?;
+
+                continue;
+            }
+
             insert_visual_symbol_name(
                 &mut local_names,
                 name,
@@ -1447,6 +1462,7 @@ fn validate_visual_symbol_names(
                 "параметра функции",
             )?;
         }
+
 
         // Локальные переменные не должны конфликтовать
         // с параметрами функции или другими локальными переменными.
@@ -1691,6 +1707,562 @@ fn validate_visual_project_execution_paths(
         validate_visual_execution_flow(
             function,
             &context,
+        )?;
+    }
+
+    Ok(())
+}
+
+
+/// Описание переменной, необходимое для проверки Get/Set nodes.
+#[derive(Debug, Clone)]
+struct VisualVariableContract {
+    name: String,
+    data_type: String,
+}
+
+/// Добавляет определение переменной в индекс контрактов.
+fn insert_visual_variable_contract(
+    contracts: &mut std::collections::HashMap<String, VisualVariableContract>,
+    variable: &serde_json::Value,
+    context: &str,
+) -> Result<(), String> {
+    let id = visual_graph_string_field(
+        variable,
+        "id",
+        context,
+        MAX_VISUAL_GRAPH_ID_BYTES,
+        false,
+    )?;
+
+    let name = visual_graph_string_field(
+        variable,
+        "name",
+        context,
+        256,
+        false,
+    )?;
+
+    let variable_type = visual_graph_string_field(
+        variable,
+        "type",
+        context,
+        32,
+        false,
+    )?;
+
+    // Frontend отображает переменную типа exec как integer.
+    let data_type = if variable_type == "exec" {
+        "integer"
+    } else {
+        variable_type
+    };
+
+    let previous = contracts.insert(
+        id.to_string(),
+        VisualVariableContract {
+            name: name.to_string(),
+            data_type: data_type.to_string(),
+        },
+    );
+
+    if previous.is_some() {
+        return Err(format!(
+            "Повторяющийся контракт переменной: {context}"
+        ));
+    }
+
+    Ok(())
+}
+
+/// Строит индекс всех глобальных и локальных переменных.
+///
+/// ID переменной используется как стабильная ссылка.
+/// Имя и тип используются для проверки пинов Get/Set.
+fn build_visual_variable_contracts(
+    globals: &[serde_json::Value],
+    functions: &[serde_json::Value],
+) -> Result<
+    std::collections::HashMap<String, VisualVariableContract>,
+    String,
+> {
+    let mut contracts =
+        std::collections::HashMap::<
+            String,
+            VisualVariableContract,
+        >::new();
+
+    for (index, variable) in globals.iter().enumerate() {
+        let context =
+            format!("project.globals[{index}]");
+
+        insert_visual_variable_contract(
+            &mut contracts,
+            variable,
+            &context,
+        )?;
+    }
+
+    for (function_index, function) in functions.iter().enumerate() {
+        let context =
+            format!("project.functions[{function_index}]");
+
+        let local_variables = visual_graph_array_field(
+            function,
+            "localVariables",
+            &context,
+            MAX_VISUAL_GRAPH_VARIABLES,
+        )?;
+
+        for (variable_index, variable) in local_variables.iter().enumerate() {
+            let variable_context =
+                format!("{context}.localVariables[{variable_index}]");
+
+            insert_visual_variable_contract(
+                &mut contracts,
+                variable,
+                &variable_context,
+            )?;
+        }
+    }
+
+    Ok(contracts)
+}
+
+/// Проверяет Get/Set Variable node относительно определения переменной.
+///
+/// Get:
+///   [name: type / output]
+///
+/// Set:
+///   [In: exec / input]
+///   [name: type / input]
+///   [Then: exec / output]
+///
+/// Важно: Codegen использует subtitle как имя Pawn-переменной.
+/// Поэтому проверяется не только varId, но и subtitle.
+fn validate_visual_variable_node(
+    node: &serde_json::Value,
+    context: &str,
+    contracts: &std::collections::HashMap<String, VisualVariableContract>,
+) -> Result<(), String> {
+    let kind = visual_graph_string_field(
+        node,
+        "kind",
+        context,
+        128,
+        false,
+    )?;
+
+    if !matches!(kind, "var_get" | "var_set") {
+        return Ok(());
+    }
+
+    let variable_id = visual_graph_string_field(
+        node,
+        "varId",
+        context,
+        MAX_VISUAL_GRAPH_ID_BYTES,
+        false,
+    )?;
+
+    let contract = contracts
+        .get(variable_id)
+        .ok_or_else(|| {
+            format!(
+                "Не найден контракт переменной {variable_id}: {context}"
+            )
+        })?;
+
+    let expected_title = if kind == "var_get" {
+        "Get"
+    } else {
+        "Set"
+    };
+
+    let title = visual_graph_string_field(
+        node,
+        "title",
+        context,
+        256,
+        false,
+    )?;
+
+    if title != expected_title {
+        return Err(format!(
+            "Неверный заголовок {context}: \
+             ожидалось {expected_title}, получено {title}"
+        ));
+    }
+
+    let subtitle = visual_graph_string_field(
+        node,
+        "subtitle",
+        context,
+        256,
+        false,
+    )?;
+
+    if subtitle != contract.name {
+        return Err(format!(
+            "Устаревшее имя переменной в {context}: \
+             ожидалось {}, получено {}",
+            contract.name,
+            subtitle
+        ));
+    }
+
+    let expected = if kind == "var_get" {
+        vec![
+            expected_visual_node_pin(
+                &contract.name,
+                &contract.data_type,
+                "output",
+            ),
+        ]
+    } else {
+        vec![
+            expected_visual_node_pin(
+                "In",
+                "exec",
+                "input",
+            ),
+            expected_visual_node_pin(
+                &contract.name,
+                &contract.data_type,
+                "input",
+            ),
+            expected_visual_node_pin(
+                "Then",
+                "exec",
+                "output",
+            ),
+        ]
+    };
+
+    validate_visual_node_pin_layout(
+        node,
+        context,
+        &expected,
+    )
+}
+
+/// Проверяет Get/Set nodes во всех узлах одного графа.
+fn validate_visual_variable_nodes_in_graph(
+    graph: &serde_json::Value,
+    context: &str,
+    contracts: &std::collections::HashMap<String, VisualVariableContract>,
+) -> Result<(), String> {
+    let nodes = visual_graph_array_field(
+        graph,
+        "nodes",
+        context,
+        MAX_VISUAL_GRAPH_NODES,
+    )?;
+
+    for (index, node) in nodes.iter().enumerate() {
+        let node_context =
+            format!("{context}.nodes[{index}]");
+
+        validate_visual_variable_node(
+            node,
+            &node_context,
+            contracts,
+        )?;
+    }
+
+    Ok(())
+}
+
+/// Проверяет Get/Set Variable во всех графах проекта.
+fn validate_visual_project_variable_nodes(
+    event_graph: &serde_json::Value,
+    globals: &[serde_json::Value],
+    functions: &[serde_json::Value],
+) -> Result<(), String> {
+    let contracts =
+        build_visual_variable_contracts(globals, functions)?;
+
+    validate_visual_variable_nodes_in_graph(
+        event_graph,
+        "project.eventGraph",
+        &contracts,
+    )?;
+
+    for (index, function) in functions.iter().enumerate() {
+        let context =
+            format!("project.functions[{index}]");
+
+        validate_visual_variable_nodes_in_graph(
+            function,
+            &context,
+            &contracts,
+        )?;
+    }
+
+    Ok(())
+}
+
+/// Проверяет структуру Event node.
+///
+/// Event является корневым узлом Event Graph:
+/// - первый пин: Then / exec / output;
+/// - остальные пины: data / output.
+///
+/// Данные Event используются как параметры Pawn callback.
+fn validate_visual_event_node_layout(
+    node: &serde_json::Value,
+    context: &str,
+) -> Result<(), String> {
+    let pins = visual_graph_array_field(
+        node,
+        "pins",
+        context,
+        MAX_VISUAL_GRAPH_PINS,
+    )?;
+
+    if pins.is_empty() {
+        return Err(format!(
+            "Event node не содержит Exec output: {context}"
+        ));
+    }
+
+    let mut expected = vec![
+        expected_visual_node_pin(
+            "Then",
+            "exec",
+            "output",
+        ),
+    ];
+
+    let mut data_names =
+        std::collections::HashSet::<String>::new();
+
+    for (index, pin) in pins.iter().enumerate().skip(1) {
+        let pin_context =
+            format!("{context}.pins[{index}]");
+
+        let (_, pin_type, direction) =
+            validate_visual_graph_pin(pin, &pin_context)?;
+
+        let name = visual_graph_string_field(
+            pin,
+            "name",
+            &pin_context,
+            256,
+            false,
+        )?;
+
+        if pin_type == "exec" {
+            return Err(format!(
+                "Event node не может содержать дополнительные Exec-пины: \
+                 {pin_context}"
+            ));
+        }
+
+        if direction != "output" {
+            return Err(format!(
+                "Параметры Event должны быть output: {pin_context}"
+            ));
+        }
+
+        validate_pawn_identifier(
+            name,
+            &pin_context,
+        )?;
+
+        if !data_names.insert(name.to_ascii_lowercase()) {
+            return Err(format!(
+                "Повторяющееся имя параметра Event {name}: {pin_context}"
+            ));
+        }
+
+        expected.push(expected_visual_node_pin(
+            name,
+            &pin_type,
+            "output",
+        ));
+    }
+
+    validate_visual_node_pin_layout(
+        node,
+        context,
+        &expected,
+    )
+}
+
+/// Проверяет структуру известных Flow nodes.
+///
+/// Branch:
+///   In / Condition / True / False
+///
+/// Sequence:
+///   In / Then 0 / Then 1 / ...
+///
+/// Delay:
+///   In / Duration / Completed
+///
+/// Event Graph Return:
+///   In
+///
+/// Function Graph Return проверяется отдельно через контракт функции.
+fn validate_visual_flow_node_layouts(
+    graph: &serde_json::Value,
+    context: &str,
+    is_event_graph: bool,
+) -> Result<(), String> {
+    let nodes = visual_graph_array_field(
+        graph,
+        "nodes",
+        context,
+        MAX_VISUAL_GRAPH_NODES,
+    )?;
+
+    for (index, node) in nodes.iter().enumerate() {
+        let node_context =
+            format!("{context}.nodes[{index}]");
+
+        let kind = visual_graph_string_field(
+            node,
+            "kind",
+            &node_context,
+            128,
+            false,
+        )?;
+
+        match kind {
+            "entry" if is_event_graph => {
+                return Err(format!(
+                    "Entry node не может находиться в Event Graph: {node_context}"
+                ));
+            }
+
+            kind if kind.starts_with("event_") && !is_event_graph => {
+                return Err(format!(
+                    "Event node не может находиться в Function Graph: {node_context}"
+                ));
+            }
+
+            kind if kind.starts_with("event_") => {
+                validate_visual_event_node_layout(
+                    node,
+                    &node_context,
+                )?;
+            }
+
+            "branch" => {
+                let expected = vec![
+                    expected_visual_node_pin("In", "exec", "input"),
+                    expected_visual_node_pin("Condition", "boolean", "input"),
+                    expected_visual_node_pin("True", "exec", "output"),
+                    expected_visual_node_pin("False", "exec", "output"),
+                ];
+
+                validate_visual_node_pin_layout(
+                    node,
+                    &node_context,
+                    &expected,
+                )?;
+            }
+
+            "sequence" => {
+                let pins = visual_graph_array_field(
+                    node,
+                    "pins",
+                    &node_context,
+                    MAX_VISUAL_GRAPH_PINS,
+                )?;
+
+                // Codegen поддерживает Then 0 ... Then 3.
+                // Минимум два выходных пути, максимум четыре.
+                if !(3..=5).contains(&pins.len()) {
+                    return Err(format!(
+                        "Sequence должен содержать от двух до четырёх \
+                         Exec output: {node_context}"
+                    ));
+                }
+
+                let mut expected = vec![
+                    expected_visual_node_pin(
+                        "In",
+                        "exec",
+                        "input",
+                    ),
+                ];
+
+                for output_index in 0..pins.len() - 1 {
+                    expected.push(expected_visual_node_pin(
+                        &format!("Then {output_index}"),
+                        "exec",
+                        "output",
+                    ));
+                }
+
+                validate_visual_node_pin_layout(
+                    node,
+                    &node_context,
+                    &expected,
+                )?;
+            }
+
+            "delay" => {
+                let expected = vec![
+                    expected_visual_node_pin("In", "exec", "input"),
+                    expected_visual_node_pin("Duration", "integer", "input"),
+                    expected_visual_node_pin("Completed", "exec", "output"),
+                ];
+
+                validate_visual_node_pin_layout(
+                    node,
+                    &node_context,
+                    &expected,
+                )?;
+            }
+
+            "return" if is_event_graph => {
+                let expected = vec![
+                    expected_visual_node_pin(
+                        "In",
+                        "exec",
+                        "input",
+                    ),
+                ];
+
+                validate_visual_node_pin_layout(
+                    node,
+                    &node_context,
+                    &expected,
+                )?;
+            }
+
+            // Function Graph Return проверяется через функцию,
+            // а неизвестные/custom nodes остаются расширяемыми.
+            _ => {}
+        }
+    }
+
+    Ok(())
+}
+
+/// Проверяет Flow node layouts во всех графах проекта.
+fn validate_visual_project_flow_node_layouts(
+    event_graph: &serde_json::Value,
+    functions: &[serde_json::Value],
+) -> Result<(), String> {
+    validate_visual_flow_node_layouts(
+        event_graph,
+        "project.eventGraph",
+        true,
+    )?;
+
+    for (index, function) in functions.iter().enumerate() {
+        let context =
+            format!("project.functions[{index}]");
+
+        validate_visual_flow_node_layouts(
+            function,
+            &context,
+            false,
         )?;
     }
 
@@ -1948,6 +2520,20 @@ pub fn validate_visual_graph_content(content: &str) -> Result<(), String> {
         functions,
     )?;
 
+    // Проверяем:
+    // - существование контракта переменной;
+    // - соответствие subtitle имени переменной;
+    // - соответствие title типу узла;
+    // - корректное количество пинов;
+    // - направление каждого пина;
+    // - тип каждого пина;
+    // - порядок пинов.
+    validate_visual_project_variable_nodes(
+        event_graph,
+        globals,
+        functions,
+    )?;
+
     // ------------------------------------------------------------------------
     // 12. VALIDATE EXECUTION PATHS
     // ------------------------------------------------------------------------
@@ -1959,8 +2545,344 @@ pub fn validate_visual_graph_content(content: &str) -> Result<(), String> {
         functions,
     )?;
 
+    // Проверяем реальные структуры Flow nodes.
+    validate_visual_project_flow_node_layouts(
+        event_graph,
+        functions,
+    )?;
 
     Ok(())
+}
+
+
+/// Отчёт о достижимости узлов одного Visual Graph.
+///
+/// unreachable_connected_node_ids содержит узлы,
+/// участвующие в Exec-соединениях, но недостижимые от корневых событий.
+///
+/// Полностью изолированные узлы в этот список не попадают:
+/// пользователь может ещё собирать граф.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VisualExecutionPathReport {
+    pub graph_context: String,
+    pub root_node_ids: Vec<String>,
+    pub reachable_node_ids: Vec<String>,
+    pub unreachable_connected_node_ids: Vec<String>,
+}
+
+/// Анализирует достижимость узлов одного графа.
+///
+/// Корни:
+/// - Event Graph: все event_* nodes;
+/// - Function Graph: Entry node.
+///
+/// Переходы:
+/// - только по Exec output -> Exec input.
+///
+/// Data connections не участвуют.
+fn analyze_visual_execution_graph(
+    graph: &serde_json::Value,
+    context: &str,
+    is_event_graph: bool,
+) -> Result<VisualExecutionPathReport, String> {
+    use std::collections::{HashMap, HashSet, VecDeque};
+
+    let nodes = visual_graph_array_field(
+        graph,
+        "nodes",
+        context,
+        MAX_VISUAL_GRAPH_NODES,
+    )?;
+
+    let connections = visual_graph_array_field(
+        graph,
+        "connections",
+        context,
+        MAX_VISUAL_GRAPH_CONNECTIONS,
+    )?;
+
+    let mut node_index =
+        HashMap::<String, &serde_json::Value>::new();
+
+    let mut adjacency =
+        HashMap::<String, Vec<String>>::new();
+
+    let mut connected_nodes =
+        HashSet::<String>::new();
+
+    for (index, node) in nodes.iter().enumerate() {
+        let node_context =
+            format!("{context}.nodes[{index}]");
+
+        let node_id = visual_graph_string_field(
+            node,
+            "id",
+            &node_context,
+            MAX_VISUAL_GRAPH_ID_BYTES,
+            false,
+        )?;
+
+        let kind = visual_graph_string_field(
+            node,
+            "kind",
+            &node_context,
+            128,
+            false,
+        )?;
+
+        node_index.insert(
+            node_id.to_string(),
+            node,
+        );
+
+        adjacency
+            .entry(node_id.to_string())
+            .or_default();
+
+        // Не каждый node является корнем выполнения.
+        let is_root = if is_event_graph {
+            kind.starts_with("event_")
+        } else {
+            kind == "entry"
+        };
+
+        if is_root {
+            // Отдельный список корней построим ниже
+            // в стабильном порядке исходных nodes.
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // BUILD EXECUTION ADJACENCY
+    // ------------------------------------------------------------------------
+
+    for (index, connection) in connections.iter().enumerate() {
+        let connection_context =
+            format!("{context}.connections[{index}]");
+
+        let from_node = visual_graph_string_field(
+            connection,
+            "fromNode",
+            &connection_context,
+            MAX_VISUAL_GRAPH_ID_BYTES,
+            false,
+        )?;
+
+        let from_pin = visual_graph_string_field(
+            connection,
+            "fromPin",
+            &connection_context,
+            MAX_VISUAL_GRAPH_ID_BYTES,
+            false,
+        )?;
+
+        let to_node = visual_graph_string_field(
+            connection,
+            "toNode",
+            &connection_context,
+            MAX_VISUAL_GRAPH_ID_BYTES,
+            false,
+        )?;
+
+        let source_node = node_index
+            .get(from_node)
+            .ok_or_else(|| {
+                format!(
+                    "Не найден исходный узел: {connection_context}"
+                )
+            })?;
+
+        let source_pins = visual_graph_array_field(
+            source_node,
+            "pins",
+            &format!("{context}.nodes.{from_node}"),
+            MAX_VISUAL_GRAPH_PINS,
+        )?;
+
+        let source_pin = source_pins
+            .iter()
+            .find(|pin| {
+                pin.get("id")
+                    .and_then(serde_json::Value::as_str)
+                    == Some(from_pin)
+            })
+            .ok_or_else(|| {
+                format!(
+                    "Не найден исходный пин: {connection_context}"
+                )
+            })?;
+
+        let pin_type = source_pin
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+
+        // Учитываем только Exec-соединения.
+        if pin_type != "exec" {
+            continue;
+        }
+
+        adjacency
+            .entry(from_node.to_string())
+            .or_default()
+            .push(to_node.to_string());
+
+        connected_nodes.insert(from_node.to_string());
+        connected_nodes.insert(to_node.to_string());
+    }
+
+    // ------------------------------------------------------------------------
+    // FIND ROOTS
+    // ------------------------------------------------------------------------
+
+    let mut root_node_ids = Vec::<String>::new();
+
+    for node in nodes {
+        let kind = node
+            .get("kind")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+
+        let id = node
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+
+        let is_root = if is_event_graph {
+            kind.starts_with("event_")
+        } else {
+            kind == "entry"
+        };
+
+        if is_root {
+            root_node_ids.push(id.to_string());
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // BREADTH-FIRST SEARCH
+    // ------------------------------------------------------------------------
+
+    let mut reachable =
+        HashSet::<String>::new();
+
+    let mut queue =
+        VecDeque::<String>::new();
+
+    for root in &root_node_ids {
+        if reachable.insert(root.clone()) {
+            queue.push_back(root.clone());
+        }
+    }
+
+    while let Some(node_id) = queue.pop_front() {
+        if let Some(targets) = adjacency.get(&node_id) {
+            for target in targets {
+                if reachable.insert(target.clone()) {
+                    queue.push_back(target.clone());
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // BUILD STABLE RESULT
+    // ------------------------------------------------------------------------
+
+    // Сохраняем порядок исходного массива nodes.
+    let mut reachable_node_ids =
+        Vec::<String>::new();
+
+    let mut unreachable_connected_node_ids =
+        Vec::<String>::new();
+
+    for node in nodes {
+        let node_id = node
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+
+        if reachable.contains(node_id) {
+            reachable_node_ids.push(node_id.to_string());
+        } else if connected_nodes.contains(node_id) {
+            unreachable_connected_node_ids.push(
+                node_id.to_string()
+            );
+        }
+    }
+
+    Ok(VisualExecutionPathReport {
+        graph_context: context.to_string(),
+        root_node_ids,
+        reachable_node_ids,
+        unreachable_connected_node_ids,
+    })
+}
+
+/// Анализирует Event Graph и все Function Graph.
+///
+/// Перед анализом выполняется полная структурная валидация:
+/// некорректные ссылки, сигнатуры, соединения и циклы
+/// не попадут в отчёт как будто они являются валидными.
+///
+/// Незавершённые и изолированные узлы не считаются ошибкой.
+pub fn analyze_visual_graph_execution_paths(
+    content: &str,
+) -> Result<Vec<VisualExecutionPathReport>, String> {
+    validate_visual_graph_content(content)?;
+
+    if content.len() > MAX_VISUAL_GRAPH_BYTES {
+        return Err(
+            "Размер визуального графа превышает 8 MiB".into()
+        );
+    }
+
+    let value: serde_json::Value =
+        serde_json::from_str(content)
+            .map_err(|error| {
+                format!("Некорректный JSON: {error}")
+            })?;
+
+    let event_graph = visual_graph_field(
+        &value,
+        "eventGraph",
+        "project",
+    )?;
+
+    let functions = visual_graph_array_field(
+        &value,
+        "functions",
+        "project",
+        MAX_VISUAL_GRAPH_FUNCTIONS,
+    )?;
+
+    let mut reports =
+        Vec::<VisualExecutionPathReport>::with_capacity(
+            functions.len() + 1
+        );
+
+    reports.push(
+        analyze_visual_execution_graph(
+            event_graph,
+            "project.eventGraph",
+            true,
+        )?
+    );
+
+    for (index, function) in functions.iter().enumerate() {
+        let context =
+            format!("project.functions[{index}]");
+
+        reports.push(
+            analyze_visual_execution_graph(
+                function,
+                &context,
+                false,
+            )?
+        );
+    }
+
+    Ok(reports)
 }
 
 /// Структурированная версия проверки содержимого Visual Graph.
@@ -2258,6 +3180,41 @@ mod visual_graph_io_tests {
         value
     }
 
+
+    /// Создаёт обычный промежуточный Exec node для тестирования.
+    ///
+    /// Используется для проверки циклов, не изменяя контракты
+    /// Entry и Return nodes.
+    fn test_exec_node(
+        id: &str,
+        input_pin_id: &str,
+        output_pin_id: &str,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "kind": "custom",
+            "title": "Test Exec Node",
+            "x": 400.0,
+            "y": 300.0,
+            "pins": [
+                {
+                    "id": input_pin_id,
+                    "name": "In",
+                    "type": "exec",
+                    "direction": "input"
+                },
+                {
+                    "id": output_pin_id,
+                    "name": "Then",
+                    "type": "exec",
+                    "direction": "output"
+                }
+            ],
+            "pinValues": {}
+        })
+    }
+
+
     #[test]
     fn accepts_json_graph_extension_case_insensitive() {
         assert!(validate_visual_graph_extension(Path::new("graph.json")).is_ok());
@@ -2480,6 +3437,7 @@ mod visual_graph_io_tests {
         );
     }
 
+
     #[test]
     fn accepts_global_variable_reference_from_event_graph() {
         let mut value: serde_json::Value =
@@ -2495,17 +3453,36 @@ mod visual_graph_io_tests {
             }
         ]);
 
-        value["eventGraph"]["nodes"][0]["kind"] =
-            serde_json::json!("var_get");
-
-        value["eventGraph"]["nodes"][0]["varId"] =
-            serde_json::json!("var_global");
+        // Добавляем отдельный Get Variable.
+        // Не меняем event_init: у него собственный контракт Exec pins.
+        value["eventGraph"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "node_global_get",
+                "kind": "var_get",
+                "title": "Get",
+                "subtitle": "globalScore",
+                "x": 500.0,
+                "y": 300.0,
+                "varId": "var_global",
+                "pins": [
+                    {
+                        "id": "pin_global_score",
+                        "name": "globalScore",
+                        "type": "integer",
+                        "direction": "output"
+                    }
+                ],
+                "pinValues": {}
+            }));
 
         assert!(
             validate_visual_graph_content(&value.to_string()).is_ok(),
             "Event Graph должен иметь доступ к глобальным переменным"
         );
     }
+
 
     #[test]
     fn rejects_unknown_variable_reference() {
@@ -2557,22 +3534,45 @@ mod visual_graph_io_tests {
         );
     }
 
+
     #[test]
     fn accepts_valid_function_reference() {
         let mut value = graph_with_local_variable();
 
-        value["eventGraph"]["nodes"][0]["kind"] =
-            serde_json::json!("call");
-
-        value["eventGraph"]["nodes"][0]["subtitle"] =
-            serde_json::json!("Function");
-
-        value["eventGraph"]["nodes"][0]["functionId"] =
-            serde_json::json!("fn_test");
+        // TestFunction не имеет входных и выходных параметров.
+        // Поэтому Call должен иметь только два Exec-пина:
+        // In -> Then.
+        value["eventGraph"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "node_valid_call",
+                "kind": "call",
+                "title": "TestFunction",
+                "subtitle": "Function",
+                "x": 600.0,
+                "y": 300.0,
+                "functionId": "fn_test",
+                "pins": [
+                    {
+                        "id": "call_exec_in",
+                        "name": "In",
+                        "type": "exec",
+                        "direction": "input"
+                    },
+                    {
+                        "id": "call_exec_out",
+                        "name": "Then",
+                        "type": "exec",
+                        "direction": "output"
+                    }
+                ],
+                "pinValues": {}
+            }));
 
         assert!(
             validate_visual_graph_content(&value.to_string()).is_ok(),
-            "Function Call должен принимать ссылку на существующую функцию"
+            "Function Call с корректной ссылкой и сигнатурой должен приниматься"
         );
     }
 
@@ -3011,53 +4011,68 @@ mod visual_graph_io_tests {
     // EXECUTION FLOW TESTS
     // ========================================================================
 
+
     #[test]
     fn rejects_execution_flow_cycle() {
         let mut value: serde_json::Value =
             serde_json::from_str(&valid_visual_graph()).unwrap();
 
-        // Добавляем входящий Exec-пин в event_init.
-        value["eventGraph"]["nodes"][0]["pins"]
-            .as_array_mut()
-            .unwrap()
-            .push(serde_json::json!({
-                "id": "pin_event_input",
-                "name": "In",
-                "type": "exec",
-                "direction": "input"
-            }));
-
-        // Добавляем исходящий Exec-пин в custom node.
-        value["eventGraph"]["nodes"][1]["pins"]
-            .as_array_mut()
-            .unwrap()
-            .push(serde_json::json!({
-                "id": "pin_custom_output",
-                "name": "Then",
-                "type": "exec",
-                "direction": "output"
-            }));
-
-        // Получается цикл:
+        // Создаём отдельную циклическую компоненту:
         //
-        // event_init -> custom -> event_init
+        // Cycle A -> Cycle B
+        //    ^          |
+        //    |__________|
+        //
+        // Не изменяем Event root и существующие соединения.
+
+        value["eventGraph"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(test_exec_node(
+                "node_cycle_a",
+                "cycle_a_in",
+                "cycle_a_out",
+            ));
+
+        value["eventGraph"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(test_exec_node(
+                "node_cycle_b",
+                "cycle_b_in",
+                "cycle_b_out",
+            ));
+
         value["eventGraph"]["connections"]
             .as_array_mut()
             .unwrap()
-            .push(serde_json::json!({
-                "id": "connection_cycle",
-                "fromNode": "node_in",
-                "fromPin": "pin_custom_output",
-                "toNode": "node_out",
-                "toPin": "pin_event_input"
-            }));
+            .extend([
+                serde_json::json!({
+                    "id": "connection_cycle_a_b",
+                    "fromNode": "node_cycle_a",
+                    "fromPin": "cycle_a_out",
+                    "toNode": "node_cycle_b",
+                    "toPin": "cycle_b_in"
+                }),
+                serde_json::json!({
+                    "id": "connection_cycle_b_a",
+                    "fromNode": "node_cycle_b",
+                    "fromPin": "cycle_b_out",
+                    "toNode": "node_cycle_a",
+                    "toPin": "cycle_a_in"
+                })
+            ]);
 
         let error =
             validate_visual_graph_content(&value.to_string())
                 .unwrap_err();
 
-        assert!(error.contains("цикл Execution Flow"));
+        assert!(
+            error.contains("цикл Execution Flow"),
+            "Ожидалась ошибка цикла, получено: {error}"
+        );
     }
+
 
     #[test]
     fn accepts_acyclic_execution_flow() {
@@ -3101,44 +4116,43 @@ mod visual_graph_io_tests {
     fn rejects_execution_flow_cycle_inside_function_graph() {
         let mut value = graph_with_function_signature();
 
-        // Entry получает дополнительный входящий Exec-пин.
-        value["functions"][0]["nodes"][0]["pins"]
+        // Не меняем Entry и Return:
+        // их пины должны соответствовать Function Contract.
+        //
+        // Добавляем отдельную циклическую компоненту.
+        value["functions"][0]["nodes"]
             .as_array_mut()
             .unwrap()
-            .push(serde_json::json!({
-                "id": "pin_entry_input",
-                "name": "In",
-                "type": "exec",
-                "direction": "input"
-            }));
+            .push(test_exec_node(
+                "node_function_cycle_a",
+                "function_cycle_a_in",
+                "function_cycle_a_out",
+            ));
 
-        // Return получает дополнительный исходящий Exec-пин.
-        value["functions"][0]["nodes"][1]["pins"]
+        value["functions"][0]["nodes"]
             .as_array_mut()
             .unwrap()
-            .push(serde_json::json!({
-                "id": "pin_return_output",
-                "name": "Then",
-                "type": "exec",
-                "direction": "output"
-            }));
+            .push(test_exec_node(
+                "node_function_cycle_b",
+                "function_cycle_b_in",
+                "function_cycle_b_out",
+            ));
 
-        // Entry -> Return -> Entry.
         value["functions"][0]["connections"] =
             serde_json::json!([
                 {
-                    "id": "connection_entry_return",
-                    "fromNode": "node_entry",
-                    "fromPin": "pin_entry_then",
-                    "toNode": "node_return",
-                    "toPin": "pin_return_in"
+                    "id": "connection_function_cycle_a_b",
+                    "fromNode": "node_function_cycle_a",
+                    "fromPin": "function_cycle_a_out",
+                    "toNode": "node_function_cycle_b",
+                    "toPin": "function_cycle_b_in"
                 },
                 {
-                    "id": "connection_return_entry",
-                    "fromNode": "node_return",
-                    "fromPin": "pin_return_output",
-                    "toNode": "node_entry",
-                    "toPin": "pin_entry_input"
+                    "id": "connection_function_cycle_b_a",
+                    "fromNode": "node_function_cycle_b",
+                    "fromPin": "function_cycle_b_out",
+                    "toNode": "node_function_cycle_a",
+                    "toPin": "function_cycle_a_in"
                 }
             ]);
 
@@ -3146,9 +4160,873 @@ mod visual_graph_io_tests {
             validate_visual_graph_content(&value.to_string())
                 .unwrap_err();
 
-        assert!(error.contains("цикл Execution Flow"));
+        assert!(
+            error.contains("цикл Execution Flow"),
+            "Ожидалась ошибка цикла, получено: {error}"
+        );
     }
 
+
+    // ========================================================================
+    // FLOW NODE CONTRACT TESTS
+    // ========================================================================
+
+    #[test]
+    fn accepts_valid_branch_node_layout() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        value["eventGraph"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "node_branch",
+                "kind": "branch",
+                "title": "Branch",
+                "x": 500.0,
+                "y": 300.0,
+                "pins": [
+                    {
+                        "id": "branch_in",
+                        "name": "In",
+                        "type": "exec",
+                        "direction": "input"
+                    },
+                    {
+                        "id": "branch_condition",
+                        "name": "Condition",
+                        "type": "boolean",
+                        "direction": "input"
+                    },
+                    {
+                        "id": "branch_true",
+                        "name": "True",
+                        "type": "exec",
+                        "direction": "output"
+                    },
+                    {
+                        "id": "branch_false",
+                        "name": "False",
+                        "type": "exec",
+                        "direction": "output"
+                    }
+                ]
+            }));
+
+        assert!(
+            validate_visual_graph_content(&value.to_string()).is_ok()
+        );
+    }
+
+    #[test]
+    fn rejects_branch_with_wrong_condition_type() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        value["eventGraph"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "node_branch",
+                "kind": "branch",
+                "title": "Branch",
+                "x": 500.0,
+                "y": 300.0,
+                "pins": [
+                    {
+                        "id": "branch_in",
+                        "name": "In",
+                        "type": "exec",
+                        "direction": "input"
+                    },
+                    {
+                        "id": "branch_condition",
+                        "name": "Condition",
+                        "type": "integer",
+                        "direction": "input"
+                    },
+                    {
+                        "id": "branch_true",
+                        "name": "True",
+                        "type": "exec",
+                        "direction": "output"
+                    },
+                    {
+                        "id": "branch_false",
+                        "name": "False",
+                        "type": "exec",
+                        "direction": "output"
+                    }
+                ]
+            }));
+
+        let error =
+            validate_visual_graph_content(&value.to_string())
+                .unwrap_err();
+
+        assert!(error.contains("Неверный тип пина"));
+    }
+
+    #[test]
+    fn rejects_branch_without_false_output() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        value["eventGraph"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "node_branch",
+                "kind": "branch",
+                "title": "Branch",
+                "x": 500.0,
+                "y": 300.0,
+                "pins": [
+                    {
+                        "id": "branch_in",
+                        "name": "In",
+                        "type": "exec",
+                        "direction": "input"
+                    },
+                    {
+                        "id": "branch_condition",
+                        "name": "Condition",
+                        "type": "boolean",
+                        "direction": "input"
+                    },
+                    {
+                        "id": "branch_true",
+                        "name": "True",
+                        "type": "exec",
+                        "direction": "output"
+                    }
+                ]
+            }));
+
+        let error =
+            validate_visual_graph_content(&value.to_string())
+                .unwrap_err();
+
+        assert!(error.contains("Неверное количество пинов"));
+    }
+
+    #[test]
+    fn rejects_sequence_with_non_contiguous_outputs() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        value["eventGraph"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "node_sequence",
+                "kind": "sequence",
+                "title": "Sequence",
+                "x": 500.0,
+                "y": 300.0,
+                "pins": [
+                    {
+                        "id": "sequence_in",
+                        "name": "In",
+                        "type": "exec",
+                        "direction": "input"
+                    },
+                    {
+                        "id": "sequence_then_0",
+                        "name": "Then 0",
+                        "type": "exec",
+                        "direction": "output"
+                    },
+                    {
+                        "id": "sequence_then_2",
+                        "name": "Then 2",
+                        "type": "exec",
+                        "direction": "output"
+                    }
+                ]
+            }));
+
+        let error =
+            validate_visual_graph_content(&value.to_string())
+                .unwrap_err();
+
+        assert!(error.contains("Неверное имя пина"));
+    }
+
+    #[test]
+    fn accepts_sequence_with_four_execution_outputs() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        value["eventGraph"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "node_sequence",
+                "kind": "sequence",
+                "title": "Sequence",
+                "x": 500.0,
+                "y": 300.0,
+                "pins": [
+                    {
+                        "id": "sequence_in",
+                        "name": "In",
+                        "type": "exec",
+                        "direction": "input"
+                    },
+                    {
+                        "id": "sequence_then_0",
+                        "name": "Then 0",
+                        "type": "exec",
+                        "direction": "output"
+                    },
+                    {
+                        "id": "sequence_then_1",
+                        "name": "Then 1",
+                        "type": "exec",
+                        "direction": "output"
+                    },
+                    {
+                        "id": "sequence_then_2",
+                        "name": "Then 2",
+                        "type": "exec",
+                        "direction": "output"
+                    },
+                    {
+                        "id": "sequence_then_3",
+                        "name": "Then 3",
+                        "type": "exec",
+                        "direction": "output"
+                    }
+                ]
+            }));
+
+        assert!(
+            validate_visual_graph_content(&value.to_string()).is_ok()
+        );
+    }
+
+    #[test]
+    fn rejects_delay_with_wrong_duration_type() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        value["eventGraph"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "node_delay",
+                "kind": "delay",
+                "title": "Delay",
+                "x": 500.0,
+                "y": 300.0,
+                "pins": [
+                    {
+                        "id": "delay_in",
+                        "name": "In",
+                        "type": "exec",
+                        "direction": "input"
+                    },
+                    {
+                        "id": "delay_duration",
+                        "name": "Duration",
+                        "type": "float",
+                        "direction": "input"
+                    },
+                    {
+                        "id": "delay_completed",
+                        "name": "Completed",
+                        "type": "exec",
+                        "direction": "output"
+                    }
+                ]
+            }));
+
+        let error =
+            validate_visual_graph_content(&value.to_string())
+                .unwrap_err();
+
+        assert!(error.contains("Неверный тип пина"));
+    }
+
+    #[test]
+    fn rejects_event_return_with_data_output() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        value["eventGraph"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "node_event_return",
+                "kind": "return",
+                "title": "Return",
+                "x": 500.0,
+                "y": 300.0,
+                "pins": [
+                    {
+                        "id": "event_return_in",
+                        "name": "In",
+                        "type": "exec",
+                        "direction": "input"
+                    },
+                    {
+                        "id": "event_return_value",
+                        "name": "Value",
+                        "type": "integer",
+                        "direction": "input"
+                    }
+                ]
+            }));
+
+        let error =
+            validate_visual_graph_content(&value.to_string())
+                .unwrap_err();
+
+        assert!(error.contains("Неверное количество пинов"));
+    }
+
+    #[test]
+    fn rejects_event_root_with_exec_input() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        value["eventGraph"]["nodes"][0]["pins"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "event_invalid_input",
+                "name": "In",
+                "type": "exec",
+                "direction": "input"
+            }));
+
+        let error =
+            validate_visual_graph_content(&value.to_string())
+                .unwrap_err();
+
+        assert!(error.contains("дополнительные Exec-пины"));
+    }
+
+
+    // ========================================================================
+    // VARIABLE NODE CONTRACT TESTS
+    // ========================================================================
+
+    #[test]
+    fn accepts_get_variable_with_matching_contract() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        value["globals"] = serde_json::json!([
+            {
+                "id": "var_score",
+                "name": "score",
+                "type": "integer",
+                "scope": "global",
+                "defaultValue": "0"
+            }
+        ]);
+
+        value["eventGraph"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "node_score_get",
+                "kind": "var_get",
+                "title": "Get",
+                "subtitle": "score",
+                "x": 500.0,
+                "y": 300.0,
+                "varId": "var_score",
+                "pins": [
+                    {
+                        "id": "score_output",
+                        "name": "score",
+                        "type": "integer",
+                        "direction": "output"
+                    }
+                ],
+                "pinValues": {}
+            }));
+
+        assert!(
+            validate_visual_graph_content(&value.to_string()).is_ok()
+        );
+    }
+
+    #[test]
+    fn rejects_get_variable_with_wrong_pin_type() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        value["globals"] = serde_json::json!([
+            {
+                "id": "var_score",
+                "name": "score",
+                "type": "integer",
+                "scope": "global",
+                "defaultValue": "0"
+            }
+        ]);
+
+        value["eventGraph"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "node_score_get",
+                "kind": "var_get",
+                "title": "Get",
+                "subtitle": "score",
+                "x": 500.0,
+                "y": 300.0,
+                "varId": "var_score",
+                "pins": [
+                    {
+                        "id": "score_output",
+                        "name": "score",
+                        "type": "string",
+                        "direction": "output"
+                    }
+                ],
+                "pinValues": {}
+            }));
+
+        let error =
+            validate_visual_graph_content(&value.to_string())
+                .unwrap_err();
+
+        assert!(error.contains("Неверный тип пина"));
+    }
+
+    #[test]
+    fn rejects_get_variable_with_stale_name() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        value["globals"] = serde_json::json!([
+            {
+                "id": "var_score",
+                "name": "score",
+                "type": "integer",
+                "scope": "global",
+                "defaultValue": "0"
+            }
+        ]);
+
+        value["eventGraph"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "node_score_get",
+                "kind": "var_get",
+                "title": "Get",
+                "subtitle": "oldScore",
+                "x": 500.0,
+                "y": 300.0,
+                "varId": "var_score",
+                "pins": [
+                    {
+                        "id": "score_output",
+                        "name": "oldScore",
+                        "type": "integer",
+                        "direction": "output"
+                    }
+                ],
+                "pinValues": {}
+            }));
+
+        let error =
+            validate_visual_graph_content(&value.to_string())
+                .unwrap_err();
+
+        assert!(error.contains("Устаревшее имя переменной"));
+    }
+
+    #[test]
+    fn accepts_set_variable_with_matching_contract() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        value["globals"] = serde_json::json!([
+            {
+                "id": "var_score",
+                "name": "score",
+                "type": "integer",
+                "scope": "global",
+                "defaultValue": "0"
+            }
+        ]);
+
+        value["eventGraph"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "node_score_set",
+                "kind": "var_set",
+                "title": "Set",
+                "subtitle": "score",
+                "x": 500.0,
+                "y": 300.0,
+                "varId": "var_score",
+                "pins": [
+                    {
+                        "id": "score_set_in",
+                        "name": "In",
+                        "type": "exec",
+                        "direction": "input"
+                    },
+                    {
+                        "id": "score_set_value",
+                        "name": "score",
+                        "type": "integer",
+                        "direction": "input"
+                    },
+                    {
+                        "id": "score_set_then",
+                        "name": "Then",
+                        "type": "exec",
+                        "direction": "output"
+                    }
+                ],
+                "pinValues": {
+                    "score_set_value": "100"
+                }
+            }));
+
+        assert!(
+            validate_visual_graph_content(&value.to_string()).is_ok()
+        );
+    }
+
+    #[test]
+    fn rejects_set_variable_with_stale_name() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        value["globals"] = serde_json::json!([
+            {
+                "id": "var_score",
+                "name": "score",
+                "type": "integer",
+                "scope": "global",
+                "defaultValue": "0"
+            }
+        ]);
+
+        value["eventGraph"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "node_score_set",
+                "kind": "var_set",
+                "title": "Set",
+                "subtitle": "oldScore",
+                "x": 500.0,
+                "y": 300.0,
+                "varId": "var_score",
+                "pins": [
+                    {
+                        "id": "score_set_in",
+                        "name": "In",
+                        "type": "exec",
+                        "direction": "input"
+                    },
+                    {
+                        "id": "score_set_value",
+                        "name": "oldScore",
+                        "type": "integer",
+                        "direction": "input"
+                    },
+                    {
+                        "id": "score_set_then",
+                        "name": "Then",
+                        "type": "exec",
+                        "direction": "output"
+                    }
+                ],
+                "pinValues": {}
+            }));
+
+        let error =
+            validate_visual_graph_content(&value.to_string())
+                .unwrap_err();
+
+        assert!(error.contains("Устаревшее имя переменной"));
+    }
+
+
+    // ========================================================================
+    // EXECUTION PATH ANALYSIS TESTS
+    // ========================================================================
+
+    #[test]
+    fn execution_path_report_finds_event_root_nodes() {
+        let content = valid_visual_graph();
+
+        let reports =
+            analyze_visual_graph_execution_paths(&content).unwrap();
+
+        assert_eq!(reports.len(), 1);
+
+        let event_report = &reports[0];
+
+        assert_eq!(
+            event_report.graph_context,
+            "project.eventGraph"
+        );
+
+        assert_eq!(
+            event_report.root_node_ids,
+            vec!["node_out"]
+        );
+
+        assert_eq!(
+            event_report.reachable_node_ids,
+            vec!["node_out", "node_in"]
+        );
+
+        assert!(
+            event_report.unreachable_connected_node_ids.is_empty()
+        );
+    }
+
+    #[test]
+    fn execution_path_report_finds_function_entry_reachability() {
+        let mut value = graph_with_function_signature();
+
+        // Entry -> Return.
+        value["functions"][0]["connections"] =
+            serde_json::json!([
+                {
+                    "id": "connection_entry_return",
+                    "fromNode": "node_entry",
+                    "fromPin": "entry_exec",
+                    "toNode": "node_return",
+                    "toPin": "return_exec"
+                }
+            ]);
+
+        let reports =
+            analyze_visual_graph_execution_paths(
+                &value.to_string()
+            )
+            .unwrap();
+
+        assert_eq!(reports.len(), 2);
+
+        let function_report = &reports[1];
+
+        assert_eq!(
+            function_report.graph_context,
+            "project.functions[0]"
+        );
+
+        assert_eq!(
+            function_report.root_node_ids,
+            vec!["node_entry"]
+        );
+
+        assert_eq!(
+            function_report.reachable_node_ids,
+            vec!["node_entry", "node_return"]
+        );
+
+        assert!(
+            function_report.unreachable_connected_node_ids.is_empty()
+        );
+    }
+
+    #[test]
+    fn execution_path_report_finds_detached_exec_component() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        value["eventGraph"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(test_exec_node(
+                "node_orphan_a",
+                "orphan_a_in",
+                "orphan_a_out",
+            ));
+
+        value["eventGraph"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(test_exec_node(
+                "node_orphan_b",
+                "orphan_b_in",
+                "orphan_b_out",
+            ));
+
+        value["eventGraph"]["connections"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id": "connection_orphan_a_b",
+                "fromNode": "node_orphan_a",
+                "fromPin": "orphan_a_out",
+                "toNode": "node_orphan_b",
+                "toPin": "orphan_b_in"
+            }));
+
+        let reports =
+            analyze_visual_graph_execution_paths(
+                &value.to_string()
+            )
+            .unwrap();
+
+        let event_report = &reports[0];
+
+        assert!(
+            event_report
+                .unreachable_connected_node_ids
+                .contains(&"node_orphan_a".to_string())
+        );
+
+        assert!(
+            event_report
+                .unreachable_connected_node_ids
+                .contains(&"node_orphan_b".to_string())
+        );
+    }
+
+    #[test]
+    fn execution_path_report_ignores_isolated_exec_nodes() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).unwrap();
+
+        value["eventGraph"]["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .push(test_exec_node(
+                "node_isolated",
+                "isolated_in",
+                "isolated_out",
+            ));
+
+        let reports =
+            analyze_visual_graph_execution_paths(
+                &value.to_string()
+            )
+            .unwrap();
+
+        let event_report = &reports[0];
+
+        assert!(
+            !event_report
+                .unreachable_connected_node_ids
+                .contains(&"node_isolated".to_string())
+        );
+    }
+
+    #[test]
+    fn execution_path_report_handles_missing_function_entry() {
+        let mut value = graph_with_function_signature();
+
+        value["functions"][0]["nodes"] =
+            serde_json::json!([
+                {
+                    "id": "node_custom",
+                    "kind": "custom",
+                    "title": "Custom",
+                    "x": 300.0,
+                    "y": 300.0,
+                    "pins": [],
+                    "pinValues": {}
+                }
+            ]);
+
+        let reports =
+            analyze_visual_graph_execution_paths(
+                &value.to_string()
+            )
+            .unwrap();
+
+        let function_report = &reports[1];
+
+        assert!(
+            function_report.root_node_ids.is_empty()
+        );
+
+        assert!(
+            function_report.reachable_node_ids.is_empty()
+        );
+    }
+
+    // ========================================================================
+    // FULL JSON PIPELINE TESTS
+    // ========================================================================
+
+    #[test]
+    fn accepts_visual_project_after_json_round_trip() {
+        let value = graph_with_function_signature();
+
+        let serialized =
+            serde_json::to_string(&value).unwrap();
+
+        let restored: serde_json::Value =
+            serde_json::from_str(&serialized).unwrap();
+
+        let normalized =
+            serde_json::to_string(&restored).unwrap();
+
+        assert!(
+            validate_visual_graph_content(&normalized).is_ok()
+        );
+
+        assert!(
+            analyze_visual_graph_execution_paths(&normalized).is_ok()
+        );
+    }
+
+    #[test]
+    fn validates_all_function_graphs_in_execution_analysis() {
+        let mut value = graph_with_function_signature();
+
+        let mut second_function =
+            value["functions"][0].clone();
+
+        second_function["id"] =
+            serde_json::json!("fn_second");
+
+        second_function["name"] =
+            serde_json::json!("SecondFunction");
+
+        second_function["nodes"][0]["id"] =
+            serde_json::json!("node_second_entry");
+
+        second_function["nodes"][0]["title"] =
+            serde_json::json!("SecondFunction");
+
+        second_function["nodes"][1]["id"] =
+            serde_json::json!("node_second_return");
+
+        // Call node первого графа не связан со второй функцией.
+        value["functions"]
+            .as_array_mut()
+            .unwrap()
+            .push(second_function);
+
+        let reports =
+            analyze_visual_graph_execution_paths(
+                &value.to_string()
+            )
+            .unwrap();
+
+        assert_eq!(reports.len(), 3);
+
+        assert_eq!(
+            reports[1].graph_context,
+            "project.functions[0]"
+        );
+
+        assert_eq!(
+            reports[2].graph_context,
+            "project.functions[1]"
+        );
+    }
 
     // ---------------------------------------------------------
     // Diagnostics adapter tests
