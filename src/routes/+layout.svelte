@@ -1,6 +1,13 @@
 
 <script lang="ts">
     import '../app.css';
+    import { get } from 'svelte/store';
+
+    import {
+        workspaceLayoutState,
+        initializeWorkspaceLayout
+    } from '$lib/stores/workspace-layout.svelte';
+
     import { initializeTheme } from '$lib/stores/theme.store.svelte';
 
     import { onMount } from 'svelte';
@@ -11,7 +18,8 @@
 
     import {
         flushProjectForApplicationExit,
-        restoreActiveProject
+        restoreActiveProject,
+        projectRecovery
     } from '$lib/stores/project';
 
     import TitleBar from '$lib/components/TitleBar.svelte';
@@ -82,6 +90,10 @@
     onMount(() => {
         // Применяем сохранённую тему до восстановления Workspace.
         initializeTheme();
+
+        // Восстанавливаем вкладки и пользовательскую раскладку.
+        // Это необходимо выполнить до выбора стартового маршрута.
+        initializeWorkspaceLayout();
         
         let disposed = false;
 
@@ -90,8 +102,25 @@
         // Восстанавливаем последний активный проект.
         startupRestorePromise = restoreActiveProject()
             .then(async (info) => {
-                if (info && !disposed) {
-                    // Если проект восстановлен, открываем Workspace.
+                // =============================================================
+                // RESTORE LAST WORKSPACE SESSION
+                // =============================================================
+
+                // В Workspace возвращаемся только тогда, когда пользователь
+                // действительно оставил открытые вкладки в предыдущем сеансе.
+                const hasSavedTabs =
+                    workspaceLayoutState.openTabs.length > 0;
+
+                // Если предыдущий проект недоступен, StartScreen должен
+                // показать пользователю возможность восстановления.
+                const hasProjectRecoveryError =
+                    get(projectRecovery) !== null;
+
+                if (
+                    hasSavedTabs &&
+                    !hasProjectRecoveryError &&
+                    !disposed
+                ) {
                     await goto('/workspace');
                 }
 

@@ -1,6 +1,7 @@
 
 <script lang="ts">
     import { activeModule } from '$lib/stores/app';
+    import { goto } from '$app/navigation';
 
     import {
         workspaceLayoutState,
@@ -23,10 +24,6 @@
 
     let draggedTab = $state<ModuleId | null>(null);
 
-    let hasMultipleTabs = $derived(
-        workspaceLayoutState.openTabs.length > 1
-    );
-
     // =========================================================================
     // TAB ACTIVATION
     // =========================================================================
@@ -35,10 +32,28 @@
         activateWorkspaceTab(id);
     }
 
+    /**
+     * Закрывает вкладку.
+     *
+     * Если закрыта последняя вкладка, возвращаемся
+     * на главное меню приложения — существующий маршрут '/'.
+     */
     function closeTab(event: MouseEvent, id: ModuleId): void {
         event.stopPropagation();
 
+        const isLastTab =
+            workspaceLayoutState.openTabs.length === 1 &&
+            workspaceLayoutState.openTabs[0] === id;
+
         closeWorkspaceTab(id);
+
+        // Последняя вкладка закрыта — открываем главное меню.
+        if (
+            isLastTab &&
+            workspaceLayoutState.openTabs.length === 0
+        ) {
+            void goto('/');
+        }
     }
 
     // =========================================================================
@@ -148,7 +163,6 @@
                     class="tab-close"
                     aria-label={`Закрыть ${module.label}`}
                     title={`Закрыть ${module.label}`}
-                    disabled={!hasMultipleTabs}
                     onclick={(event) => closeTab(event, tabId)}
                 >
                     <X size={12} strokeWidth={2} />

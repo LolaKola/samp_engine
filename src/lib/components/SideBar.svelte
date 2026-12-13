@@ -92,6 +92,8 @@
             type="button"
             class="nav-item settings-item"
             class:active={active === WORKSPACE_SETTINGS_MODULE.id}
+            aria-label={WORKSPACE_SETTINGS_MODULE.label}
+            title={WORKSPACE_SETTINGS_MODULE.label}
             aria-current={active === WORKSPACE_SETTINGS_MODULE.id ? 'page' : undefined}
             onclick={() => openWorkspaceTab(WORKSPACE_SETTINGS_MODULE.id)}
         >

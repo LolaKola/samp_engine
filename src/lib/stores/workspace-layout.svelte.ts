@@ -194,7 +194,8 @@ export const workspaceLayoutState = $state({
     // WORKSPACE TABS
     // =====================================================================
 
-    openTabs: ['editor'] as ModuleId[],
+    // Пустой список означает, что пользователь находится в главном меню.
+    openTabs: [] as ModuleId[],
 
     activeTab: 'editor' as ModuleId,
 
@@ -416,38 +417,32 @@ export function initializeWorkspaceLayout(): void {
                 // OPEN TABS
                 // ---------------------------------------------------------
 
+                // Восстанавливаем только существующие модули.
+                // Пустой массив намеренно сохраняем: это состояние главного меню.
                 const restoredTabs = Array.isArray(parsed.openTabs)
                     ? parsed.openTabs.filter(isModuleId)
                     : [];
 
-                const uniqueTabs = [
-                    ...new Set(restoredTabs)
-                ];
+                const uniqueTabs = [...new Set(restoredTabs)];
 
-                if (uniqueTabs.length > 0) {
-                    workspaceLayoutState.openTabs = uniqueTabs;
-                }
+                workspaceLayoutState.openTabs = uniqueTabs;
 
                 // ---------------------------------------------------------
                 // ACTIVE TAB
                 // ---------------------------------------------------------
 
-                const restoredActiveTab = isModuleId(parsed.activeTab)
+                const savedActiveTab = isModuleId(parsed.activeTab)
                     ? parsed.activeTab
-                    : workspaceLayoutState.openTabs[0] ?? 'editor';
+                    : null;
 
-                if (
-                    !workspaceLayoutState.openTabs.includes(
-                        restoredActiveTab
-                    )
-                ) {
-                    workspaceLayoutState.openTabs.push(
-                        restoredActiveTab
-                    );
-                }
+                const firstRestoredTab = uniqueTabs[0];
 
+                // Не добавляем старую активную вкладку обратно в пустой список.
+                // При наличии вкладок восстанавливаем именно последнюю активную.
                 workspaceLayoutState.activeTab =
-                    restoredActiveTab;
+                    savedActiveTab && uniqueTabs.includes(savedActiveTab)
+                        ? savedActiveTab
+                        : firstRestoredTab ?? savedActiveTab ?? 'editor';
 
                 // ---------------------------------------------------------
                 // EDITOR MODE
@@ -487,24 +482,30 @@ export function initializeWorkspaceLayout(): void {
         );
     }
 
-    // Гарантируем, что рабочее пространство всегда имеет хотя бы одну вкладку.
-    if (workspaceLayoutState.openTabs.length === 0) {
-        workspaceLayoutState.openTabs = ['editor'];
+    // =====================================================================
+    // RESTORE ACTIVE WORKSPACE
+    // =====================================================================
+
+    // Если открытые вкладки существуют, восстанавливаем последнюю активную.
+    // Если список пуст, оставляем приложение в состоянии главного меню.
+    if (workspaceLayoutState.openTabs.length > 0) {
+        const restoredActiveTab =
+            workspaceLayoutState.openTabs.includes(
+                workspaceLayoutState.activeTab
+            )
+                ? workspaceLayoutState.activeTab
+                : workspaceLayoutState.openTabs[0] ?? 'editor';
+
+        workspaceLayoutState.activeTab = restoredActiveTab;
+
+        activeModule.set(restoredActiveTab);
     }
 
-    if (
-        !workspaceLayoutState.openTabs.includes(
-            workspaceLayoutState.activeTab
-        )
-    ) {
-        workspaceLayoutState.activeTab =
-            workspaceLayoutState.openTabs[0];
-    }
+    // Режим редактора сохраняется независимо от наличия вкладок.
+    editorModeStore.set(workspaceLayoutState.editorMode);
 
     // Синхронизируем существующие Application Stores.
     activeModule.set(workspaceLayoutState.activeTab);
-
-    editorModeStore.set(workspaceLayoutState.editorMode);
 
     workspaceLayoutState.initialized = true;
 
@@ -580,17 +581,23 @@ export function syncWorkspaceActiveModule(id: ModuleId): void {
 }
 
 /**
- * Закрывает вкладку.
+ * Закрывает вкладку Workspace.
  *
- * Если закрыта активная вкладка, активируется соседняя.
- * Последняя вкладка защищена от закрытия.
+ * Поведение:
+ * - при закрытии обычной вкладки активируется соседняя;
+ * - порядок оставшихся вкладок сохраняется;
+ * - последняя вкладка также может быть закрыта;
+ * - пустой список означает переход в главное меню.
+ *
+ * При закрытии последней вкладки activeModule не меняем:
+ * Workspace будет размонтирован переходом на маршрут '/'.
  */
 export function closeWorkspaceTab(id: ModuleId): void {
     const currentTabs = workspaceLayoutState.openTabs;
 
     const index = currentTabs.indexOf(id);
 
-    if (index < 0 || currentTabs.length <= 1) {
+    if (index < 0) {
         return;
     }
 
@@ -600,20 +607,27 @@ export function closeWorkspaceTab(id: ModuleId): void {
 
     workspaceLayoutState.openTabs = nextTabs;
 
+    // Если активная вкладка закрыта — выбираем соседнюю.
     if (workspaceLayoutState.activeTab === id) {
-        // Предпочитаем предыдущую вкладку, иначе берём первую.
-        const nextIndex = Math.max(
-            0,
-            Math.min(index - 1, nextTabs.length - 1)
-        );
+        if (nextTabs.length > 0) {
+            // Предпочитаем предыдущую вкладку.
+            const nextIndex = Math.max(
+                0,
+                Math.min(index - 1, nextTabs.length - 1)
+            );
 
-        const nextActiveTab = nextTabs[nextIndex];
+            const nextActiveTab =
+                nextTabs[nextIndex] ?? nextTabs[0] ?? 'editor';
 
-        workspaceLayoutState.activeTab = nextActiveTab;
+            workspaceLayoutState.activeTab = nextActiveTab;
 
-        activeModule.set(nextActiveTab);
+            activeModule.set(nextActiveTab);
+        }
+
+        // Если список пуст — оставляем последнее значение activeTab.
     }
 
+    // Сохраняем даже пустой список вкладок.
     persistWorkspaceLayout();
 }
 

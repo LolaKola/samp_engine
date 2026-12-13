@@ -1,110 +1,213 @@
 <script lang="ts">
-  import { goto } from '$app/navigation';
-  import { open } from '@tauri-apps/plugin-dialog';
-  import Box from '@lucide/svelte/icons/box';
-  import FilePlus2 from '@lucide/svelte/icons/file-plus-2';
-  import FolderOpen from '@lucide/svelte/icons/folder-open';
-  import ChevronRight from '@lucide/svelte/icons/chevron-right';
-  import Clock from '@lucide/svelte/icons/clock';
-  import ArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
-  import {
-    createProject,
-    openProject,
-    projectInfo,
-    recentProjects,
-    projectRecovery,
-    sortRecent,
-    clearRecent,
-    restoreActiveProject,
-    forgetLastActiveProject
-  } from '$lib/stores/project';
+    import { goto } from '$app/navigation';
+    import { open } from '@tauri-apps/plugin-dialog';
 
-  let name = $state('MyGamemode');
-  let busy = $state(false);
-  let error = $state('');
-  let sortBy = $state<'date' | 'name'>('date');
+    import Box from '@lucide/svelte/icons/box';
+    import FilePlus2 from '@lucide/svelte/icons/file-plus-2';
+    import FolderOpen from '@lucide/svelte/icons/folder-open';
+    import ChevronRight from '@lucide/svelte/icons/chevron-right';
+    import Clock from '@lucide/svelte/icons/clock';
+    import ArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
 
-  async function onNew() {
-    error = '';
-    busy = true;
-    try {
-      const parent = await open({ directory: true, multiple: false, title: 'Куда создать проект?' });
-      if (!parent || typeof parent !== 'string') return;
-      await createProject(parent, name.trim() || 'MyGamemode');
-      await goto('/workspace');
-    } catch (e) {
-      error = String(e);
-    } finally {
-      busy = false;
+    import {
+        createProject,
+        openProject,
+        projectInfo,
+        recentProjects,
+        projectRecovery,
+        sortRecent,
+        clearRecent,
+        restoreActiveProject,
+        forgetLastActiveProject
+    } from '$lib/stores/project';
+
+    // Существующий Workspace Store.
+    import {
+        workspaceLayoutState,
+        openWorkspaceTab
+    } from '$lib/stores/workspace-layout.svelte';
+
+    // =====================================================================
+    // REACTIVE STATE
+    // =====================================================================
+
+    let name = $state('MyGamemode');
+
+    let busy = $state(false);
+
+    let error = $state('');
+
+    let sortBy = $state<'date' | 'name'>('date');
+
+    // =====================================================================
+    // ENTER WORKSPACE
+    // =====================================================================
+
+    /**
+     * Открывает Workspace, сохраняя предыдущий сеанс.
+     *
+     * Если вкладок нет — создаём начальную вкладку Editor.
+     * Если вкладки уже сохранены — оставляем их без изменений.
+     */
+    async function enterWorkspace(): Promise<void> {
+        if (workspaceLayoutState.openTabs.length === 0) {
+            openWorkspaceTab('editor');
+        }
+
+        await goto('/workspace');
     }
-  }
 
-  async function onOpen() {
-    error = '';
-    busy = true;
-    try {
-      const root = await open({
-        directory: true,
-        multiple: false,
-        title: 'Папка проекта (samp_engine.project.json)'
-      });
-      if (!root || typeof root !== 'string') return;
-      await openProject(root);
-      await goto('/workspace');
-    } catch (e) {
-      error = String(e);
-    } finally {
-      busy = false;
+    // =====================================================================
+    // CREATE PROJECT
+    // =====================================================================
+
+    async function onNew(): Promise<void> {
+        error = '';
+
+        busy = true;
+
+        try {
+            const parent = await open({
+                directory: true,
+                multiple: false,
+                title: 'Куда создать проект?'
+            });
+
+            if (!parent || typeof parent !== 'string') {
+                return;
+            }
+
+            await createProject(
+                parent,
+                name.trim() || 'MyGamemode'
+            );
+
+            await enterWorkspace();
+        } catch (e) {
+            error = String(e);
+        } finally {
+            busy = false;
+        }
     }
-  }
 
-  async function openRecent(root: string) {
-    error = '';
-    busy = true;
-    try {
-      await openProject(root);
-      await goto('/workspace');
-    } catch (e) {
-      error = String(e);
-    } finally {
-      busy = false;
+    // =====================================================================
+    // OPEN PROJECT
+    // =====================================================================
+
+    async function onOpen(): Promise<void> {
+        error = '';
+
+        busy = true;
+
+        try {
+            const root = await open({
+                directory: true,
+                multiple: false,
+                title: 'Папка проекта (samp_engine.project.json)'
+            });
+
+            if (!root || typeof root !== 'string') {
+                return;
+            }
+
+            await openProject(root);
+
+            await enterWorkspace();
+        } catch (e) {
+            error = String(e);
+        } finally {
+            busy = false;
+        }
     }
-  }
 
-  /**
-   * Повторная попытка восстановить последний активный проект.
-   */
-  async function retryLastProject() {
-    error = '';
-    busy = true;
+    // =====================================================================
+    // OPEN RECENT PROJECT
+    // =====================================================================
 
-    try {
-      const info = await restoreActiveProject();
+    async function openRecent(root: string): Promise<void> {
+        error = '';
 
-      if (!info) {
-        error = $projectRecovery?.message
-          ?? 'Не удалось восстановить последний проект';
+        busy = true;
 
-        return;
-      }
+        try {
+            await openProject(root);
 
-      await goto('/workspace');
-    } catch (e) {
-      error = String(e);
-    } finally {
-      busy = false;
+            await enterWorkspace();
+        } catch (e) {
+            error = String(e);
+        } finally {
+            busy = false;
+        }
     }
-  }
 
-  function toggleSort() {
-    sortBy = sortBy === 'date' ? 'name' : 'date';
-    sortRecent(sortBy);
-  }
+    // =====================================================================
+    // RESTORE LAST PROJECT
+    // =====================================================================
 
-  function fmtDate(ts: number) {
-    const d = new Date(ts);
-    return d.toLocaleString();
-  }
+    /**
+     * Повторная попытка восстановить последний активный проект.
+     */
+    async function retryLastProject(): Promise<void> {
+        error = '';
+
+        busy = true;
+
+        try {
+            const info = await restoreActiveProject();
+
+            if (!info) {
+                error = $projectRecovery?.message
+                    ?? 'Не удалось восстановить последний проект';
+
+                return;
+            }
+
+            // Существующие вкладки не сбрасываются.
+            await enterWorkspace();
+        } catch (e) {
+            error = String(e);
+        } finally {
+            busy = false;
+        }
+    }
+
+    // =====================================================================
+    // QUICK START
+    // =====================================================================
+
+    /**
+     * Запускает Workspace без создания проекта на диске.
+     */
+    async function onQuickStart(): Promise<void> {
+        error = '';
+        busy = true;
+
+        try {
+            await enterWorkspace();
+        } catch (e) {
+            error = String(e);
+        } finally {
+            busy = false;
+        }
+    }
+
+    // =====================================================================
+    // RECENT PROJECTS
+    // =====================================================================
+
+    function toggleSort(): void {
+        sortBy = sortBy === 'date'
+            ? 'name'
+            : 'date';
+
+        sortRecent(sortBy);
+    }
+
+    function fmtDate(ts: number): string {
+        const d = new Date(ts);
+
+        return d.toLocaleString();
+    }
 </script>
 
 <div class="start">
@@ -140,7 +243,7 @@
           <span class="text"><b>Открыть проект</b><small>samp_engine.project.json</small></span>
           <ChevronRight size={16} class="chev" />
         </button>
-        <button class="action" onclick={() => goto('/workspace')} disabled={busy}>
+        <button class="action" onclick={onQuickStart} disabled={busy}>
           <div class="icon-box"><Box size={18} /></div>
           <span class="text"><b>Быстрый старт</b><small>Без папки на диске</small></span>
           <ChevronRight size={16} class="chev" />
