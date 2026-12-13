@@ -16,6 +16,11 @@
     type PawnEditorDocument
   } from '$lib/stores/pawnEditor';
 
+  import {
+    isWindowsAbsoluteProjectPath,
+    sameProjectPath
+  } from '$lib/utils/project-paths.js';
+
   import { projectInfo, refreshTree } from '$lib/stores/project';
 
   import FileCode from '@lucide/svelte/icons/file-code';
@@ -800,7 +805,7 @@
       }
 
       const root = get(projectInfo)?.root ?? '';
-      const windowsPath = /^[a-zA-Z]:[\\/]/.test(root);
+      const windowsPath = isWindowsAbsoluteProjectPath(root);
 
       return windowsPath
         ? path.replace(/\//g, '\\')
@@ -811,14 +816,7 @@
   }
 
   function samePath(left: string, right: string): boolean {
-    const normalizedLeft = left.replace(/\\/g, '/');
-    const normalizedRight = right.replace(/\\/g, '/');
-
-    if (/^[a-zA-Z]:\//.test(normalizedLeft)) {
-      return normalizedLeft.toLowerCase() === normalizedRight.toLowerCase();
-    }
-
-    return normalizedLeft === normalizedRight;
+    return sameProjectPath(left, right);
   }
 
   async function navigateTo(

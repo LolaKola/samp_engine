@@ -1,6 +1,11 @@
 import { get, writable } from 'svelte/store';
 import { invoke } from '@tauri-apps/api/core';
 import { projectInfo } from '$lib/stores/project';
+import {
+  normalizeProjectPath as normalizePath,
+  projectPathKey as pathKey,
+  relativeProjectPath as relativePathFromRoot
+} from '$lib/utils/project-paths.js';
 
 export type PawnEditorDocument = {
   path: string;
@@ -23,44 +28,6 @@ export const activePawnEditorPath = writable<string | null>(null);
 const documentVersions = new Map<string, number>();
 
 let trackedProjectRoot: string | null = get(projectInfo)?.root ?? null;
-
-function normalizePath(path: string): string {
-  return path.replace(/\\/g, '/').replace(/\/+$/, '');
-}
-
-function pathKey(path: string): string {
-  const normalized = normalizePath(path);
-
-  // Пути Windows регистронезависимы.
-  return /^[a-zA-Z]:\//.test(normalized)
-    ? normalized.toLowerCase()
-    : normalized;
-}
-
-function relativePathFromRoot(root: string, path: string): string {
-  const normalizedRoot = normalizePath(root);
-  const normalizedPath = normalizePath(path);
-
-  const windowsPath = /^[a-zA-Z]:\//.test(normalizedRoot);
-
-  const compareRoot = windowsPath
-    ? normalizedRoot.toLowerCase()
-    : normalizedRoot;
-
-  const comparePath = windowsPath
-    ? normalizedPath.toLowerCase()
-    : normalizedPath;
-
-  const rootPrefix = `${compareRoot}/`;
-
-  if (!comparePath.startsWith(rootPrefix)) {
-    throw new Error('Файл находится за пределами активного проекта');
-  }
-
-  return normalizedPath
-    .slice(normalizedRoot.length + 1)
-    .replace(/^\/+/, '');
-}
 
 function nextVersion(path: string, previous = 0): number {
   const key = pathKey(path);
