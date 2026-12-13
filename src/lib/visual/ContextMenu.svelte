@@ -126,9 +126,10 @@
 
   let menuElement: HTMLDivElement | undefined = $state();
 
+  // Сразу используем точку открытия: меню не должно мигать из угла экрана.
   let menuPosition = $state({
-    x: 0,
-    y: 0
+    x,
+    y
   });
 
   const q = $derived(
@@ -414,8 +415,8 @@
    * Здесь не отбрасываем символы по типу после первой страницы.
    */
   $effect(() => {
-    const query = q;
-
+    // Читаем только connectionId: изменение строки поиска не должно
+    // перезапускать индексирование и пересоздавать Tauri-подписку.
     if (connectionId) {
       includeRequestRevision++;
 
@@ -448,7 +449,9 @@
           const page = await invoke<PawnWorkspaceIncludeSymbolsPage>(
             'pawn_workspace_search_include_callable_symbols',
             {
-              query,
+              // Полный индекс загружается один раз.
+              // Поиск выполняется локально через includeFiles.
+              query: '',
               offset,
               limit: INCLUDE_PAGE_SIZE
             }
@@ -761,6 +764,14 @@
   onpointerdown={(event) => event.stopPropagation()}
 >
 
+  <div class="menu-heading">
+    <div class="menu-heading-copy">
+      <span class="menu-eyebrow">BLUEPRINT EDITOR</span>
+      <strong>{connectionId ? 'Вставить узел в соединение' : 'Добавить узел'}</strong>
+    </div>
+    <kbd>ESC</kbd>
+  </div>
+
   <div class="search">
     <Search size={14} strokeWidth={2} />
     <input
@@ -910,15 +921,15 @@
         </span>
       </div>
 
-      {#if includeLoading}
-        <div class="include-library-status">
-          <span class="include-loading-indicator"></span>
-          Индексация Pawn Include Index...
-        </div>
-
-      {:else if includeError}
+      {#if includeError && includeFiles.length === 0}
         <div class="include-library-error">
           {includeError}
+        </div>
+
+      {:else if includeFiles.length === 0 && includeLoading}
+        <div class="include-library-status">
+          <span class="include-loading-indicator"></span>
+          Загрузка функций из .inc...
         </div>
 
       {:else if includeFiles.length === 0}
@@ -929,6 +940,13 @@
         </div>
 
       {:else}
+        {#if includeLoading}
+          <div class="include-library-refreshing">
+            <span class="include-loading-indicator"></span>
+            Обновление Include Index...
+          </div>
+        {/if}
+
         {#each includeFiles as file (file.uri)}
           {@const fileKey = `include:${file.uri}`}
 
@@ -1049,61 +1067,322 @@
 </div>
 
 <style>
-  /* ========================================================================
-     WIRE ASSISTANT TOOLS
-     ======================================================================== */
+  :global(:root) {
+    --ctx-bg: #171b24;
+    --ctx-panel: #1d2330;
+    --ctx-panel-hover: #252e3d;
+    --ctx-border: rgba(148, 163, 184, 0.16);
+    --ctx-text: #e8edf5;
+    --ctx-muted: #8793a6;
+    --ctx-dim: #647187;
+    --ctx-accent: #f08a4b;
+    --ctx-blue: #79aaff;
+  }
 
+  .menu {
+    position: fixed;
+    z-index: 200;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    width: 370px;
+    min-width: 310px;
+    max-width: min(420px, calc(100vw - 16px));
+    max-height: min(680px, calc(100vh - 16px));
+    padding: 10px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    color: var(--ctx-text);
+    background:
+      radial-gradient(ellipse at 12% 0%, rgba(86, 126, 190, 0.12), transparent 42%),
+      linear-gradient(155deg, #1d2430 0%, #171b24 55%, #151922 100%);
+    border: 1px solid rgba(151, 170, 197, 0.2);
+    border-radius: 14px;
+    box-shadow:
+      0 24px 70px rgba(0, 0, 0, 0.58),
+      0 5px 16px rgba(0, 0, 0, 0.3),
+      inset 0 1px 0 rgba(255, 255, 255, 0.035);
+    scrollbar-width: thin;
+    scrollbar-color: #3a4659 transparent;
+    animation: contextMenuAppear 110ms ease-out;
+  }
+
+  @keyframes contextMenuAppear {
+    from { opacity: 0.72; }
+    to { opacity: 1; }
+  }
+
+  .menu::-webkit-scrollbar { width: 7px; }
+  .menu::-webkit-scrollbar-thumb {
+    background: #3a4659;
+    border: 2px solid transparent;
+    border-radius: 10px;
+    background-clip: padding-box;
+  }
+
+  .menu button {
+    min-width: 0;
+    border: 0;
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .menu-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 3px 4px 9px;
+  }
+
+  .menu-heading-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+
+  .menu-eyebrow {
+    color: #8493a8;
+    font-size: 8px;
+    font-weight: 800;
+    letter-spacing: 1.15px;
+  }
+
+  .menu-heading-copy strong {
+    color: #f1f5fb;
+    font-size: 13px;
+    font-weight: 750;
+    letter-spacing: -0.15px;
+  }
+
+  .menu-heading kbd {
+    flex-shrink: 0;
+    padding: 3px 6px;
+    color: #94a1b4;
+    background: rgba(255, 255, 255, 0.045);
+    border: 1px solid rgba(148, 163, 184, 0.17);
+    border-radius: 5px;
+    font: 700 9px/1.2 inherit;
+  }
+
+  .search {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    flex-shrink: 0;
+    min-height: 39px;
+    padding: 0 11px;
+    margin-bottom: 6px;
+    color: #91a0b5;
+    background: rgba(10, 14, 21, 0.78);
+    border: 1px solid rgba(135, 157, 190, 0.2);
+    border-radius: 9px;
+    box-shadow: 0 3px 10px rgba(0, 0, 0, 0.12);
+    backdrop-filter: blur(12px);
+  }
+
+  .search:focus-within {
+    border-color: rgba(121, 170, 255, 0.58);
+    box-shadow: 0 0 0 3px rgba(91, 145, 226, 0.1);
+  }
+
+  .search input {
+    flex: 1;
+    min-width: 0;
+    padding: 8px 0;
+    color: #edf2fa;
+    background: transparent;
+    border: 0;
+    outline: none;
+    font-size: 12px;
+  }
+
+  .search input::placeholder { color: #657187; }
+
+  .cat {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 34px;
+    padding: 7px 9px;
+    color: #b6c1d1;
+    background: transparent;
+    border: 1px solid transparent !important;
+    border-radius: 8px;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.65px;
+    text-align: left;
+    text-transform: uppercase;
+    transition: background 100ms ease, color 100ms ease, border-color 100ms ease;
+  }
+
+  .cat:hover {
+    color: #f1f5fb;
+    background: rgba(255, 255, 255, 0.045);
+    border-color: rgba(148, 163, 184, 0.1) !important;
+  }
+
+  .cat-icon {
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    color: var(--cc, #8ca4c4);
+  }
+
+  .dot {
+    width: 7px;
+    height: 7px;
+    margin-left: auto;
+    border-radius: 50%;
+    box-shadow: 0 0 9px color-mix(in srgb, var(--cc, #8ca4c4) 45%, transparent);
+  }
+
+  .sub {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    width: 100%;
+    min-height: 30px;
+    padding: 5px 9px 5px 25px;
+    color: #91a0b4;
+    background: transparent;
+    border: 1px solid transparent !important;
+    border-radius: 7px;
+    font-size: 11px;
+    font-weight: 650;
+    text-align: left;
+    transition: background 100ms ease, color 100ms ease;
+  }
+
+  .sub:hover {
+    color: #dce5f2;
+    background: rgba(255, 255, 255, 0.035);
+  }
+
+  .count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 21px;
+    min-height: 18px;
+    padding: 1px 6px;
+    margin-left: auto;
+    color: #8e9db2;
+    background: rgba(8, 12, 19, 0.42);
+    border: 1px solid rgba(148, 163, 184, 0.1);
+    border-radius: 6px;
+    font-size: 9px;
+    font-weight: 750;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .item {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    min-height: 32px;
+    padding: 6px 9px 6px 39px;
+    color: #d9e1ec;
+    background: transparent;
+    border: 1px solid transparent !important;
+    border-radius: 7px;
+    font-size: 11.5px;
+    font-weight: 520;
+    text-align: left;
+    transition: background 100ms ease, color 100ms ease, border-color 100ms ease;
+  }
+
+  .item:hover {
+    color: #fff;
+    background: linear-gradient(90deg, rgba(240, 138, 75, 0.18), rgba(240, 138, 75, 0.07));
+    border-color: rgba(240, 138, 75, 0.2) !important;
+  }
+
+  .item:focus-visible,
+  .cat:focus-visible,
+  .sub:focus-visible,
+  .wire-action:focus-visible {
+    outline: 2px solid rgba(121, 170, 255, 0.75);
+    outline-offset: 1px;
+  }
+
+  .item.dim { color: #8e9aab; }
+  .item.dim:hover { color: #e5ebf4; }
+
+  .ibar {
+    width: 3px;
+    height: 15px;
+    flex-shrink: 0;
+    background: var(--ic, #7d91ac);
+    border-radius: 3px;
+    box-shadow: 0 0 8px color-mix(in srgb, var(--ic, #7d91ac) 35%, transparent);
+  }
+
+  .type-tag {
+    flex-shrink: 0;
+    margin-left: auto;
+    color: #8d9bb0;
+    font-size: 8px;
+    font-weight: 800;
+    letter-spacing: 0.45px;
+    text-transform: uppercase;
+  }
+
+  .item:hover .type-tag { color: #dbe5f2; }
+
+  .empty {
+    padding: 9px 10px 9px 39px;
+    color: #748197;
+    font-size: 10.5px;
+  }
+
+  /* Панель действий для вставки узла в существующее соединение. */
   .wire-tools {
     display: flex;
     flex-direction: column;
-    gap: 5px;
-
-    padding: 8px 7px 10px;
+    gap: 4px;
+    padding: 9px;
     margin-bottom: 5px;
-
-    border: 1px solid #39485c;
-    border-radius: 8px;
-
-    background: rgba(54, 75, 101, 0.12);
+    background: rgba(85, 125, 180, 0.09);
+    border: 1px solid rgba(112, 153, 210, 0.22);
+    border-radius: 10px;
   }
 
   .wire-tools-title {
-    padding: 3px 4px;
-
-    color: #a9bfd9;
-
+    padding: 3px 4px 5px;
+    color: #9dbce5;
     font-size: 9px;
-    font-weight: 800;
-
+    font-weight: 850;
+    letter-spacing: 0.8px;
     text-transform: uppercase;
-    letter-spacing: 0.75px;
   }
 
   .wire-action {
     display: flex;
     align-items: center;
-
     width: 100%;
-
-    padding: 7px 9px;
-
-    border: 1px solid transparent;
-    border-radius: 6px;
-
+    padding: 8px 9px;
+    color: #c6d3e5;
     background: transparent;
-
-    color: #c5d0df;
-
-    font-size: 11.5px;
+    border: 1px solid transparent !important;
+    border-radius: 7px;
+    font-size: 11px;
     font-weight: 550;
-
     text-align: left;
   }
 
   .wire-action:hover {
-    background: #29394c;
-    border-color: #435b76;
-    color: #ffffff;
+    color: #f5f8ff;
+    background: rgba(113, 157, 218, 0.13);
+    border-color: rgba(113, 157, 218, 0.2) !important;
   }
 
   .wire-reconnect {
@@ -1112,333 +1391,160 @@
     gap: 3px;
   }
 
-  .wire-action.danger {
-    color: #e58b8b;
-  }
-
+  .wire-action.danger { color: #e9a0a0; }
   .wire-action.danger:hover {
-    background: rgba(220, 65, 65, 0.14);
-    border-color: rgba(220, 65, 65, 0.3);
-    color: #ffaaaa;
+    color: #ffd1d1;
+    background: rgba(220, 65, 65, 0.13);
+    border-color: rgba(220, 65, 65, 0.25) !important;
   }
 
   .wire-tools-hint {
     padding: 5px 4px 8px;
-
-    color: #78889d;
-
+    color: #8292a8;
     font-size: 10px;
-    line-height: 1.45;
-  }
-
-  .wire-empty {
-    padding: 9px 10px;
-
-    color: #8995a5;
-
     line-height: 1.5;
   }
 
-  .menu {
-    position: fixed;
-    z-index: 200;
-
-    display: flex;
-    flex-direction: column;
-
-    width: 350px;
-    min-width: 290px;
-    max-width: min(390px, calc(100vw - 16px));
-
-    max-height: min(620px, calc(100vh - 16px));
-
-    overflow-x: hidden;
-    overflow-y: auto;
-
-    overscroll-behavior: contain;
-
-    background: #1a1e26;
-
-    border: 1px solid #2e3542;
-    border-radius: 12px;
-
-    box-shadow:
-      0 16px 48px rgba(0, 0, 0, 0.55),
-      0 2px 8px rgba(0, 0, 0, 0.24);
-
-    padding: 7px;
-
-    scrollbar-width: thin;
-    scrollbar-color: #3b4658 transparent;
+  .wire-empty {
+    padding: 12px;
+    color: #8795a8;
+    line-height: 1.5;
   }
 
-  .menu::-webkit-scrollbar {
-    width: 7px;
-  }
-
-  .menu::-webkit-scrollbar-thumb {
-    background: #3b4658;
-    border-radius: 10px;
-  }
-
-  .search {
-    position: sticky;
-    top: 0;
-    z-index: 5;
-    flex-shrink: 0;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 8px 10px;
-    margin-bottom: 4px;
-    background: #12151a;
-    border: 1px solid #2e3542;
-    border-radius: 8px;
-    color: #8f96a3;
-  }
-  .search input {
-    flex: 1;
-    border: none;
-    background: transparent;
-    color: #e8eaef;
-    font-size: 13px;
-    outline: none;
-    min-width: 0;
-  }
-  .search input::placeholder { color: #5c6573; }
-  .cat {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    width: 100%;
-    padding: 7px 10px;
-    font-size: 11px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.4px;
-    color: #8f96a3;
-    text-align: left;
-    border-radius: 6px;
-  }
-  .cat:hover { background: #222833; color: #e8eaef; }
-  .cat-icon { color: var(--cc); display: grid; place-items: center; }
-  .dot { width: 6px; height: 6px; border-radius: 50%; margin-left: auto; }
-  .sub {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    width: 100%;
-    padding: 6px 10px 6px 22px;
-    font-size: 11.5px;
-    font-weight: 600;
-    color: #a0a6b0;
-    text-align: left;
-    border-radius: 6px;
-  }
-  .sub:hover { background: #222833; color: #e8eaef; }
-  .count {
-    margin-left: auto;
-    font-size: 10px;
-    color: #5c6573;
-    background: #12151a;
-    padding: 1px 6px;
-    border-radius: 8px;
-  }
-  .item {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    width: 100%;
-    padding: 6px 10px 6px 36px;
-    font-size: 12.5px;
-    color: #e8eaef;
-    text-align: left;
-    border-radius: 6px;
-  }
-  .item:hover { background: #ff7a2f; color: #0c0e12; }
-  .item:hover .type-tag { color: #0c0e12 !important; opacity: 0.7; }
-  .item.dim { color: #8f96a3; }
-  .ibar {
-    width: 3px;
-    height: 14px;
-    border-radius: 2px;
-    background: var(--ic);
-    flex-shrink: 0;
-  }
-  .type-tag {
-    margin-left: auto;
-    font-size: 10px;
-    font-weight: 600;
-    text-transform: uppercase;
-  }
-  .empty { padding: 6px 10px 6px 36px; font-size: 11.5px; color: #5c6573; }
-
-  /* ========================================================================
-     PAWN INCLUDE LIBRARY
-     ======================================================================== */
-
+  /* Библиотека функций из активных Pawn Includes. */
   .include-library {
     display: flex;
     flex-direction: column;
-
     gap: 3px;
-
+    padding: 8px 6px 6px;
     margin: 7px 0 8px;
-    padding: 7px 5px 5px;
-
-    background: rgba(91, 156, 255, 0.045);
-
-    border: 1px solid rgba(91, 156, 255, 0.13);
-    border-radius: 8px;
+    background: linear-gradient(145deg, rgba(83, 137, 215, 0.085), rgba(83, 137, 215, 0.025));
+    border: 1px solid rgba(105, 157, 230, 0.19);
+    border-radius: 10px;
   }
 
   .include-library-heading {
     display: flex;
     align-items: center;
-
-    gap: 7px;
-
-    padding: 4px 7px 7px;
-
-    color: #a9bfd9;
-
+    gap: 8px;
+    padding: 3px 7px 7px;
+    color: #b4c9e8;
     font-size: 9px;
-    font-weight: 800;
-
+    font-weight: 850;
+    letter-spacing: 0.7px;
     text-transform: uppercase;
-    letter-spacing: 0.65px;
   }
 
   .include-library-icon {
     display: grid;
     place-items: center;
-
-    color: #7eafff;
+    color: #82b4ff;
   }
 
   .include-library-count {
     display: grid;
     place-items: center;
-
-    min-width: 20px;
-    height: 17px;
-
+    min-width: 22px;
+    height: 18px;
     padding: 0 5px;
-
     margin-left: auto;
-
-    color: #9dc5ff;
-
+    color: #a9ccff;
     background: rgba(91, 156, 255, 0.13);
-
     border: 1px solid rgba(91, 156, 255, 0.2);
-    border-radius: 5px;
-
+    border-radius: 6px;
     font-size: 9px;
+    font-variant-numeric: tabular-nums;
   }
 
   .include-library-status,
   .include-library-empty,
-  .include-library-error {
+  .include-library-error,
+  .include-library-refreshing {
     padding: 8px 9px;
-
-    color: #8795a8;
-
+    color: #8797ad;
     font-size: 10px;
     line-height: 1.5;
   }
 
-  .include-library-error {
-    color: #e58b8b;
-  }
+  .include-library-error { color: #efa0a0; }
+  .include-library-refreshing { padding: 4px 9px 7px; color: #90b8ee; }
 
   .include-loading-indicator {
     display: inline-block;
-
     width: 7px;
     height: 7px;
-
     margin-right: 7px;
-
-    background: #7eafff;
-
+    background: #83b4ff;
     border-radius: 50%;
-
-    box-shadow: 0 0 8px rgba(91, 156, 255, 0.55);
-
-    animation: includePulse 1s ease-in-out infinite alternate;
+    box-shadow: 0 0 8px rgba(91, 156, 255, 0.45);
+    animation: includePulse 900ms ease-in-out infinite alternate;
   }
 
   @keyframes includePulse {
-    from {
-      opacity: 0.35;
-    }
-
-    to {
-      opacity: 1;
-    }
+    from { opacity: 0.4; }
+    to { opacity: 1; }
   }
 
   .include-file {
-    min-height: 31px;
-
-    color: #aabbd2;
+    min-height: 33px;
+    color: #b5c8e3;
   }
 
   .include-file-open {
-    color: #e0eaff;
-    background: rgba(91, 156, 255, 0.08);
+    color: #e5efff;
+    background: rgba(91, 156, 255, 0.09);
   }
 
-  .include-file .cat-icon {
-    color: #7eafff;
-  }
+  .include-file .cat-icon { color: #83b4ff; }
 
-  .include-file-name {
+  .include-file-name,
+  .include-symbol-name {
     min-width: 0;
-
     overflow: hidden;
-
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
   .include-item {
-    min-height: 29px;
-
-    padding-left: 35px;
-
+    min-height: 31px;
+    padding-left: 37px;
     text-transform: none;
   }
 
-  /* Подсветка Native-функций из Pawn Includes. */
   .include-item.include-native:hover {
-    background: rgba(91, 156, 255, 0.2);
-    color: #eaf3ff;
+    color: #edf5ff;
+    background: rgba(91, 156, 255, 0.17);
+    border-color: rgba(91, 156, 255, 0.2) !important;
   }
 
-  /* Подсветка обычных Pawn-функций из Pawn Includes. */
   .include-item.include-function:hover {
-    background: rgba(167, 139, 250, 0.2);
-    color: #f0eaff;
-  }
-
-  .include-symbol-name {
-    min-width: 0;
-
-    overflow: hidden;
-
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    color: #f2edff;
+    background: rgba(167, 139, 250, 0.16);
+    border-color: rgba(167, 139, 250, 0.2) !important;
   }
 
   .include-item .type-tag {
-    flex-shrink: 0;
-
-    color: #8395ad;
-
+    color: #91a5c1;
     font-size: 8px;
-    letter-spacing: 0.35px;
   }
 
+  @media (max-width: 520px) {
+    .menu {
+      width: calc(100vw - 16px);
+      min-width: 0;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .menu,
+    .include-loading-indicator {
+      animation: none;
+    }
+
+    .cat,
+    .sub,
+    .item {
+      transition: none;
+    }
+  }
 </style>

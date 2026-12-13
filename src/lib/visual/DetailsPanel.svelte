@@ -261,10 +261,6 @@
         <input
           type="checkbox"
           checked={selectedFn.pure}
-          disabled={
-            !selectedFn.pure &&
-            selectedFn.outputs.length === 0
-          }
           onchange={setFunctionPure}
         />
 
@@ -287,9 +283,23 @@
         </span>
       </label>
 
-      {#if selectedFn.pure && selectedFn.outputs.length === 0}
+      {#if !selectedFn.pure && selectedFn.outputs.length === 0}
         <div class="pure-warning">
-          Pure Function требует хотя бы один выходной параметр.
+          <div>
+            <strong>Нужен выходной параметр</strong>
+            <span>
+              Pure Function должна возвращать значение. Добавь Output,
+              чтобы включить режим Pure.
+            </span>
+          </div>
+          <button
+            type="button"
+            class="pure-add-output"
+            onclick={addOutput}
+          >
+            <Plus size={12} />
+            Добавить Output
+          </button>
         </div>
       {/if}
 
@@ -503,19 +513,54 @@
   }
 
   .pure-warning {
-    padding: 8px 10px;
-
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    padding: 10px;
     margin-bottom: 10px;
-
     color: var(--warning);
-
     background: var(--warning-soft);
-
-    border: 1px solid rgba(232, 173, 80, 0.2);
-    border-radius: 6px;
-
+    border: 1px solid rgba(232, 173, 80, 0.24);
+    border-radius: 8px;
     font-size: 10px;
     line-height: 1.45;
+  }
+
+  .pure-warning > div {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .pure-warning strong {
+    color: var(--text-primary);
+    font-size: 10px;
+    font-weight: 750;
+  }
+
+  .pure-warning span {
+    color: var(--text-muted);
+  }
+
+  .pure-add-output {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    align-self: flex-start;
+    min-height: 27px;
+    padding: 0 9px;
+    color: var(--text-primary);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-soft);
+    border-radius: 6px;
+    font-size: 10px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .pure-add-output:hover {
+    border-color: var(--accent);
   }
 
   .mini {
