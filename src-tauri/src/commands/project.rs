@@ -3,9 +3,23 @@ use std::path::PathBuf;
 use tauri::{AppHandle, State};
 
 use crate::project::{
-    append_log, create_project, list_project_tree, open_project, read_project_text, save_manifest,
-    write_project_text, ProjectInfo, ProjectManifest, TreeNode, PROJECT_FILE,
+    append_log,
+    create_project,
+    list_project_tree,
+    open_project,
+    read_project_text,
+    save_generated_artifact_bundle,
+    save_manifest,
+    validate_generated_artifacts,
+    write_project_text,
+    GeneratedArtifactsValidation,
+    ProjectInfo,
+    ProjectManifest,
+    TreeNode,
+    PROJECT_FILE,
 };
+
+use crate::visual::compiler::backend::PawnGeneratedSource;
 use crate::server_proc::server_status;
 use crate::{resource_include_dir, resource_root_dir, AppState};
 
@@ -161,6 +175,85 @@ pub fn save_project_manifest(
     let active_root = state.inner().require_active_project_root(&root)?;
 
     save_manifest(&active_root, &manifest)
+}
+
+// ============================================================================
+// GENERATED ARTIFACT BUNDLE COMMANDS
+// ============================================================================
+
+/// Сохраняет согласованный набор:
+/// - Visual Graph;
+/// - Rust Generated Pawn;
+/// - Generated SourceMap.
+///
+/// Backend повторно генерирует Pawn из полученного Graph
+/// и сравнивает результат с данными Frontend.
+/// Это не позволяет сохранить несовместимые Graph / Pawn / SourceMap.
+#[tauri::command]
+pub fn save_visual_artifact_bundle(
+    root: String,
+    graph_content: String,
+    generated_source: PawnGeneratedSource,
+    state: State<'_, AppState>,
+) -> Result<GeneratedArtifactsValidation, String> {
+    let _lifecycle = state
+        .inner()
+        .project_lifecycle
+        .lock()
+        .map_err(|error| error.to_string())?;
+
+    let active_root = state
+        .inner()
+        .require_active_project_root(&root)?;
+
+    // ------------------------------------------------------------------------
+    // BACKEND CODEGEN VERIFICATION
+    // ------------------------------------------------------------------------
+
+    let verified_source =
+        crate::commands::visual::generate_pawn_with_source_map_from_json(
+            graph_content.clone(),
+        )?;
+
+    if verified_source != generated_source {
+        return Err(
+            "Сохранение отклонено: Generated Pawn или SourceMap не соответствуют Visual Graph."
+                .into(),
+        );
+    }
+
+    // ------------------------------------------------------------------------
+    // SAVE BUNDLE
+    // ------------------------------------------------------------------------
+
+    save_generated_artifact_bundle(
+        &active_root,
+        &graph_content,
+        &generated_source,
+    )
+}
+
+/// Проверяет актуальность сохранённых Generated Artifacts.
+#[tauri::command]
+pub fn validate_visual_artifact_bundle(
+    root: String,
+    state: State<'_, AppState>,
+) -> Result<GeneratedArtifactsValidation, String> {
+    let _lifecycle = state
+        .inner()
+        .project_lifecycle
+        .lock()
+        .map_err(|error| error.to_string())?;
+
+    let active_root = state
+        .inner()
+        .require_active_project_root(&root)?;
+
+    validate_generated_artifacts(
+        &active_root,
+        None,
+        None,
+    )
 }
 
 /// Читает файл активного проекта.

@@ -4,8 +4,12 @@ use tauri::{AppHandle, State};
 
 use crate::compile::{compile_pwn, file_path_to_uri, CompileResult};
 use crate::project::{
-    append_log, find_pawncc_near, resolve_pawncc, resolve_project_directory_path,
+    append_log,
+    find_pawncc_near,
+    resolve_pawncc,
+    resolve_project_directory_path,
     resolve_project_file_path,
+    validate_generated_artifacts,
 };
 use crate::{resource_include_dir, AppState};
 
@@ -219,7 +223,38 @@ fn compile_script_internal(
     //
 
     if let Some(generated_source) = generated_source {
-        validate_generated_source_for_compile(&source, generated_source)?;
+        // ------------------------------------------------------------------------
+        // GENERATED ARTIFACT BUNDLE VALIDATION
+        // ------------------------------------------------------------------------
+        //
+        // Сначала проверяем сохранённые fingerprints:
+        // Graph + Generated Pawn + SourceMap должны принадлежать одной revision.
+        //
+        // Затем дополнительно проверяем переданный GeneratedSource.
+        //
+
+        let validation = validate_generated_artifacts(
+            &root_pb,
+            Some(source_rel),
+            Some(generated_source),
+        )?;
+
+        if validation.status != "current" {
+            return Err(format!(
+                "Компиляция отменена: Generated Artifact Bundle имеет статус '{}'. Несоответствия: {}",
+                validation.status,
+                validation.mismatches.join(", "),
+            ));
+        }
+
+        // ------------------------------------------------------------------------
+        // SOURCE MAP CONSISTENCY
+        // ------------------------------------------------------------------------
+
+        validate_generated_source_for_compile(
+            &source,
+            generated_source,
+        )?;
     }
 
     // ------------------------------------------------------------------------

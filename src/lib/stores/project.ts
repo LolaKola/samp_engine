@@ -5,8 +5,7 @@ import {
   project as visualProject,
   loadProject,
   resetVisualProject,
-  toJSON,
-  generatePawnSource
+  toJSON
 } from '$lib/visual/store';
 import {
   generatePawnWithSourceMap
@@ -39,10 +38,33 @@ export type ProjectManifest = {
   /** Отдельный JSON-файл с SourceMap сгенерированного Pawn Source. */
   generated_source_map: string;
 
+  /** Подтверждённое состояние Generated Artifact Bundle. */
+  generated_artifacts?: GeneratedArtifactsState | null;
+
   /** VisualProject JSON. */
   visual_graph: string;
 
   settings: ProjectSettings;
+};
+
+export type GeneratedArtifactsState = {
+  revision: number;
+
+  graphFingerprint: string;
+  sourceFingerprint: string;
+  sourceMapFingerprint: string;
+
+  committedAt: string;
+};
+
+export type GeneratedArtifactsValidation = {
+  status: 'current' | 'stale' | 'missing' | 'untracked';
+
+  revision: number | null;
+
+  mismatches: string[];
+
+  state: GeneratedArtifactsState | null;
 };
 
 export type ProjectInfo = {
@@ -167,6 +189,7 @@ export type TreeNode = {
 };
 
 export const projectInfo = writable<ProjectInfo | null>(null);
+export const generatedArtifactsValidation = writable<GeneratedArtifactsValidation | null>(null);
 export const includeIndex = writable<IncIndex | null>(null);
 export const lastCompile = writable<CompileResult | null>(null);
 export const compileLog = writable<string>('');
@@ -242,6 +265,7 @@ function clearProjectState(graphName = 'My Gamemode') {
   cancelAutosave();
 
   projectInfo.set(null);
+  generatedArtifactsValidation.set(null);
   includeIndex.set(null);
   lastCompile.set(null);
   compileLog.set('');
@@ -383,6 +407,40 @@ async function afterOpen(info: ProjectInfo) {
   } catch {
     /* */
   }
+
+  // --------------------------------------------------------------------------
+  // GENERATED ARTIFACT VALIDATION
+  // --------------------------------------------------------------------------
+
+  try {
+    const validation = await invoke<GeneratedArtifactsValidation>(
+      'validate_visual_artifact_bundle',
+      {
+        root: info.root
+      }
+    );
+
+    if (!isActiveProject(info)) {
+      return;
+    }
+
+    generatedArtifactsValidation.set(validation);
+
+    info.manifest.generated_artifacts = validation.state;
+
+    projectInfo.set({
+      ...info
+    });
+  } catch (error) {
+    if (isActiveProject(info)) {
+      generatedArtifactsValidation.set(null);
+
+      console.warn(
+        'Generated Artifact Bundle validation failed:',
+        error
+      );
+    }
+  }
 }
 
 export async function saveManifest() {
@@ -442,13 +500,16 @@ export async function saveProjectFiles() {
   }
 
   // --------------------------------------------------------------------------
-  // SNAPSHOT
+  // VISUAL GRAPH SNAPSHOT
   // --------------------------------------------------------------------------
 
   const graphJson = toJSON();
 
-  const generatedScript = info.manifest.generated_script;
-  const generatedSourceMap = info.manifest.generated_source_map;
+  const generatedScript =
+    info.manifest.generated_script;
+
+  const generatedSourceMap =
+    info.manifest.generated_source_map;
 
   if (!generatedScript?.trim()) {
     throw new Error(
@@ -462,27 +523,21 @@ export async function saveProjectFiles() {
     );
   }
 
+  const graphSnapshot = JSON.parse(
+    graphJson
+  ) as VisualProject;
+
   // --------------------------------------------------------------------------
   // RUST CODE GENERATION
   // --------------------------------------------------------------------------
-  //
-  // Используем один GeneratedSource для кода и SourceMap.
-  // Нельзя генерировать их отдельно: они должны описывать одну версию Graph.
-  //
 
-  const generated = await generatePawnSource();
-
-  const generatedSourceJson = generated.code;
-
-  const sourceMapJson = JSON.stringify(
-    generated.sourceMap,
-    null,
-    2
+  const generatedSource = await generatePawnWithSourceMap(
+    graphSnapshot
   );
 
   if (!isActiveProject(info)) {
     throw new Error(
-      'Активный проект изменился во время Pawn Code Generation'
+      'Активный проект изменился во время Rust Codegen'
     );
   }
 
@@ -493,70 +548,68 @@ export async function saveProjectFiles() {
   }
 
   // --------------------------------------------------------------------------
-  // SAVE VISUAL GRAPH
+  // SINGLE BUNDLE SAVE
   // --------------------------------------------------------------------------
+  //
+  // Вместо трёх отдельных write_project_file:
+  //
+  // 1. Graph.
+  // 2. Generated Pawn.
+  // 3. SourceMap.
+  // 4. Fingerprints в Project Manifest.
+  //
+  // Всё сохраняется через единый Backend API.
+  //
 
-  await invoke('write_project_file', {
-    root: info.root,
-    relativePath: info.manifest.visual_graph,
-    content: graphJson
-  });
+  const validation = await invoke<GeneratedArtifactsValidation>(
+    'save_visual_artifact_bundle',
+    {
+      root: info.root,
 
-  if (!isActiveProject(info) || toJSON() !== graphJson) {
+      graphContent: graphJson,
+
+      generatedSource
+    }
+  );
+
+  if (validation.status !== 'current') {
     throw new Error(
-      'Visual Graph изменился во время сохранения'
+      'Generated Artifact Bundle не прошёл проверку: ' +
+      validation.mismatches.join(', ')
     );
   }
 
   // --------------------------------------------------------------------------
-  // SAVE GENERATED PAWN SOURCE
+  // PROJECT / GRAPH CONSISTENCY
   // --------------------------------------------------------------------------
 
-  await invoke('write_project_file', {
-    root: info.root,
-    relativePath: generatedScript,
-    content: generatedSourceJson
-  });
-
-  if (!isActiveProject(info) || toJSON() !== graphJson) {
+  if (!isActiveProject(info)) {
     throw new Error(
-      'Visual Graph изменился во время сохранения Generated Pawn'
+      'Активный проект изменился во время сохранения Bundle'
+    );
+  }
+
+  if (toJSON() !== graphJson) {
+    throw new Error(
+      'Visual Graph изменился во время сохранения Bundle. Повтори сохранение.'
     );
   }
 
   // --------------------------------------------------------------------------
-  // SAVE GENERATED SOURCE MAP
+  // UPDATE FRONTEND STATE
   // --------------------------------------------------------------------------
 
-  await invoke('write_project_file', {
-    root: info.root,
-    relativePath: generatedSourceMap,
-    content: sourceMapJson
+  generatedArtifactsValidation.set(validation);
+
+  info.manifest.generated_artifacts = validation.state;
+
+  projectInfo.set({
+    ...info
   });
 
-  if (!isActiveProject(info) || toJSON() !== graphJson) {
-    throw new Error(
-      'Visual Graph изменился во время сохранения SourceMap'
-    );
-  }
-
   // --------------------------------------------------------------------------
-  // PROJECT LOG
+  // SAVE STATUS
   // --------------------------------------------------------------------------
-
-  await invoke('log_message', {
-    root: info.root,
-    file: 'engine.log',
-    message:
-      `Saved Visual Graph + generated Pawn (${generatedScript}) ` +
-      `+ SourceMap (${generatedSourceMap})`
-  });
-
-  if (!isActiveProject(info) || toJSON() !== graphJson) {
-    throw new Error(
-      'Visual Graph изменился во время обновления журнала сохранения'
-    );
-  }
 
   saveStatus.set(
     `Сохранено ${new Date().toLocaleTimeString()}`
@@ -740,6 +793,42 @@ export async function compileVisualMain(): Promise<CompileResult> {
       'Visual Graph изменился при сохранении SourceMap'
     );
   }
+
+  // --------------------------------------------------------------------------
+  // SAVE GENERATED ARTIFACT BUNDLE
+  // --------------------------------------------------------------------------
+
+  const validation = await invoke<GeneratedArtifactsValidation>(
+    'save_visual_artifact_bundle',
+    {
+      root: info.root,
+
+      graphContent: graphJson,
+
+      generatedSource
+    }
+  );
+
+  if (validation.status !== 'current') {
+    throw new Error(
+      'Generated Artifact Bundle не прошёл проверку: ' +
+      validation.mismatches.join(', ')
+    );
+  }
+
+  if (!isActiveProject(info) || toJSON() !== graphJson) {
+    throw new Error(
+      'Visual Graph изменился во время сохранения Bundle'
+    );
+  }
+
+  generatedArtifactsValidation.set(validation);
+
+  info.manifest.generated_artifacts = validation.state;
+
+  projectInfo.set({
+    ...info
+  });
 
   // --------------------------------------------------------------------------
   // COMPILER SETTINGS

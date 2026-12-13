@@ -104,6 +104,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::project::save_project_manifest,
+            commands::project::save_visual_artifact_bundle,
+            commands::project::validate_visual_artifact_bundle,
             commands::project::read_project_file,
             commands::visual::read_external_graph,
             commands::visual::write_external_graph,
