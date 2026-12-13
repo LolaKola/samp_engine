@@ -32,7 +32,30 @@
   } from './store';
   // addFunctionCall used for sidebar drag-drop
   import { PIN_COLORS, type Pin, type GraphNode as GNode } from './types';
+  import { appSettings } from '$lib/stores/app';
   import { onMount } from 'svelte';
+
+  // ============================================================================
+  // BLUEPRINT WIRES
+  // ============================================================================
+
+  type WirePoint = {
+    x: number;
+    y: number;
+  };
+
+  // Положение последнего курсора внутри Canvas.
+  // Используется для привязки Ctrl+V к рабочей области.
+  let lastPointerClient: {
+    x: number;
+    y: number;
+  } | null = null;
+
+  // SVG path каждого соединения.
+  let wirePaths = $state<Record<string, string>>({});
+
+  // Один запланированный пересчёт геометрии за кадр.
+  let wireMeasureFrame: number | null = null;
 
   let viewport: HTMLDivElement | undefined = $state();
   let ctx = $state<{ x: number; y: number; worldX: number; worldY: number } | null>(null);
@@ -140,7 +163,42 @@
     };
   }
 
+  /**
+   * Возвращает мировые координаты текущей позиции курсора.
+   *
+   * Если курсор не находится в Canvas, используем центр рабочей области.
+   */
+  function getPasteAnchorWorld(): WirePoint | null {
+    if (!viewport) {
+      return null;
+    }
+
+    const rect = viewport.getBoundingClientRect();
+
+    const pointerIsInside =
+      lastPointerClient !== null &&
+      lastPointerClient.x >= rect.left &&
+      lastPointerClient.x <= rect.right &&
+      lastPointerClient.y >= rect.top &&
+      lastPointerClient.y <= rect.bottom;
+
+    const screenX = pointerIsInside
+      ? lastPointerClient!.x
+      : rect.left + rect.width / 2;
+
+    const screenY = pointerIsInside
+      ? lastPointerClient!.y
+      : rect.top + rect.height / 2;
+
+    return screenToWorld(screenX, screenY);
+  }
+
   function onWheel(e: WheelEvent) {
+    lastPointerClient = {
+      x: e.clientX,
+      y: e.clientY
+    };
+
     e.preventDefault();
     const rect = viewport!.getBoundingClientRect();
     const mx = e.clientX - rect.left;
@@ -153,6 +211,11 @@
   }
 
   function onPointerDown(e: PointerEvent) {
+    lastPointerClient = {
+      x: e.clientX,
+      y: e.clientY
+    };
+
     if (e.button === 1 || (e.button === 0 && e.altKey && !(e.target as HTMLElement).closest('.pin'))) {
       panning = true;
       panStart = { x: e.clientX, y: e.clientY, camX: cam.x, camY: cam.y };
@@ -165,6 +228,11 @@
   }
 
   function onPointerMove(e: PointerEvent) {
+    lastPointerClient = {
+      x: e.clientX,
+      y: e.clientY
+    };
+
     if (panning) {
       camera.set({
         ...cam,
@@ -194,6 +262,14 @@
     }
   }
 
+  /**
+   * Завершает перемещение и забывает последний курсор,
+   * если он вышел за пределы рабочей области.
+   */
+  function onPointerLeave() {
+    lastPointerClient = null;
+    onPointerUp();
+  }
   
   function onDragOver(e: DragEvent) {
     if (e.dataTransfer?.types.includes('application/x-samp-fn')) {
@@ -211,6 +287,11 @@
   }
 
   function onContextMenu(e: MouseEvent) {
+    lastPointerClient = {
+      x: e.clientX,
+      y: e.clientY
+    };
+
     e.preventDefault();
     if ((e.target as HTMLElement).closest('.node')) return;
     const w = screenToWorld(e.clientX, e.clientY);
@@ -273,26 +354,448 @@
     window.addEventListener('pointerup', onUp);
   }
 
-  function pinCenter(node: GNode, pin: Pin): { x: number; y: number } {
-    if (node.kind === 'var_get') {
-      return { x: node.x + 150, y: node.y + 22 };
+  /**
+   * Получает точный центр настоящего HTML-пина.
+   *
+   * DOMRect учитывает:
+   * - реальный размер Node;
+   * - размеры текста;
+   * - количество Pins;
+   * - значения Input Controls;
+   * - текущий Zoom;
+   * - положение Camera.
+   *
+   * SVG находится внутри того же transformed World.
+   * Поэтому экранные координаты переводятся обратно
+   * в систему координат World через screenToWorld().
+   */
+  function getPinWorldPosition(
+    nodeId: string,
+    pinId: string
+  ): WirePoint | null {
+    if (!viewport) {
+      return null;
     }
-    const inputs = node.pins.filter((p) => p.direction === 'input');
-    const outputs = node.pins.filter((p) => p.direction === 'output');
-    const isIn = pin.direction === 'input';
-    const list = isIn ? inputs : outputs;
-    const idx = Math.max(0, list.findIndex((p) => p.id === pin.id));
-    const headerH = 32;
-    const rowH = 26;
-    const y = node.y + headerH + 10 + idx * rowH + 11;
-    const w = Math.max(180, 24 + node.title.length * 8);
-    return { x: isIn ? node.x + 2 : node.x + w - 2, y };
+
+    const elements = viewport.querySelectorAll<HTMLElement>(
+      '[data-pin]'
+    );
+
+    for (const element of elements) {
+      if (element.dataset.pin !== pinId) {
+        continue;
+      }
+
+      const owner = element.closest<HTMLElement>(
+        '[data-node-id]'
+      );
+
+      if (owner?.dataset.nodeId !== nodeId) {
+        continue;
+      }
+
+      const rect = element.getBoundingClientRect();
+
+      const screenCenterX =
+        rect.left + rect.width / 2;
+
+      const screenCenterY =
+        rect.top + rect.height / 2;
+
+      return screenToWorld(
+        screenCenterX,
+        screenCenterY
+      );
+    }
+
+    return null;
   }
 
-  function wirePath(x1: number, y1: number, x2: number, y2: number): string {
-    const dx = Math.max(Math.abs(x2 - x1) * 0.45, 40);
-    return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+  /**
+   * Создаёт SVG Path для последовательности точек
+   * с настройкой скругления углов.
+   */
+  function roundedPolyline(
+    points: WirePoint[],
+    radius: number
+  ): string {
+    if (points.length < 2) {
+      return '';
+    }
+
+    // Убираем повторяющиеся точки, чтобы не создавать
+    // нулевые сегменты и некорректные SVG-команды.
+    const compact = points.filter(
+      (point, index) => {
+        if (index === 0) {
+          return true;
+        }
+
+        const previous = points[index - 1];
+
+        return (
+          Math.hypot(
+            point.x - previous.x,
+            point.y - previous.y
+          ) > 0.001
+        );
+      }
+    );
+
+    if (compact.length < 2) {
+      return `M ${compact[0].x} ${compact[0].y}`;
+    }
+
+    let path = `M ${compact[0].x} ${compact[0].y}`;
+
+    for (
+      let index = 1;
+      index < compact.length - 1;
+      index++
+    ) {
+      const previous = compact[index - 1];
+      const current = compact[index];
+      const next = compact[index + 1];
+
+      const incomingLength = Math.hypot(
+        current.x - previous.x,
+        current.y - previous.y
+      );
+
+      const outgoingLength = Math.hypot(
+        next.x - current.x,
+        next.y - current.y
+      );
+
+      if (
+        incomingLength < 0.001 ||
+        outgoingLength < 0.001
+      ) {
+        path += ` L ${current.x} ${current.y}`;
+        continue;
+      }
+
+      const corner = Math.min(
+        radius,
+        incomingLength / 2,
+        outgoingLength / 2
+      );
+
+      if (corner <= 0.001) {
+        path += ` L ${current.x} ${current.y}`;
+        continue;
+      }
+
+      const incomingX =
+        (current.x - previous.x) / incomingLength;
+
+      const incomingY =
+        (current.y - previous.y) / incomingLength;
+
+      const outgoingX =
+        (next.x - current.x) / outgoingLength;
+
+      const outgoingY =
+        (next.y - current.y) / outgoingLength;
+
+      const before = {
+        x: current.x - incomingX * corner,
+        y: current.y - incomingY * corner
+      };
+
+      const after = {
+        x: current.x + outgoingX * corner,
+        y: current.y + outgoingY * corner
+      };
+
+      path +=
+        ` L ${before.x} ${before.y}` +
+        ` Q ${current.x} ${current.y}` +
+        ` ${after.x} ${after.y}`;
+    }
+
+    const last = compact[compact.length - 1];
+
+    path += ` L ${last.x} ${last.y}`;
+
+    return path;
   }
+
+  /**
+   * Строит маршрут соединения согласно настройкам Blueprint.
+   *
+   * Bezier:
+   *   Плавная кривая.
+   *
+   * Manhattan:
+   *   Горизонтальные и вертикальные сегменты.
+   *
+   * Subway:
+   *   Диагональные участки 45° и прямые участки.
+   */
+  function buildWirePath(
+    start: WirePoint,
+    end: WirePoint
+  ): string {
+    const settings = $appSettings.blueprintWires;
+
+    const zoom = Math.max(cam.zoom, 0.25);
+
+    // Переводим экранные настройки в координаты World.
+    // Это сохраняет визуальный размер параметров при Zoom.
+    const lead = settings.leadLength / zoom;
+
+    const deltaX = end.x - start.x;
+    const deltaY = end.y - start.y;
+
+    const directionX = deltaX >= 0 ? 1 : -1;
+
+    // ------------------------------------------------------------------------
+    // BEZIER
+    // ------------------------------------------------------------------------
+
+    if (settings.style === 'bezier') {
+      const control = Math.max(
+        lead,
+        Math.abs(deltaX) * 0.45
+      );
+
+      const controlStartX =
+        start.x + directionX * control;
+
+      const controlEndX =
+        end.x - directionX * control;
+
+      return [
+        `M ${start.x} ${start.y}`,
+
+        `C ${controlStartX} ${start.y}`,
+
+        `${controlEndX} ${end.y}`,
+
+        `${end.x} ${end.y}`
+      ].join(' ');
+    }
+
+    // ------------------------------------------------------------------------
+    // MANHATTAN — 90°
+    // ------------------------------------------------------------------------
+
+    if (settings.style === 'manhattan') {
+      const leadDistance = Math.min(
+        lead,
+        Math.abs(deltaX) * 0.45
+      );
+
+      const sourceLeadX =
+        start.x + directionX * leadDistance;
+
+      const targetLeadX =
+        end.x - directionX * leadDistance;
+
+      const middleX =
+        (sourceLeadX + targetLeadX) / 2;
+
+      const points: WirePoint[] = [
+        start,
+
+        {
+          x: sourceLeadX,
+          y: start.y
+        },
+
+        {
+          x: middleX,
+          y: start.y
+        },
+
+        {
+          x: middleX,
+          y: end.y
+        },
+
+        {
+          x: targetLeadX,
+          y: end.y
+        },
+
+        end
+      ];
+
+      return roundedPolyline(
+        points,
+        settings.cornerRadius / zoom
+      );
+    }
+
+    // ------------------------------------------------------------------------
+    // SUBWAY — 45°
+    // ------------------------------------------------------------------------
+
+    const directionY = deltaY >= 0 ? 1 : -1;
+
+    // Диагональ строго 45°:
+    // горизонтальная и вертикальная составляющие равны.
+    const diagonal = Math.min(
+      lead,
+      Math.abs(deltaX) / 3,
+      Math.abs(deltaY) / 2
+    );
+
+    const sourceDiagonal: WirePoint = {
+      x: start.x + directionX * diagonal,
+      y: start.y + directionY * diagonal
+    };
+
+    const targetDiagonal: WirePoint = {
+      x: end.x - directionX * diagonal,
+      y: end.y - directionY * diagonal
+    };
+
+    const middleX = (
+      sourceDiagonal.x + targetDiagonal.x
+    ) / 2;
+
+    const points: WirePoint[] = [
+      start,
+
+      sourceDiagonal,
+
+      {
+        x: middleX,
+        y: sourceDiagonal.y
+      },
+
+      {
+        x: middleX,
+        y: targetDiagonal.y
+      },
+
+      targetDiagonal,
+
+      end
+    ];
+
+    return roundedPolyline(
+      points,
+      settings.cornerRadius / zoom
+    );
+  }
+
+  /**
+   * Пересчитывает геометрию всех соединений.
+   *
+   * Точки начала и конца считываются с реальных DOM Pins.
+   */
+  function refreshWireGeometry(): void {
+    if (!viewport) {
+      return;
+    }
+
+    const next: Record<string, string> = {};
+
+    for (const connection of graph.connections) {
+      const start = getPinWorldPosition(
+        connection.fromNode,
+        connection.fromPin
+      );
+
+      const end = getPinWorldPosition(
+        connection.toNode,
+        connection.toPin
+      );
+
+      if (!start || !end) {
+        continue;
+      }
+
+      next[connection.id] = buildWirePath(
+        start,
+        end
+      );
+    }
+
+    wirePaths = next;
+  }
+
+  /**
+   * Объединяет множество обновлений в один пересчёт за кадр.
+   */
+  function scheduleWireGeometryRefresh(): void {
+    if (!viewport) {
+      return;
+    }
+
+    if (wireMeasureFrame !== null) {
+      cancelAnimationFrame(wireMeasureFrame);
+    }
+
+    wireMeasureFrame = requestAnimationFrame(() => {
+      wireMeasureFrame = null;
+
+      refreshWireGeometry();
+    });
+  }
+
+  // Пересчитываем соединения при:
+  // - перемещении Node;
+  // - изменении Pin;
+  // - изменении размера Node;
+  // - смене графа;
+  // - перемещении Camera;
+  // - изменении Zoom;
+  // - изменении настроек линий.
+  $effect(() => {
+    const layoutRevision = graph.nodes
+      .map((node) => {
+        const pins = node.pins
+          .map((pin) =>
+            `${pin.id}:${pin.name}:${pin.direction}:${pin.type}`
+          )
+          .join(',');
+
+        return [
+          node.id,
+          node.x,
+          node.y,
+          node.title,
+          node.subtitle ?? '',
+          pins,
+          JSON.stringify(node.pinValues ?? {})
+        ].join(':');
+      })
+      .join('|');
+
+    const connectionRevision = graph.connections
+      .map((connection) =>
+        [
+          connection.id,
+          connection.fromNode,
+          connection.fromPin,
+          connection.toNode,
+          connection.toPin
+        ].join(':')
+      )
+      .join('|');
+
+    const cameraRevision =
+      `${cam.x}:${cam.y}:${cam.zoom}`;
+
+    const wireSettings = $appSettings.blueprintWires;
+
+    // Читаем все параметры, чтобы изменение любого из них
+    // инициировало пересчёт геометрии.
+    void layoutRevision;
+    void connectionRevision;
+    void cameraRevision;
+    void wireSettings.style;
+    void wireSettings.thickness;
+    void wireSettings.cornerRadius;
+    void wireSettings.leadLength;
+    void wireSettings.opacity;
+
+    scheduleWireGeometryRefresh();
+  });
 
   function getPin(nodeId: string, pinId: string): Pin | undefined {
     return graph.nodes.find((n) => n.id === nodeId)?.pins.find((p) => p.id === pinId);
@@ -302,7 +805,7 @@
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
 
-      // Не перехватываем команды, пока пользователь редактирует поле.
+      // Не перехватываем сочетания в полях редактирования.
       const editingText = Boolean(
         target?.closest(
           'input, textarea, select, [contenteditable="true"]'
@@ -314,13 +817,16 @@
       }
 
       const shortcut = e.ctrlKey || e.metaKey;
-      const key = e.key.toLowerCase();
 
-      // ----------------------------------------------------------------------
-      // COPY: Ctrl+C / Cmd+C
-      // ----------------------------------------------------------------------
+      // e.code определяет физическую клавишу и не зависит
+      // от активной языковой раскладки Windows.
+      const code = e.code;
 
-      if (shortcut && key === 'c') {
+      // ======================================================================
+      // CTRL+C — COPY
+      // ======================================================================
+
+      if (shortcut && code === 'KeyC') {
         const copied = copySelectedVisualNodes();
 
         if (copied > 0) {
@@ -330,12 +836,16 @@
         return;
       }
 
-      // ----------------------------------------------------------------------
-      // PASTE: Ctrl+V / Cmd+V
-      // ----------------------------------------------------------------------
+      // ======================================================================
+      // CTRL+V — PASTE AT CURSOR
+      // ======================================================================
 
-      if (shortcut && key === 'v') {
-        const pasted = pasteVisualNodes();
+      if (shortcut && code === 'KeyV') {
+        const anchor = getPasteAnchorWorld();
+
+        const pasted = anchor
+          ? pasteVisualNodes(anchor)
+          : pasteVisualNodes();
 
         if (pasted > 0) {
           e.preventDefault();
@@ -344,11 +854,11 @@
         return;
       }
 
-      // ----------------------------------------------------------------------
-      // DUPLICATE: Ctrl+D / Cmd+D
-      // ----------------------------------------------------------------------
+      // ======================================================================
+      // CTRL+D — DUPLICATE
+      // ======================================================================
 
-      if (shortcut && key === 'd') {
+      if (shortcut && code === 'KeyD') {
         const duplicated = duplicateSelectedVisualNodes();
 
         if (duplicated > 0) {
@@ -358,32 +868,35 @@
         return;
       }
 
-      // ----------------------------------------------------------------------
-      // DELETE SELECTED NODES
-      // ----------------------------------------------------------------------
+      // ======================================================================
+      // DELETE
+      // ======================================================================
 
-      if (e.key === 'Delete' || e.key === 'Backspace') {
+      if (
+        code === 'Delete' ||
+        code === 'Backspace'
+      ) {
         e.preventDefault();
         deleteSelected();
         return;
       }
 
-      // ----------------------------------------------------------------------
-      // CANCEL CURRENT ACTION
-      // ----------------------------------------------------------------------
+      // ======================================================================
+      // ESCAPE
+      // ======================================================================
 
-      if (e.key === 'Escape') {
+      if (code === 'Escape') {
         ctx = null;
         linking.set(null);
         selectNodes(new Set());
         return;
       }
 
-      // ----------------------------------------------------------------------
-      // SELECT ALL
-      // ----------------------------------------------------------------------
+      // ======================================================================
+      // CTRL+A — SELECT ALL
+      // ======================================================================
 
-      if (shortcut && key === 'a') {
+      if (shortcut && code === 'KeyA') {
         e.preventDefault();
 
         selectNodes(
@@ -394,23 +907,83 @@
 
     window.addEventListener('keydown', onKey);
 
+    // Размер Canvas тоже влияет на положение пинов на экране.
+    const resizeObserver = new ResizeObserver(() => {
+      scheduleWireGeometryRefresh();
+    });
+
+    if (viewport) {
+      resizeObserver.observe(viewport);
+    }
+
+    window.addEventListener(
+      'resize',
+      scheduleWireGeometryRefresh
+    );
+
+    scheduleWireGeometryRefresh();
+
     return () => {
       window.removeEventListener('keydown', onKey);
+
+      window.removeEventListener(
+        'resize',
+        scheduleWireGeometryRefresh
+      );
+
+      resizeObserver.disconnect();
+
+      if (wireMeasureFrame !== null) {
+        cancelAnimationFrame(wireMeasureFrame);
+        wireMeasureFrame = null;
+      }
     };
   });
 
   const linkPreview = $derived.by(() => {
-    const l = $linking;
-    if (!l || !viewport) return null;
-    const fromNode = graph.nodes.find((n) => n.id === l.fromNode);
-    if (!fromNode) return null;
-    const pin = fromNode.pins.find((p) => p.id === l.fromPin);
-    if (!pin) return null;
-    const a = pinCenter(fromNode, pin);
-    const rect = viewport.getBoundingClientRect();
-    const bx = (l.mouseX - rect.left - cam.x) / cam.zoom;
-    const by = (l.mouseY - rect.top - cam.y) / cam.zoom;
-    return { a, b: { x: bx, y: by }, color: PIN_COLORS[l.pinType] };
+    const activeLink = $linking;
+
+    if (!activeLink || !viewport) {
+      return null;
+    }
+
+    const fromNode = graph.nodes.find(
+      (node) => node.id === activeLink.fromNode
+    );
+
+    if (!fromNode) {
+      return null;
+    }
+
+    const pin = fromNode.pins.find(
+      (item) => item.id === activeLink.fromPin
+    );
+
+    if (!pin) {
+      return null;
+    }
+
+    // Реальные координаты исходного DOM-пина.
+    const anchor = getPinWorldPosition(
+      fromNode.id,
+      pin.id
+    );
+
+    if (!anchor) {
+      return null;
+    }
+
+    // Координаты конца временного соединения.
+    const cursor = screenToWorld(
+      activeLink.mouseX,
+      activeLink.mouseY
+    );
+
+    return {
+      a: anchor,
+      b: cursor,
+      color: PIN_COLORS[activeLink.pinType]
+    };
   });
 </script>
 
@@ -422,7 +995,7 @@
   onpointerdown={onPointerDown}
   onpointermove={onPointerMove}
   onpointerup={onPointerUp}
-  onpointerleave={onPointerUp}
+  onpointerleave={onPointerLeave}
   oncontextmenu={onContextMenu}
   ondragover={onDragOver}
   ondrop={onDrop}
@@ -430,28 +1003,58 @@
   <div class="world" style="transform: translate({cam.x}px, {cam.y}px) scale({cam.zoom})">
     <div class="grid"></div>
     <svg class="wires">
-      {#each graph.connections as c (c.id)}
-        {@const from = graph.nodes.find((n) => n.id === c.fromNode)}
-        {@const to = graph.nodes.find((n) => n.id === c.toNode)}
-        {@const fp = from && getPin(c.fromNode, c.fromPin)}
-        {@const tp = to && getPin(c.toNode, c.toPin)}
-        {#if from && to && fp && tp}
-          {@const a = pinCenter(from, fp)}
-          {@const b = pinCenter(to, tp)}
+      {#each graph.connections as connection (connection.id)}
+        {@const from = graph.nodes.find(
+          (node) => node.id === connection.fromNode
+        )}
+
+        {@const to = graph.nodes.find(
+          (node) => node.id === connection.toNode
+        )}
+
+        {@const fromPin = from && getPin(
+          connection.fromNode,
+          connection.fromPin
+        )}
+
+        {@const toPin = to && getPin(
+          connection.toNode,
+          connection.toPin
+        )}
+
+        {@const path = wirePaths[connection.id]}
+
+        {#if from && to && fromPin && toPin && path}
           <path
-            d={wirePath(a.x, a.y, b.x, b.y)}
-            stroke={PIN_COLORS[fp.type]}
-            stroke-width={fp.type === 'exec' ? 2.5 : 2}
+            d={path}
+            stroke={PIN_COLORS[fromPin.type]}
+            stroke-width={
+              (
+                $appSettings.blueprintWires.thickness +
+                (fromPin.type === 'exec' ? 0.5 : 0)
+              ) / Math.max(cam.zoom, 0.25)
+            }
+            stroke-linecap="round"
+            stroke-linejoin="round"
             fill="none"
-            opacity="0.9"
+            opacity={$appSettings.blueprintWires.opacity}
           />
         {/if}
       {/each}
+
       {#if linkPreview}
         <path
-          d={wirePath(linkPreview.a.x, linkPreview.a.y, linkPreview.b.x, linkPreview.b.y)}
+          d={buildWirePath(
+            linkPreview.a,
+            linkPreview.b
+          )}
           stroke={linkPreview.color}
-          stroke-width="2"
+          stroke-width={
+            $appSettings.blueprintWires.thickness /
+            Math.max(cam.zoom, 0.25)
+          }
+          stroke-linecap="round"
+          stroke-linejoin="round"
           fill="none"
           stroke-dasharray="6 4"
           opacity="0.85"

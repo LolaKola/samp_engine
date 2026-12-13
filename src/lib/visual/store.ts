@@ -1053,12 +1053,20 @@ export function copySelectedVisualNodes(): number {
 }
 
 /**
- * Вставляет ранее скопированные узлы в исходный граф.
+ * Вставляет скопированные узлы в активный граф.
+ *
+ * number:
+ *   Режим смещения для Duplicate (например, +36).
+ *
+ * { x, y }:
+ *   Режим позиционирования Paste. Центр скопированной группы
+ *   перемещается точно в указанную мировую координату Canvas.
  *
  * Все Node ID, Pin ID и Connection ID генерируются заново.
- * Ссылки на существующие Blueprint Variables и Functions сохраняются.
  */
-export function pasteVisualNodes(offset = 36): number {
+export function pasteVisualNodes(
+  target: number | { x: number; y: number } = 36
+): number {
   const clipboard = visualNodeClipboard;
 
   if (!clipboard) {
@@ -1067,16 +1075,64 @@ export function pasteVisualNodes(offset = 36): number {
 
   const view = get(currentView);
 
-  // Запрещаем перенос локальных ссылок между разными Function Graph.
+  // Локальные ссылки нельзя переносить между разными Function Graph.
   if (clipboard.view !== view) {
     return 0;
   }
+
+  if (clipboard.nodes.length === 0) {
+    return 0;
+  }
+
+  // --------------------------------------------------------------------------
+  // POSITIONING
+  // --------------------------------------------------------------------------
+
+  let offsetX: number;
+  let offsetY: number;
+
+  if (typeof target === 'number') {
+    // Duplicate: сохраняем прежнее поведение Ctrl+D.
+    offsetX = target;
+    offsetY = target;
+  } else {
+    // Paste: центр группы устанавливаем в позицию курсора.
+    const minX = Math.min(
+      ...clipboard.nodes.map((node) => node.x)
+    );
+
+    const maxX = Math.max(
+      ...clipboard.nodes.map((node) => node.x)
+    );
+
+    const minY = Math.min(
+      ...clipboard.nodes.map((node) => node.y)
+    );
+
+    const maxY = Math.max(
+      ...clipboard.nodes.map((node) => node.y)
+    );
+
+    const centerX = (minX + maxX) / 2;
+    const centerY = (minY + maxY) / 2;
+
+    offsetX = target.x - centerX;
+    offsetY = target.y - centerY;
+  }
+
+  // --------------------------------------------------------------------------
+  // NODE ID REMAPPING
+  // --------------------------------------------------------------------------
 
   const nodeIdMap = new Map<string, string>();
 
   for (const node of clipboard.nodes) {
     nodeIdMap.set(node.id, uid('node'));
   }
+
+  // --------------------------------------------------------------------------
+  // PIN ID REMAPPING
+  // --------------------------------------------------------------------------
 
   const pinIdMap = new Map<string, string>();
 
@@ -1086,13 +1142,17 @@ export function pasteVisualNodes(offset = 36): number {
     }
   }
 
+  // --------------------------------------------------------------------------
+  // DUPLICATE NODES
+  // --------------------------------------------------------------------------
+
   const pastedNodes: GraphNode[] = clipboard.nodes.map((node) => {
     const nextPins = node.pins.map((pin) => ({
       ...pin,
       id: pinIdMap.get(pin.id)!
     }));
 
-    // Значения входов привязываются к новым Pin ID.
+    // Значения входов переносим на соответствующие новые Pin ID.
     const nextPinValues = Object.fromEntries(
       Object.entries(node.pinValues ?? {}).map(
         ([pinId, value]) => [
@@ -1104,19 +1164,26 @@ export function pasteVisualNodes(offset = 36): number {
 
     return {
       ...node,
+
       id: nodeIdMap.get(node.id)!,
-      x: node.x + offset,
-      y: node.y + offset,
+
+      x: node.x + offsetX,
+      y: node.y + offsetY,
+
       pins: nextPins,
       pinValues: nextPinValues
     };
   });
 
-  // Восстанавливаем соединения только между скопированными узлами.
+  // --------------------------------------------------------------------------
+  // DUPLICATE INTERNAL CONNECTIONS
+  // --------------------------------------------------------------------------
+
   const pastedConnections: Connection[] =
     clipboard.connections.flatMap((connection) => {
       const fromNode = nodeIdMap.get(connection.fromNode);
       const toNode = nodeIdMap.get(connection.toNode);
+
       const fromPin = pinIdMap.get(connection.fromPin);
       const toPin = pinIdMap.get(connection.toPin);
 
@@ -1133,18 +1200,23 @@ export function pasteVisualNodes(offset = 36): number {
       }];
     });
 
+  // --------------------------------------------------------------------------
+  // COMMIT TO VISUAL PROJECT
+  // --------------------------------------------------------------------------
+
   updateActiveGraph((nodes, connections) => ({
     nodes: [
       ...nodes,
       ...pastedNodes
     ],
+
     connections: [
       ...connections,
       ...pastedConnections
     ]
   }));
 
-  // После вставки выделяем только новые узлы.
+  // После вставки выбираем только новые узлы.
   selectNodes(
     new Set(pastedNodes.map((node) => node.id))
   );
