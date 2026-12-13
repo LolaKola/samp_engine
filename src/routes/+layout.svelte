@@ -1,6 +1,7 @@
 
 <script lang="ts">
     import '../app.css';
+    import { initializeTheme } from '$lib/stores/theme.store.svelte';
 
     import { onMount } from 'svelte';
     import { goto } from '$app/navigation';
@@ -79,6 +80,9 @@
     // =========================================================================
 
     onMount(() => {
+        // Применяем сохранённую тему до восстановления Workspace.
+        initializeTheme();
+        
         let disposed = false;
 
         let unlistenClose: (() => void) | undefined;

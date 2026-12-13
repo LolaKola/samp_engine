@@ -16,6 +16,7 @@
   import Blocks from '@lucide/svelte/icons/blocks';
 
   import PanelShell from '$lib/components/PanelShell.svelte';
+  import ThemeSelector from '$lib/components/settings/ThemeSelector.svelte';
 
   // ==========================================================================
   // GTA SAN ANDREAS
@@ -105,6 +106,12 @@
   subtitle="Пути к игре и параметры приложения"
 >
   <div class="cards">
+  
+    <!-- ================================================================== -->
+    <!-- APPLICATION THEMES                                                  -->
+    <!-- ================================================================== -->
+
+    <ThemeSelector />
 
     <!-- ================================================================== -->
     <!-- GTA SAN ANDREAS                                                     -->
