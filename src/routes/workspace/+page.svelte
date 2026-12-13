@@ -1,5 +1,7 @@
 
 <script lang="ts">
+    import { onMount } from 'svelte';
+
     import {
         activeModule,
         editorMode
@@ -11,59 +13,455 @@
 
     import {
         workspaceLayoutState,
-        toggleSidebar
+
+        initializeWorkspaceLayout,
+
+        toggleSidebar,
+        toggleProjectDock,
+        toggleCompilerDock,
+
+        setWorkspacePreset,
+
+        setProjectDockWidth,
+        setCompilerDockHeight,
+
+        persistWorkspaceLayout,
+
+        syncWorkspaceActiveModule,
+        syncWorkspaceEditorMode,
+
+        activateWorkspaceTab
     } from '$lib/stores/workspace-layout.svelte';
 
+    import type {
+        WorkspacePresetOption
+    } from '$lib/stores/workspace-layout.svelte';
+
+    // Workspace UI.
+    import IconButton from '$lib/components/ui/IconButton.svelte';
+    import WorkspaceTabBar from '$lib/components/workspace/WorkspaceTabBar.svelte';
+
+    // Существующие панели приложения.
+    import ProjectPanel from '$lib/components/panels/ProjectPanel.svelte';
+    import CompilerPanel from '$lib/components/panels/CompilerPanel.svelte';
+
+    // Иконки.
     import PanelLeftClose from '@lucide/svelte/icons/panel-left-close';
     import PanelLeftOpen from '@lucide/svelte/icons/panel-left-open';
-    import IconButton from '$lib/components/ui/IconButton.svelte';
+    import FolderOpen from '@lucide/svelte/icons/folder-open';
+    import Hammer from '@lucide/svelte/icons/hammer';
 
     // =========================================================================
-    // REACTIVE STATE
+    // TYPES
+    // =========================================================================
+
+    type ResizeOperation =
+        | {
+            kind: 'project';
+            startX: number;
+            startSize: number;
+        }
+        | {
+            kind: 'compiler';
+            startY: number;
+            startSize: number;
+        };
+
+    // =========================================================================
+    // REACTIVE APPLICATION STATE
     // =========================================================================
 
     let active = $derived($activeModule);
 
     let mode = $derived($editorMode);
 
-    let sidebarVisible = $derived(
-        workspaceLayoutState.sidebarVisible
-    );
-
-    // Активный модуль берётся из единого реестра.
     let activeDefinition = $derived(
         findWorkspaceModule(active)
     );
 
-    // Динамические компоненты вычисляются через Runes.
-    // Это позволяет не использовать {@const} внутри обычных HTML-элементов.
     let ModuleIcon = $derived(activeDefinition.icon);
+
     let ActivePanel = $derived(activeDefinition.panel);
 
     // =========================================================================
-    // EDITOR MODE
+    // REACTIVE WORKSPACE LAYOUT
+    // =========================================================================
+
+    let sidebarVisible = $derived(
+        workspaceLayoutState.sidebarVisible
+    );
+
+    let projectDockVisible = $derived(
+        workspaceLayoutState.projectDockVisible
+    );
+
+    let compilerDockVisible = $derived(
+        workspaceLayoutState.compilerDockVisible
+    );
+
+    let projectDockWidth = $derived(
+        workspaceLayoutState.projectDockWidth
+    );
+
+    let compilerDockHeight = $derived(
+        workspaceLayoutState.compilerDockHeight
+    );
+
+    let layoutPreset = $derived(
+        workspaceLayoutState.layoutPreset
+    );
+
+    // Не показываем один и тот же компонент одновременно в центре и Dock.
+    let showProjectDock = $derived(
+        projectDockVisible && active !== 'project'
+    );
+
+    let showCompilerDock = $derived(
+        compilerDockVisible && active !== 'compiler'
+    );
+
+    // =========================================================================
+    // EDITOR MODE LABEL
     // =========================================================================
 
     let modeLabel = $derived(
         active === 'editor'
             ? mode === 'visual'
-                ? 'Visual Blueprint'
+                ? 'VISUAL BLUEPRINT'
                 : mode === 'pawn'
-                    ? 'Pawn Editor'
-                    : 'Code Editor'
+                    ? 'PAWN EDITOR'
+                    : 'CODE EDITOR'
             : null
     );
+
+    // =========================================================================
+    // WORKSPACE RESIZING
+    // =========================================================================
+
+    let resizeOperation = $state<ResizeOperation | null>(null);
+
+    /**
+     * Начинает изменение ширины Project Explorer.
+     */
+    function startProjectResize(event: PointerEvent): void {
+        if (event.button !== 0) {
+            return;
+        }
+
+        event.preventDefault();
+
+        resizeOperation = {
+            kind: 'project',
+            startX: event.clientX,
+            startSize: projectDockWidth
+        };
+    }
+
+    /**
+     * Начинает изменение высоты Compiler Dock.
+     */
+    function startCompilerResize(event: PointerEvent): void {
+        if (event.button !== 0) {
+            return;
+        }
+
+        event.preventDefault();
+
+        resizeOperation = {
+            kind: 'compiler',
+            startY: event.clientY,
+            startSize: compilerDockHeight
+        };
+    }
+
+    /**
+     * Изменяет размер активной Dock-панели.
+     *
+     * Запись в localStorage откладывается до pointerup,
+     * чтобы не создавать множество операций записи при перетаскивании.
+     */
+    function handleWorkspacePointerMove(event: PointerEvent): void {
+        const operation = resizeOperation;
+
+        if (!operation) {
+            return;
+        }
+
+        if (operation.kind === 'project') {
+            const delta = event.clientX - operation.startX;
+
+            setProjectDockWidth(
+                operation.startSize + delta,
+                false
+            );
+
+            return;
+        }
+
+        const delta = operation.startY - event.clientY;
+
+        setCompilerDockHeight(
+            operation.startSize + delta,
+            false
+        );
+    }
+
+    /**
+     * Завершает изменение размеров и сохраняет раскладку.
+     */
+    function handleWorkspacePointerUp(): void {
+        if (!resizeOperation) {
+            return;
+        }
+
+        resizeOperation = null;
+
+        persistWorkspaceLayout();
+    }
+
+    /**
+     * Позволяет менять размеры Dock-панелей с клавиатуры.
+     */
+    function handleProjectResizeKeydown(
+        event: KeyboardEvent
+    ): void {
+        const step = event.shiftKey ? 40 : 12;
+
+        if (event.key === 'ArrowLeft') {
+            event.preventDefault();
+
+            setProjectDockWidth(projectDockWidth - step);
+        } else if (event.key === 'ArrowRight') {
+            event.preventDefault();
+
+            setProjectDockWidth(projectDockWidth + step);
+        }
+    }
+
+    function handleCompilerResizeKeydown(
+        event: KeyboardEvent
+    ): void {
+        const step = event.shiftKey ? 40 : 12;
+
+        if (event.key === 'ArrowUp') {
+            event.preventDefault();
+
+            setCompilerDockHeight(compilerDockHeight + step);
+        } else if (event.key === 'ArrowDown') {
+            event.preventDefault();
+
+            setCompilerDockHeight(compilerDockHeight - step);
+        }
+    }
+
+    // =========================================================================
+    // WORKSPACE SHORTCUTS
+    // =========================================================================
+
+    /**
+     * Определяет, находится ли фокус в элементе ввода.
+     *
+     * Не перехватываем сочетания клавиш, когда пользователь
+     * печатает код или редактирует текст.
+     */
+    function isTextEditingTarget(target: EventTarget | null): boolean {
+        if (!(target instanceof HTMLElement)) {
+            return false;
+        }
+
+        const tag = target.tagName;
+
+        return (
+            target.isContentEditable ||
+            tag === 'INPUT' ||
+            tag === 'TEXTAREA' ||
+            tag === 'SELECT' ||
+            target.closest('[role="textbox"]') !== null
+        );
+    }
+
+    /**
+     * Переключает активную вкладку.
+     */
+    function cycleWorkspaceTabs(direction: -1 | 1): void {
+        const tabs = workspaceLayoutState.openTabs;
+
+        if (tabs.length <= 1) {
+            return;
+        }
+
+        const currentIndex = tabs.indexOf(active);
+
+        const safeIndex = currentIndex >= 0
+            ? currentIndex
+            : 0;
+
+        const nextIndex = (
+            safeIndex + direction + tabs.length
+        ) % tabs.length;
+
+        activateWorkspaceTab(tabs[nextIndex]);
+    }
+
+    /**
+     * Горячие клавиши Workspace:
+     *
+     * Ctrl+Tab        — следующая вкладка.
+     * Ctrl+Shift+Tab  — предыдущая вкладка.
+     * Ctrl+Shift+E    — Project Explorer.
+     * Ctrl+Shift+M    — Compiler Dock.
+     */
+    function handleWorkspaceShortcut(
+        event: KeyboardEvent
+    ): void {
+        if (
+            !(event.ctrlKey || event.metaKey) ||
+            event.altKey
+        ) {
+            return;
+        }
+
+        if (isTextEditingTarget(event.target)) {
+            return;
+        }
+
+        const key = event.key.toLowerCase();
+
+        // -------------------------------------------------------------
+        // WORKSPACE TAB NAVIGATION
+        // -------------------------------------------------------------
+
+        if (key === 'tab') {
+            event.preventDefault();
+
+            cycleWorkspaceTabs(
+                event.shiftKey ? -1 : 1
+            );
+
+            return;
+        }
+
+        if (!event.shiftKey) {
+            return;
+        }
+
+        // -------------------------------------------------------------
+        // PROJECT EXPLORER
+        // -------------------------------------------------------------
+
+        if (key === 'e') {
+            event.preventDefault();
+
+            toggleProjectDock();
+
+            return;
+        }
+
+        // -------------------------------------------------------------
+        // COMPILER DOCK
+        // -------------------------------------------------------------
+
+        if (key === 'm') {
+            event.preventDefault();
+
+            toggleCompilerDock();
+        }
+    }
+
+    // =========================================================================
+    // WORKSPACE INITIALIZATION
+    // =========================================================================
+
+    onMount(() => {
+        initializeWorkspaceLayout();
+    });
+
+    // =========================================================================
+    // STORE SYNCHRONIZATION
+    // =========================================================================
+
+    /**
+     * Active Module может изменяться не только через вкладки,
+     * но и через TitleBar, Compiler Diagnostics и другие компоненты.
+     *
+     * Сохраняем единый список открытых вкладок.
+     */
+    $effect(() => {
+        if (!workspaceLayoutState.initialized) {
+            return;
+        }
+
+        syncWorkspaceActiveModule(active);
+    });
+
+    /**
+     * Сохраняем Pawn / Visual Editor Mode.
+     */
+    $effect(() => {
+        if (!workspaceLayoutState.initialized) {
+            return;
+        }
+
+        syncWorkspaceEditorMode(mode);
+    });
+
+    // =========================================================================
+    // VIEW HELPERS
+    // =========================================================================
+
+    function selectPreset(value: string): void {
+        const allowedPresets: WorkspacePresetOption[] = [
+            'default',
+            'blueprint',
+            'assets',
+            'focus'
+        ];
+
+        if (
+            allowedPresets.includes(
+                value as WorkspacePresetOption
+            )
+        ) {
+            setWorkspacePreset(
+                value as WorkspacePresetOption
+            );
+        }
+    }
+
+    // Возвращаем панели к стандартным размерам двойным щелчком.
+    function resetProjectDockSize(): void {
+        setProjectDockWidth(280);
+    }
+
+    function resetCompilerDockSize(): void {
+        setCompilerDockHeight(250);
+    }
 </script>
 
 <svelte:head>
     <title>{activeDefinition.label} — Samp Engine</title>
 </svelte:head>
 
+<svelte:window
+    onkeydown={handleWorkspaceShortcut}
+    onpointermove={handleWorkspacePointerMove}
+    onpointerup={handleWorkspacePointerUp}
+    onpointercancel={handleWorkspacePointerUp}
+/>
+
 <!-- =======================================================================
      WORKSPACE PAGE
      ======================================================================= -->
 
-<div class="workspace-page">
+<div
+    class="workspace-page"
+    class:resizing-project={resizeOperation?.kind === 'project'}
+    class:resizing-compiler={resizeOperation?.kind === 'compiler'}
+    style={`
+        --project-dock-width: ${projectDockWidth}px;
+        --compiler-dock-height: ${compilerDockHeight}px;
+    `}
+>
     <!-- =================================================================== -->
     <!-- WORKSPACE TOOLBAR                                                   -->
     <!-- =================================================================== -->
@@ -71,17 +469,15 @@
     <header class="workspace-toolbar">
         <div class="toolbar-left">
             <!-- --------------------------------------------------------- -->
-            <!-- SIDEBAR TOGGLE                                             -->
+            <!-- APPLICATION SIDEBAR                                       -->
             <!-- --------------------------------------------------------- -->
 
             <IconButton
                 icon={sidebarVisible ? PanelLeftClose : PanelLeftOpen}
                 label={sidebarVisible
-                    ? 'Скрыть боковую панель'
-                    : 'Показать боковую панель'}
-                title={sidebarVisible
-                    ? 'Скрыть Sidebar (Ctrl+B)'
-                    : 'Показать Sidebar (Ctrl+B)'}
+                    ? 'Скрыть Sidebar'
+                    : 'Показать Sidebar'}
+                title="Основная навигация (Ctrl+B)"
                 variant="default"
                 size="md"
                 pressed={sidebarVisible}
@@ -93,7 +489,47 @@
             <span class="toolbar-divider"></span>
 
             <!-- --------------------------------------------------------- -->
-            <!-- BREADCRUMB                                                -->
+            <!-- PROJECT DOCK                                              -->
+            <!-- --------------------------------------------------------- -->
+
+            <IconButton
+                icon={FolderOpen}
+                label={showProjectDock
+                    ? 'Скрыть Project Explorer'
+                    : 'Показать Project Explorer'}
+                title="Project Explorer (Ctrl+Shift+E)"
+                variant="default"
+                size="md"
+                pressed={showProjectDock}
+                expanded={showProjectDock}
+                controls="workspace-project-dock"
+                disabled={active === 'project'}
+                onclick={toggleProjectDock}
+            />
+
+            <!-- --------------------------------------------------------- -->
+            <!-- COMPILER DOCK                                             -->
+            <!-- --------------------------------------------------------- -->
+
+            <IconButton
+                icon={Hammer}
+                label={showCompilerDock
+                    ? 'Скрыть Compiler Dock'
+                    : 'Показать Compiler Dock'}
+                title="Compiler / Output (Ctrl+Shift+M)"
+                variant="default"
+                size="md"
+                pressed={showCompilerDock}
+                expanded={showCompilerDock}
+                controls="workspace-compiler-dock"
+                disabled={active === 'compiler'}
+                onclick={toggleCompilerDock}
+            />
+
+            <span class="toolbar-divider"></span>
+
+            <!-- --------------------------------------------------------- -->
+            <!-- ACTIVE MODULE                                             -->
             <!-- --------------------------------------------------------- -->
 
             <div class="breadcrumb">
@@ -118,39 +554,140 @@
             </div>
         </div>
 
+        <!-- ------------------------------------------------------------- -->
+        <!-- WORKSPACE PRESETS                                             -->
+        <!-- ------------------------------------------------------------- -->
+
         <div class="toolbar-right">
             {#if modeLabel}
                 <span class="mode-indicator">
                     <span class="mode-indicator-dot"></span>
-
                     {modeLabel}
                 </span>
             {/if}
 
-            <span class="shortcut-hint">
-                <kbd>Ctrl</kbd>
-                <kbd>B</kbd>
-                <span>Sidebar</span>
-            </span>
+            <label class="layout-selector">
+                <span>LAYOUT</span>
+
+                <select
+                    value={layoutPreset}
+                    aria-label="Раскладка Workspace"
+                    onchange={(event) =>
+                        selectPreset(event.currentTarget.value)}
+                >
+                    <option value="default">Default</option>
+                    <option value="blueprint">Blueprint</option>
+                    <option value="assets">Assets</option>
+                    <option value="focus">Focus</option>
+                    <option value="custom" disabled>
+                        Custom
+                    </option>
+                </select>
+            </label>
         </div>
     </header>
 
     <!-- =================================================================== -->
-    <!-- ACTIVE MODULE                                                       -->
+    <!-- WORKSPACE DOCK AREA                                                 -->
     <!-- =================================================================== -->
 
-    <main
-        class="workspace-panel"
-        aria-label={activeDefinition.label}
-    >
+    <div class="workspace-docks">
+        <!-- ============================================================= -->
+        <!-- MAIN HORIZONTAL REGION                                        -->
+        <!-- ============================================================= -->
 
-        <ActivePanel />
-    </main>
+        <div class="workspace-main-row">
+            <!-- ========================================================= -->
+            <!-- PROJECT EXPLORER                                          -->
+            <!-- ========================================================= -->
+
+            {#if showProjectDock}
+                <aside
+                    id="workspace-project-dock"
+                    class="project-dock"
+                    aria-label="Project Explorer"
+                >
+                    <ProjectPanel />
+                </aside>
+
+                <div
+                    class="dock-resizer vertical"
+                    role="separator"
+                    aria-label="Изменить ширину Project Explorer"
+                    aria-orientation="vertical"
+                    aria-valuemin={190}
+                    aria-valuemax={420}
+                    aria-valuenow={projectDockWidth}
+                    tabindex="0"
+                    title="Перетащите для изменения ширины. Двойной щелчок — сброс."
+                    onpointerdown={startProjectResize}
+                    ondblclick={resetProjectDockSize}
+                    onkeydown={handleProjectResizeKeydown}
+                >
+                    <span></span>
+                </div>
+            {/if}
+
+            <!-- ========================================================= -->
+            <!-- CENTRAL EDITOR REGION                                     -->
+            <!-- ========================================================= -->
+
+            <section class="workspace-center">
+                <!-- ----------------------------------------------------- -->
+                <!-- DOCUMENT TABS                                         -->
+                <!-- ----------------------------------------------------- -->
+
+                <WorkspaceTabBar />
+
+                <!-- ----------------------------------------------------- -->
+                <!-- ACTIVE MODULE                                         -->
+                <!-- ----------------------------------------------------- -->
+
+                <main
+                    class="workspace-panel"
+                    aria-label={activeDefinition.label}
+                >
+                    <ActivePanel />
+                </main>
+            </section>
+        </div>
+
+        <!-- ============================================================= -->
+        <!-- COMPILER / OUTPUT DOCK                                        -->
+        <!-- ============================================================= -->
+
+        {#if showCompilerDock}
+            <div
+                class="dock-resizer horizontal"
+                role="separator"
+                aria-label="Изменить высоту Compiler Dock"
+                aria-orientation="horizontal"
+                aria-valuemin={150}
+                aria-valuemax={430}
+                aria-valuenow={compilerDockHeight}
+                tabindex="0"
+                title="Перетащите для изменения высоты. Двойной щелчок — сброс."
+                onpointerdown={startCompilerResize}
+                ondblclick={resetCompilerDockSize}
+                onkeydown={handleCompilerResizeKeydown}
+            >
+                <span></span>
+            </div>
+
+            <section
+                id="workspace-compiler-dock"
+                class="compiler-dock"
+                aria-label="Compiler and Output"
+            >
+                <CompilerPanel />
+            </section>
+        {/if}
+    </div>
 </div>
 
 <style>
     /* =========================================================================
-       PAGE LAYOUT
+       WORKSPACE PAGE
        ========================================================================= */
 
     .workspace-page {
@@ -174,17 +711,17 @@
 
     .workspace-toolbar {
         position: relative;
-        z-index: 10;
+        z-index: 20;
 
         display: flex;
         align-items: center;
         justify-content: space-between;
 
-        flex: 0 0 46px;
+        flex: 0 0 45px;
 
         width: 100%;
         min-width: 0;
-        height: 46px;
+        height: 45px;
 
         gap: 12px;
 
@@ -209,26 +746,24 @@
     }
 
     .toolbar-left {
-        gap: 11px;
+        gap: 8px;
         flex: 1;
     }
 
     .toolbar-right {
-        gap: 13px;
+        gap: 12px;
         flex-shrink: 0;
     }
 
-    /* =========================================================================
-       SIDEBAR TOGGLE
-       ========================================================================= */
-
     .toolbar-divider {
         width: 1px;
-        height: 20px;
+        height: 19px;
 
         flex-shrink: 0;
 
         background: var(--border-color);
+
+        margin: 0 2px;
     }
 
     /* =========================================================================
@@ -241,7 +776,7 @@
 
         min-width: 0;
 
-        gap: 9px;
+        gap: 8px;
     }
 
     .breadcrumb-root {
@@ -255,7 +790,6 @@
 
     .breadcrumb-separator {
         color: var(--text-disabled);
-
         font-size: 13px;
     }
 
@@ -289,7 +823,7 @@
     }
 
     /* =========================================================================
-       EDITOR MODE
+       EDITOR MODE INDICATOR
        ========================================================================= */
 
     .mode-indicator {
@@ -298,7 +832,7 @@
 
         gap: 7px;
 
-        padding: 5px 9px;
+        padding: 5px 8px;
 
         color: var(--accent-secondary);
 
@@ -307,8 +841,10 @@
         border: 1px solid var(--glass-border);
         border-radius: 6px;
 
-        font-size: 9px;
-        font-weight: 700;
+        font-size: 8px;
+        font-weight: 750;
+
+        letter-spacing: 0.45px;
     }
 
     .mode-indicator-dot {
@@ -323,47 +859,242 @@
     }
 
     /* =========================================================================
-       SHORTCUT HINT
+       LAYOUT SELECTOR
        ========================================================================= */
 
-    .shortcut-hint {
-        display: inline-flex;
+    .layout-selector {
+        display: flex;
         align-items: center;
 
-        gap: 4px;
-
-        color: var(--text-muted);
-
-        font-size: 9px;
+        gap: 7px;
     }
 
-    .shortcut-hint kbd {
-        display: inline-grid;
-        place-items: center;
+    .layout-selector > span {
+        color: var(--text-muted);
 
-        min-width: 19px;
-        height: 18px;
+        font-size: 8px;
+        font-weight: 800;
 
-        padding: 0 4px;
+        letter-spacing: 0.65px;
+    }
 
-        color: var(--text-secondary);
+    .layout-selector select {
+        width: 116px;
+        height: 29px;
 
+        padding: 0 8px;
+
+        color: var(--text-primary);
         background: var(--bg-tertiary);
 
         border: 1px solid var(--border-color);
-        border-radius: 4px;
+        border-radius: 6px;
 
-        font-family: var(--font-mono);
-        font-size: 9px;
+        font-size: 10px;
+        font-weight: 600;
     }
 
-    .shortcut-hint span {
-        margin-left: 3px;
+    .layout-selector select:hover {
+        border-color: var(--accent-primary);
     }
 
     /* =========================================================================
-       MODULE VIEWPORT
+       DOCK LAYOUT
        ========================================================================= */
+
+    .workspace-docks {
+        display: flex;
+        flex-direction: column;
+
+        flex: 1;
+
+        width: 100%;
+        min-width: 0;
+        min-height: 0;
+
+        overflow: hidden;
+
+        background: var(--bg-primary);
+    }
+
+    .workspace-main-row {
+        display: flex;
+
+        flex: 1;
+
+        width: 100%;
+        min-width: 0;
+        min-height: 0;
+
+        overflow: hidden;
+    }
+
+    /* =========================================================================
+       PROJECT EXPLORER DOCK
+       ========================================================================= */
+
+    .project-dock {
+        display: flex;
+        flex-direction: column;
+
+        flex: 0 0 var(--project-dock-width);
+
+        width: var(--project-dock-width);
+        min-width: 0;
+        min-height: 0;
+
+        overflow: hidden;
+
+        background: var(--bg-secondary);
+
+        border-right: 1px solid var(--border-color);
+
+        animation: dock-enter-left 0.18s ease;
+    }
+
+    .project-dock :global(.panel-shell) {
+        width: 100%;
+        height: 100%;
+        min-width: 0;
+        min-height: 0;
+    }
+
+    .project-dock :global(.panel-shell > .head) {
+        min-height: 55px;
+
+        padding: 9px 12px;
+
+        gap: 9px;
+    }
+
+    .project-dock :global(.panel-shell > .head .icon-box) {
+        width: 29px;
+        height: 29px;
+
+        border-radius: 7px;
+    }
+
+    .project-dock :global(.panel-shell > .head .titles h2) {
+        font-size: 12px;
+    }
+
+    .project-dock :global(.panel-shell > .head .titles p) {
+        font-size: 10px;
+    }
+
+    .project-dock :global(.panel-shell > .body) {
+        min-height: 0;
+
+        padding: 9px;
+
+        gap: 9px;
+    }
+
+    /* =========================================================================
+       RESIZE HANDLES
+       ========================================================================= */
+
+    .dock-resizer {
+        position: relative;
+
+        z-index: 10;
+
+        display: flex;
+        align-items: center;
+        justify-content: center;
+
+        flex-shrink: 0;
+
+        background: transparent;
+
+        transition: background 0.15s ease;
+
+        touch-action: none;
+        user-select: none;
+    }
+
+    .dock-resizer:hover,
+    .dock-resizer:focus-visible {
+        background: var(--accent-soft);
+        outline: none;
+    }
+
+    .dock-resizer span {
+        display: block;
+
+        background: var(--border-strong);
+
+        border-radius: 999px;
+
+        transition:
+            background 0.15s ease,
+            box-shadow 0.15s ease;
+    }
+
+    .dock-resizer:hover span,
+    .dock-resizer:focus-visible span {
+        background: var(--accent-primary);
+
+        box-shadow: 0 0 7px var(--accent-glow);
+    }
+
+    .dock-resizer.vertical {
+        width: 5px;
+
+        flex: 0 0 5px;
+
+        cursor: col-resize;
+    }
+
+    .dock-resizer.vertical span {
+        width: 2px;
+        height: 36px;
+    }
+
+    .dock-resizer.horizontal {
+        width: 100%;
+        height: 5px;
+
+        flex: 0 0 5px;
+
+        cursor: row-resize;
+    }
+
+    .dock-resizer.horizontal span {
+        width: 36px;
+        height: 2px;
+    }
+
+    .workspace-page.resizing-project,
+    .workspace-page.resizing-project * {
+        cursor: col-resize !important;
+        user-select: none !important;
+    }
+
+    .workspace-page.resizing-compiler,
+    .workspace-page.resizing-compiler * {
+        cursor: row-resize !important;
+        user-select: none !important;
+    }
+
+    /* =========================================================================
+       CENTRAL WORKSPACE
+       ========================================================================= */
+
+    .workspace-center {
+        display: flex;
+        flex-direction: column;
+
+        flex: 1;
+
+        width: 0;
+        min-width: 0;
+        min-height: 0;
+
+        overflow: hidden;
+
+        background: var(--bg-primary);
+    }
 
     .workspace-panel {
         display: flex;
@@ -391,37 +1122,157 @@
     }
 
     /* =========================================================================
-       RESPONSIVE
+       COMPILER DOCK
        ========================================================================= */
 
-    @media (max-width: 850px) {
-        .workspace-toolbar {
-            padding: 0 9px;
+    .compiler-dock {
+        display: flex;
+        flex-direction: column;
+
+        flex: 0 0 var(--compiler-dock-height);
+
+        width: 100%;
+        height: var(--compiler-dock-height);
+
+        min-width: 0;
+        min-height: 150px;
+        max-height: 52%;
+
+        overflow: hidden;
+
+        background: var(--bg-secondary);
+
+        border-top: 1px solid var(--border-color);
+
+        animation: dock-enter-bottom 0.18s ease;
+    }
+
+    .compiler-dock :global(.panel-shell) {
+        width: 100%;
+        height: 100%;
+
+        min-width: 0;
+        min-height: 0;
+    }
+
+    .compiler-dock :global(.panel-shell > .body) {
+        min-height: 0;
+
+        overflow: auto;
+    }
+
+    /* =========================================================================
+       DOCK ANIMATIONS
+       ========================================================================= */
+
+    @keyframes dock-enter-left {
+        from {
+            opacity: 0;
+            transform: translateX(-8px);
         }
 
-        .toolbar-right {
-            gap: 7px;
+        to {
+            opacity: 1;
+            transform: translateX(0);
         }
     }
 
-    @media (max-width: 650px) {
-        .breadcrumb-root,
-        .breadcrumb-separator,
-        .shortcut-hint {
+    @keyframes dock-enter-bottom {
+        from {
+            opacity: 0;
+            transform: translateY(8px);
+        }
+
+        to {
+            opacity: 1;
+            transform: translateY(0);
+        }
+    }
+
+    /* =========================================================================
+       RESPONSIVE
+       ========================================================================= */
+
+    @media (max-width: 1050px) {
+        .project-dock {
+            flex-basis: min(
+                var(--project-dock-width),
+                32vw
+            );
+
+            width: min(
+                var(--project-dock-width),
+                32vw
+            );
+        }
+
+        .breadcrumb-root {
             display: none;
+        }
+    }
+
+    @media (max-width: 760px) {
+        .project-dock {
+            flex-basis: min(
+                var(--project-dock-width),
+                42vw
+            );
+
+            width: min(
+                var(--project-dock-width),
+                42vw
+            );
         }
 
         .toolbar-right {
-            margin-left: auto;
+            gap: 6px;
         }
 
         .mode-indicator {
-            font-size: 8px;
+            display: none;
+        }
+
+        .layout-selector > span {
+            display: none;
+        }
+    }
+
+    @media (max-width: 520px) {
+        .workspace-toolbar {
+            gap: 5px;
+            padding: 0 6px;
+        }
+
+        .toolbar-left {
+            gap: 5px;
+        }
+
+        .toolbar-divider {
+            margin: 0;
+        }
+
+        .breadcrumb-separator {
+            display: none;
+        }
+
+        .layout-selector select {
+            width: 92px;
+        }
+
+        .project-dock {
+            flex-basis: 210px;
+            width: 210px;
         }
     }
 
     @media (prefers-reduced-motion: reduce) {
-        .sidebar-toggle {
+        .project-dock,
+        .compiler-dock {
+            animation: none;
+        }
+
+        .dock-resizer,
+        .dock-resizer span {
             transition-duration: 0.01ms;
         }
     }

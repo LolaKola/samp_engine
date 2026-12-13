@@ -1,118 +1,732 @@
 
-const SIDEBAR_STORAGE_KEY = 'samp_engine_workspace_sidebar_visible';
+import {
+    activeModule,
+    editorMode as editorModeStore,
+    type ModuleId,
+    type EditorMode
+} from '$lib/stores/app';
+
+import { WORKSPACE_MODULES } from '$lib/workspace/modules';
 
 // ============================================================================
-// WORKSPACE LAYOUT STATE
+// WORKSPACE TYPES
+// ============================================================================
+
+export type WorkspaceLayoutPreset =
+    | 'default'
+    | 'blueprint'
+    | 'assets'
+    | 'focus'
+    | 'custom';
+
+export type WorkspacePresetOption =
+    Exclude<WorkspaceLayoutPreset, 'custom'>;
+
+type WorkspaceResizeLimits = {
+    projectMin: number;
+    projectMax: number;
+    compilerMin: number;
+    compilerMax: number;
+};
+
+// ============================================================================
+// STORAGE
+// ============================================================================
+
+const WORKSPACE_STORAGE_KEY = 'samp_engine_workspace_layout_v2';
+
+const LEGACY_SIDEBAR_STORAGE_KEY =
+    'samp_engine_workspace_sidebar_visible';
+
+const RESIZE_LIMITS: WorkspaceResizeLimits = {
+    projectMin: 190,
+    projectMax: 420,
+    compilerMin: 150,
+    compilerMax: 430
+};
+
+// ============================================================================
+// MODULE VALIDATION
+// ============================================================================
+
+// Не восстанавливаем из localStorage модули, которых больше нет в реестре.
+const VALID_MODULE_IDS = new Set<string>(
+    WORKSPACE_MODULES.map((module) => module.id)
+);
+
+function isModuleId(value: unknown): value is ModuleId {
+    return (
+        typeof value === 'string' &&
+        VALID_MODULE_IDS.has(value)
+    );
+}
+
+function isEditorMode(value: unknown): value is EditorMode {
+    return (
+        value === 'code' ||
+        value === 'visual' ||
+        value === 'pawn'
+    );
+}
+
+function isWorkspacePreset(
+    value: unknown
+): value is WorkspaceLayoutPreset {
+    return (
+        value === 'default' ||
+        value === 'blueprint' ||
+        value === 'assets' ||
+        value === 'focus' ||
+        value === 'custom'
+    );
+}
+
+function isRecord(
+    value: unknown
+): value is Record<string, unknown> {
+    return (
+        typeof value === 'object' &&
+        value !== null &&
+        !Array.isArray(value)
+    );
+}
+
+function normalizeDimension(
+    value: unknown,
+    min: number,
+    max: number,
+    fallback: number
+): number {
+    if (
+        typeof value !== 'number' ||
+        !Number.isFinite(value)
+    ) {
+        return fallback;
+    }
+
+    return Math.max(min, Math.min(max, value));
+}
+
+// ============================================================================
+// DEFAULT WORKSPACE
+// ============================================================================
+
+const DEFAULT_PROJECT_DOCK_WIDTH = 280;
+const DEFAULT_COMPILER_DOCK_HEIGHT = 250;
+
+// ============================================================================
+// REACTIVE WORKSPACE STATE
 // ============================================================================
 
 /**
- * Глобальное состояние расположения Workspace.
+ * Глобальная раскладка рабочего пространства.
  *
- * Sidebar не относится к VisualProject или ProjectManifest:
- * это пользовательская настройка интерфейса.
+ * Состояние интерфейса не входит в ProjectManifest или VisualProject.
+ * Оно принадлежит пользователю и сохраняется отдельно.
  */
 export const workspaceLayoutState = $state({
-    sidebarVisible: true
-});
+    // Навигационная панель приложения.
+    sidebarVisible: true,
 
-// Защита от повторной инициализации.
-let initialized = false;
+    // Dock панели.
+    projectDockVisible: true,
+    compilerDockVisible: false,
+
+    // Геометрия Dock-панелей.
+    projectDockWidth: DEFAULT_PROJECT_DOCK_WIDTH,
+    compilerDockHeight: DEFAULT_COMPILER_DOCK_HEIGHT,
+
+    // Открытые вкладки модулей.
+    openTabs: ['editor'] as ModuleId[],
+
+    // Активная вкладка.
+    activeTab: 'editor' as ModuleId,
+
+    // Текущий режим Pawn / Visual Editor.
+    editorMode: 'code' as EditorMode,
+
+    // Текущий пресет раскладки.
+    layoutPreset: 'default' as WorkspaceLayoutPreset,
+
+    // Защита от работы до восстановления сохранённого состояния.
+    initialized: false
+});
 
 // ============================================================================
 // PERSISTENCE
 // ============================================================================
 
 /**
- * Сохраняет видимость Sidebar.
+ * Сохраняет полное состояние Workspace.
  *
- * Если localStorage недоступен, приложение продолжает работать
- * с текущим состоянием до завершения сессии.
+ * localStorage используется только для пользовательской раскладки.
+ * Данные проекта и Visual Graph здесь не хранятся.
  */
-function persistSidebarVisibility(visible: boolean): void {
+export function persistWorkspaceLayout(): void {
     if (typeof window === 'undefined') {
         return;
     }
 
+    const snapshot = {
+        sidebarVisible: workspaceLayoutState.sidebarVisible,
+
+        projectDockVisible:
+            workspaceLayoutState.projectDockVisible,
+
+        compilerDockVisible:
+            workspaceLayoutState.compilerDockVisible,
+
+        projectDockWidth:
+            workspaceLayoutState.projectDockWidth,
+
+        compilerDockHeight:
+            workspaceLayoutState.compilerDockHeight,
+
+        openTabs: [...workspaceLayoutState.openTabs],
+
+        activeTab: workspaceLayoutState.activeTab,
+
+        editorMode: workspaceLayoutState.editorMode,
+
+        layoutPreset: workspaceLayoutState.layoutPreset
+    };
+
     try {
         window.localStorage.setItem(
-            SIDEBAR_STORAGE_KEY,
-            String(visible)
+            WORKSPACE_STORAGE_KEY,
+            JSON.stringify(snapshot)
         );
     } catch (error) {
         console.warn(
-            'Не удалось сохранить состояние Workspace Sidebar:',
+            'Не удалось сохранить раскладку Workspace:',
             error
         );
     }
 }
 
 // ============================================================================
-// INITIALIZATION
+// WORKSPACE INITIALIZATION
 // ============================================================================
 
 /**
- * Восстанавливает настройки Workspace после запуска приложения.
+ * Восстанавливает Workspace после загрузки приложения.
  *
- * По умолчанию Sidebar открыт.
- * Ранее выбранное пользователем состояние имеет приоритет.
+ * Поддерживает предыдущий ключ сохранения Sidebar.
+ * Повреждённые или устаревшие значения нормализуются.
  */
 export function initializeWorkspaceLayout(): void {
-    if (typeof window === 'undefined' || initialized) {
+    if (
+        typeof window === 'undefined' ||
+        workspaceLayoutState.initialized
+    ) {
         return;
     }
 
-    initialized = true;
-
     try {
-        const savedVisibility = window.localStorage.getItem(
-            SIDEBAR_STORAGE_KEY
+        const raw = window.localStorage.getItem(
+            WORKSPACE_STORAGE_KEY
         );
 
-        if (savedVisibility === 'true') {
-            workspaceLayoutState.sidebarVisible = true;
-        } else if (savedVisibility === 'false') {
-            workspaceLayoutState.sidebarVisible = false;
+        if (raw) {
+            const parsed: unknown = JSON.parse(raw);
+
+            if (isRecord(parsed)) {
+                // ---------------------------------------------------------
+                // SIDEBAR
+                // ---------------------------------------------------------
+
+                if (typeof parsed.sidebarVisible === 'boolean') {
+                    workspaceLayoutState.sidebarVisible =
+                        parsed.sidebarVisible;
+                }
+
+                // ---------------------------------------------------------
+                // DOCK VISIBILITY
+                // ---------------------------------------------------------
+
+                if (typeof parsed.projectDockVisible === 'boolean') {
+                    workspaceLayoutState.projectDockVisible =
+                        parsed.projectDockVisible;
+                }
+
+                if (typeof parsed.compilerDockVisible === 'boolean') {
+                    workspaceLayoutState.compilerDockVisible =
+                        parsed.compilerDockVisible;
+                }
+
+                // ---------------------------------------------------------
+                // DOCK GEOMETRY
+                // ---------------------------------------------------------
+
+                workspaceLayoutState.projectDockWidth =
+                    normalizeDimension(
+                        parsed.projectDockWidth,
+                        RESIZE_LIMITS.projectMin,
+                        RESIZE_LIMITS.projectMax,
+                        DEFAULT_PROJECT_DOCK_WIDTH
+                    );
+
+                workspaceLayoutState.compilerDockHeight =
+                    normalizeDimension(
+                        parsed.compilerDockHeight,
+                        RESIZE_LIMITS.compilerMin,
+                        RESIZE_LIMITS.compilerMax,
+                        DEFAULT_COMPILER_DOCK_HEIGHT
+                    );
+
+                // ---------------------------------------------------------
+                // OPEN TABS
+                // ---------------------------------------------------------
+
+                const restoredTabs = Array.isArray(parsed.openTabs)
+                    ? parsed.openTabs.filter(isModuleId)
+                    : [];
+
+                const uniqueTabs = [
+                    ...new Set(restoredTabs)
+                ];
+
+                if (uniqueTabs.length > 0) {
+                    workspaceLayoutState.openTabs = uniqueTabs;
+                }
+
+                // ---------------------------------------------------------
+                // ACTIVE TAB
+                // ---------------------------------------------------------
+
+                const restoredActiveTab = isModuleId(parsed.activeTab)
+                    ? parsed.activeTab
+                    : workspaceLayoutState.openTabs[0] ?? 'editor';
+
+                if (
+                    !workspaceLayoutState.openTabs.includes(
+                        restoredActiveTab
+                    )
+                ) {
+                    workspaceLayoutState.openTabs.push(
+                        restoredActiveTab
+                    );
+                }
+
+                workspaceLayoutState.activeTab =
+                    restoredActiveTab;
+
+                // ---------------------------------------------------------
+                // EDITOR MODE
+                // ---------------------------------------------------------
+
+                if (isEditorMode(parsed.editorMode)) {
+                    workspaceLayoutState.editorMode =
+                        parsed.editorMode;
+                }
+
+                // ---------------------------------------------------------
+                // LAYOUT PRESET
+                // ---------------------------------------------------------
+
+                if (isWorkspacePreset(parsed.layoutPreset)) {
+                    workspaceLayoutState.layoutPreset =
+                        parsed.layoutPreset;
+                }
+            }
+        } else {
+            // Поддержка старой версии Sidebar Store.
+            const legacyVisibility =
+                window.localStorage.getItem(
+                    LEGACY_SIDEBAR_STORAGE_KEY
+                );
+
+            if (legacyVisibility === 'true') {
+                workspaceLayoutState.sidebarVisible = true;
+            } else if (legacyVisibility === 'false') {
+                workspaceLayoutState.sidebarVisible = false;
+            }
         }
     } catch (error) {
         console.warn(
-            'Не удалось восстановить состояние Workspace:',
+            'Не удалось восстановить Workspace:',
             error
         );
     }
+
+    // Гарантируем, что рабочее пространство всегда имеет хотя бы одну вкладку.
+    if (workspaceLayoutState.openTabs.length === 0) {
+        workspaceLayoutState.openTabs = ['editor'];
+    }
+
+    if (
+        !workspaceLayoutState.openTabs.includes(
+            workspaceLayoutState.activeTab
+        )
+    ) {
+        workspaceLayoutState.activeTab =
+            workspaceLayoutState.openTabs[0];
+    }
+
+    // Синхронизируем существующие Application Stores.
+    activeModule.set(workspaceLayoutState.activeTab);
+
+    editorModeStore.set(workspaceLayoutState.editorMode);
+
+    workspaceLayoutState.initialized = true;
+
+    // Мигрируем старый формат в новый.
+    persistWorkspaceLayout();
 }
 
 // ============================================================================
-// PUBLIC API
+// MODULE TABS
 // ============================================================================
 
 /**
- * Устанавливает видимость Sidebar.
+ * Открывает модуль во вкладке и делает его активным.
+ *
+ * Повторное открытие существующего модуля не создаёт дубликат.
  */
+export function openWorkspaceTab(id: ModuleId): void {
+    if (!isModuleId(id)) {
+        return;
+    }
+
+    if (!workspaceLayoutState.openTabs.includes(id)) {
+        workspaceLayoutState.openTabs = [
+            ...workspaceLayoutState.openTabs,
+            id
+        ];
+    }
+
+    workspaceLayoutState.activeTab = id;
+
+    activeModule.set(id);
+
+    persistWorkspaceLayout();
+}
+
+/**
+ * Переключается на уже открытую вкладку.
+ */
+export function activateWorkspaceTab(id: ModuleId): void {
+    openWorkspaceTab(id);
+}
+
+/**
+ * Синхронизирует вкладки с изменениями activeModule из других компонентов.
+ *
+ * Например, переход из Compiler Diagnostics к проблемному Visual Node.
+ */
+export function syncWorkspaceActiveModule(id: ModuleId): void {
+    if (!isModuleId(id)) {
+        return;
+    }
+
+    let changed = false;
+
+    if (!workspaceLayoutState.openTabs.includes(id)) {
+        workspaceLayoutState.openTabs = [
+            ...workspaceLayoutState.openTabs,
+            id
+        ];
+
+        changed = true;
+    }
+
+    if (workspaceLayoutState.activeTab !== id) {
+        workspaceLayoutState.activeTab = id;
+
+        changed = true;
+    }
+
+    if (changed) {
+        persistWorkspaceLayout();
+    }
+}
+
+/**
+ * Закрывает вкладку.
+ *
+ * Если закрыта активная вкладка, активируется соседняя.
+ * Последняя вкладка защищена от закрытия.
+ */
+export function closeWorkspaceTab(id: ModuleId): void {
+    const currentTabs = workspaceLayoutState.openTabs;
+
+    const index = currentTabs.indexOf(id);
+
+    if (index < 0 || currentTabs.length <= 1) {
+        return;
+    }
+
+    const nextTabs = currentTabs.filter(
+        (tabId) => tabId !== id
+    );
+
+    workspaceLayoutState.openTabs = nextTabs;
+
+    if (workspaceLayoutState.activeTab === id) {
+        // Предпочитаем предыдущую вкладку, иначе берём первую.
+        const nextIndex = Math.max(
+            0,
+            Math.min(index - 1, nextTabs.length - 1)
+        );
+
+        const nextActiveTab = nextTabs[nextIndex];
+
+        workspaceLayoutState.activeTab = nextActiveTab;
+
+        activeModule.set(nextActiveTab);
+    }
+
+    persistWorkspaceLayout();
+}
+
+/**
+ * Закрывает все вкладки, кроме выбранной.
+ */
+export function closeOtherWorkspaceTabs(id: ModuleId): void {
+    if (!isModuleId(id)) {
+        return;
+    }
+
+    workspaceLayoutState.openTabs = [id];
+
+    workspaceLayoutState.activeTab = id;
+
+    activeModule.set(id);
+
+    persistWorkspaceLayout();
+}
+
+/**
+ * Меняет порядок открытых вкладок.
+ */
+export function reorderWorkspaceTabs(
+    sourceId: ModuleId,
+    targetId: ModuleId
+): void {
+    if (sourceId === targetId) {
+        return;
+    }
+
+    const tabs = [...workspaceLayoutState.openTabs];
+
+    const sourceIndex = tabs.indexOf(sourceId);
+    const targetIndex = tabs.indexOf(targetId);
+
+    if (sourceIndex < 0 || targetIndex < 0) {
+        return;
+    }
+
+    const [movedTab] = tabs.splice(sourceIndex, 1);
+
+    tabs.splice(targetIndex, 0, movedTab);
+
+    workspaceLayoutState.openTabs = tabs;
+
+    persistWorkspaceLayout();
+}
+
+// ============================================================================
+// EDITOR MODE
+// ============================================================================
+
+/**
+ * Записывает режим редактора в сохранённую раскладку.
+ */
+export function syncWorkspaceEditorMode(
+    mode: EditorMode
+): void {
+    if (workspaceLayoutState.editorMode === mode) {
+        return;
+    }
+
+    workspaceLayoutState.editorMode = mode;
+
+    persistWorkspaceLayout();
+}
+
+// ============================================================================
+// SIDEBAR
+// ============================================================================
+
 export function setSidebarVisible(visible: boolean): void {
     workspaceLayoutState.sidebarVisible = visible;
 
-    persistSidebarVisibility(visible);
+    workspaceLayoutState.layoutPreset = 'custom';
+
+    persistWorkspaceLayout();
 }
 
-/**
- * Переключает Sidebar между открытым и закрытым состоянием.
- */
 export function toggleSidebar(): void {
     setSidebarVisible(
         !workspaceLayoutState.sidebarVisible
     );
 }
 
-/**
- * Показывает Sidebar.
- */
 export function showSidebar(): void {
     setSidebarVisible(true);
 }
 
-/**
- * Скрывает Sidebar.
- */
 export function hideSidebar(): void {
     setSidebarVisible(false);
+}
+
+// ============================================================================
+// PROJECT EXPLORER DOCK
+// ============================================================================
+
+export function setProjectDockVisible(visible: boolean): void {
+    workspaceLayoutState.projectDockVisible = visible;
+
+    workspaceLayoutState.layoutPreset = 'custom';
+
+    persistWorkspaceLayout();
+}
+
+export function toggleProjectDock(): void {
+    setProjectDockVisible(
+        !workspaceLayoutState.projectDockVisible
+    );
+}
+
+export function setProjectDockWidth(
+    width: number,
+    persist = true
+): void {
+    workspaceLayoutState.projectDockWidth =
+        normalizeDimension(
+            width,
+            RESIZE_LIMITS.projectMin,
+            RESIZE_LIMITS.projectMax,
+            DEFAULT_PROJECT_DOCK_WIDTH
+        );
+
+    workspaceLayoutState.layoutPreset = 'custom';
+
+    if (persist) {
+        persistWorkspaceLayout();
+    }
+}
+
+// ============================================================================
+// COMPILER DOCK
+// ============================================================================
+
+export function setCompilerDockVisible(visible: boolean): void {
+    workspaceLayoutState.compilerDockVisible = visible;
+
+    workspaceLayoutState.layoutPreset = 'custom';
+
+    persistWorkspaceLayout();
+}
+
+export function toggleCompilerDock(): void {
+    setCompilerDockVisible(
+        !workspaceLayoutState.compilerDockVisible
+    );
+}
+
+export function setCompilerDockHeight(
+    height: number,
+    persist = true
+): void {
+    workspaceLayoutState.compilerDockHeight =
+        normalizeDimension(
+            height,
+            RESIZE_LIMITS.compilerMin,
+            RESIZE_LIMITS.compilerMax,
+            DEFAULT_COMPILER_DOCK_HEIGHT
+        );
+
+    workspaceLayoutState.layoutPreset = 'custom';
+
+    if (persist) {
+        persistWorkspaceLayout();
+    }
+}
+
+// ============================================================================
+// WORKSPACE PRESETS
+// ============================================================================
+
+/**
+ * Применяет готовую раскладку рабочего пространства.
+ *
+ * Default:
+ *   Project Explorer открыт.
+ *
+ * Blueprint:
+ *   Editor открыт в режиме Visual.
+ *
+ * Assets:
+ *   Открывается Asset Browser.
+ *
+ * Focus:
+ *   Все дополнительные панели скрываются.
+ */
+export function setWorkspacePreset(
+    preset: WorkspacePresetOption
+): void {
+    workspaceLayoutState.layoutPreset = preset;
+
+    switch (preset) {
+        case 'default': {
+            workspaceLayoutState.sidebarVisible = true;
+            workspaceLayoutState.projectDockVisible = true;
+            workspaceLayoutState.compilerDockVisible = false;
+
+            workspaceLayoutState.projectDockWidth =
+                DEFAULT_PROJECT_DOCK_WIDTH;
+
+            workspaceLayoutState.compilerDockHeight =
+                DEFAULT_COMPILER_DOCK_HEIGHT;
+
+            break;
+        }
+
+        case 'blueprint': {
+            workspaceLayoutState.sidebarVisible = true;
+            workspaceLayoutState.projectDockVisible = true;
+            workspaceLayoutState.compilerDockVisible = false;
+
+            workspaceLayoutState.projectDockWidth =
+                DEFAULT_PROJECT_DOCK_WIDTH;
+
+            workspaceLayoutState.editorMode = 'visual';
+
+            editorModeStore.set('visual');
+
+            openWorkspaceTab('editor');
+
+            break;
+        }
+
+        case 'assets': {
+            workspaceLayoutState.sidebarVisible = true;
+            workspaceLayoutState.projectDockVisible = true;
+            workspaceLayoutState.compilerDockVisible = false;
+
+            workspaceLayoutState.projectDockWidth = 250;
+
+            openWorkspaceTab('assets');
+
+            break;
+        }
+
+        case 'focus': {
+            workspaceLayoutState.sidebarVisible = false;
+            workspaceLayoutState.projectDockVisible = false;
+            workspaceLayoutState.compilerDockVisible = false;
+
+            break;
+        }
+    }
+
+    persistWorkspaceLayout();
+}
+
+/**
+ * Возвращает Workspace к стандартной раскладке.
+ */
+export function resetWorkspaceLayout(): void {
+    setWorkspacePreset('default');
 }

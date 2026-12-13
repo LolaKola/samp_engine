@@ -3,6 +3,10 @@
     import { activeModule } from '$lib/stores/app';
 
     import {
+        openWorkspaceTab
+    } from '$lib/stores/workspace-layout.svelte';
+
+    import {
         WORKSPACE_NAV_GROUPS,
         WORKSPACE_SETTINGS_MODULE
     } from '$lib/workspace/modules';
@@ -38,7 +42,7 @@
                         class="nav-item"
                         class:active={active === item.id}
                         aria-current={active === item.id ? 'page' : undefined}
-                        onclick={() => activeModule.set(item.id)}
+                        onclick={() => openWorkspaceTab(item.id)}
                     >
                         <span class="icon-wrap">
                             <Icon
@@ -76,7 +80,7 @@
             class="nav-item settings-item"
             class:active={active === WORKSPACE_SETTINGS_MODULE.id}
             aria-current={active === WORKSPACE_SETTINGS_MODULE.id ? 'page' : undefined}
-            onclick={() => activeModule.set(WORKSPACE_SETTINGS_MODULE.id)}
+            onclick={() => openWorkspaceTab(WORKSPACE_SETTINGS_MODULE.id)}
         >
             <span class="icon-wrap">
                 <SettingsIcon
