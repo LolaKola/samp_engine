@@ -1,4 +1,16 @@
 <script lang="ts">
+  import GraphNode from './GraphNode.svelte';
+
+  import {
+    visualNodeDiagnostics,
+    type VisualNodeDiagnostic
+  } from './diagnostics';
+
+  import {
+    pendingVisualNodeFocus,
+    clearPendingVisualNodeFocus
+  } from './editor-state';
+
   import ContextMenu from './ContextMenu.svelte';
 
   import {
@@ -21,6 +33,12 @@
     focusFunction,
     beginVisualHistoryTransaction,
     endVisualHistoryTransaction,
+
+    // Blueprint Node Graph Assistant.
+    deleteConnectionById,
+    reconnectConnectionEndpoint,
+    selectConnectedNodes,
+    duplicateConnectionsFromSelection
   } from './store';
 
   // addFunctionCall используется для перетаскивания Function из Sidebar.
@@ -62,7 +80,39 @@
   let wireMeasureFrame: number | null = null;
 
   let viewport: HTMLDivElement | undefined = $state();
-  let ctx = $state<{ x: number; y: number; worldX: number; worldY: number } | null>(null);
+  /**
+   * Состояние контекстного меню Canvas.
+   *
+   * connectionId присутствует только тогда,
+   * когда меню открыто непосредственно над Wire.
+   */
+  type NodeGraphContextMenuState = {
+    x: number;
+    y: number;
+
+    worldX: number;
+    worldY: number;
+
+    connectionId?: string;
+  };
+
+  let ctx = $state<NodeGraphContextMenuState | null>(null);
+
+  /**
+   * Ожидающее переподключение соединения.
+   *
+   * После выбора команды в контекстном меню
+   * пользователь нажимает новый Output или Input pin.
+   */
+  let pendingWireReconnect = $state<{
+    connectionId: string;
+    endpoint: 'source' | 'target';
+  } | null>(null);
+
+  /**
+   * Результат последней операции Assistant Tools.
+   */
+  let assistantStatus = $state('');
 
   let panning = false;
   let panStart = { x: 0, y: 0, camX: 0, camY: 0 };
@@ -348,6 +398,18 @@
     return screenToWorld(screenX, screenY);
   }
 
+  /**
+   * Копирует входящие соединения первого выделенного узла
+   * на другие однотипные выделенные узлы.
+   */
+  function duplicateSelectedConnectionsAction(): void {
+    const count = duplicateConnectionsFromSelection();
+
+    assistantStatus = count > 0
+      ? `Создано соединений: ${count}`
+      : 'Нет свободных совместимых входов для копирования.';
+  }
+
   function onWheel(e: WheelEvent) {
     lastPointerClient = {
       x: e.clientX,
@@ -441,16 +503,48 @@
     addFunctionCall(id, w.x, w.y);
   }
 
-  function onContextMenu(e: MouseEvent) {
+  function onContextMenu(e: MouseEvent): void {
     lastPointerClient = {
       x: e.clientX,
       y: e.clientY
     };
 
     e.preventDefault();
-    if ((e.target as HTMLElement).closest('.node')) return;
-    const w = screenToWorld(e.clientX, e.clientY);
-    ctx = { x: e.clientX, y: e.clientY, worldX: w.x, worldY: w.y };
+
+    const target = e.target instanceof Element
+      ? e.target
+      : null;
+
+    // Не открываем меню Canvas поверх Node.
+    if (target?.closest('.node')) {
+      return;
+    }
+
+    // Проверяем, находится ли курсор над существующим Wire.
+    const wireElement = target?.closest(
+      '[data-connection-id]'
+    );
+
+    const connectionId =
+      wireElement?.getAttribute('data-connection-id') ??
+      undefined;
+
+    const worldPosition = screenToWorld(
+      e.clientX,
+      e.clientY
+    );
+
+    ctx = {
+      x: e.clientX,
+      y: e.clientY,
+
+      worldX: worldPosition.x,
+      worldY: worldPosition.y,
+
+      ...(connectionId
+        ? { connectionId }
+        : {})
+    };
   }
 
   function selectNode(node: GNode, e: MouseEvent) {
@@ -477,36 +571,118 @@
     dragStart = { x: e.clientX, y: e.clientY };
   }
 
-  function pinDown(e: MouseEvent, node: GNode, pin: Pin) {
+  function pinDown(
+    e: MouseEvent,
+    node: GNode,
+    pin: Pin
+  ): void {
     e.preventDefault();
     e.stopPropagation();
 
-    // Alt + LMB on pin = disconnect
+    // ========================================================================
+    // RECONNECT EXISTING WIRE
+    // ========================================================================
+
+    if (pendingWireReconnect) {
+      const pending = pendingWireReconnect;
+
+      const reconnected = reconnectConnectionEndpoint(
+        pending.connectionId,
+        pending.endpoint,
+        node.id,
+        pin.id
+      );
+
+      if (reconnected) {
+        pendingWireReconnect = null;
+
+        assistantStatus = 'Соединение успешно переподключено.';
+        ctx = null;
+      } else {
+        const expectedPin =
+          pending.endpoint === 'source'
+            ? 'Output'
+            : 'Input';
+
+        assistantStatus =
+          `Выбери ${expectedPin} с таким же типом данных. ` +
+          'Занятый Input нельзя перезаписать.';
+      }
+
+      return;
+    }
+
+    // ========================================================================
+    // ALT + LMB — DISCONNECT PIN
+    // ========================================================================
+
     if (e.altKey) {
       disconnectPin(node.id, pin.id);
       return;
     }
 
+    // ========================================================================
+    // NORMAL PIN CONNECTION
+    // ========================================================================
+
     linking.set({
       fromNode: node.id,
       fromPin: pin.id,
+
       pinType: pin.type,
       direction: pin.direction,
+
       mouseX: e.clientX,
       mouseY: e.clientY
     });
 
     const onUp = (ev: MouseEvent) => {
-      window.removeEventListener('pointerup', onUp);
-      const el = document.elementFromPoint(ev.clientX, ev.clientY) as HTMLElement | null;
-      const pinEl = el?.closest?.('[data-pin]') as HTMLElement | null;
-      const nodeEl = pinEl?.closest?.('.node') as HTMLElement | null;
-      if (pinEl && nodeEl && $linking) {
-        tryConnect($linking.fromNode, $linking.fromPin, nodeEl.dataset.nodeId!, pinEl.dataset.pin!);
+      window.removeEventListener(
+        'pointerup',
+        onUp
+      );
+
+      const element = document.elementFromPoint(
+        ev.clientX,
+        ev.clientY
+      ) as HTMLElement | null;
+
+      const pinElement = element?.closest(
+        '[data-pin]'
+      ) as HTMLElement | null;
+
+      const nodeElement = pinElement?.closest(
+        '.node'
+      ) as HTMLElement | null;
+
+      if (
+        pinElement &&
+        nodeElement &&
+        $linking
+      ) {
+        const targetNodeId =
+          nodeElement.dataset.nodeId;
+
+        const targetPinId =
+          pinElement.dataset.pin;
+
+        if (targetNodeId && targetPinId) {
+          tryConnect(
+            $linking.fromNode,
+            $linking.fromPin,
+            targetNodeId,
+            targetPinId
+          );
+        }
       }
+
       linking.set(null);
     };
-    window.addEventListener('pointerup', onUp);
+
+    window.addEventListener(
+      'pointerup',
+      onUp
+    );
   }
 
   /**
@@ -1073,8 +1249,15 @@
 
       if (code === 'Escape') {
         ctx = null;
+
         linking.set(null);
+
+        pendingWireReconnect = null;
+
+        assistantStatus = '';
+
         selectNodes(new Set());
+
         return;
       }
 
@@ -1187,7 +1370,7 @@
   ondrop={onDrop}
 >
   <!-- ====================================================================== -->
-  <!-- BLUEPRINT LAYOUT TOOLBAR                                              -->
+  <!-- BLUEPRINT EDITOR TOOLBAR                                               -->
   <!-- ====================================================================== -->
 
   <div class="graph-toolbar">
@@ -1220,6 +1403,49 @@
     >
       Компактно
     </button>
+
+    <button
+      type="button"
+      class="assistant-action"
+      onpointerdown={(event) => event.stopPropagation()}
+      onclick={duplicateSelectedConnectionsAction}
+      disabled={$selectedNodeIds.size < 2}
+      title="Копировать входящие связи первого выделенного узла на остальные однотипные узлы"
+    >
+      Копировать связи
+    </button>
+
+    {#if pendingWireReconnect}
+      <div class="assistant-mode">
+        <span>
+          Выбери
+          {pendingWireReconnect.endpoint === 'source'
+            ? 'Output'
+            : 'Input'}
+          pin
+        </span>
+
+        <button
+          type="button"
+          class="assistant-cancel"
+          onpointerdown={(event) => event.stopPropagation()}
+          onclick={() => {
+            pendingWireReconnect = null;
+            assistantStatus = '';
+          }}
+        >
+          Отмена
+        </button>
+      </div>
+
+    {:else if assistantStatus}
+      <span
+        class="assistant-status"
+        aria-live="polite"
+      >
+        {assistantStatus}
+      </span>
+    {/if}
   </div>
 
   <div class="world" style="transform: translate({cam.x}px, {cam.y}px) scale({cam.zoom})">
@@ -1248,6 +1474,7 @@
 
         {#if from && to && fromPin && toPin && path}
           <path
+            data-connection-id={connection.id}
             d={path}
             stroke={PIN_COLORS[fromPin.type]}
             stroke-width={
@@ -1302,7 +1529,8 @@
     Ctrl+C/V — копировать/вставить · Ctrl+D — дублировать ·
     Ctrl+Shift+L — авто-раскладка ·
     Delete — удалить · Alt+ЛКМ на пин — отсоединить ·
-    ПКМ — меню · СКМ/Alt — перемещение
+    ПКМ на проводе — Wire Assistant ·
+    СКМ/Alt — перемещение
   </div>
 </div>
 
@@ -1318,9 +1546,52 @@
   <ContextMenu
     x={ctx.x}
     y={ctx.y}
+
     worldX={ctx.worldX}
     worldY={ctx.worldY}
-    onClose={() => (ctx = null)}
+
+    connectionId={ctx.connectionId ?? null}
+
+    onClose={() => {
+      ctx = null;
+    }}
+
+    onSelectConnected={(connectionId) => {
+      const count = selectConnectedNodes(
+        connectionId
+      );
+
+      assistantStatus =
+        `Выбрано связанных узлов: ${count}`;
+
+      ctx = null;
+    }}
+
+    onReconnect={(connectionId, endpoint) => {
+      pendingWireReconnect = {
+        connectionId,
+        endpoint
+      };
+
+      assistantStatus =
+        endpoint === 'source'
+          ? 'Выбери новый Output-пин.'
+          : 'Выбери новый Input-пин.';
+
+      ctx = null;
+    }}
+
+    onDeleteConnection={(connectionId) => {
+      const deleted = deleteConnectionById(
+        connectionId
+      );
+
+      assistantStatus = deleted
+        ? 'Соединение удалено.'
+        : 'Соединение уже отсутствует.';
+
+      ctx = null;
+    }}
   />
 {/if}
 
@@ -1355,13 +1626,38 @@
   }
   .wires {
     position: absolute;
+
     left: 0;
     top: 0;
+
     width: 1px;
     height: 1px;
+
     overflow: visible;
-    pointer-events: none;
+
+    /*
+     * SVG должен принимать pointer events,
+     * чтобы контекстное меню могло определить Wire.
+     */
+    pointer-events: auto;
+
     z-index: 1;
+  }
+
+  /*
+   * Реагируем только на видимую линию соединения.
+   * Пустое пространство SVG не блокирует Canvas.
+   */
+  .wires path[data-connection-id] {
+    pointer-events: stroke;
+    cursor: context-menu;
+  }
+
+  .wires path[data-connection-id]:hover {
+    filter:
+      drop-shadow(
+        0 0 3px rgba(255, 255, 255, 0.45)
+      );
   }
   .hint {
     position: absolute;
@@ -1459,6 +1755,77 @@
     background: rgba(255, 139, 69, 0.14);
     border-color: rgba(255, 139, 69, 0.42);
     color: #ffb27f;
+  }
+
+  /* ========================================================================
+     NODE GRAPH ASSISTANT
+     ======================================================================== */
+
+  .graph-toolbar {
+    flex-wrap: wrap;
+    max-width: calc(100% - 24px);
+  }
+
+  .graph-toolbar .assistant-action {
+    background: rgba(87, 118, 157, 0.16);
+    border-color: rgba(112, 148, 191, 0.32);
+    color: #b6d2f2;
+  }
+
+  .graph-toolbar .assistant-action:hover:not(:disabled) {
+    background: rgba(87, 118, 157, 0.3);
+    border-color: rgba(133, 171, 215, 0.55);
+    color: #ffffff;
+  }
+
+  .assistant-mode {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+
+    padding: 3px 5px 3px 9px;
+
+    border: 1px solid rgba(255, 158, 89, 0.4);
+    border-radius: 6px;
+
+    background: rgba(255, 139, 69, 0.12);
+
+    color: #ffc08e;
+
+    font-size: 10.5px;
+    font-weight: 650;
+  }
+
+  .assistant-cancel {
+    min-height: 24px !important;
+    padding: 0 7px !important;
+
+    border-color: rgba(255, 158, 89, 0.3) !important;
+
+    background: rgba(255, 139, 69, 0.12) !important;
+
+    color: #ffd1ac !important;
+  }
+
+  .assistant-cancel:hover {
+    background: rgba(255, 139, 69, 0.24) !important;
+  }
+
+  .assistant-status {
+    display: inline-block;
+
+    max-width: 190px;
+
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+
+    padding: 0 6px;
+
+    color: #91b9d8;
+
+    font-size: 10px;
+    font-weight: 550;
   }
 
   .ctx-backdrop {

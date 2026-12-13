@@ -1,15 +1,27 @@
 <script lang="ts">
-  import { NODE_LIBRARY, CATEGORY_COLORS, PIN_COLORS } from './types';
+  import {
+    NODE_LIBRARY,
+    CATEGORY_COLORS,
+    PIN_COLORS
+  } from './types';
+
   import {
     addNodeFromTemplate,
     addVariableGet,
     addVariableSet,
     addFunctionCall,
     addNativeCall,
+    getInsertableNodeKinds,
+    insertNodeIntoConnection,
     project,
     currentView
   } from './store';
-import { includeIndex, type IncIndex } from '$lib/stores/project';
+
+  import {
+    includeIndex,
+    type IncIndex
+  } from '$lib/stores/project';
+
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
   import Search from '@lucide/svelte/icons/search';
@@ -19,9 +31,39 @@ import { includeIndex, type IncIndex } from '$lib/stores/project';
   import FunctionSquare from '@lucide/svelte/icons/function-square';
 
   let {
-    x, y, worldX, worldY, onClose
+    x,
+    y,
+    worldX,
+    worldY,
+    onClose,
+
+    connectionId = null,
+
+    onSelectConnected,
+    onReconnect,
+    onDeleteConnection
   }: {
-    x: number; y: number; worldX: number; worldY: number; onClose: () => void;
+    x: number;
+    y: number;
+    worldX: number;
+    worldY: number;
+
+    onClose: () => void;
+
+    connectionId?: string | null;
+
+    onSelectConnected?: (
+      connectionId: string
+    ) => void;
+
+    onReconnect?: (
+      connectionId: string,
+      endpoint: 'source' | 'target'
+    ) => void;
+
+    onDeleteConnection?: (
+      connectionId: string
+    ) => void;
   } = $props();
 
   const STORAGE_KEY = 'samp_engine_ctx_cats_v2';
@@ -62,7 +104,23 @@ import { includeIndex, type IncIndex } from '$lib/stores/project';
     Functions: FunctionSquare
   };
 
-  const q = $derived(query.trim().toLowerCase());
+  const q = $derived(
+    query.trim().toLowerCase()
+  );
+
+  /**
+   * Если меню открыто над Wire, оставляем только те Node,
+   * у которых существуют совместимые входной и выходной пины.
+   */
+  const insertableKinds = $derived.by(() => {
+    if (!connectionId) {
+      return null;
+    }
+
+    return new Set(
+      getInsertableNodeKinds(connectionId)
+    );
+  });
 
   type Group = {
     category: string;
@@ -73,6 +131,12 @@ import { includeIndex, type IncIndex } from '$lib/stores/project';
   const groups = $derived.by(() => {
     const map = new Map<string, Group>();
     for (const t of NODE_LIBRARY) {
+      if (
+        connectionId &&
+        !insertableKinds?.has(t.kind)
+      ) {
+        continue;
+      }
       if (q && !t.title.toLowerCase().includes(q) && !t.kind.toLowerCase().includes(q) && !t.subcategory.toLowerCase().includes(q)) {
         continue;
       }
@@ -82,6 +146,7 @@ import { includeIndex, type IncIndex } from '$lib/stores/project';
       }
       map.get(key)!.items.push(t);
     }
+    
     // order
     const catOrder = ['samp.inc', 'Samp Engine'];
     const subOrder = ['Events', 'Players', 'Debug', 'Flow', 'Math'];
@@ -104,8 +169,35 @@ import { includeIndex, type IncIndex } from '$lib/stores/project';
     return m;
   });
 
-  function place(kind: string) {
-    addNodeFromTemplate(kind, worldX, worldY);
+  /**
+   * Добавляет Node обычным способом или вставляет
+   * непосредственно в выбранное соединение.
+   */
+  function place(kind: string): void {
+    if (connectionId) {
+      const inserted = insertNodeIntoConnection(
+        connectionId,
+        kind,
+        worldX,
+        worldY
+      );
+
+      // Если соединение изменилось или стало невалидным,
+      // не закрываем меню и не теряем выбранное действие.
+      if (!inserted) {
+        return;
+      }
+
+      onClose();
+      return;
+    }
+
+    addNodeFromTemplate(
+      kind,
+      worldX,
+      worldY
+    );
+
     onClose();
   }
   function placeGet(id: string) {
@@ -137,10 +229,87 @@ import { includeIndex, type IncIndex } from '$lib/stores/project';
     <input
       bind:this={searchEl}
       bind:value={query}
-      placeholder="Поиск узлов, событий, функций…"
+      placeholder={connectionId
+        ? 'Поиск совместимых узлов…'
+        : 'Поиск узлов, событий, функций…'}
       onkeydown={(e) => e.stopPropagation()}
     />
   </div>
+
+  <!-- ====================================================================== -->
+  <!-- WIRE ASSISTANT TOOLS                                                   -->
+  <!-- ====================================================================== -->
+
+  {#if connectionId}
+    <div class="wire-tools">
+      <div class="wire-tools-title">
+        Инструменты соединения
+      </div>
+
+      <button
+        type="button"
+        class="wire-action"
+        onclick={() => {
+          onSelectConnected?.(connectionId);
+        }}
+      >
+        Выбрать всю связанную цепочку
+      </button>
+
+      <div class="wire-reconnect">
+        <button
+          type="button"
+          class="wire-action"
+          onclick={() => {
+            onReconnect?.(
+              connectionId,
+              'source'
+            );
+          }}
+        >
+          Переподключить источник
+        </button>
+
+        <button
+          type="button"
+          class="wire-action"
+          onclick={() => {
+            onReconnect?.(
+              connectionId,
+              'target'
+            );
+          }}
+        >
+          Переподключить получатель
+        </button>
+      </div>
+
+      <button
+        type="button"
+        class="wire-action danger"
+        onclick={() => {
+          onDeleteConnection?.(connectionId);
+        }}
+      >
+        Удалить это соединение
+      </button>
+
+      <div class="wire-tools-hint">
+        Новый узел будет вставлен между исходными пинами.
+        Совместимость определяется по типу данных.
+      </div>
+
+      <div class="wire-tools-title">
+        Совместимые узлы
+      </div>
+    </div>
+
+    {#if groups.length === 0}
+      <div class="empty wire-empty">
+        Нет совместимых узлов для этого типа соединения.
+      </div>
+    {/if}
+  {/if}
 
   {#each [...byCategory.entries()] as [cat, subs]}
     {@const Icon = catIcons[cat] ?? Box}
@@ -180,6 +349,8 @@ import { includeIndex, type IncIndex } from '$lib/stores/project';
       {/each}
     {/if}
   {/each}
+
+  {#if !connectionId}
 
   <!-- Variables -->
   
@@ -270,20 +441,111 @@ import { includeIndex, type IncIndex } from '$lib/stores/project';
     <span>Functions</span>
     <span class="dot" style="background: {CATEGORY_COLORS.Functions}"></span>
   </button>
-  {#if isOpen('cat:Functions')}
-    {#each filteredFns as f}
-      <button class="item" onclick={() => placeCall(f.id)} style="--ic: {CATEGORY_COLORS.Functions}">
-        <span class="ibar"></span>
-        {f.name}
-      </button>
-    {/each}
-    {#if filteredFns.length === 0}
-      <div class="empty">Нет функций</div>
+    {#if isOpen('cat:Functions')}
+      {#each filteredFns as f}
+        <button class="item" onclick={() => placeCall(f.id)} style="--ic: {CATEGORY_COLORS.Functions}">
+          <span class="ibar"></span>
+          {f.name}
+        </button>
+      {/each}
+      {#if filteredFns.length === 0}
+        <div class="empty">Нет функций</div>
+      {/if}
     {/if}
   {/if}
 </div>
 
 <style>
+  /* ========================================================================
+     WIRE ASSISTANT TOOLS
+     ======================================================================== */
+
+  .wire-tools {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+
+    padding: 8px 7px 10px;
+    margin-bottom: 5px;
+
+    border: 1px solid #39485c;
+    border-radius: 8px;
+
+    background: rgba(54, 75, 101, 0.12);
+  }
+
+  .wire-tools-title {
+    padding: 3px 4px;
+
+    color: #a9bfd9;
+
+    font-size: 9px;
+    font-weight: 800;
+
+    text-transform: uppercase;
+    letter-spacing: 0.75px;
+  }
+
+  .wire-action {
+    display: flex;
+    align-items: center;
+
+    width: 100%;
+
+    padding: 7px 9px;
+
+    border: 1px solid transparent;
+    border-radius: 6px;
+
+    background: transparent;
+
+    color: #c5d0df;
+
+    font-size: 11.5px;
+    font-weight: 550;
+
+    text-align: left;
+  }
+
+  .wire-action:hover {
+    background: #29394c;
+    border-color: #435b76;
+    color: #ffffff;
+  }
+
+  .wire-reconnect {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 3px;
+  }
+
+  .wire-action.danger {
+    color: #e58b8b;
+  }
+
+  .wire-action.danger:hover {
+    background: rgba(220, 65, 65, 0.14);
+    border-color: rgba(220, 65, 65, 0.3);
+    color: #ffaaaa;
+  }
+
+  .wire-tools-hint {
+    padding: 5px 4px 8px;
+
+    color: #78889d;
+
+    font-size: 10px;
+    line-height: 1.45;
+  }
+
+  .wire-empty {
+    padding: 9px 10px;
+
+    color: #8995a5;
+
+    line-height: 1.5;
+  }
+
   .menu {
     position: fixed;
     z-index: 200;
