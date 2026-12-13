@@ -3,7 +3,10 @@
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { listen } from '@tauri-apps/api/event';
   import { goto } from '$app/navigation';
-  import { activeModule, editorMode, type EditorMode } from '$lib/stores/app';
+  import {
+      activeModule,
+      editorMode
+  } from '$lib/stores/app';
   import { closeProject, projectInfo } from '$lib/stores/project';
 
   import Minus from '@lucide/svelte/icons/minus';
@@ -40,8 +43,11 @@
   const appWindow = getCurrentWindow();
 
   let openMenu = $state<string | null>(null);
-  let module = $state('editor');
-  let mode = $state<EditorMode>('code');
+  // Активный модуль автоматически синхронизируется со Store.
+  let module = $derived($activeModule);
+
+  // Режим редактора также автоматически обновляется.
+  let mode = $derived($editorMode);
 
   const historyScope = $derived(
     module === 'map'
@@ -143,9 +149,6 @@ async function onCloseProject() {
     closingProject = false;
   }
 }
-
-  activeModule.subscribe((v) => (module = v));
-  editorMode.subscribe((v) => (mode = v));
 
   // Следим за размером окна и ошибками остановки сервера.
   onMount(() => {

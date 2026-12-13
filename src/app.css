@@ -1,0 +1,359 @@
+
+/* ==========================================================================
+   SAMP ENGINE — GLOBAL DESIGN SYSTEM
+   ========================================================================== */
+
+:root {
+    color-scheme: dark;
+
+    /* ----------------------------------------------------------------------
+       BASE SURFACES
+       ---------------------------------------------------------------------- */
+
+    --bg: #0b0f14;
+    --bg-panel: #111720;
+    --bg-elevated: #18212c;
+    --bg-hover: #202b39;
+    --bg-input: #101720;
+
+    --surface-0: #0b0f14;
+    --surface-1: #111720;
+    --surface-2: #18212c;
+    --surface-3: #202b39;
+
+    /* ----------------------------------------------------------------------
+       BORDERS
+       ---------------------------------------------------------------------- */
+
+    --border: #2a3544;
+    --border-soft: #202a36;
+    --border-strong: #3a485a;
+
+    --glass-border: rgba(255, 255, 255, 0.075);
+
+    /* ----------------------------------------------------------------------
+       TYPOGRAPHY
+       ---------------------------------------------------------------------- */
+
+    --text: #edf2f7;
+    --text-dim: #a4afbd;
+    --text-muted: #748194;
+    --text-disabled: #4c5868;
+
+    --font-ui: 'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: 'Cascadia Code', 'Fira Code', Consolas, monospace;
+
+    /* ----------------------------------------------------------------------
+       BRAND ACCENT
+       ---------------------------------------------------------------------- */
+
+    --accent: #f28a45;
+    --accent-hover: #ffa15f;
+    --accent-dim: #c86d38;
+    --accent-2: #ffd08c;
+
+    --accent-soft: rgba(242, 138, 69, 0.13);
+    --accent-glow: rgba(242, 138, 69, 0.22);
+
+    --gradient-accent: linear-gradient(
+        135deg,
+        #f28a45 0%,
+        #ffc06d 100%
+    );
+
+    /* ----------------------------------------------------------------------
+       SEMANTIC COLORS
+       ---------------------------------------------------------------------- */
+
+    --success: #45d6a0;
+    --warning: #e8ad50;
+    --danger: #ef6268;
+    --info: #70a9ff;
+
+    --success-soft: rgba(69, 214, 160, 0.12);
+    --warning-soft: rgba(232, 173, 80, 0.12);
+    --danger-soft: rgba(239, 98, 104, 0.12);
+    --info-soft: rgba(112, 169, 255, 0.12);
+
+    /* ----------------------------------------------------------------------
+       WINDOW AND LAYOUT
+       ---------------------------------------------------------------------- */
+
+    --titlebar-h: 40px;
+    --sidebar-w: 224px;
+    --statusbar-h: 28px;
+
+    /* ----------------------------------------------------------------------
+       RADII
+       ---------------------------------------------------------------------- */
+
+    --radius-xs: 4px;
+    --radius-sm: 7px;
+    --radius: 10px;
+    --radius-lg: 14px;
+    --radius-xl: 18px;
+
+    /* ----------------------------------------------------------------------
+       SHADOWS
+       ---------------------------------------------------------------------- */
+
+    --shadow:
+        0 18px 55px rgba(0, 0, 0, 0.48);
+
+    --shadow-sm:
+        0 6px 20px rgba(0, 0, 0, 0.28);
+
+    --shadow-panel:
+        0 12px 35px rgba(0, 0, 0, 0.22);
+
+    --ring:
+        0 0 0 3px var(--accent-soft);
+
+    /* ----------------------------------------------------------------------
+       GLASS
+       ---------------------------------------------------------------------- */
+
+    --glass: rgba(17, 23, 32, 0.88);
+
+    /* ----------------------------------------------------------------------
+       GLOBAL TYPOGRAPHY
+       ---------------------------------------------------------------------- */
+
+    font-family: var(--font-ui);
+    font-size: 13px;
+    line-height: 1.5;
+
+    font-synthesis: none;
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+}
+
+/* ==========================================================================
+   RESET
+   ========================================================================== */
+
+*,
+*::before,
+*::after {
+    box-sizing: border-box;
+}
+
+* {
+    margin: 0;
+    padding: 0;
+}
+
+html,
+body {
+    width: 100%;
+    height: 100%;
+
+    overflow: hidden;
+}
+
+body {
+    background: var(--bg);
+    color: var(--text);
+
+    font-family: var(--font-ui);
+
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+button,
+input,
+textarea,
+select {
+    font: inherit;
+}
+
+button {
+    color: inherit;
+    background: none;
+    border: none;
+
+    cursor: pointer;
+
+    transition:
+        background 0.16s ease,
+        color 0.16s ease,
+        border-color 0.16s ease,
+        box-shadow 0.16s ease,
+        transform 0.16s ease,
+        opacity 0.16s ease;
+}
+
+button:disabled {
+    cursor: not-allowed;
+    opacity: 0.48;
+    transform: none;
+}
+
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible,
+[tabindex]:focus-visible {
+    outline: none;
+    box-shadow: var(--ring);
+}
+
+/* ==========================================================================
+   FORM CONTROLS
+   ========================================================================== */
+
+input,
+textarea,
+select {
+    min-width: 0;
+
+    color: var(--text);
+    background: var(--bg-input);
+
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+
+    outline: none;
+
+    transition:
+        background 0.16s ease,
+        border-color 0.16s ease,
+        box-shadow 0.16s ease;
+}
+
+input::placeholder,
+textarea::placeholder {
+    color: var(--text-muted);
+    opacity: 0.85;
+}
+
+input:focus,
+textarea:focus,
+select:focus {
+    border-color: var(--accent);
+    box-shadow: var(--ring);
+}
+
+select option {
+    color: var(--text);
+    background: var(--bg-panel);
+}
+
+/* ==========================================================================
+   TEXT SELECTION
+   ========================================================================== */
+
+::selection {
+    color: #ffffff;
+    background: rgba(242, 138, 69, 0.35);
+}
+
+/* ==========================================================================
+   SCROLLBARS
+   ========================================================================== */
+
+::-webkit-scrollbar {
+    width: 9px;
+    height: 9px;
+}
+
+::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+    background: #303b4b;
+
+    border: 2px solid transparent;
+    border-radius: 999px;
+
+    background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+    background: #46556a;
+
+    border: 2px solid transparent;
+    background-clip: padding-box;
+}
+
+::-webkit-scrollbar-corner {
+    background: transparent;
+}
+
+/* ==========================================================================
+   COMMON UTILITY CLASSES
+   ========================================================================== */
+
+.se-eyebrow {
+    color: var(--accent);
+
+    font-size: 10px;
+    font-weight: 750;
+
+    letter-spacing: 1.15px;
+    text-transform: uppercase;
+}
+
+.se-divider {
+    width: 1px;
+    height: 16px;
+
+    flex-shrink: 0;
+
+    background: var(--border);
+}
+
+.se-kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+
+    min-width: 22px;
+    padding: 2px 6px;
+
+    color: var(--text-dim);
+    background: var(--bg-elevated);
+
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xs);
+
+    font-family: var(--font-mono);
+    font-size: 10px;
+    line-height: 1.5;
+}
+
+.se-surface {
+    background: var(--bg-panel);
+
+    border: 1px solid var(--border-soft);
+    border-radius: var(--radius-lg);
+}
+
+.se-surface-elevated {
+    background: var(--bg-elevated);
+
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+
+    box-shadow: var(--shadow-sm);
+}
+
+/* ==========================================================================
+   ACCESSIBILITY / REDUCED MOTION
+   ========================================================================== */
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        scroll-behavior: auto !important;
+
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+
+        transition-duration: 0.01ms !important;
+    }
+}
