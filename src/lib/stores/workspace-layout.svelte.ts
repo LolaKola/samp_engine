@@ -79,6 +79,25 @@ function isModuleId(value: unknown): value is ModuleId {
     );
 }
 
+
+/**
+ * Располагает закреплённые вкладки перед обычными.
+ *
+ * Относительный порядок внутри каждой группы сохраняется.
+ */
+function orderWorkspaceTabsByPinnedState(
+    tabs: readonly ModuleId[],
+    pinnedTabs: readonly ModuleId[]
+): ModuleId[] {
+    const pinnedSet = new Set(pinnedTabs);
+
+    return [
+        ...tabs.filter((tabId) => pinnedSet.has(tabId)),
+        ...tabs.filter((tabId) => !pinnedSet.has(tabId))
+    ];
+}
+
+
 function isEditorMode(value: unknown): value is EditorMode {
     return (
         value === 'code' ||
@@ -194,10 +213,14 @@ export const workspaceLayoutState = $state({
     // WORKSPACE TABS
     // =====================================================================
 
-    // Пустой список означает, что пользователь находится в главном меню.
+    // Открытые вкладки Workspace.
     openTabs: [] as ModuleId[],
 
+    // Закреплённые вкладки всегда располагаются в начале списка.
+    pinnedTabs: [] as ModuleId[],
+
     activeTab: 'editor' as ModuleId,
+
 
     // =====================================================================
     // EDITOR
@@ -266,6 +289,9 @@ export function persistWorkspaceLayout(): void {
 
         // Открытые вкладки.
         openTabs: [...workspaceLayoutState.openTabs],
+
+        // Закреплённые вкладки.
+        pinnedTabs: [...workspaceLayoutState.pinnedTabs],
 
         activeTab: workspaceLayoutState.activeTab,
 
@@ -425,7 +451,26 @@ export function initializeWorkspaceLayout(): void {
 
                 const uniqueTabs = [...new Set(restoredTabs)];
 
-                workspaceLayoutState.openTabs = uniqueTabs;
+                // Восстанавливаем закреплённые вкладки.
+                // Неизвестные модули и закрытые вкладки отбрасываем.
+                const restoredPinnedTabs = Array.isArray(parsed.pinnedTabs)
+                    ? parsed.pinnedTabs.filter(
+                        (tabId): tabId is ModuleId =>
+                            isModuleId(tabId) &&
+                            uniqueTabs.includes(tabId)
+                    )
+                    : [];
+
+                workspaceLayoutState.pinnedTabs = [
+                    ...new Set(restoredPinnedTabs)
+                ];
+
+                // Закреплённые вкладки всегда располагаются первыми.
+                workspaceLayoutState.openTabs =
+                    orderWorkspaceTabsByPinnedState(
+                        uniqueTabs,
+                        workspaceLayoutState.pinnedTabs
+                    );
 
                 // ---------------------------------------------------------
                 // ACTIVE TAB
@@ -584,18 +629,17 @@ export function syncWorkspaceActiveModule(id: ModuleId): void {
 /**
  * Закрывает вкладку Workspace.
  *
- * Поведение:
- * - при закрытии обычной вкладки активируется соседняя;
- * - порядок оставшихся вкладок сохраняется;
- * - последняя вкладка также может быть закрыта;
- * - пустой список переводит центральную область на HomeScreen.
+ * При закрытии:
+ * - удаляет вкладку из списка;
+ * - снимает с неё закрепление;
+ * - активирует соседнюю вкладку, если закрыта активная;
+ * - допускает пустое состояние Workspace с HomeScreen.
  *
- * При закрытии последней вкладки activeModule не изменяем:
- * сохранённый activeTab остаётся последним использованным модулем.
+ * При закрытии последней вкладки сохраняет activeTab,
+ * чтобы не нарушать механизм восстановления сессии.
  */
 export function closeWorkspaceTab(id: ModuleId): void {
     const currentTabs = workspaceLayoutState.openTabs;
-
     const index = currentTabs.indexOf(id);
 
     if (index < 0) {
@@ -608,9 +652,15 @@ export function closeWorkspaceTab(id: ModuleId): void {
 
     workspaceLayoutState.openTabs = nextTabs;
 
+    // Закрытая вкладка больше не считается закреплённой.
+    workspaceLayoutState.pinnedTabs =
+        workspaceLayoutState.pinnedTabs.filter(
+            (pinnedId) => pinnedId !== id
+        );
+
     if (workspaceLayoutState.activeTab === id) {
         if (nextTabs.length > 0) {
-            // Предпочитаем предыдущую вкладку.
+            // Сначала активируем предыдущую вкладку.
             const nextIndex = Math.max(
                 0,
                 Math.min(index - 1, nextTabs.length - 1)
@@ -624,26 +674,123 @@ export function closeWorkspaceTab(id: ModuleId): void {
             activeModule.set(nextActiveTab);
         }
 
-        // При пустом списке сохраняем последнее значение activeTab.
+        // При пустом списке последнее значение activeTab сохраняется.
     }
 
-    // Обязательно сохраняем пустой список.
     persistWorkspaceLayout();
 }
 
+
 /**
  * Закрывает все вкладки, кроме выбранной.
+ *
+ * Закрепление сохраняется только у оставшейся вкладки.
  */
 export function closeOtherWorkspaceTabs(id: ModuleId): void {
-    if (!isModuleId(id)) {
+    if (
+        !isModuleId(id) ||
+        !workspaceLayoutState.openTabs.includes(id)
+    ) {
         return;
     }
 
     workspaceLayoutState.openTabs = [id];
 
+    workspaceLayoutState.pinnedTabs =
+        workspaceLayoutState.pinnedTabs.includes(id)
+            ? [id]
+            : [];
+
     workspaceLayoutState.activeTab = id;
 
     activeModule.set(id);
+
+    persistWorkspaceLayout();
+}
+
+/**
+ * Закрывает все вкладки правее выбранной.
+ *
+ * Выбранная вкладка и вкладки слева остаются открытыми.
+ */
+export function closeWorkspaceTabsToRight(id: ModuleId): void {
+    const currentTabs = workspaceLayoutState.openTabs;
+    const index = currentTabs.indexOf(id);
+
+    if (index < 0 || index >= currentTabs.length - 1) {
+        return;
+    }
+
+    const remainingTabs = currentTabs.slice(0, index + 1);
+    const remainingSet = new Set(remainingTabs);
+
+    workspaceLayoutState.openTabs = remainingTabs;
+
+    // Удаляем закрепления закрытых вкладок.
+    workspaceLayoutState.pinnedTabs =
+        workspaceLayoutState.pinnedTabs.filter(
+            (pinnedId) => remainingSet.has(pinnedId)
+        );
+
+    // Если активная вкладка была закрыта, выбираем целевую.
+    if (!remainingTabs.includes(workspaceLayoutState.activeTab)) {
+        workspaceLayoutState.activeTab = id;
+        activeModule.set(id);
+    }
+
+    persistWorkspaceLayout();
+}
+
+/**
+ * Закрывает абсолютно все вкладки.
+ *
+ * Не меняет activeTab и activeModule:
+ * это сохраняет последнее состояние редактора,
+ * пока пользователь находится на HomeScreen.
+ */
+export function closeAllWorkspaceTabs(): void {
+    if (
+        workspaceLayoutState.openTabs.length === 0 &&
+        workspaceLayoutState.pinnedTabs.length === 0
+    ) {
+        return;
+    }
+
+    workspaceLayoutState.openTabs = [];
+    workspaceLayoutState.pinnedTabs = [];
+
+    persistWorkspaceLayout();
+}
+
+/**
+ * Закрепляет или открепляет вкладку.
+ *
+ * Закреплённые вкладки автоматически перемещаются в начало.
+ * Внутри закреплённой и обычной групп сохраняется порядок.
+ */
+export function toggleWorkspaceTabPinned(id: ModuleId): void {
+    if (
+        !isModuleId(id) ||
+        !workspaceLayoutState.openTabs.includes(id)
+    ) {
+        return;
+    }
+
+    const isPinned = workspaceLayoutState.pinnedTabs.includes(id);
+
+    const nextPinnedTabs = isPinned
+        ? workspaceLayoutState.pinnedTabs.filter(
+            (pinnedId) => pinnedId !== id
+        )
+        : [...workspaceLayoutState.pinnedTabs, id];
+
+    workspaceLayoutState.pinnedTabs = nextPinnedTabs;
+
+    workspaceLayoutState.openTabs =
+        orderWorkspaceTabsByPinnedState(
+            workspaceLayoutState.openTabs,
+            nextPinnedTabs
+        );
 
     persistWorkspaceLayout();
 }
@@ -672,7 +819,12 @@ export function reorderWorkspaceTabs(
 
     tabs.splice(targetIndex, 0, movedTab);
 
-    workspaceLayoutState.openTabs = tabs;
+    // Не позволяем обычным вкладкам перемещаться перед закреплёнными.
+    workspaceLayoutState.openTabs =
+        orderWorkspaceTabsByPinnedState(
+            tabs,
+            workspaceLayoutState.pinnedTabs
+        );
 
     persistWorkspaceLayout();
 }

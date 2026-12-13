@@ -7,7 +7,11 @@
       activeModule,
       editorMode
   } from '$lib/stores/app';
-  import { closeProject, projectInfo } from '$lib/stores/project';
+  import {
+      closeProject,
+      projectInfo,
+      saveProjectFiles
+  } from '$lib/stores/project';
 
   import Minus from '@lucide/svelte/icons/minus';
   import Square from '@lucide/svelte/icons/square';
@@ -175,6 +179,31 @@
     }
   }
 
+  /**
+   * Сохраняет текущий проект через единый Project Store.
+   *
+   * Сохранение включает Visual Graph, сгенерированный Pawn
+   * и SourceMap через существующий Backend pipeline.
+   */
+  async function onSaveProject(): Promise<void> {
+    if (!$projectInfo || closingProject) {
+      return;
+    }
+
+    projectActionError = '';
+
+    try {
+      await saveProjectFiles();
+    } catch (error) {
+      const message = error instanceof Error
+        ? error.message
+        : String(error);
+
+      projectActionError =
+        `Не удалось сохранить проект: ${message}`;
+    }
+  }
+
   // Следим за размером окна и ошибками остановки сервера.
   onMount(() => {
     let unlistenResize: (() => void) | undefined;
@@ -241,19 +270,26 @@
           label: 'Новый проект',
           shortcut: 'Ctrl+N',
           icon: FilePlus2,
-          action: () => goto('/')
+          action: () => {
+            void onReturnToStartScreen();
+          }
         },
         {
           label: 'Сохранить',
           shortcut: 'Ctrl+S',
           icon: Save,
-          action: () => {}
+          action: () => {
+            void onSaveProject();
+          },
+          requiresProject: true
         },
         {
           label: 'Открыть',
           shortcut: 'Ctrl+O',
           icon: FolderOpen,
-          action: () => goto('/')
+          action: () => {
+            void onReturnToStartScreen();
+          }
         },
         {
           label: 'Закрыть проект',

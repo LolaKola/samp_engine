@@ -1,4 +1,3 @@
-
 import type { Component } from 'svelte';
 import type { ModuleId } from '$lib/stores/app';
 
@@ -33,22 +32,30 @@ import AssetBrowserPanel from '$lib/components/panels/AssetBrowserPanel.svelte';
 // ============================================================================
 
 export type WorkspaceModule = {
+    /** Уникальный идентификатор модуля. */
     id: ModuleId;
 
+    /** Название для Sidebar, вкладок и Dashboard. */
     label: string;
 
+    /** Краткое описание назначения модуля. */
+    description: string;
+
+    /** Иконка навигации. */
     icon: Component;
 
+    /** Основная рабочая панель. */
     panel: Component;
 
+    /** Необязательная метка состояния. */
     badge?: string;
 
+    /** Цвет метки состояния. */
     badgeTone?: 'success' | 'warning';
 };
 
 export type WorkspaceNavigationGroup = {
     title: string;
-
     items: readonly WorkspaceModule[];
 };
 
@@ -56,10 +63,11 @@ export type WorkspaceNavigationGroup = {
 // MODULE DEFINITIONS
 // ============================================================================
 
-// Редактор Pawn и Visual Blueprint.
+// Pawn Editor и Visual Blueprint.
 const editorModule = {
     id: 'editor',
     label: 'Редактор',
+    description: 'Pawn Source и визуальное программирование',
     icon: FileCode,
     panel: EditorPanel
 } satisfies WorkspaceModule;
@@ -68,64 +76,72 @@ const editorModule = {
 const compilerModule = {
     id: 'compiler',
     label: 'Компилятор',
+    description: 'Сборка, ошибки и предупреждения',
     icon: Hammer,
     panel: CompilerPanel
 } satisfies WorkspaceModule;
 
-// Единый Asset Browser.
+// Единый менеджер ресурсов.
 const assetsModule = {
     id: 'assets',
     label: 'Ресурсы',
+    description: 'Модели, текстуры и игровые файлы',
     icon: Package,
     panel: AssetBrowserPanel
 } satisfies WorkspaceModule;
 
-// Редактор карты.
+// Редактор игровой карты.
 const mapModule = {
     id: 'map',
     label: 'Map Editor',
+    description: 'Пространство сцены и игровые объекты',
     icon: Map,
     panel: MapPanel,
     badge: 'VK',
     badgeTone: 'success'
 } satisfies WorkspaceModule;
 
-// Управление проектом.
+// Управление файлами и структурой проекта.
 const projectModule = {
     id: 'project',
     label: 'Проект',
+    description: 'Файлы, каталоги и структура проекта',
     icon: FolderOpen,
     panel: ProjectPanel
 } satisfies WorkspaceModule;
 
-// SA-MP Server.
+// Управление SA-MP сервером.
 const serverModule = {
     id: 'server',
     label: 'Сервер',
+    description: 'Запуск, остановка и состояние сервера',
     icon: Server,
     panel: ServerPanel
 } satisfies WorkspaceModule;
 
-// Конфигурация сервера.
+// Редактор server.cfg.
 const configModule = {
     id: 'cfg',
     label: 'server.cfg',
+    description: 'Параметры и конфигурация сервера',
     icon: FileCog,
     panel: CfgEditorPanel
 } satisfies WorkspaceModule;
 
-// Диалоги.
+// Редактор игровых диалогов.
 const dialogsModule = {
     id: 'dialogs',
     label: 'Диалоги',
+    description: 'Создание и настройка игровых диалогов',
     icon: MessageSquare,
     panel: DialogEditorPanel
 } satisfies WorkspaceModule;
 
-// UI и HUD.
+// Конструктор TextDraw и HUD.
 const uiBuilderModule = {
     id: 'ui_builder',
     label: 'UI / HUD',
+    description: 'TextDraw, интерфейс и игровые элементы',
     icon: LayoutDashboard,
     panel: TextDrawEditorPanel
 } satisfies WorkspaceModule;
@@ -134,6 +150,7 @@ const uiBuilderModule = {
 const accessoriesModule = {
     id: 'accessories',
     label: 'Аксессуары',
+    description: 'Аксессуары и настройки персонажей',
     icon: Shirt,
     panel: AccessoriesPanel,
     badge: 'WIP',
@@ -144,6 +161,7 @@ const accessoriesModule = {
 const settingsModule = {
     id: 'settings',
     label: 'Настройки',
+    description: 'Темы, интерфейс и параметры приложения',
     icon: Settings,
     panel: SettingsPanel
 } satisfies WorkspaceModule;
@@ -152,7 +170,7 @@ const settingsModule = {
 // COMPLETE MODULE REGISTRY
 // ============================================================================
 
-// Реестр является единым источником истины для Workspace.
+// Единый источник истины для всех инструментов Workspace.
 export const WORKSPACE_MODULES: readonly WorkspaceModule[] = [
     editorModule,
     compilerModule,
@@ -206,6 +224,11 @@ export const WORKSPACE_SETTINGS_MODULE = settingsModule;
 // MODULE LOOKUP
 // ============================================================================
 
+/**
+ * Возвращает описание модуля по идентификатору.
+ *
+ * При неизвестном идентификаторе используется основной редактор.
+ */
 export function findWorkspaceModule(
     id: ModuleId
 ): WorkspaceModule {

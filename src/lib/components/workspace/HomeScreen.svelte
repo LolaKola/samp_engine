@@ -515,29 +515,7 @@
                                     <span class="tool-copy">
                                         <strong>{item.label}</strong>
 
-                                        <small>
-                                            {item.id === 'editor'
-                                                ? 'Pawn и Visual Scripting'
-                                                : item.id === 'compiler'
-                                                    ? 'Сборка и диагностика'
-                                                    : item.id === 'assets'
-                                                        ? 'Модели, текстуры и ресурсы'
-                                                        : item.id === 'map'
-                                                            ? 'Работа с игровой картой'
-                                                            : item.id === 'project'
-                                                                ? 'Файлы и структура проекта'
-                                                                : item.id === 'server'
-                                                                    ? 'Управление SA-MP сервером'
-                                                                    : item.id === 'cfg'
-                                                                        ? 'Конфигурация сервера'
-                                                                        : item.id === 'dialogs'
-                                                                            ? 'Редактор игровых диалогов'
-                                                                            : item.id === 'ui_builder'
-                                                                                ? 'TextDraw и интерфейс'
-                                                                                : item.id === 'accessories'
-                                                                                    ? 'Аксессуары персонажей'
-                                                                                    : 'Рабочий инструмент'}
-                                        </small>
+                                        <small>{item.description}</small>
                                     </span>
 
                                     {#if item.badge}
