@@ -24,15 +24,51 @@ const documentVersions = new Map<string, number>();
 
 let trackedProjectRoot: string | null = get(projectInfo)?.root ?? null;
 
+/**
+ * Нормализует абсолютный путь для сравнения и передачи между frontend
+ * и Rust backend.
+ *
+ * Windows canonicalize() может возвращать:
+ *   \\?\E:\Projects\Enex
+ *
+ * Native File Dialog обычно возвращает:
+ *   E:\Projects\Enex
+ *
+ * Оба варианта должны обозначать один и тот же путь.
+ */
 function normalizePath(path: string): string {
-  return path.replace(/\\/g, '/').replace(/\/+$/, '');
+  let normalized = path.replace(/\\/g, '/');
+
+  // Windows extended UNC:
+  // \\?\UNC\server\share -> //server/share
+  const extendedUncPrefix = '//?/unc/';
+
+  if (normalized.toLowerCase().startsWith(extendedUncPrefix)) {
+    normalized = `//${normalized.slice(extendedUncPrefix.length)}`;
+  }
+  // Windows extended drive:
+  // \\?\E:\Projects -> E:/Projects
+  else if (/^\/\/\?\/[a-zA-Z]:\//.test(normalized)) {
+    normalized = normalized.slice(4);
+  }
+
+  return normalized.replace(/\/+$/, '');
+}
+
+/**
+ * Windows drive и UNC paths сравниваются без учёта регистра.
+ */
+function isWindowsPath(path: string): boolean {
+  return (
+    /^[a-zA-Z]:\//.test(path) ||
+    path.startsWith('//')
+  );
 }
 
 function pathKey(path: string): string {
   const normalized = normalizePath(path);
 
-  // Пути Windows регистронезависимы.
-  return /^[a-zA-Z]:\//.test(normalized)
+  return isWindowsPath(normalized)
     ? normalized.toLowerCase()
     : normalized;
 }
@@ -41,7 +77,9 @@ function relativePathFromRoot(root: string, path: string): string {
   const normalizedRoot = normalizePath(root);
   const normalizedPath = normalizePath(path);
 
-  const windowsPath = /^[a-zA-Z]:\//.test(normalizedRoot);
+  const windowsPath =
+    isWindowsPath(normalizedRoot) ||
+    isWindowsPath(normalizedPath);
 
   const compareRoot = windowsPath
     ? normalizedRoot.toLowerCase()

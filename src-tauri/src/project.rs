@@ -10,6 +10,7 @@ use crate::visual::compiler::backend::PawnGeneratedSource;
 pub const PROJECT_FILE: &str = "samp_engine.project.json";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ProjectSettings {
     pub pawncc_path: String,
     pub include_paths: Vec<String>,
@@ -65,6 +66,7 @@ pub struct ProjectManifest {
     /// JSON VisualProject.
     pub visual_graph: String,
 
+    #[serde(default)]
     pub settings: ProjectSettings,
 }
 
@@ -496,11 +498,10 @@ pub fn create_project(
 
     normalize_manifest_generated_script(&mut manifest)?;
 
-    // Manifest lives in .samp_engine/
-    write_json(&root.join(".samp_engine/project.json"), &manifest)?;
-
-    // Compatibility copy at project root.
-    write_json(&root.join(PROJECT_FILE), &manifest)?;
+    // Обе копии Manifest записываются согласованно.
+    // Если приложение завершится во время записи,
+    // Transaction Recovery восстановит предыдущую версию.
+    save_manifest(&root, &manifest)?;
 
     // Default pwn from template if missing
     let pwn_path = root.join("gamemodes/main.pwn");
@@ -575,42 +576,146 @@ fn existing_project_file(root: &Path, relative_path: &str) -> Result<Option<Path
     }
 }
 
+/// Читает и десериализует одну копию Project Manifest.
+fn read_project_manifest_file(path: &Path) -> Result<ProjectManifest, String> {
+    let data = fs::read_to_string(path)
+        .map_err(|error| {
+            format!(
+                "Не удалось прочитать Manifest {}: {error}",
+                path.display()
+            )
+        })?;
+
+    serde_json::from_str(&data)
+        .map_err(|error| {
+            format!(
+                "Manifest {} повреждён или имеет неподдерживаемый формат: {error}",
+                path.display()
+            )
+        })
+}
+
 pub fn open_project(root: &Path) -> Result<ProjectInfo, String> {
     let canonical_root = canonical_project_root(root)?;
 
-    let file = match existing_project_file(&canonical_root, ".samp_engine/project.json")? {
-        Some(path) => path,
-        None => existing_project_file(&canonical_root, PROJECT_FILE)?.ok_or_else(|| {
-            format!(
-                "Не найден project.json / {PROJECT_FILE} в {}",
-                canonical_root.display()
-            )
-        })?,
+    // Сначала восстанавливаем незавершённую транзакцию.
+    // Это защищает Manifest от чтения в промежуточном состоянии.
+    recover_generated_artifact_transaction(&canonical_root)?;
+
+    let internal_manifest_path =
+        existing_project_file(&canonical_root, ".samp_engine/project.json")?;
+
+    let compatibility_manifest_path =
+        existing_project_file(&canonical_root, PROJECT_FILE)?;
+
+    if internal_manifest_path.is_none() && compatibility_manifest_path.is_none() {
+        return Err(format!(
+            "Не найден project.json / {PROJECT_FILE} в {}",
+            canonical_root.display()
+        ));
+    }
+
+    // ------------------------------------------------------------------------
+    // LOAD MANIFEST
+    // ------------------------------------------------------------------------
+    //
+    // Internal Manifest является главным источником.
+    //
+    // Если он повреждён, но существует корректная compatibility-копия,
+    // используем её и восстанавливаем обе копии.
+    //
+
+    let mut manifest = if let Some(internal_path) = internal_manifest_path.as_ref() {
+        match read_project_manifest_file(internal_path) {
+            Ok(manifest) => manifest,
+
+            Err(internal_error) => {
+                let Some(compatibility_path) = compatibility_manifest_path.as_ref() else {
+                    return Err(internal_error);
+                };
+
+                read_project_manifest_file(compatibility_path).map_err(|compatibility_error| {
+                    format!(
+                        "Не удалось прочитать обе копии Project Manifest. \
+                         Internal: {internal_error}. \
+                         Compatibility: {compatibility_error}"
+                    )
+                })?
+            }
+        }
+    } else {
+        let compatibility_path = compatibility_manifest_path
+            .as_ref()
+            .expect("Наличие compatibility Manifest проверено выше");
+
+        read_project_manifest_file(compatibility_path)?
     };
 
-    let data =
-        fs::read_to_string(&file).map_err(|e| format!("Не удалось прочитать manifest: {e}"))?;
-
-    let mut manifest: ProjectManifest = serde_json::from_str(&data).map_err(|e| e.to_string())?;
+    // ------------------------------------------------------------------------
+    // LEGACY SETTINGS MIGRATION
+    // ------------------------------------------------------------------------
 
     if existing_project_file(&canonical_root, "pawno/pawncc.exe")?.is_some() {
         manifest.settings.pawncc_path = "pawno/pawncc.exe".into();
     }
 
     if manifest.settings.include_paths.is_empty() {
-        manifest.settings.include_paths =
-            vec!["pawno/include".into(), "include".into(), "includes".into()];
+        manifest.settings.include_paths = vec![
+            "pawno/include".into(),
+            "include".into(),
+            "includes".into(),
+        ];
     }
 
     // ------------------------------------------------------------------------
     // GENERATED SOURCE MANIFEST MIGRATION
     // ------------------------------------------------------------------------
     //
-    // Старые проекты не содержат generated_script.
-    // Восстанавливаем его без перезаписи main_script.
+    // Старые проекты могут не содержать:
+    // - generated_script;
+    // - generated_source_map.
+    //
+    // Восстанавливаем пути, не перезаписывая main_script.
     //
 
     normalize_manifest_generated_script(&mut manifest)?;
+
+    // ------------------------------------------------------------------------
+    // MANIFEST CONSISTENCY
+    // ------------------------------------------------------------------------
+    //
+    // Внутренний Manifest — authoritative copy.
+    //
+    // После миграции:
+    // - создаём отсутствующую internal-копию;
+    // - восстанавливаем повреждённую compatibility-копию;
+    // - синхронизируем устаревшую compatibility-копию;
+    // - сохраняем мигрированные настройки.
+    //
+    // Запись выполняется только при реальном несовпадении содержимого.
+    //
+
+    let serialized_manifest = serde_json::to_vec_pretty(&manifest)
+        .map_err(|error| {
+            format!("Не удалось сериализовать Project Manifest: {error}")
+        })?;
+
+    let internal_is_current = internal_manifest_path.as_ref().is_some_and(|path| {
+        fs::read(path)
+            .map(|content| content.as_slice() == serialized_manifest.as_slice())
+            .unwrap_or(false)
+    });
+
+    let compatibility_is_current =
+        compatibility_manifest_path.as_ref().is_some_and(|path| {
+            fs::read(path)
+                .map(|content| content.as_slice() == serialized_manifest.as_slice())
+                .unwrap_or(false)
+        });
+
+    if !internal_is_current || !compatibility_is_current {
+        save_manifest(&canonical_root, &manifest)?;
+    }
 
     Ok(ProjectInfo {
         root: canonical_root.display().to_string(),
@@ -625,37 +730,74 @@ pub fn save_manifest(root: &Path, manifest: &ProjectManifest) -> Result<(), Stri
 
     normalize_manifest_generated_script(&mut manifest)?;
 
-    let metadata_dir = resolve_project_directory_path(&canonical_root, ".samp_engine", true)?;
-
-    match fs::symlink_metadata(&metadata_dir) {
-        Ok(metadata) => {
-            if metadata.file_type().is_symlink() {
-                return Err("Символическая ссылка .samp_engine запрещена".into());
-            }
-
-            if !metadata.is_dir() {
-                return Err(".samp_engine должна быть папкой".into());
-            }
-        }
-
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            fs::create_dir(&metadata_dir).map_err(|e| e.to_string())?;
-        }
-
-        Err(error) => return Err(error.to_string()),
-    }
-
-    let internal_manifest =
-        resolve_project_file_path(&canonical_root, ".samp_engine/project.json", true)?;
-
-    let compatibility_manifest = resolve_project_file_path(&canonical_root, PROJECT_FILE, true)?;
-
     let serialized_manifest = serde_json::to_vec_pretty(&manifest)
-        .map_err(|error| format!("Не удалось сериализовать Project Manifest: {error}"))?;
+        .map_err(|error| {
+            format!("Не удалось сериализовать Project Manifest: {error}")
+        })?;
 
-    atomic_write_resolved_file(&internal_manifest, &serialized_manifest)?;
+    // Ожидаемое содержимое обеих копий.
+    let expected_content = serialized_manifest.clone();
 
-    atomic_write_resolved_file(&compatibility_manifest, &serialized_manifest)
+    // ------------------------------------------------------------------------
+    // TRANSACTIONAL MANIFEST WRITE
+    // ------------------------------------------------------------------------
+    //
+    // 1. .samp_engine/project.json
+    // 2. samp_engine.project.json
+    //
+    // Обе записи проходят через общий Transaction Journal,
+    // Commit Marker и Recovery.
+    //
+    // Если установка одной из копий завершается ошибкой,
+    // предыдущие файлы восстанавливаются.
+    //
+
+    write_project_files_transactionally(
+        &canonical_root,
+        vec![
+            (
+                ".samp_engine/project.json".to_string(),
+                serialized_manifest.clone(),
+            ),
+            (
+                PROJECT_FILE.to_string(),
+                serialized_manifest,
+            ),
+        ],
+        || {
+            let internal_path =
+                canonical_root.join(".samp_engine/project.json");
+
+            let compatibility_path =
+                canonical_root.join(PROJECT_FILE);
+
+            let internal_content = fs::read(&internal_path)
+                .map_err(|error| {
+                    format!(
+                        "Не удалось проверить Internal Manifest после записи: {error}"
+                    )
+                })?;
+
+            let compatibility_content = fs::read(&compatibility_path)
+                .map_err(|error| {
+                    format!(
+                        "Не удалось проверить Compatibility Manifest после записи: {error}"
+                    )
+                })?;
+
+            if internal_content.as_slice() != expected_content.as_slice()
+                || compatibility_content.as_slice() != expected_content.as_slice()
+            {
+                return Err(
+                    "Контрольная проверка Project Manifest не пройдена: \
+                     обе копии должны содержать одинаковые данные"
+                        .into(),
+                );
+            }
+
+            Ok(())
+        },
+    )
 }
 
 fn validate_log_file_name(file: &str) -> Result<(), String> {
@@ -2582,6 +2724,23 @@ mod manifest_path_tests {
             "gamemodes/main.rust-generated.source-map.json"
         );
 
+        let internal = fs::read(root.join(".samp_engine/project.json")).unwrap();
+        let compatibility = fs::read(root.join(PROJECT_FILE)).unwrap();
+
+        assert_eq!(
+            internal,
+            compatibility,
+            "Миграция должна сохраняться одновременно в обе копии Manifest"
+        );
+
+        let persisted: ProjectManifest =
+            serde_json::from_slice(&internal).unwrap();
+
+        assert_eq!(
+            persisted.generated_script,
+            "gamemodes/main.rust-generated.pwn"
+        );
+
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -3112,6 +3271,178 @@ mod manifest_path_tests {
         assert!(
             !marker_path.exists(),
             "Orphan Commit Marker должен быть удалён"
+        );
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn repairs_stale_compatibility_manifest_from_internal_copy() {
+        let root = prepare_generated_artifact_project();
+
+        let mut stale_manifest = sample_manifest();
+        stale_manifest.name = "Stale Compatibility Copy".into();
+
+        fs::write(
+            root.join(PROJECT_FILE),
+            serde_json::to_vec_pretty(&stale_manifest).unwrap(),
+        )
+        .unwrap();
+
+        let opened = open_project(&root)
+            .expect("Проект должен открываться по Internal Manifest");
+
+        assert_eq!(
+            opened.manifest.name,
+            "Manifest Test",
+            "Internal Manifest должен оставаться главным источником"
+        );
+
+        let internal = fs::read(root.join(".samp_engine/project.json")).unwrap();
+        let compatibility = fs::read(root.join(PROJECT_FILE)).unwrap();
+
+        assert_eq!(
+            internal,
+            compatibility,
+            "Обе копии Manifest должны быть синхронизированы"
+        );
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn migrates_root_only_legacy_manifest_into_internal_metadata() {
+        let root = temp_project_root();
+
+        fs::create_dir_all(root.join("gamemodes")).unwrap();
+
+        let mut legacy = serde_json::to_value(sample_manifest()).unwrap();
+
+        let object = legacy.as_object_mut().unwrap();
+
+        object.remove("generated_script");
+        object.remove("generated_source_map");
+        object.remove("settings");
+
+        fs::write(
+            root.join(PROJECT_FILE),
+            serde_json::to_vec_pretty(&legacy).unwrap(),
+        )
+        .unwrap();
+
+        let opened = open_project(&root)
+            .expect("Старый root-only Manifest должен мигрировать");
+
+        assert_eq!(
+            opened.manifest.generated_script,
+            "gamemodes/main.rust-generated.pwn"
+        );
+
+        assert_eq!(
+            opened.manifest.generated_source_map,
+            "gamemodes/main.rust-generated.source-map.json"
+        );
+
+        assert!(
+            opened.manifest.settings.auto_save,
+            "При отсутствии Settings должны использоваться стандартные настройки"
+        );
+
+        let internal_path = root.join(".samp_engine/project.json");
+
+        assert!(
+            internal_path.is_file(),
+            "Internal Manifest должен быть создан автоматически"
+        );
+
+        let internal = fs::read(&internal_path).unwrap();
+        let compatibility = fs::read(root.join(PROJECT_FILE)).unwrap();
+
+        assert_eq!(
+            internal,
+            compatibility,
+            "После миграции обе копии должны совпадать"
+        );
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn falls_back_to_compatibility_manifest_when_internal_is_corrupted() {
+        let root = prepare_generated_artifact_project();
+
+        fs::write(
+            root.join(".samp_engine/project.json"),
+            b"{ invalid manifest",
+        )
+        .unwrap();
+
+        let opened = open_project(&root)
+            .expect("Проект должен восстановиться из compatibility-копии");
+
+        assert_eq!(
+            opened.manifest.name,
+            "Manifest Test"
+        );
+
+        let internal = fs::read(root.join(".samp_engine/project.json")).unwrap();
+        let compatibility = fs::read(root.join(PROJECT_FILE)).unwrap();
+
+        assert_eq!(
+            internal,
+            compatibility,
+            "Повреждённый Internal Manifest должен быть восстановлен"
+        );
+
+        let restored: ProjectManifest =
+            serde_json::from_slice(&internal).unwrap();
+
+        assert_eq!(restored.name, "Manifest Test");
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rolls_back_manifest_pair_when_transaction_install_fails() {
+        let root = prepare_generated_artifact_project();
+
+        let internal_path = root.join(".samp_engine/project.json");
+        let compatibility_path = root.join(PROJECT_FILE);
+
+        let previous_internal = fs::read(&internal_path).unwrap();
+        let previous_compatibility = fs::read(&compatibility_path).unwrap();
+
+        let result = write_project_files_transactionally_with_hook(
+            &root,
+            vec![
+                (
+                    ".samp_engine/project.json".into(),
+                    b"broken internal manifest".to_vec(),
+                ),
+                (
+                    PROJECT_FILE.into(),
+                    b"broken compatibility manifest".to_vec(),
+                ),
+            ],
+            Some(1),
+            || Ok(()),
+        );
+
+        assert!(
+            result.is_err(),
+            "Тестовая ошибка должна прервать транзакцию"
+        );
+
+        assert_eq!(
+            fs::read(&internal_path).unwrap(),
+            previous_internal,
+            "Internal Manifest должен восстановиться"
+        );
+
+        assert_eq!(
+            fs::read(&compatibility_path).unwrap(),
+            previous_compatibility,
+            "Compatibility Manifest должен восстановиться"
         );
 
         fs::remove_dir_all(root).unwrap();

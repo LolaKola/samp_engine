@@ -30,12 +30,30 @@ fn lower_pin(pin: &VisualPin) -> IrPin {
     }
 }
 
+/// Значения по умолчанию должны совпадать с frontend defaultValueFor().
+///
+/// GraphNode показывает пользователю эти значения даже тогда,
+/// когда pinValues ещё не содержит соответствующей записи.
+/// Поэтому отсутствие pinValues не означает отсутствие Operand.
+fn default_data_pin_value(pin_type: PinType) -> Option<&'static str> {
+    match pin_type {
+        PinType::Boolean => Some("false"),
+        PinType::Integer => Some("0"),
+        PinType::Float => Some("0.0"),
+        PinType::String => Some(""),
+        PinType::Vector => Some("0.0, 0.0, 0.0"),
+        PinType::Vector2d => Some("0.0, 0.0"),
+        PinType::Exec => None,
+    }
+}
+
 /// Преобразует входные Data Pins в типизированные операнды IR.
 ///
 /// Приоритет источников:
 /// 1. Подключённое соединение.
-/// 2. Значение по умолчанию.
-/// 3. Unbound.
+/// 2. Явно сохранённое значение pinValues.
+/// 3. Значение по умолчанию, отображаемое frontend.
+/// 4. Unbound.
 ///
 /// Подключённое соединение всегда имеет приоритет над сохранённым
 /// значением по умолчанию, чтобы устаревший pinValues не влиял
@@ -63,6 +81,13 @@ fn lower_data_inputs(
                         .map(|value| IrDataInputSource::Literal {
                             value: value.clone(),
                         })
+                })
+                .or_else(|| {
+                    default_data_pin_value(pin.pin_type).map(|value| {
+                        IrDataInputSource::Literal {
+                            value: value.to_string(),
+                        }
+                    })
                 })
                 .unwrap_or(IrDataInputSource::Unbound);
 
@@ -562,7 +587,15 @@ pub fn lower_visual_project_json(content: &str) -> Result<LoweredVisualProject, 
 
 #[cfg(test)]
 mod tests {
+    use super::lower_data_inputs;
     use super::{lower_expression_graph, lower_visual_project_json};
+
+    use crate::visual::model::{
+        PinDirection,
+        PinType,
+        VisualNode,
+        VisualPin,
+    };
 
     use crate::visual::compiler::ir::{
         ArithmeticOperation, IrDataInput, IrDataInputSource, IrGraphKind, IrOpcode, IrOperation,
@@ -941,6 +974,73 @@ mod tests {
                     "Expression ID должен быть уникальным: {:?}",
                     expression.id
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn lowers_missing_data_inputs_using_frontend_defaults() {
+        let cases = [
+            ("boolean", PinType::Boolean, "false"),
+            ("integer", PinType::Integer, "0"),
+            ("float", PinType::Float, "0.0"),
+            ("string", PinType::String, ""),
+            ("vector", PinType::Vector, "0.0, 0.0, 0.0"),
+            ("vector2d", PinType::Vector2d, "0.0, 0.0"),
+        ];
+
+        let pins = cases
+            .iter()
+            .map(|(id, pin_type, _)| VisualPin {
+                id: (*id).to_string(),
+                name: (*id).to_string(),
+                pin_type: *pin_type,
+                direction: PinDirection::Input,
+            })
+            .collect();
+
+        let node = VisualNode {
+            id: "node_print".into(),
+            kind: "print".into(),
+            title: "print".into(),
+            subtitle: None,
+            x: 0.0,
+            y: 0.0,
+            pins,
+            var_id: None,
+            function_id: None,
+            pin_values: Default::default(),
+        };
+
+        let inputs = lower_data_inputs(&node, &[]);
+
+        assert_eq!(
+            inputs.len(),
+            cases.len(),
+            "Все Data Pins должны получить IR Input"
+        );
+
+        for ((expected_id, _, expected_value), input) in cases.iter().zip(&inputs) {
+            assert_eq!(
+                &input.target_pin_id,
+                expected_id,
+                "Неверный Target Pin"
+            );
+
+            match &input.source {
+                IrDataInputSource::Literal { value } => {
+                    assert_eq!(
+                        value,
+                        expected_value,
+                        "Неверное значение по умолчанию для {expected_id}"
+                    );
+                }
+
+                other => {
+                    panic!(
+                        "Pin {expected_id} должен получить Literal, получено: {other:?}"
+                    );
+                }
             }
         }
     }
