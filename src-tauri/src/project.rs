@@ -2337,10 +2337,15 @@ pub fn save_generated_artifact_bundle(
     let mut verified_validation = None;
 
     write_project_files_transactionally(&canonical_root, writes, || {
-        // Здесь вызывается обычная проверка файлов.
-        // Recovery не запускается: транзакция ещё активна.
-
-        let validation = validate_generated_artifacts(&canonical_root, None, None)?;
+        // Проверяем файлы текущей транзакции напрямую.
+        // Важно: здесь запрещено вызывать open_project(),
+        // потому что он запускает Recovery текущего Prepared Journal.
+        let validation = validate_generated_artifacts_for_manifest(
+            &canonical_root,
+            &manifest,
+            None,
+            None,
+        )?;
 
         if validation.status != "current" {
             return Err(format!(
@@ -2364,8 +2369,9 @@ pub fn save_generated_artifact_bundle(
 
 /// Проверяет актуальность сохранённых Generated Artifacts.
 ///
-/// expected_source_rel и expected_source передаются компилятором.
-/// При обычной проверке проекта они равны None.
+/// Обычный внешний вызов сначала открывает проект.
+/// Это допустимо, поскольку активная транзакция уже завершена
+/// или должна быть восстановлена перед чтением Manifest.
 pub fn validate_generated_artifacts(
     root: &Path,
     expected_source_rel: Option<&str>,
@@ -2375,7 +2381,34 @@ pub fn validate_generated_artifacts(
 
     let canonical_root = PathBuf::from(&info.root);
 
-    let Some(state) = info.manifest.generated_artifacts.clone() else {
+    validate_generated_artifacts_for_manifest(
+        &canonical_root,
+        &info.manifest,
+        expected_source_rel,
+        expected_source,
+    )
+}
+
+/// Проверяет Generated Artifact Bundle по уже известному Manifest.
+///
+/// КРИТИЧЕСКИ ВАЖНО:
+/// - не вызывает open_project();
+/// - не запускает Transaction Recovery;
+/// - не изменяет Manifest;
+/// - только читает файлы и сравнивает fingerprints.
+///
+/// Используется внутри write_project_files_transactionally(),
+/// когда новая версия файлов уже установлена, но транзакция
+/// ещё не получила Commit Marker.
+fn validate_generated_artifacts_for_manifest(
+    root: &Path,
+    manifest: &ProjectManifest,
+    expected_source_rel: Option<&str>,
+    expected_source: Option<&PawnGeneratedSource>,
+) -> Result<GeneratedArtifactsValidation, String> {
+    let canonical_root = canonical_project_root(root)?;
+
+    let Some(state) = manifest.generated_artifacts.clone() else {
         return Ok(GeneratedArtifactsValidation {
             status: "untracked".into(),
             revision: None,
@@ -2384,13 +2417,16 @@ pub fn validate_generated_artifacts(
         });
     };
 
-    // ------------------------------------------------------------------------
+    // ========================================================================
     // READ ARTIFACTS
-    // ------------------------------------------------------------------------
+    // ========================================================================
 
     let mut mismatches = Vec::new();
 
-    let graph_content = match read_project_text(&canonical_root, &info.manifest.visual_graph) {
+    let graph_content = match read_project_text(
+        &canonical_root,
+        &manifest.visual_graph,
+    ) {
         Ok(content) => Some(content),
 
         Err(_) => {
@@ -2399,7 +2435,10 @@ pub fn validate_generated_artifacts(
         }
     };
 
-    let source_content = match read_project_text(&canonical_root, &info.manifest.generated_script) {
+    let source_content = match read_project_text(
+        &canonical_root,
+        &manifest.generated_script,
+    ) {
         Ok(content) => Some(content),
 
         Err(_) => {
@@ -2408,51 +2447,70 @@ pub fn validate_generated_artifacts(
         }
     };
 
-    let source_map_content =
-        match read_project_text(&canonical_root, &info.manifest.generated_source_map) {
-            Ok(content) => Some(content),
+    let source_map_content = match read_project_text(
+        &canonical_root,
+        &manifest.generated_source_map,
+    ) {
+        Ok(content) => Some(content),
 
-            Err(_) => {
-                mismatches.push("sourceMap".into());
-                None
-            }
-        };
+        Err(_) => {
+            mismatches.push("sourceMap".into());
+            None
+        }
+    };
 
-    if graph_content.is_none() || source_content.is_none() || source_map_content.is_none() {
-        return Ok(GeneratedArtifactsValidation {
-            status: "missing".into(),
-            revision: Some(state.revision),
-            mismatches,
-            state: Some(state),
-        });
-    }
+    // Если хотя бы один артефакт отсутствует, дальнейшая
+    // проверка fingerprints невозможна.
+    let (graph_content, source_content, source_map_content) = match (
+        graph_content,
+        source_content,
+        source_map_content,
+    ) {
+        (Some(graph), Some(source), Some(source_map)) => {
+            (graph, source, source_map)
+        }
 
-    let graph_content = graph_content.expect("Проверено выше");
-    let source_content = source_content.expect("Проверено выше");
-    let source_map_content = source_map_content.expect("Проверено выше");
+        _ => {
+            return Ok(GeneratedArtifactsValidation {
+                status: "missing".into(),
+                revision: Some(state.revision),
+                mismatches,
+                state: Some(state),
+            });
+        }
+    };
 
-    // ------------------------------------------------------------------------
+    // ========================================================================
     // FINGERPRINT VALIDATION
-    // ------------------------------------------------------------------------
+    // ========================================================================
 
-    if artifact_fingerprint("visual-graph", graph_content.as_bytes()) != state.graph_fingerprint {
+    if artifact_fingerprint(
+        "visual-graph",
+        graph_content.as_bytes(),
+    ) != state.graph_fingerprint
+    {
         mismatches.push("visualGraph".into());
     }
 
-    if artifact_fingerprint("generated-pawn", source_content.as_bytes()) != state.source_fingerprint
+    if artifact_fingerprint(
+        "generated-pawn",
+        source_content.as_bytes(),
+    ) != state.source_fingerprint
     {
         mismatches.push("generatedScript".into());
     }
 
-    if artifact_fingerprint("generated-source-map", source_map_content.as_bytes())
-        != state.source_map_fingerprint
+    if artifact_fingerprint(
+        "generated-source-map",
+        source_map_content.as_bytes(),
+    ) != state.source_map_fingerprint
     {
         mismatches.push("sourceMap".into());
     }
 
-    // ------------------------------------------------------------------------
+    // ========================================================================
     // SOURCE MAP JSON VALIDATION
-    // ------------------------------------------------------------------------
+    // ========================================================================
 
     let source_map_value: Option<serde_json::Value> =
         match serde_json::from_str::<serde_json::Value>(&source_map_content) {
@@ -2464,13 +2522,13 @@ pub fn validate_generated_artifacts(
             }
         };
 
-    // ------------------------------------------------------------------------
+    // ========================================================================
     // COMPILER EXPECTED SOURCE VALIDATION
-    // ------------------------------------------------------------------------
+    // ========================================================================
 
     if let Some(expected_source_rel) = expected_source_rel {
         if project_path_identity(expected_source_rel)
-            != project_path_identity(&info.manifest.generated_script)
+            != project_path_identity(&manifest.generated_script)
         {
             mismatches.push("generatedScript.path".into());
         }
@@ -2481,17 +2539,23 @@ pub fn validate_generated_artifacts(
             mismatches.push("generatedScript.payload".into());
         }
 
-        let expected_map = serde_json::to_value(&expected_source.source_map)
-            .map_err(|error| format!("Не удалось проверить SourceMap payload: {error}"))?;
+        let expected_map = serde_json::to_value(
+            &expected_source.source_map,
+        )
+        .map_err(|error| {
+            format!(
+                "Не удалось проверить SourceMap payload: {error}"
+            )
+        })?;
 
         if source_map_value.as_ref() != Some(&expected_map) {
             mismatches.push("sourceMap.payload".into());
         }
     }
 
-    // ------------------------------------------------------------------------
+    // ========================================================================
     // RESULT
-    // ------------------------------------------------------------------------
+    // ========================================================================
 
     let status = if mismatches.is_empty() {
         "current"

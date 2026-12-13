@@ -7,7 +7,13 @@ use std::collections::{HashMap, HashSet};
 use crate::diagnostics::SourcePosition;
 
 use super::document::normalize_uri;
-use super::symbol::{WorkspaceSymbol, WorkspaceSymbolId};
+use crate::pawn::symbols::SymbolKind;
+
+use super::symbol::{
+    WorkspaceSymbol,
+    WorkspaceSymbolId,
+    WorkspaceSymbolKind,
+};
 
 #[derive(Debug, Clone, Default)]
 pub struct WorkspaceSymbolIndex {
@@ -151,6 +157,113 @@ impl WorkspaceSymbolIndex {
             })
             .collect();
 
+        result.sort_by(|left, right| {
+            let left_score = search_score(&left.name, &query);
+            let right_score = search_score(&right.name, &query);
+
+            left_score
+                .cmp(&right_score)
+                .then_with(|| left.name.cmp(&right.name))
+                .then_with(|| left.uri.cmp(&right.uri))
+                .then_with(|| {
+                    left.selection_range
+                        .start
+                        .cmp(&right.selection_range.start)
+                })
+        });
+
+        let total = result.len();
+
+        let page = result
+            .into_iter()
+            .skip(offset.min(total))
+            .take(limit)
+            .collect();
+
+        (page, total)
+    }
+
+    /// Возвращает страницу только вызываемых символов из .inc.
+    ///
+    /// Фильтрация типа выполняется до пагинации.
+    ///
+    /// Это принципиально важно:
+    /// если сначала взять первые 250 общих символов, а потом
+    /// отфильтровать Native и Function на Frontend, нужные функции
+    /// могут остаться на следующих страницах.
+    ///
+    /// Поддерживаются:
+    /// - Native;
+    /// - Function;
+    /// - Forward.
+    pub fn search_include_callable_page(
+        &self,
+        query: &str,
+        offset: usize,
+        limit: usize,
+    ) -> (Vec<&WorkspaceSymbol>, usize) {
+        if limit == 0 {
+            return (Vec::new(), 0);
+        }
+
+        let query = query.trim().to_ascii_lowercase();
+
+        let mut result: Vec<&WorkspaceSymbol> = self
+            .symbols
+            .values()
+            // Оставляем только Pawn Include-файлы.
+            .filter(|symbol| is_pawn_include_uri(&symbol.uri))
+            // Оставляем только вызываемые объявления.
+            .filter(|symbol| {
+                matches!(
+                    symbol.kind,
+                    WorkspaceSymbolKind::Pawn(
+                        SymbolKind::Native
+                            | SymbolKind::Function
+                            | SymbolKind::Forward
+                    )
+                )
+            })
+            // Поиск выполняется до пагинации.
+            .filter(|symbol| {
+                if query.is_empty() {
+                    return true;
+                }
+
+                let name = symbol.name.to_ascii_lowercase();
+                let uri = symbol.uri.to_ascii_lowercase();
+
+                let detail = symbol
+                    .detail
+                    .as_deref()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+
+                let tag = symbol
+                    .tag
+                    .as_deref()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+
+                let parameter_match = symbol
+                    .parameters
+                    .iter()
+                    .any(|parameter| {
+                        parameter
+                            .name
+                            .to_ascii_lowercase()
+                            .contains(&query)
+                    });
+
+                name.contains(&query)
+                    || uri.contains(&query)
+                    || detail.contains(&query)
+                    || tag.contains(&query)
+                    || parameter_match
+            })
+            .collect();
+
+        // Сохраняем единый порядок результатов.
         result.sort_by(|left, right| {
             let left_score = search_score(&left.name, &query);
             let right_score = search_score(&right.name, &query);

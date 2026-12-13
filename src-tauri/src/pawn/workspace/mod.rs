@@ -619,6 +619,23 @@ impl PawnWorkspaceIndex {
         )
     }
 
+    /// Возвращает только вызываемые функции из Pawn Includes.
+    ///
+    /// Native, Function и Forward отбираются внутри Symbol Index
+    /// до применения offset и limit.
+    pub fn search_include_callable_symbols(
+        &self,
+        query: &str,
+        offset: usize,
+        limit: usize,
+    ) -> (Vec<&WorkspaceSymbol>, usize) {
+        self.symbols.search_include_callable_page(
+            query,
+            offset,
+            limit,
+        )
+    }
+
     /// Возвращает символы документа.
     pub fn document_symbols(&self, uri: &str) -> Vec<&WorkspaceSymbol> {
         self.symbols.symbols_in_document(uri)

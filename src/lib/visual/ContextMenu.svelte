@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
+  import { listen } from '@tauri-apps/api/event';
 
   import {
     NODE_LIBRARY,
@@ -390,51 +391,115 @@
   // PAWN INCLUDE LIBRARY
   // ==========================================================================
 
+  // ==========================================================================
+  // PAWN INCLUDE LIBRARY
+  // ==========================================================================
+
   let includeSymbols = $state<PawnWorkspaceIncludeSymbol[]>([]);
 
   let includeLoading = $state(false);
 
   let includeError = $state('');
 
+  // Размер одной страницы Rust Include Index.
+  const INCLUDE_PAGE_SIZE = 500;
+
+  // Защита от ответов старых запросов.
+  let includeRequestRevision = 0;
+
   /**
-   * Загружаем symbols непосредственно из общего Rust Workspace Index.
+   * Загружает все вызываемые Pawn-функции из Rust Workspace.
    *
-   * Не используем старый IncIndex и не запускаем второй parser.
+   * Backend уже отфильтровал Native / Function / Forward.
+   * Здесь не отбрасываем символы по типу после первой страницы.
    */
   $effect(() => {
+    const query = q;
+
     if (connectionId) {
+      includeRequestRevision++;
+
       includeSymbols = [];
       includeLoading = false;
       includeError = '';
+
       return;
     }
 
     let requestActive = true;
 
-    includeLoading = true;
-    includeError = '';
+    let unlisten: (() => void) | null = null;
 
-    void invoke<PawnWorkspaceIncludeSymbolsPage>(
-      'pawn_workspace_search_include_symbols',
-      {
-        // Поиск выполняется Rust Workspace Index,
-        // поэтому доступны результаты за пределами первой страницы.
-        query: q,
-        offset: 0,
-        limit: 250
-      }
-    )
-      .then((page) => {
-        if (!requestActive) {
+    /**
+     * Загружает все страницы результатов.
+     */
+    const reloadIncludes = async (): Promise<void> => {
+      const requestRevision = ++includeRequestRevision;
+
+      includeLoading = true;
+      includeError = '';
+
+      const collected: PawnWorkspaceIncludeSymbol[] = [];
+
+      let offset = 0;
+
+      try {
+        while (true) {
+          const page = await invoke<PawnWorkspaceIncludeSymbolsPage>(
+            'pawn_workspace_search_include_callable_symbols',
+            {
+              query,
+              offset,
+              limit: INCLUDE_PAGE_SIZE
+            }
+          );
+
+          // Не применяем результат старого запроса.
+          if (
+            !requestActive ||
+            requestRevision !== includeRequestRevision
+          ) {
+            return;
+          }
+
+          collected.push(...page.items);
+
+          // Защита от ошибочной или пустой следующей страницы.
+          if (
+            !page.has_more ||
+            page.items.length === 0
+          ) {
+            break;
+          }
+
+          const nextOffset = page.offset + page.items.length;
+
+          if (nextOffset <= offset) {
+            console.warn(
+              'Pawn Include Index вернул некорректное смещение страницы.'
+            );
+
+            break;
+          }
+
+          offset = nextOffset;
+        }
+
+        if (
+          !requestActive ||
+          requestRevision !== includeRequestRevision
+        ) {
           return;
         }
 
-        includeSymbols = page.items.filter(
-          isPawnIncludeSymbol
-        );
-      })
-      .catch((error: unknown) => {
-        if (!requestActive) {
+        // Дополнительная проверка URI на Frontend.
+        includeSymbols = collected.filter(isPawnIncludeSymbol);
+
+      } catch (error: unknown) {
+        if (
+          !requestActive ||
+          requestRevision !== includeRequestRevision
+        ) {
           return;
         }
 
@@ -444,15 +509,51 @@
           error instanceof Error
             ? error.message
             : String(error);
-      })
-      .finally(() => {
-        if (requestActive) {
+
+      } finally {
+        if (
+          requestActive &&
+          requestRevision === includeRequestRevision
+        ) {
           includeLoading = false;
         }
+      }
+    };
+
+    // Первичная загрузка при открытии ContextMenu.
+    void reloadIncludes();
+
+    // Обновление после изменения Pawn Workspace.
+    void listen(
+      'pawn-workspace-updated',
+      () => {
+        if (requestActive) {
+          void reloadIncludes();
+        }
+      }
+    )
+      .then((dispose) => {
+        if (requestActive) {
+          unlisten = dispose;
+        } else {
+          dispose();
+        }
+      })
+      .catch((error: unknown) => {
+        // Не ломаем уже загруженный список из-за ошибки подписки.
+        console.warn(
+          'Не удалось подписаться на обновления Pawn Workspace:',
+          error
+        );
       });
 
+    // Убираем подписку при закрытии меню или смене поискового запроса.
     return () => {
       requestActive = false;
+
+      includeRequestRevision++;
+
+      unlisten?.();
     };
   });
 
@@ -473,9 +574,11 @@
     for (const symbol of includeSymbols) {
       const symbolKind = getIncludeSymbolKind(symbol.kind);
 
+      // Forward также содержит вызываемую Function Signature.
       if (
         symbolKind !== 'Native' &&
-        symbolKind !== 'Function'
+        symbolKind !== 'Function' &&
+        symbolKind !== 'Forward'
       ) {
         continue;
       }
@@ -549,7 +652,8 @@
 
     if (
       kind !== 'Native' &&
-      kind !== 'Function'
+      kind !== 'Function' &&
+      kind !== 'Forward'
     ) {
       return;
     }
@@ -862,7 +966,9 @@
                 type="button"
                 class="item include-item"
                 class:include-native={symbolKind === 'Native'}
-                class:include-function={symbolKind === 'Function'}
+                class:include-function={
+                  symbolKind === 'Function' || symbolKind === 'Forward'
+                }
                 onclick={() => placeIncludeSymbol(symbol)}
                 title={symbol.detail ?? symbol.name}
               >
@@ -876,7 +982,11 @@
                 </span>
 
                 <span class="type-tag">
-                  {symbolKind === 'Native' ? 'NATIVE' : 'FUNCTION'}
+                  {symbolKind === 'Native'
+                    ? 'NATIVE'
+                    : symbolKind === 'Forward'
+                      ? 'FORWARD'
+                      : 'FUNCTION'}
                 </span>
               </button>
             {/each}

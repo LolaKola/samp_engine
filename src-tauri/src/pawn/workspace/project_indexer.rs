@@ -764,6 +764,28 @@ impl PawnProjectIndexer {
         )
     }
 
+    /// Возвращает страницу вызываемых Pawn-функций из .inc.
+    ///
+    /// Индексация не запускается повторно:
+    /// используем уже построенный Workspace Symbol Index.
+    pub fn search_include_callable_symbols(
+        &self,
+        query: &str,
+        offset: usize,
+        limit: usize,
+    ) -> (Vec<super::WorkspaceSymbol>, usize) {
+        let (symbols, total) = self.workspace.search_include_callable_symbols(
+            query,
+            offset,
+            limit,
+        );
+
+        (
+            symbols.into_iter().cloned().collect(),
+            total,
+        )
+    }
+
     // ========================================================================
     // INTERNAL
     // ========================================================================

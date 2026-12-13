@@ -599,6 +599,59 @@ pub fn pawn_workspace_search_include_symbols(
     })
 }
 
+/// Постраничный поиск вызываемых Pawn-функций из .inc.
+///
+/// В отличие от общего Include поиска:
+/// - Native;
+/// - Function;
+/// - Forward.
+///
+/// Фильтрация выполняется в Rust до пагинации.
+/// Поэтому Frontend не теряет функции среди первых 250 переменных,
+/// макросов и констант.
+#[tauri::command]
+pub fn pawn_workspace_search_include_callable_symbols(
+    query: String,
+    offset: Option<usize>,
+    limit: Option<usize>,
+    state: State<'_, AppState>,
+) -> Result<PawnWorkspaceIncludeSymbolsPageDto, String> {
+    let indexer = state
+        .inner()
+        .pawn_workspace_indexer()?;
+
+    let indexer = indexer
+        .lock()
+        .map_err(|error| error.to_string())?;
+
+    let offset = offset.unwrap_or(0);
+
+    let limit = limit
+        .unwrap_or(250)
+        .clamp(1, 500);
+
+    let (symbols, total) = indexer.search_include_callable_symbols(
+        &query,
+        offset,
+        limit,
+    );
+
+    let items = symbols
+        .iter()
+        .map(pawn_workspace_symbol_to_dto)
+        .collect::<Vec<_>>();
+
+    let next_offset = offset.saturating_add(items.len());
+
+    Ok(PawnWorkspaceIncludeSymbolsPageDto {
+        items,
+        offset,
+        limit,
+        total,
+        has_more: next_offset < total,
+    })
+}
+
 /// Открывает Pawn-документ в текущем Workspace.
 ///
 /// Передаёт текст редактора в Workspace и регистрирует его версию.
