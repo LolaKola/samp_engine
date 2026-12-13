@@ -210,8 +210,36 @@
 
   let panning = false;
   let panStart = { x: 0, y: 0, camX: 0, camY: 0 };
+
+  // ========================================================================
+  // NODE DRAGGING
+  // ========================================================================
+
   let dragging = false;
-  let dragStart = { x: 0, y: 0 };
+
+  // Координаты мыши в момент начала перетаскивания.
+  let dragPointerOrigin = {
+    x: 0,
+    y: 0
+  };
+
+  // Начальные координаты опорной ноды выделенной группы.
+  let dragAnchorOrigin = {
+    x: 0,
+    y: 0
+  };
+
+  // Смещение, которое уже применено к выделенным нодам.
+  let dragApplied = {
+    x: 0,
+    y: 0
+  };
+
+  // Zoom фиксируется на начале операции.
+  let dragOriginZoom = 1;
+
+  // Набор нод, перемещаемых в текущей операции.
+  let draggedNodeIds = new Set<string>();
 
   let dragHistoryActive = false;
 
@@ -635,23 +663,96 @@
       });
       return;
     }
-    if (dragging && $selectedNodeIds.size) {
-      const dx = (e.clientX - dragStart.x) / cam.zoom;
-      const dy = (e.clientY - dragStart.y) / cam.zoom;
-      dragStart = { x: e.clientX, y: e.clientY };
-      moveNodes($selectedNodeIds, dx, dy);
+
+    // ========================================================================
+    // MOVE SELECTED NODES
+    // ========================================================================
+
+    if (dragging && draggedNodeIds.size > 0) {
+      // Получаем полное смещение от исходного положения мыши.
+      // Используем Zoom, сохранённый в момент начала перетаскивания.
+      const rawDx =
+        (e.clientX - dragPointerOrigin.x) / dragOriginZoom;
+
+      const rawDy =
+        (e.clientY - dragPointerOrigin.y) / dragOriginZoom;
+
+      const canvasSettings = $appSettings.blueprintCanvas;
+
+      let nextDx = rawDx;
+      let nextDy = rawDy;
+
+      // ---------------------------------------------------------------
+      // SNAP TO GRID
+      // ---------------------------------------------------------------
+
+      if (canvasSettings.snapToGrid) {
+        const gridSize = Math.max(
+          1,
+          canvasSettings.gridSize
+        );
+
+        // Определяем целевую позицию опорной ноды.
+        // Остальные ноды получают такое же смещение,
+        // поэтому структура выделенной группы не деформируется.
+        const snappedX =
+          Math.round(
+            (dragAnchorOrigin.x + rawDx) / gridSize
+          ) * gridSize;
+
+        const snappedY =
+          Math.round(
+            (dragAnchorOrigin.y + rawDy) / gridSize
+          ) * gridSize;
+
+        nextDx = snappedX - dragAnchorOrigin.x;
+        nextDy = snappedY - dragAnchorOrigin.y;
+      }
+
+      // moveNodes принимает относительное смещение.
+      // Вычитаем уже применённое, чтобы не накапливать ошибку.
+      const deltaX = nextDx - dragApplied.x;
+      const deltaY = nextDy - dragApplied.y;
+
+      if (
+        Math.abs(deltaX) > 0.0001 ||
+        Math.abs(deltaY) > 0.0001
+      ) {
+        moveNodes(
+          draggedNodeIds,
+          deltaX,
+          deltaY
+        );
+      }
+
+      dragApplied = {
+        x: nextDx,
+        y: nextDy
+      };
     }
+
     if ($linking) {
       linking.update((l) => (l ? { ...l, mouseX: e.clientX, mouseY: e.clientY } : null));
     }
   }
 
-  function onPointerUp() {
+  /**
+   * Завершает перемещение и фиксирует одну Undo-транзакцию.
+   */
+  function onPointerUp(): void {
     panning = false;
     dragging = false;
 
+    draggedNodeIds = new Set<string>();
+
+    dragApplied = {
+      x: 0,
+      y: 0
+    };
+
     if (dragHistoryActive) {
       dragHistoryActive = false;
+
       endVisualHistoryTransaction();
     }
   }
@@ -739,16 +840,54 @@
     ctx = null;
   }
 
-  function startDrag(e: MouseEvent) {
-    if (e.button !== 0) return;
+  /**
+   * Начинает перемещение ноды или группы выделенных нод.
+   *
+   * Опорная нода нужна для группового Snap To Grid:
+   * все остальные узлы сохраняют исходное взаимное расположение.
+   */
+  function startDrag(
+    e: MouseEvent,
+    node: GNode
+  ): void {
+    if (e.button !== 0) {
+      return;
+    }
 
+    // Одна операция перемещения должна создавать одну Undo-запись.
     if (!dragHistoryActive) {
       beginVisualHistoryTransaction();
       dragHistoryActive = true;
     }
 
+    // Если нода входит в выделение, перемещаем всю группу.
+    // Если Shift-клик снял выделение с неё, перемещаем только эту ноду.
+    draggedNodeIds = $selectedNodeIds.has(node.id)
+      ? new Set($selectedNodeIds)
+      : new Set([node.id]);
+
+    // Выбираем первую существующую ноду группы в активном графе.
+    const anchorNode =
+      graph.nodes.find((item) => draggedNodeIds.has(item.id)) ?? node;
+
+    dragPointerOrigin = {
+      x: e.clientX,
+      y: e.clientY
+    };
+
+    dragAnchorOrigin = {
+      x: anchorNode.x,
+      y: anchorNode.y
+    };
+
+    dragOriginZoom = Math.max(cam.zoom, 0.25);
+
+    dragApplied = {
+      x: 0,
+      y: 0
+    };
+
     dragging = true;
-    dragStart = { x: e.clientX, y: e.clientY };
   }
 
   function pinDown(
@@ -1699,7 +1838,13 @@
   </div>
 
   <div class="world" style="transform: translate({cam.x}px, {cam.y}px) scale({cam.zoom})">
-    <div class="grid"></div>
+
+    <!-- Размер визуальной сетки соответствует настройке Blueprint Canvas. -->
+    <div
+      class="grid"
+      style={`background-size: ${$appSettings.blueprintCanvas.gridSize}px ${$appSettings.blueprintCanvas.gridSize}px;`}
+    ></div>
+
     <svg class="wires">
       {#each graph.connections as connection (connection.id)}
         {@const from = graph.nodes.find(
@@ -1779,7 +1924,7 @@
         selected={$selectedNodeIds.has(node.id)}
         diagnostics={diagnosticsByNode.get(node.id) ?? []}
         onSelect={(e) => selectNode(node, e)}
-        onDragStart={startDrag}
+        onDragStart={(event) => startDrag(event, node)}
         onPinDown={(e, pin) => pinDown(e, node, pin)}
         onOpenFunction={(fnId) => focusFunction(fnId)}
       />
@@ -1969,18 +2114,26 @@
     height: 1px;
     transform-origin: 0 0;
   }
+
   .grid {
     position: absolute;
-    left: -4000px;
-    top: -4000px;
-    width: 8000px;
-    height: 8000px;
+
+    /* 6144 делится на все доступные размеры сетки. */
+    left: -6144px;
+    top: -6144px;
+
+    width: 12288px;
+    height: 12288px;
+
     background-image:
       linear-gradient(rgba(255, 122, 47, 0.035) 1px, transparent 1px),
       linear-gradient(90deg, rgba(255, 122, 47, 0.035) 1px, transparent 1px);
+
     background-size: 24px 24px;
+
     pointer-events: none;
   }
+
   .wires {
     position: absolute;
 

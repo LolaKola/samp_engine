@@ -133,6 +133,33 @@ export const DEFAULT_BLUEPRINT_NODE_SETTINGS: BlueprintNodeSettings = {
 // APPLICATION SETTINGS
 // ============================================================================
 
+
+/**
+ * Настройки поведения Blueprint Canvas.
+ *
+ * Эти параметры являются настройками приложения,
+ * а не частью данных VisualProject.
+ */
+export type BlueprintCanvasSettings = {
+  // При включении позиции нод привязываются к координатной сетке.
+  snapToGrid: boolean;
+
+  // Размер одного шага сетки в мировых координатах.
+  gridSize: number;
+};
+
+/**
+ * Настройки Canvas по умолчанию.
+ *
+ * Свободное перемещение включено по умолчанию:
+ * snapToGrid = false.
+ */
+export const DEFAULT_BLUEPRINT_CANVAS_SETTINGS: BlueprintCanvasSettings = {
+  snapToGrid: false,
+  gridSize: 24
+};
+
+
 export type AppSettings = {
   gta_sa_path: string;
 
@@ -141,6 +168,9 @@ export type AppSettings = {
   blueprintWires: BlueprintWireSettings;
 
   blueprintNodes: BlueprintNodeSettings;
+
+  // Поведение Blueprint Canvas и перемещение нод.
+  blueprintCanvas: BlueprintCanvasSettings;
 };
 
 const SETTINGS_KEY = 'samp_engine_app_settings';
@@ -300,6 +330,41 @@ function normalizeBlueprintNodeSettings(
   };
 }
 
+/**
+ * Проверяет настройки поведения Blueprint Canvas.
+ *
+ * Поддерживает старые версии настроек, в которых blueprintCanvas
+ * ещё отсутствовал.
+ */
+function normalizeBlueprintCanvasSettings(
+  value: unknown
+): BlueprintCanvasSettings {
+  const source =
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value)
+      ? value as Partial<BlueprintCanvasSettings>
+      : {};
+
+  const allowedGridSizes = [12, 16, 24, 32, 48, 64];
+
+  const gridSize =
+    typeof source.gridSize === 'number' &&
+    allowedGridSizes.includes(source.gridSize)
+      ? source.gridSize
+      : DEFAULT_BLUEPRINT_CANVAS_SETTINGS.gridSize;
+
+  return {
+    // Старые настройки приложения сохраняют свободное перемещение.
+    snapToGrid:
+      typeof source.snapToGrid === 'boolean'
+        ? source.snapToGrid
+        : DEFAULT_BLUEPRINT_CANVAS_SETTINGS.snapToGrid,
+
+    gridSize
+  };
+}
+
 // ============================================================================
 // LOAD SETTINGS
 // ============================================================================
@@ -337,6 +402,10 @@ function loadSettings(): AppSettings {
 
           blueprintNodes: normalizeBlueprintNodeSettings(
             stored.blueprintNodes
+          ),
+
+          blueprintCanvas: normalizeBlueprintCanvasSettings(
+            stored.blueprintCanvas
           )
         };
       }
@@ -359,6 +428,10 @@ function loadSettings(): AppSettings {
 
     blueprintNodes: {
       ...DEFAULT_BLUEPRINT_NODE_SETTINGS
+    },
+
+    blueprintCanvas: {
+      ...DEFAULT_BLUEPRINT_CANVAS_SETTINGS
     }
   };
 }

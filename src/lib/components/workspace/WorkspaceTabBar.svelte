@@ -444,10 +444,17 @@
                     ondragstart={(event) => handleDragStart(event, tabId)}
                     ondragend={handleDragEnd}
                 >
-                    <ModuleIcon
-                        size={14}
-                        strokeWidth={1.8}
-                    />
+
+                <ModuleIcon
+                    size={14}
+                    strokeWidth={1.8}
+                />
+
+                <!-- Название текущего модуля всегда отображается рядом с иконкой. -->
+                <span class="tab-title">
+                    {module.label}
+                </span>
+
                 {#if workspaceLayoutState.pinnedTabs.includes(tabId)}
                     <span
                         class="tab-pin-indicator"

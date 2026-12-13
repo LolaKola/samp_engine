@@ -1,14 +1,18 @@
 <script lang="ts">
   import {
-    appSettings,
-    DEFAULT_BLUEPRINT_WIRE_SETTINGS,
-    DEFAULT_BLUEPRINT_NODE_SETTINGS,
-    type BlueprintWireSettings,
-    type BlueprintNodeSettings
+      appSettings,
+      DEFAULT_BLUEPRINT_WIRE_SETTINGS,
+      DEFAULT_BLUEPRINT_NODE_SETTINGS,
+      DEFAULT_BLUEPRINT_CANVAS_SETTINGS,
+      type BlueprintWireSettings,
+      type BlueprintNodeSettings,
+      type BlueprintCanvasSettings
   } from '$lib/stores/app';
+
 
   import { open } from '@tauri-apps/plugin-dialog';
 
+  import LayoutGrid from '@lucide/svelte/icons/layout-grid';
   import FolderSearch from '@lucide/svelte/icons/folder-search';
   import Settings from '@lucide/svelte/icons/settings';
   import Gamepad2 from '@lucide/svelte/icons/gamepad-2';
@@ -96,6 +100,35 @@
   function resetBlueprintNodes(): void {
     updateBlueprintNodes({
       ...DEFAULT_BLUEPRINT_NODE_SETTINGS
+    });
+  }
+
+  /**
+   * Обновляет настройки перемещения нод.
+   *
+   * Остальные настройки приложения не затрагиваются.
+   */
+  function updateBlueprintCanvas(
+    patch: Partial<BlueprintCanvasSettings>
+  ): void {
+    appSettings.update((settings) => ({
+      ...settings,
+
+      blueprintCanvas: {
+        ...settings.blueprintCanvas,
+        ...patch
+      }
+    }));
+  }
+
+  /**
+   * Восстанавливает поведение Blueprint Canvas по умолчанию.
+   *
+   * По умолчанию привязка отключена.
+   */
+  function resetBlueprintCanvas(): void {
+    updateBlueprintCanvas({
+      ...DEFAULT_BLUEPRINT_CANVAS_SETTINGS
     });
   }
 </script>
@@ -330,6 +363,101 @@
           type="button"
           class="btn reset"
           onclick={resetBlueprintWires}
+        >
+          Сбросить настройки
+        </button>
+      </div>
+    </section>
+
+    <!-- ================================================================== -->
+    <!-- BLUEPRINT CANVAS MOVEMENT                                         -->
+    <!-- ================================================================== -->
+
+    <section class="card">
+      <div class="card-head">
+        <div class="cicon nodes">
+          <LayoutGrid size={16} />
+        </div>
+
+        <div>
+          <h3>Blueprint — перемещение нод</h3>
+
+          <p>
+            Управление позиционированием узлов на рабочей области.
+            Настройки применяются ко всем Blueprint-графам.
+          </p>
+        </div>
+      </div>
+
+      <div class="node-grid">
+
+        <!-- GRID SIZE -->
+        <label class="node-field">
+          <span>Размер сетки</span>
+
+          <select
+            value={$appSettings.blueprintCanvas.gridSize}
+            onchange={(e) =>
+              updateBlueprintCanvas({
+                gridSize: Number(e.currentTarget.value)
+              })}
+          >
+            <option value="12">12 px — очень мелкая</option>
+            <option value="16">16 px — мелкая</option>
+            <option value="24">24 px — стандартная</option>
+            <option value="32">32 px — средняя</option>
+            <option value="48">48 px — крупная</option>
+            <option value="64">64 px — очень крупная</option>
+          </select>
+
+          <small>
+            Интервал, на который будут перемещаться ноды
+            при включённой привязке.
+          </small>
+        </label>
+
+      </div>
+
+      <div class="node-toggle-grid">
+
+        <!-- SNAP TO GRID -->
+        <label class="node-toggle">
+          <input
+            type="checkbox"
+            checked={$appSettings.blueprintCanvas.snapToGrid}
+            onchange={(e) =>
+              updateBlueprintCanvas({
+                snapToGrid: e.currentTarget.checked
+              })}
+          />
+
+          <span>
+            <strong>Привязка к сетке</strong>
+
+            <small>
+              Автоматически выравнивать ноды при перемещении.
+              При выключении доступно свободное позиционирование.
+            </small>
+          </span>
+        </label>
+
+      </div>
+
+      <div class="node-footer">
+        <div class="node-status">
+          <span class="node-status-dot"></span>
+
+          {#if $appSettings.blueprintCanvas.snapToGrid}
+            Привязка включена · шаг {$appSettings.blueprintCanvas.gridSize} px
+          {:else}
+            Свободное перемещение включено
+          {/if}
+        </div>
+
+        <button
+          type="button"
+          class="btn reset"
+          onclick={resetBlueprintCanvas}
         >
           Сбросить настройки
         </button>
