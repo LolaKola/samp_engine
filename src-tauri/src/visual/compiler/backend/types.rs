@@ -626,6 +626,11 @@ mod tests {
         IrFunction {
             id: format!("fixture_{}", name),
             name,
+            // Тестовые ABI fixtures по умолчанию описывают Impure-функции.
+            pure: value
+                .get("pure")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
             inputs: parse_abi_pins(&value["inputs"], IrPinDirection::Input),
             outputs: parse_abi_pins(&value["outputs"], IrPinDirection::Output),
             local_variables: Vec::new(),
@@ -936,6 +941,8 @@ mod tests {
         let function = IrFunction {
             id: "fn_calculate".to_string(),
             name: "CalculateScore".to_string(),
+            // Тест проверяет обычную Impure-функцию.
+            pure: false,
 
             inputs: vec![IrPin {
                 id: "input_base".to_string(),
@@ -973,6 +980,9 @@ mod tests {
         let function = IrFunction {
             id: "fn_invalid".to_string(),
             name: "InvalidReturn".to_string(),
+            // Тестируемая функция не является Pure.
+            pure: false,
+
             inputs: Vec::new(),
 
             outputs: vec![IrPin {

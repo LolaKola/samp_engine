@@ -488,8 +488,11 @@ impl PawnExpressionEmitter {
                 "Vector2D",
             ),
 
+            // Native, внутренние Blueprint-функции и внешние Pawn-функции
+            // могут использоваться как источники Data Expression.
             IrOpcode::NativeCall { .. }
             | IrOpcode::FunctionCall { .. }
+            | IrOpcode::ExternalFunctionCall { .. }
             | IrOpcode::GetPlayerName => {
                 let prelude = self.emit_call_operation(&operation.id)?;
 
@@ -1108,14 +1111,33 @@ impl PawnExpressionEmitter {
         }
 
         let result = match &operation.opcode {
-            IrOpcode::NativeCall { symbol } => self.emit_native_call(&operation, symbol),
+            // Встроенные Pawn native-функции.
+            IrOpcode::NativeCall { symbol } => {
+                self.emit_native_call(&operation, symbol)
+            }
 
+            // Функции, созданные внутри Blueprint-проекта.
             IrOpcode::FunctionCall {
                 function_id,
                 symbol,
-            } => self.emit_function_call(&operation, function_id.as_deref(), symbol),
+            } => {
+                self.emit_function_call(
+                    &operation,
+                    function_id.as_deref(),
+                    symbol,
+                )
+            }
 
-            IrOpcode::GetPlayerName => self.emit_get_player_name(&operation),
+            // Обычные Pawn-функции, найденные в подключённых .inc.
+            // Они не имеют Function ID внутри Blueprint-проекта.
+            IrOpcode::ExternalFunctionCall { symbol } => {
+                self.emit_external_function_call(&operation, symbol)
+            }
+
+            // Специальная встроенная функция получения имени игрока.
+            IrOpcode::GetPlayerName => {
+                self.emit_get_player_name(&operation)
+            }
 
             _ => Err(self.operation_diagnostic(
                 &operation,

@@ -648,6 +648,9 @@
 
 <div
   class="menu"
+  role="menu"
+  aria-label="Blueprint node menu"
+  tabindex="-1"
   bind:this={menuElement}
   style={`left: ${menuPosition.x}px; top: ${menuPosition.y}px;`}
   onkeydown={handleMenuKeydown}
@@ -1298,12 +1301,14 @@
     text-transform: none;
   }
 
-  .include-item.native:hover {
+  /* Подсветка Native-функций из Pawn Includes. */
+  .include-item.include-native:hover {
     background: rgba(91, 156, 255, 0.2);
     color: #eaf3ff;
   }
 
-  .include-item.function:hover {
+  /* Подсветка обычных Pawn-функций из Pawn Includes. */
+  .include-item.include-function:hover {
     background: rgba(167, 139, 250, 0.2);
     color: #f0eaff;
   }
