@@ -914,38 +914,961 @@ fn atomic_write_resolved_file(destination: &Path, content: &[u8]) -> Result<(), 
 }
 
 // ============================================================================
-// SAFE PROJECT FILE WRITE
+// GENERATED ARTIFACT TRANSACTION JOURNAL
 // ============================================================================
 
-/// Разрешает относительный путь внутри проекта
-/// и выполняет атомарную замену файла.
-fn atomic_write_project_file(
-    root: &Path,
-    relative_path: &str,
-    content: &[u8],
-) -> Result<(), String> {
-    let destination = resolve_project_file_path(root, relative_path, true)?;
+const GENERATED_ARTIFACT_TRANSACTION_FILE: &str =
+    ".samp_engine/generated-artifacts.transaction.json";
+const GENERATED_ARTIFACT_COMMIT_MARKER_FILE: &str =
+    ".samp_engine/generated-artifacts.transaction.commit";
 
-    atomic_write_resolved_file(&destination, content)
+const GENERATED_ARTIFACT_COMMIT_MARKER_CONTENT: &[u8] = b"SAMP_ENGINE_GENERATED_ARTIFACT_COMMIT_V1";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ProjectTransactionPhase {
+    Prepared,
+    Committed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectTransactionEntry {
+    target: String,
+    temporary: String,
+    backup: String,
+    had_destination: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectTransactionJournal {
+    version: u32,
+    phase: ProjectTransactionPhase,
+    entries: Vec<ProjectTransactionEntry>,
+}
+
+// ============================================================================
+// TRANSACTION PATHS
+// ============================================================================
+
+fn ensure_project_metadata_directory(root: &Path) -> Result<PathBuf, String> {
+    let directory = root.join(".samp_engine");
+
+    match fs::symlink_metadata(&directory) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err(".samp_engine должна быть обычной директорией".into());
+            }
+        }
+
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(&directory)
+                .map_err(|error| format!("Не удалось создать .samp_engine: {error}"))?;
+        }
+
+        Err(error) => {
+            return Err(format!("Не удалось проверить .samp_engine: {error}"));
+        }
+    }
+
+    Ok(directory)
+}
+
+fn transaction_relative_path(root: &Path, path: &Path) -> Result<String, String> {
+    let relative = path.strip_prefix(root).map_err(|_| {
+        format!(
+            "Путь транзакции находится за пределами проекта: {}",
+            path.display()
+        )
+    })?;
+
+    relative.to_str().map(str::to_string).ok_or_else(|| {
+        format!(
+            "Путь транзакции содержит некорректные символы: {}",
+            path.display()
+        )
+    })
+}
+
+fn transaction_journal_path(root: &Path) -> Result<PathBuf, String> {
+    let canonical_root = canonical_project_root(root)?;
+
+    ensure_project_metadata_directory(&canonical_root)?;
+
+    resolve_project_file_path(&canonical_root, GENERATED_ARTIFACT_TRANSACTION_FILE, true)
+}
+
+// ============================================================================
+// ATOMIC TRANSACTION MARKER FILES
+// ============================================================================
+
+fn transaction_commit_marker_path(root: &Path) -> Result<PathBuf, String> {
+    let canonical_root = canonical_project_root(root)?;
+
+    ensure_project_metadata_directory(&canonical_root)?;
+
+    resolve_project_file_path(&canonical_root, GENERATED_ARTIFACT_COMMIT_MARKER_FILE, true)
+}
+
+/// Устанавливает новый Journal.
+///
+/// Journal создаётся один раз, до изменения оригинальных файлов.
+/// Сначала полностью записывается временный файл, затем выполняется rename.
+///
+/// Существующий Journal никогда не перезаписывается:
+/// сначала должен завершиться recovery предыдущей транзакции.
+fn write_transaction_journal(
+    root: &Path,
+    journal: &ProjectTransactionJournal,
+) -> Result<(), String> {
+    let canonical_root = canonical_project_root(root)?;
+
+    let journal_path = transaction_journal_path(&canonical_root)?;
+
+    if transaction_file_exists(&journal_path)? {
+        return Err("Нельзя создать новый Transaction Journal: предыдущий ещё существует".into());
+    }
+
+    let content = serde_json::to_vec_pretty(journal)
+        .map_err(|error| format!("Не удалось сериализовать Transaction Journal: {error}"))?;
+
+    let parent = journal_path
+        .parent()
+        .ok_or_else(|| "Не удалось определить директорию Transaction Journal".to_string())?;
+
+    let write_id = NEXT_ATOMIC_WRITE_ID.fetch_add(1, Ordering::Relaxed);
+
+    let temporary = parent.join(format!(
+        ".generated-artifacts-journal.{}.{}.tmp",
+        std::process::id(),
+        write_id
+    ));
+
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(|error| format!("Не удалось создать временный Journal: {error}"))?;
+
+    if let Err(error) = file.write_all(&content).and_then(|_| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&temporary);
+
+        return Err(format!(
+            "Не удалось подготовить Transaction Journal: {error}"
+        ));
+    }
+
+    drop(file);
+
+    if let Err(error) = fs::rename(&temporary, &journal_path) {
+        let _ = fs::remove_file(&temporary);
+
+        return Err(format!(
+            "Не удалось установить Transaction Journal: {error}"
+        ));
+    }
+
+    Ok(())
+}
+
+/// Создаёт отдельный Commit Marker.
+///
+/// Marker появляется только после успешной установки всех файлов
+/// и прохождения контрольной проверки.
+///
+/// До появления Marker любая незавершённая транзакция откатывается.
+fn write_transaction_commit_marker(root: &Path) -> Result<(), String> {
+    let marker_path = transaction_commit_marker_path(root)?;
+
+    if transaction_file_exists(&marker_path)? {
+        return Err("Commit Marker уже существует. Сначала требуется recovery".into());
+    }
+
+    let parent = marker_path
+        .parent()
+        .ok_or_else(|| "Не удалось определить директорию Commit Marker".to_string())?;
+
+    let write_id = NEXT_ATOMIC_WRITE_ID.fetch_add(1, Ordering::Relaxed);
+
+    let temporary = parent.join(format!(
+        ".generated-artifacts-commit.{}.{}.tmp",
+        std::process::id(),
+        write_id
+    ));
+
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(|error| format!("Не удалось создать временный Commit Marker: {error}"))?;
+
+    if let Err(error) = file
+        .write_all(GENERATED_ARTIFACT_COMMIT_MARKER_CONTENT)
+        .and_then(|_| file.sync_all())
+    {
+        drop(file);
+        let _ = fs::remove_file(&temporary);
+
+        return Err(format!("Не удалось подготовить Commit Marker: {error}"));
+    }
+
+    drop(file);
+
+    if let Err(error) = fs::rename(&temporary, &marker_path) {
+        let _ = fs::remove_file(&temporary);
+
+        return Err(format!("Не удалось установить Commit Marker: {error}"));
+    }
+
+    Ok(())
+}
+
+/// Проверяет, подтверждена ли транзакция отдельным Commit Marker.
+fn transaction_has_commit_marker(root: &Path) -> Result<bool, String> {
+    let marker_path = transaction_commit_marker_path(root)?;
+
+    if !transaction_file_exists(&marker_path)? {
+        return Ok(false);
+    }
+
+    let content = fs::read(&marker_path)
+        .map_err(|error| format!("Не удалось прочитать Commit Marker: {error}"))?;
+
+    Ok(content == GENERATED_ARTIFACT_COMMIT_MARKER_CONTENT)
+}
+
+fn remove_transaction_commit_marker(root: &Path) -> Result<(), String> {
+    let marker_path = transaction_commit_marker_path(root)?;
+
+    remove_regular_transaction_file(&marker_path)
+}
+
+fn remove_transaction_journal(root: &Path) -> Result<(), String> {
+    let canonical_root = canonical_project_root(root)?;
+
+    let journal_path =
+        resolve_project_file_path(&canonical_root, GENERATED_ARTIFACT_TRANSACTION_FILE, true)?;
+
+    remove_regular_transaction_file(&journal_path)
+}
+
+// ============================================================================
+// TRANSACTION FILE HELPERS
+// ============================================================================
+
+fn remove_regular_transaction_file(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                return Err(format!(
+                    "Файл транзакции не является обычным файлом: {}",
+                    path.display()
+                ));
+            }
+
+            fs::remove_file(path).map_err(|error| {
+                format!(
+                    "Не удалось удалить файл транзакции {}: {error}",
+                    path.display()
+                )
+            })
+        }
+
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+
+        Err(error) => Err(format!(
+            "Не удалось проверить файл транзакции {}: {error}",
+            path.display()
+        )),
+    }
+}
+
+fn transaction_file_exists(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                return Err(format!(
+                    "Путь транзакции не является обычным файлом: {}",
+                    path.display()
+                ));
+            }
+
+            Ok(true)
+        }
+
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+
+        Err(error) => Err(format!(
+            "Не удалось проверить файл транзакции {}: {error}",
+            path.display()
+        )),
+    }
+}
+
+// ============================================================================
+// TRANSACTION STAGING
+// ============================================================================
+
+struct StagedProjectWrite {
+    destination: PathBuf,
+    temporary: PathBuf,
+    backup: PathBuf,
+
+    had_destination: bool,
+    backup_created: bool,
+    installed: bool,
+}
+
+fn cleanup_staged_project_writes(staged: &[StagedProjectWrite]) {
+    for entry in staged {
+        let _ = remove_regular_transaction_file(&entry.temporary);
+    }
+}
+
+// ============================================================================
+// TRANSACTION ROLLBACK
+// ============================================================================
+
+/// Откатывает изменения в обратном порядке.
+///
+/// Приоритет:
+/// 1. Удалить установленную новую версию.
+/// 2. Вернуть оригинальный backup.
+/// 3. Удалить оставшиеся временные файлы.
+///
+/// Ошибки восстановления не скрываются.
+/// Journal остаётся на диске для повторного recovery.
+fn rollback_project_writes(staged: &mut [StagedProjectWrite]) -> Vec<String> {
+    let mut errors = Vec::new();
+
+    for entry in staged.iter_mut().rev() {
+        if entry.installed {
+            match remove_regular_transaction_file(&entry.destination) {
+                Ok(()) => {
+                    entry.installed = false;
+                }
+
+                Err(error) => {
+                    errors.push(error);
+                }
+            }
+        }
+
+        if entry.backup_created {
+            match fs::rename(&entry.backup, &entry.destination) {
+                Ok(()) => {
+                    entry.backup_created = false;
+                }
+
+                Err(error) => {
+                    errors.push(format!(
+                        "Не удалось восстановить backup {}: {error}",
+                        entry.destination.display()
+                    ));
+                }
+            }
+        }
+
+        if let Err(error) = remove_regular_transaction_file(&entry.temporary) {
+            errors.push(error);
+        }
+    }
+
+    errors
+}
+
+fn transaction_failure_message(reason: String, rollback_errors: Vec<String>) -> String {
+    if rollback_errors.is_empty() {
+        return format!("Транзакция отменена. Предыдущая версия файлов восстановлена. {reason}");
+    }
+
+    format!(
+        "Ошибка транзакции: {reason}. \
+         Recovery Journal сохранён для повторного восстановления. \
+         Ошибки rollback: {}",
+        rollback_errors.join("; ")
+    )
+}
+
+fn abort_project_transaction(
+    root: &Path,
+    journal_path: &Path,
+    staged: &mut [StagedProjectWrite],
+    reason: String,
+) -> String {
+    let mut rollback_errors = rollback_project_writes(staged);
+
+    if rollback_errors.is_empty() {
+        if let Err(error) = remove_transaction_commit_marker(root) {
+            rollback_errors.push(error);
+        }
+
+        if rollback_errors.is_empty() {
+            if let Err(error) = remove_regular_transaction_file(journal_path) {
+                rollback_errors.push(error);
+            }
+        }
+    }
+
+    let _ = root;
+
+    transaction_failure_message(reason, rollback_errors)
+}
+
+// ============================================================================
+// TRANSACTION RECOVERY
+// ============================================================================
+
+/// Восстанавливает незавершённую транзакцию Generated Artifact Bundle.
+///
+/// Prepared:
+/// - транзакция не была подтверждена;
+/// - возвращаем прежние файлы из backup;
+/// - удаляем новые файлы и временные данные.
+///
+/// Committed:
+/// - транзакция уже прошла проверку;
+/// - новые файлы сохраняем;
+/// - удаляем оставшиеся backup/temp.
+///
+/// Функция идемпотентна: повторный запуск после частичного recovery
+/// безопасен.
+pub fn recover_generated_artifact_transaction(root: &Path) -> Result<(), String> {
+    let canonical_root = canonical_project_root(root)?;
+
+    let metadata_dir = canonical_root.join(".samp_engine");
+
+    match fs::symlink_metadata(&metadata_dir) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err(".samp_engine должна быть обычной директорией".into());
+            }
+        }
+
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(());
+        }
+
+        Err(error) => {
+            return Err(format!("Не удалось проверить .samp_engine: {error}"));
+        }
+    }
+
+    let journal_candidate = canonical_root.join(GENERATED_ARTIFACT_TRANSACTION_FILE);
+
+    match fs::symlink_metadata(&journal_candidate) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                return Err("Transaction Journal должен быть обычным файлом".into());
+            }
+        }
+
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(());
+        }
+
+        Err(error) => {
+            return Err(format!("Не удалось проверить Transaction Journal: {error}"));
+        }
+    }
+
+    let journal_path =
+        resolve_project_file_path(&canonical_root, GENERATED_ARTIFACT_TRANSACTION_FILE, false)?;
+
+    let journal_exists = transaction_file_exists(&journal_path)?;
+
+    if !journal_exists {
+        return Ok(());
+    }
+
+    let journal_content = fs::read(&journal_path)
+        .map_err(|error| format!("Не удалось прочитать Transaction Journal: {error}"))?;
+
+    let journal: ProjectTransactionJournal =
+        serde_json::from_slice(&journal_content).map_err(|error| {
+            format!(
+                "Transaction Journal повреждён. \
+                 Автоматическое восстановление остановлено: {error}"
+            )
+        })?;
+
+    if journal.version != 1 {
+        return Err(format!(
+            "Неподдерживаемая версия Transaction Journal: {}",
+            journal.version
+        ));
+    }
+
+    if journal.entries.is_empty() {
+        return Err("Transaction Journal не содержит записей".into());
+    }
+
+    // ------------------------------------------------------------------------
+    // COMMITTED TRANSACTION
+    // ------------------------------------------------------------------------
+    //
+    // Commit marker уже записан.
+    // Новые файлы не откатываются.
+    //
+
+    let committed = journal.phase == ProjectTransactionPhase::Committed
+        || transaction_has_commit_marker(&canonical_root)?;
+
+    if committed {
+        for entry in &journal.entries {
+            let temporary = resolve_project_file_path(&canonical_root, &entry.temporary, true)?;
+
+            let backup = resolve_project_file_path(&canonical_root, &entry.backup, true)?;
+
+            remove_regular_transaction_file(&temporary)?;
+            remove_regular_transaction_file(&backup)?;
+        }
+
+        remove_transaction_journal(&canonical_root)?;
+
+        remove_transaction_commit_marker(&canonical_root)?;
+
+        return Ok(());
+    }
+
+    // ------------------------------------------------------------------------
+    // PREPARED TRANSACTION
+    // ------------------------------------------------------------------------
+    //
+    // Commit marker отсутствует.
+    // Поэтому возвращаем предыдущую версию.
+    //
+
+    for entry in journal.entries.iter().rev() {
+        let destination = resolve_project_file_path(&canonical_root, &entry.target, true)?;
+
+        let temporary = resolve_project_file_path(&canonical_root, &entry.temporary, true)?;
+
+        let backup = resolve_project_file_path(&canonical_root, &entry.backup, true)?;
+
+        let backup_exists = transaction_file_exists(&backup)?;
+
+        if backup_exists {
+            // Старый файл уже перемещён в backup.
+            // Убираем возможную новую версию и возвращаем оригинал.
+
+            remove_regular_transaction_file(&destination)?;
+
+            fs::rename(&backup, &destination).map_err(|error| {
+                format!(
+                    "Не удалось восстановить {} из backup: {error}",
+                    destination.display()
+                )
+            })?;
+        } else if !entry.had_destination {
+            // До транзакции файла не существовало.
+            // Значит, если он появился, это новая версия транзакции.
+
+            remove_regular_transaction_file(&destination)?;
+        } else {
+            // Старый файл должен остаться на прежнем месте,
+            // если операция backup ещё не успела выполниться.
+
+            if !transaction_file_exists(&destination)? {
+                return Err(format!(
+                    "Невозможно восстановить {}: отсутствуют и оригинал, и backup",
+                    destination.display()
+                ));
+            }
+        }
+
+        remove_regular_transaction_file(&temporary)?;
+    }
+
+    remove_transaction_commit_marker(&canonical_root)?;
+
+    remove_transaction_journal(&canonical_root)?;
+
+    Ok(())
+}
+
+// ============================================================================
+// TRANSACTIONAL PROJECT FILE WRITE
+// ============================================================================
+
+/// Основной интерфейс транзакционной записи.
+fn write_project_files_transactionally<F>(
+    root: &Path,
+    writes: Vec<(String, Vec<u8>)>,
+    verify: F,
+) -> Result<(), String>
+where
+    F: FnOnce() -> Result<(), String>,
+{
+    write_project_files_transactionally_with_hook(root, writes, None, verify)
+}
+
+/// Внутренняя реализация транзакционной записи.
+///
+/// fail_after_installs применяется только регрессионными тестами.
+fn write_project_files_transactionally_with_hook<F>(
+    root: &Path,
+    writes: Vec<(String, Vec<u8>)>,
+    fail_after_installs: Option<usize>,
+    verify: F,
+) -> Result<(), String>
+where
+    F: FnOnce() -> Result<(), String>,
+{
+    if writes.is_empty() {
+        return Err("Транзакция не содержит файлов".into());
+    }
+
+    let canonical_root = canonical_project_root(root)?;
+
+    // На случай предыдущей ошибки, не давшей завершить recovery.
+    recover_generated_artifact_transaction(&canonical_root)?;
+
+    let journal_path = transaction_journal_path(&canonical_root)?;
+
+    let mut staged = Vec::<StagedProjectWrite>::with_capacity(writes.len());
+
+    let mut journal_entries = Vec::<ProjectTransactionEntry>::with_capacity(writes.len());
+
+    let mut path_identities = Vec::<String>::with_capacity(writes.len());
+
+    // ------------------------------------------------------------------------
+    // PHASE 1 — PREFLIGHT + STAGING
+    // ------------------------------------------------------------------------
+    //
+    // Ни один оригинальный файл на этом этапе не изменяется.
+    //
+
+    for (relative_path, content) in writes {
+        let identity = project_path_identity(&relative_path);
+
+        if path_identities.contains(&identity) {
+            cleanup_staged_project_writes(&staged);
+
+            return Err(format!("Повторный путь в транзакции: {relative_path}"));
+        }
+
+        path_identities.push(identity);
+
+        let destination = match resolve_project_file_path(&canonical_root, &relative_path, true) {
+            Ok(path) => path,
+
+            Err(error) => {
+                cleanup_staged_project_writes(&staged);
+                return Err(error);
+            }
+        };
+
+        let parent = match destination.parent() {
+            Some(parent) if parent.is_dir() => parent,
+
+            _ => {
+                cleanup_staged_project_writes(&staged);
+
+                return Err(format!(
+                    "Директория файла отсутствует: {}",
+                    destination.display()
+                ));
+            }
+        };
+
+        let file_name = match destination.file_name().and_then(|name| name.to_str()) {
+            Some(name) => name,
+
+            None => {
+                cleanup_staged_project_writes(&staged);
+
+                return Err(format!("Некорректное имя файла: {}", destination.display()));
+            }
+        };
+
+        let had_destination = match fs::symlink_metadata(&destination) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() || !metadata.is_file() {
+                    cleanup_staged_project_writes(&staged);
+
+                    return Err(format!(
+                        "Целевой путь не является обычным файлом: {}",
+                        destination.display()
+                    ));
+                }
+
+                true
+            }
+
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+
+            Err(error) => {
+                cleanup_staged_project_writes(&staged);
+
+                return Err(format!(
+                    "Не удалось проверить {}: {error}",
+                    destination.display()
+                ));
+            }
+        };
+
+        let write_id = NEXT_ATOMIC_WRITE_ID.fetch_add(1, Ordering::Relaxed);
+
+        let temporary = parent.join(format!(
+            ".{file_name}.{}.{}.txn",
+            std::process::id(),
+            write_id
+        ));
+
+        let backup = parent.join(format!(
+            ".{file_name}.{}.{}.bak",
+            std::process::id(),
+            write_id
+        ));
+
+        let temporary_relative = match transaction_relative_path(&canonical_root, &temporary) {
+            Ok(path) => path,
+
+            Err(error) => {
+                cleanup_staged_project_writes(&staged);
+                return Err(error);
+            }
+        };
+
+        let backup_relative = match transaction_relative_path(&canonical_root, &backup) {
+            Ok(path) => path,
+
+            Err(error) => {
+                cleanup_staged_project_writes(&staged);
+                return Err(error);
+            }
+        };
+
+        let entry = StagedProjectWrite {
+            destination: destination.clone(),
+            temporary: temporary.clone(),
+            backup: backup.clone(),
+
+            had_destination,
+            backup_created: false,
+            installed: false,
+        };
+
+        // Регистрируем temp до записи.
+        staged.push(entry);
+
+        let mut temporary_file = match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+        {
+            Ok(file) => file,
+
+            Err(error) => {
+                cleanup_staged_project_writes(&staged);
+
+                return Err(format!(
+                    "Не удалось создать временный файл {}: {error}",
+                    temporary.display()
+                ));
+            }
+        };
+
+        if let Err(error) = temporary_file
+            .write_all(&content)
+            .and_then(|_| temporary_file.sync_all())
+        {
+            drop(temporary_file);
+
+            cleanup_staged_project_writes(&staged);
+
+            return Err(format!(
+                "Не удалось подготовить {}: {error}",
+                destination.display()
+            ));
+        }
+
+        drop(temporary_file);
+
+        journal_entries.push(ProjectTransactionEntry {
+            target: relative_path,
+            temporary: temporary_relative,
+            backup: backup_relative,
+            had_destination,
+        });
+    }
+
+    // ------------------------------------------------------------------------
+    // PHASE 2 — WRITE PREPARED JOURNAL
+    // ------------------------------------------------------------------------
+    //
+    // Journal должен существовать до первого перемещения оригинала.
+    //
+
+    let mut journal = ProjectTransactionJournal {
+        version: 1,
+        phase: ProjectTransactionPhase::Prepared,
+        entries: journal_entries,
+    };
+
+    if let Err(error) = write_transaction_journal(&canonical_root, &journal) {
+        cleanup_staged_project_writes(&staged);
+        return Err(error);
+    }
+
+    // ------------------------------------------------------------------------
+    // PHASE 3 — BACKUP ORIGINAL FILES
+    // ------------------------------------------------------------------------
+
+    for index in 0..staged.len() {
+        if !staged[index].had_destination {
+            continue;
+        }
+
+        let destination = staged[index].destination.clone();
+        let backup = staged[index].backup.clone();
+
+        if let Err(error) = fs::rename(&destination, &backup) {
+            let reason = format!(
+                "Не удалось создать backup {}: {error}",
+                destination.display()
+            );
+
+            let message =
+                abort_project_transaction(&canonical_root, &journal_path, &mut staged, reason);
+
+            return Err(message);
+        }
+
+        staged[index].backup_created = true;
+    }
+
+    // ------------------------------------------------------------------------
+    // PHASE 4 — INSTALL NEW FILES
+    // ------------------------------------------------------------------------
+
+    let mut installed_count = 0usize;
+
+    for index in 0..staged.len() {
+        let temporary = staged[index].temporary.clone();
+        let destination = staged[index].destination.clone();
+
+        if let Err(error) = fs::rename(&temporary, &destination) {
+            let reason = format!("Не удалось установить {}: {error}", destination.display());
+
+            let message =
+                abort_project_transaction(&canonical_root, &journal_path, &mut staged, reason);
+
+            return Err(message);
+        }
+
+        staged[index].installed = true;
+        installed_count += 1;
+
+        if fail_after_installs == Some(installed_count) {
+            let message = abort_project_transaction(
+                &canonical_root,
+                &journal_path,
+                &mut staged,
+                format!("Тестовый отказ после установки {installed_count} файла"),
+            );
+
+            return Err(message);
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // PHASE 5 — POST-WRITE VERIFICATION
+    // ------------------------------------------------------------------------
+
+    if let Err(error) = verify() {
+        let message = abort_project_transaction(
+            &canonical_root,
+            &journal_path,
+            &mut staged,
+            format!("Контрольная проверка не пройдена: {error}"),
+        );
+
+        return Err(message);
+    }
+
+    // ------------------------------------------------------------------------
+    // PHASE 6 — COMMIT MARKER
+    // ------------------------------------------------------------------------
+    //
+    // Journal остаётся в состоянии Prepared.
+    //
+    // Отдельный marker создаётся атомарно через temp + rename.
+    // Если процесс завершится до установки marker — Recovery откатит Bundle.
+    // Если marker уже установлен — Recovery сохранит новую версию.
+    //
+
+    if let Err(error) = write_transaction_commit_marker(&canonical_root) {
+        let message = abort_project_transaction(
+            &canonical_root,
+            &journal_path,
+            &mut staged,
+            format!("Не удалось зафиксировать Commit Marker: {error}"),
+        );
+
+        return Err(message);
+    }
+
+    // ------------------------------------------------------------------------
+    // PHASE 7 — CLEANUP
+    // ------------------------------------------------------------------------
+    //
+    // Backup удаляется только после commit marker.
+    // При сбое cleanup committed journal позволит повторить очистку.
+    //
+
+    let mut cleanup_failed = false;
+
+    for entry in &staged {
+        if let Err(error) = remove_regular_transaction_file(&entry.backup) {
+            cleanup_failed = true;
+            eprintln!("{error}");
+        }
+
+        if let Err(error) = remove_regular_transaction_file(&entry.temporary) {
+            cleanup_failed = true;
+            eprintln!("{error}");
+        }
+    }
+
+    if !cleanup_failed {
+        // При невозможности удалить journal новая версия всё равно
+        // остаётся committed. При следующем открытии recovery
+        // завершит очистку безопасным образом.
+        let _ = remove_transaction_journal(&canonical_root);
+    }
+
+    Ok(())
 }
 
 // ============================================================================
 // GENERATED ARTIFACT BUNDLE SAVE
 // ============================================================================
 
-/// Сохраняет Graph, Generated Pawn и SourceMap.
+/// Сохраняет Graph, Generated Pawn, SourceMap и оба Manifest
+/// как одну транзакцию.
 ///
-/// Сначала записывает три артефакта.
-/// Затем фиксирует их fingerprints в Project Manifest.
+/// Список файлов:
+/// 1. Visual Graph.
+/// 2. Generated Pawn.
+/// 3. Generated SourceMap.
+/// 4. Internal Project Manifest.
+/// 5. Root Compatibility Manifest.
 ///
-/// Manifest является commit marker:
-/// если приложение завершится до обновления Manifest,
-/// старое состояние не сможет ошибочно подтвердить новый набор.
+/// При ошибке до commit marker выполняется rollback.
+/// После commit marker новая версия считается подтверждённой.
 pub fn save_generated_artifact_bundle(
     root: &Path,
     graph_content: &str,
     generated_source: &PawnGeneratedSource,
 ) -> Result<GeneratedArtifactsValidation, String> {
+    // Восстанавливаем незавершённую предыдущую транзакцию,
+    // если она осталась от сбоя или предыдущей ошибки.
+    recover_generated_artifact_transaction(root)?;
+
     let info = open_project(root)?;
 
     let canonical_root = PathBuf::from(&info.root);
@@ -961,9 +1884,9 @@ pub fn save_generated_artifact_bundle(
     let source_map_content = serde_json::to_string_pretty(&generated_source.source_map)
         .map_err(|error| format!("Не удалось сериализовать SourceMap: {error}"))?;
 
-    // Дополнительная проверка сериализованного контракта.
-    let parsed_source_map: serde_json::Value = serde_json::from_str(&source_map_content)
-        .map_err(|error| format!("Некорректный SourceMap JSON: {error}"))?;
+    let parsed_source_map: serde_json::Value =
+        serde_json::from_str::<serde_json::Value>(&source_map_content)
+            .map_err(|error| format!("Некорректный SourceMap JSON: {error}"))?;
 
     if !parsed_source_map.is_array() {
         return Err("Generated SourceMap должен содержать JSON Array".into());
@@ -979,40 +1902,6 @@ pub fn save_generated_artifact_bundle(
         .map(|state| state.revision)
         .unwrap_or(0)
         .saturating_add(1);
-
-    // ------------------------------------------------------------------------
-    // WRITE GRAPH
-    // ------------------------------------------------------------------------
-
-    atomic_write_project_file(
-        &canonical_root,
-        &manifest.visual_graph,
-        graph_content.as_bytes(),
-    )?;
-
-    // ------------------------------------------------------------------------
-    // WRITE GENERATED PAWN
-    // ------------------------------------------------------------------------
-
-    atomic_write_project_file(
-        &canonical_root,
-        &manifest.generated_script,
-        generated_source.code.as_bytes(),
-    )?;
-
-    // ------------------------------------------------------------------------
-    // WRITE SOURCE MAP
-    // ------------------------------------------------------------------------
-
-    atomic_write_project_file(
-        &canonical_root,
-        &manifest.generated_source_map,
-        source_map_content.as_bytes(),
-    )?;
-
-    // ------------------------------------------------------------------------
-    // COMMIT MANIFEST STATE
-    // ------------------------------------------------------------------------
 
     let artifact_state = GeneratedArtifactsState {
         revision,
@@ -1032,24 +1921,65 @@ pub fn save_generated_artifact_bundle(
         committed_at: now_iso(),
     };
 
-    manifest.generated_artifacts = Some(artifact_state.clone());
-
-    save_manifest(&canonical_root, &manifest)?;
+    manifest.generated_artifacts = Some(artifact_state);
 
     // ------------------------------------------------------------------------
-    // VERIFY COMMITTED STATE
+    // SERIALIZE MANIFEST
     // ------------------------------------------------------------------------
 
-    let validation = validate_generated_artifacts(&canonical_root, None, None)?;
+    let manifest_content = serde_json::to_vec_pretty(&manifest)
+        .map_err(|error| format!("Не удалось сериализовать Project Manifest: {error}"))?;
 
-    if validation.status != "current" {
-        return Err(format!(
-            "Generated Artifact Bundle не прошёл контрольную проверку: {:?}",
-            validation.mismatches
-        ));
-    }
+    // ------------------------------------------------------------------------
+    // BUILD TRANSACTION
+    // ------------------------------------------------------------------------
 
-    Ok(validation)
+    let writes = vec![
+        (
+            manifest.visual_graph.clone(),
+            graph_content.as_bytes().to_vec(),
+        ),
+        (
+            manifest.generated_script.clone(),
+            generated_source.code.as_bytes().to_vec(),
+        ),
+        (
+            manifest.generated_source_map.clone(),
+            source_map_content.into_bytes(),
+        ),
+        (
+            ".samp_engine/project.json".to_string(),
+            manifest_content.clone(),
+        ),
+        (PROJECT_FILE.to_string(), manifest_content),
+    ];
+
+    // ------------------------------------------------------------------------
+    // TRANSACTION + VALIDATION
+    // ------------------------------------------------------------------------
+
+    let mut verified_validation = None;
+
+    write_project_files_transactionally(&canonical_root, writes, || {
+        // Здесь вызывается обычная проверка файлов.
+        // Recovery не запускается: транзакция ещё активна.
+
+        let validation = validate_generated_artifacts(&canonical_root, None, None)?;
+
+        if validation.status != "current" {
+            return Err(format!(
+                "Generated Artifact Bundle не прошёл контрольную проверку: {:?}",
+                validation.mismatches
+            ));
+        }
+
+        verified_validation = Some(validation);
+
+        Ok(())
+    })?;
+
+    verified_validation
+        .ok_or_else(|| "Транзакция завершилась без результата проверки Bundle".into())
 }
 
 // ============================================================================
@@ -1453,14 +2383,17 @@ mod log_path_tests {
 #[cfg(test)]
 mod manifest_path_tests {
     use super::{
-        open_project, save_generated_artifact_bundle, save_manifest, validate_generated_artifacts,
-        write_project_files_transactionally, write_project_files_transactionally_with_hook,
-        ProjectManifest, ProjectSettings, PROJECT_FILE,
+        open_project, recover_generated_artifact_transaction, save_generated_artifact_bundle,
+        save_manifest, validate_generated_artifacts, write_project_files_transactionally,
+        write_project_files_transactionally_with_hook, write_transaction_journal, ProjectManifest,
+        ProjectSettings, ProjectTransactionEntry, ProjectTransactionJournal,
+        ProjectTransactionPhase, PROJECT_FILE,
     };
 
     use crate::visual::compiler::backend::{PawnGeneratedSource, PawnSourceMapping};
 
     use crate::visual::compiler::ir::OperationId;
+
     use std::fs;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -1947,6 +2880,160 @@ mod manifest_path_tests {
         let validation = validate_generated_artifacts(&root, None, None).unwrap();
 
         assert_eq!(validation.status, "current");
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    // ------------------------------------------------------------------------
+    // CRASH RECOVERY
+    // ------------------------------------------------------------------------
+
+    #[test]
+    fn recovers_prepared_transaction_after_simulated_crash() {
+        let root = prepare_generated_artifact_project();
+
+        let generated_source = sample_generated_source();
+
+        let original_graph = r#"{"version":1,"graphs":[]}"#;
+
+        // Создаём исходный подтверждённый Bundle.
+        save_generated_artifact_bundle(&root, original_graph, &generated_source).unwrap();
+
+        let graph_path = root.join("gamemodes/main.graph.json");
+
+        let backup_path = root.join("gamemodes/.main.graph.recovery.bak");
+
+        let temporary_path = root.join("gamemodes/.main.graph.recovery.txn");
+
+        let original_graph_bytes = fs::read(&graph_path).unwrap();
+
+        // Моделируем момент сбоя:
+        //
+        // 1. Старый Graph уже перемещён в backup.
+        // 2. Новый Graph уже установлен.
+        // 3. Transaction Journal всё ещё Prepared.
+        //
+        // Это состояние соответствует аварийному завершению
+        // процесса посередине транзакции.
+
+        fs::rename(&graph_path, &backup_path).unwrap();
+
+        fs::write(
+            &graph_path,
+            r#"{"version":1,"graphs":[{"id":"interrupted"}]}"#,
+        )
+        .unwrap();
+
+        fs::write(&temporary_path, "unfinished temporary content").unwrap();
+
+        let journal = ProjectTransactionJournal {
+            version: 1,
+
+            phase: ProjectTransactionPhase::Prepared,
+
+            entries: vec![ProjectTransactionEntry {
+                target: "gamemodes/main.graph.json".into(),
+
+                temporary: "gamemodes/.main.graph.recovery.txn".into(),
+
+                backup: "gamemodes/.main.graph.recovery.bak".into(),
+
+                had_destination: true,
+            }],
+        };
+
+        write_transaction_journal(&root, &journal).unwrap();
+
+        // Запускаем тот же Recovery, который выполняется при открытии.
+        recover_generated_artifact_transaction(&root)
+            .expect("Recovery должен восстановить прерванную транзакцию");
+
+        assert_eq!(
+            fs::read(&graph_path).unwrap(),
+            original_graph_bytes,
+            "Graph должен вернуться к исходному содержимому"
+        );
+
+        assert!(
+            !backup_path.exists(),
+            "Backup после успешного восстановления должен исчезнуть"
+        );
+
+        assert!(
+            !temporary_path.exists(),
+            "Временный файл после восстановления должен исчезнуть"
+        );
+
+        let validation = validate_generated_artifacts(&root, None, None).unwrap();
+
+        assert_eq!(
+            validation.status, "current",
+            "Исходный Bundle должен снова проходить fingerprint validation"
+        );
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn finalizes_committed_transaction_without_rolling_back() {
+        let root = prepare_generated_artifact_project();
+
+        let generated_source = sample_generated_source();
+
+        save_generated_artifact_bundle(&root, r#"{"version":1,"graphs":[]}"#, &generated_source)
+            .unwrap();
+
+        let graph_path = root.join("gamemodes/main.graph.json");
+
+        let backup_path = root.join("gamemodes/.main.graph.committed.bak");
+
+        let temporary_path = root.join("gamemodes/.main.graph.committed.txn");
+
+        let committed_graph = br#"{"version":1,"graphs":[{"id":"committed"}]}"#;
+
+        // Моделируем ситуацию:
+        // commit marker уже записан, но приложение завершилось
+        // до очистки backup и временных файлов.
+
+        fs::copy(&graph_path, &backup_path).unwrap();
+
+        fs::write(&graph_path, committed_graph).unwrap();
+
+        fs::write(&temporary_path, "stale temporary file").unwrap();
+
+        let journal = ProjectTransactionJournal {
+            version: 1,
+
+            phase: ProjectTransactionPhase::Committed,
+
+            entries: vec![ProjectTransactionEntry {
+                target: "gamemodes/main.graph.json".into(),
+
+                temporary: "gamemodes/.main.graph.committed.txn".into(),
+
+                backup: "gamemodes/.main.graph.committed.bak".into(),
+
+                had_destination: true,
+            }],
+        };
+
+        write_transaction_journal(&root, &journal).unwrap();
+
+        recover_generated_artifact_transaction(&root)
+            .expect("Recovery должен завершить очистку committed transaction");
+
+        assert_eq!(
+            fs::read(&graph_path).unwrap(),
+            committed_graph,
+            "Подтверждённая новая версия не должна откатываться"
+        );
+
+        assert!(!backup_path.exists(), "Старый backup должен быть удалён");
+
+        assert!(
+            !temporary_path.exists(),
+            "Временный файл должен быть удалён"
+        );
 
         fs::remove_dir_all(root).unwrap();
     }

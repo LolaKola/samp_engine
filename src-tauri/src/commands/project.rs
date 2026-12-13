@@ -4,9 +4,9 @@ use tauri::{AppHandle, State};
 
 use crate::project::{
     append_log, create_project, list_project_tree, open_project, read_project_text,
-    save_generated_artifact_bundle, save_manifest, validate_generated_artifacts,
-    write_project_text, GeneratedArtifactsValidation, ProjectInfo, ProjectManifest, TreeNode,
-    PROJECT_FILE,
+    recover_generated_artifact_transaction, save_generated_artifact_bundle, save_manifest,
+    validate_generated_artifacts, write_project_text, GeneratedArtifactsValidation, ProjectInfo,
+    ProjectManifest, TreeNode, PROJECT_FILE,
 };
 
 use crate::server_proc::server_status;
@@ -108,7 +108,23 @@ pub fn open_existing_project(
 
     ensure_server_stopped()?;
 
-    let info = open_project(PathBuf::from(&root).as_path())?;
+    // ------------------------------------------------------------------------
+    // CRASH RECOVERY
+    // ------------------------------------------------------------------------
+    //
+    // До чтения Manifest восстанавливаем незавершённую транзакцию.
+    // Это важно: Manifest и артефакты должны относиться к одной revision.
+    //
+
+    let requested_root = PathBuf::from(&root);
+
+    recover_generated_artifact_transaction(&requested_root)?;
+
+    // ------------------------------------------------------------------------
+    // OPEN PROJECT
+    // ------------------------------------------------------------------------
+
+    let info = open_project(&requested_root)?;
 
     state.inner().set_active_project_root(&info.root)?;
 

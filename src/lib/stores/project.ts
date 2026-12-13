@@ -747,14 +747,11 @@ export async function compileVisualMain(): Promise<CompileResult> {
   }
 
   // --------------------------------------------------------------------------
-  // SAVE GENERATED ARTIFACT BUNDLE
+  // SINGLE TRANSACTIONAL BUNDLE SAVE
   // --------------------------------------------------------------------------
   //
-  // Graph, Generated Pawn, SourceMap и Manifest сохраняются
-  // одной Backend-транзакцией.
-  //
-  // Здесь намеренно НЕТ отдельных write_project_file:
-  // они обходили бы транзакционную гарантию Bundle.
+  // Не вызываем write_project_file отдельно.
+  // Все пять файлов сохраняются одной Backend-транзакцией.
   //
 
   const validation = await invoke<GeneratedArtifactsValidation>(
@@ -778,10 +775,6 @@ export async function compileVisualMain(): Promise<CompileResult> {
       'Visual Graph изменился во время сохранения Bundle'
     );
   }
-
-  // --------------------------------------------------------------------------
-  // UPDATE FRONTEND ARTIFACT STATE
-  // --------------------------------------------------------------------------
 
   generatedArtifactsValidation.set(validation);
 
