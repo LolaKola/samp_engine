@@ -200,6 +200,13 @@ let autoTimer: ReturnType<typeof setTimeout> | null = null;
 let autosaveSuspended = false;
 let closePromise: Promise<void> | null = null;
 
+// Текущая операция автоматического сохранения Visual Graph.
+let visualAutosaveInFlight: Promise<void> | null = null;
+
+// Последняя ошибка автосохранения.
+// Не разрешаем переключить проект, если Graph не удалось сохранить.
+let visualAutosaveError: unknown = null;
+
 export type RecentProject = { name: string; root: string; openedAt: number };
 const RECENT_KEY = 'samp_engine_recent_projects';
 
@@ -297,22 +304,94 @@ async function activateProject(info: ProjectInfo) {
   }
 }
 
+/**
+ * Готовит текущий проект к переключению или закрытию.
+ *
+ * Порядок:
+ * 1. Дожидаемся уже запущенного сохранения Visual Graph.
+ * 2. Принудительно выполняем ожидающее сохранение Visual Graph.
+ * 3. Проверяем, не осталось ли ошибки сохранения Graph.
+ * 4. Сохраняем все изменённые Pawn-документы.
+ *
+ * При любой ошибке переход прерывается.
+ */
+async function flushProjectBeforeTransition(): Promise<void> {
+  // Не переключаем проект, пока работает предыдущая запись Graph.
+  if (visualAutosaveInFlight) {
+    try {
+      await visualAutosaveInFlight;
+    } catch {
+      // Ошибка будет обработана ниже повторной попыткой сохранения.
+    }
+  }
+
+  // Если debounce ещё не сработал, сохраняем Graph прямо сейчас.
+  if (autoTimer) {
+    cancelAutosave();
+
+    await saveProjectFiles();
+  }
+
+  // Если предыдущая автоматическая запись завершилась ошибкой,
+  // пробуем ещё раз перед переключением проекта.
+  if (visualAutosaveError) {
+    await saveProjectFiles();
+  }
+
+  // Если последняя попытка автосохранения завершилась ошибкой,
+  // не разрешаем потерять несохранённый Visual Graph.
+  if (visualAutosaveError) {
+    const detail = visualAutosaveError instanceof Error
+      ? visualAutosaveError.message
+      : String(visualAutosaveError);
+
+    throw new Error(
+      `Не удалось сохранить Visual Graph перед переключением проекта: ${detail}`
+    );
+  }
+
+  // После Graph сохраняем изменённые Pawn-файлы.
+  const { flushPawnEditorAutosaves } = await import('./pawnEditor');
+
+  await flushPawnEditorAutosaves();
+}
+
+/**
+ * Завершает сохранение Pawn-документов перед изменением активного проекта.
+ *
+ * Динамический импорт исключает статическую циклическую зависимость:
+ * pawnEditor.ts использует projectInfo из этого модуля.
+ */
+async function flushPawnDocumentsBeforeProjectTransition(): Promise<void> {
+  const { flushPawnEditorAutosaves } = await import('./pawnEditor');
+
+  await flushPawnEditorAutosaves();
+}
+
 export async function createProject(parentDir: string, name: string) {
+  // Перед созданием другого проекта сохраняем документы текущего.
+  await flushProjectBeforeTransition();
+
   const info = await invoke<ProjectInfo>('create_new_project', {
     parentDir,
     name
   });
 
   await activateProject(info);
+
   return info;
 }
 
 export async function openProject(root: string) {
+  // Не переключаем Backend и Frontend, пока есть несохранённый Pawn Source.
+  await flushProjectBeforeTransition();
+
   const info = await invoke<ProjectInfo>('open_existing_project', {
     root
   });
 
   await activateProject(info);
+
   return info;
 }
 
@@ -340,27 +419,35 @@ export function closeProject(): Promise<void> {
   }
 
   const pending = (async () => {
-    autosaveSuspended = true;
-    cancelAutosave();
+    let closeAttempted = false;
 
     try {
+      // Сначала гарантируем сохранность Pawn-документов.
+      await flushProjectBeforeTransition();
+
+      autosaveSuspended = true;
+      cancelAutosave();
+
+      closeAttempted = true;
+
       await invoke<void>('close_active_project');
 
-      // Backend подтвердил закрытие.
+      // Frontend очищается только после успешного ответа Backend.
       clearProjectState();
     } finally {
       autosaveSuspended = false;
       closePromise = null;
 
-      // При ошибке Backend сохраняем прежний проект
-      // и восстанавливаем запланированный autosave.
-      if (get(projectInfo)) {
+      // Если Backend отказал закрывать проект,
+      // возвращаем запланированное сохранение Visual Graph.
+      if (closeAttempted && get(projectInfo)) {
         scheduleAutosave();
       }
     }
   })();
 
   closePromise = pending;
+
   return pending;
 }
 
@@ -610,6 +697,8 @@ export async function saveProjectFiles() {
   // --------------------------------------------------------------------------
   // SAVE STATUS
   // --------------------------------------------------------------------------
+  // Последнее сохранение завершилось успешно.
+  visualAutosaveError = null;
 
   saveStatus.set(
     `Сохранено ${new Date().toLocaleTimeString()}`
@@ -880,11 +969,18 @@ export async function detectPawncc() {
   return invoke<string[]>('detect_pawncc', { root: info?.root ?? null });
 }
 
-/** Debounced autosave when visual graph changes */
+/**
+ * Debounced autosave when visual graph changes.
+ *
+ * Новое изменение сбрасывает предыдущий таймер.
+ * Во время записи сохраняем Promise операции, чтобы
+ * перед переключением проекта можно было её дождаться.
+ */
 export function scheduleAutosave() {
   const info = get(projectInfo);
 
   if (autosaveSuspended || !info?.manifest.settings.auto_save) {
+    cancelAutosave();
     return;
   }
 
@@ -903,7 +999,31 @@ export function scheduleAutosave() {
       return;
     }
 
-    saveProjectFiles().catch(console.warn);
+    const operation = saveProjectFiles();
+
+    visualAutosaveInFlight = operation;
+
+    // Ошибка не теряется: при следующем переключении проекта
+    // она будет проверена и не позволит сбросить несохранённый Graph.
+    void operation
+      .then(
+        () => {
+          visualAutosaveError = null;
+        },
+        (error) => {
+          visualAutosaveError = error;
+
+          console.warn(
+            'Не удалось автоматически сохранить Visual Graph:',
+            error
+          );
+        }
+      )
+      .finally(() => {
+        if (visualAutosaveInFlight === operation) {
+          visualAutosaveInFlight = null;
+        }
+      });
   }, 1200);
 }
 

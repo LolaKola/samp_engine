@@ -11,7 +11,8 @@
     activePawnEditorPath,
     openPawnDocument,
     updatePawnDocument,
-    markPawnDocumentSaved,
+    savePawnDocument,
+    cancelPawnDocumentAutosave,
     removePawnDocumentTab,
     type PawnEditorDocument
   } from '$lib/stores/pawnEditor';
@@ -695,24 +696,28 @@
     statusMessage = 'Сохранение...';
 
     try {
-      // Сначала синхронизируем последнюю версию с Workspace.
-      await invoke<string>('pawn_document_open', {
-        path: document.path,
-        source: document.source,
-        version: document.version
-      });
+      // Единый механизм записи используется и Ctrl+S, и автосохранением.
+      await savePawnDocument(document.path);
 
-      // Записываем только текущий файл.
-      // Visual Graph не перезаписывает этот текст.
-      await invoke<void>('write_project_file', {
-        root: info.root,
-        relativePath: document.relativePath,
-        content: document.source
-      });
+      if (get(projectInfo)?.root !== info.root) {
+        throw new Error(
+          'Активный проект изменился во время сохранения'
+        );
+      }
 
-      markPawnDocumentSaved(document.path);
+      // Проверяем, не появился ли новый текст во время записи.
+      const latestDocument = get(pawnEditorTabs).find(
+        (item) => item.path === document.path
+      );
 
-      // Обновляем fingerprint и зависимости Workspace.
+      if (latestDocument?.isDirty) {
+        statusMessage =
+          'Сохранена предыдущая версия. Новые изменения будут сохранены автоматически.';
+
+        return;
+      }
+
+      // Обновляем индекс после ручного сохранения.
       const report = await invoke<PawnProjectIndexReport>(
         'index_pawn_workspace'
       );
@@ -1005,6 +1010,8 @@
     }
 
     try {
+      await cancelPawnDocumentAutosave(document.path);
+
       await invoke<void>('pawn_document_close', {
         path: document.path
       });
