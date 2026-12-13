@@ -39,8 +39,8 @@
     deleteConnectionById,
     reconnectConnectionEndpoint,
     selectConnectedNodes,
-    duplicateConnectionsFromSelection
-    
+    duplicateConnectionsFromSelection,
+
     // Создание узла непосредственно из перетаскиваемого пина.
     addNodeConnectedToPin,
 
@@ -158,22 +158,29 @@
   } | null>(null);
 
   const pinContextNode = $derived.by(() => {
-    if (!pinContextMenu) {
+    // Сохраняем snapshot состояния для корректного сужения nullable-типа.
+    const menu = pinContextMenu;
+
+    if (!menu) {
       return null;
     }
 
     return graph.nodes.find(
-      (node) => node.id === pinContextMenu.nodeId
+      (node) => node.id === menu.nodeId
     ) ?? null;
   });
 
   const pinContextPin = $derived.by(() => {
-    if (!pinContextMenu || !pinContextNode) {
+    // Локальные ссылки позволяют TypeScript корректно определить типы.
+    const menu = pinContextMenu;
+    const node = pinContextNode;
+
+    if (!menu || !node) {
       return null;
     }
 
-    return pinContextNode.pins.find(
-      (pin) => pin.id === pinContextMenu.pinId
+    return node.pins.find(
+      (pin) => pin.id === menu.pinId
     ) ?? null;
   });
 

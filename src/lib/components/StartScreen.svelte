@@ -619,11 +619,6 @@
     font-size: 9px;
   }
 
-  .recent-chevron {
-    flex: 0 0 auto;
-    color: var(--text-muted);
-  }
-
   /* === Правая панель === */
   .right { animation: fadeUp 0.4s 0.2s ease both; }
   .right h2 {

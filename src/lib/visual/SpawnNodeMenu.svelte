@@ -118,6 +118,7 @@
   class="spawn-node-menu"
   role="dialog"
   aria-label="Добавить совместимую ноду"
+  tabindex="-1"
   style={`left: ${x}px; top: ${y}px`}
   onpointerdown={(event) => event.stopPropagation()}
 >

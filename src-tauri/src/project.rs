@@ -736,75 +736,225 @@ fn read_project_manifest_file(path: &Path) -> Result<ProjectManifest, String> {
 pub fn open_project(root: &Path) -> Result<ProjectInfo, String> {
     let canonical_root = canonical_project_root(root)?;
 
-    // ------------------------------------------------------------------------
+    // ========================================================================
+    // TRANSACTION RECOVERY
+    // ========================================================================
+    //
+    // Перед чтением Manifest завершаем незаконченные операции записи.
+    //
+    // Это важно для случая, когда приложение завершилось во время
+    // синхронизации Internal и Compatibility Manifest.
+    //
+    // Каталог .samp_engine не создаём без необходимости:
+    // сначала проверяем наличие файлов транзакции.
+    //
+
+    let has_transaction_journal =
+        existing_project_file(&canonical_root, GENERATED_ARTIFACT_TRANSACTION_FILE)?.is_some();
+
+    let has_commit_marker =
+        existing_project_file(&canonical_root, GENERATED_ARTIFACT_COMMIT_MARKER_FILE)?.is_some();
+
+    if has_transaction_journal || has_commit_marker {
+        recover_generated_artifact_transaction(&canonical_root)?;
+    }
+
+    // ========================================================================
     // MANIFEST DISCOVERY
-    // ------------------------------------------------------------------------
+    // ========================================================================
 
-    let internal_manifest = existing_project_file(&canonical_root, ".samp_engine/project.json")?;
+    let internal_manifest =
+        existing_project_file(&canonical_root, ".samp_engine/project.json")?;
 
-    let compatibility_manifest = existing_project_file(&canonical_root, PROJECT_FILE)?;
+    let compatibility_manifest =
+        existing_project_file(&canonical_root, PROJECT_FILE)?;
 
-    let file = match (internal_manifest, compatibility_manifest) {
-        (Some(internal), _) => Some(internal),
+    // ========================================================================
+    // MANIFEST LOADING AND RECOVERY
+    // ========================================================================
+    //
+    // Приоритет:
+    //
+    // 1. Валидный Internal Manifest.
+    // 2. Compatibility Manifest, если Internal повреждён.
+    // 3. Compatibility Manifest, если Internal отсутствует.
+    // 4. Legacy Project Recovery, если отсутствуют обе копии.
+    //
+    // Internal Manifest остаётся главным источником данных.
+    //
 
-        (None, Some(compatibility)) => Some(compatibility),
+    let mut manifest = match (
+        internal_manifest.as_deref(),
+        compatibility_manifest.as_deref(),
+    ) {
+        // Обе копии существуют.
+        (Some(internal), Some(compatibility)) => {
+            match read_project_manifest_file(internal) {
+                // Internal Manifest валиден — используем его.
+                Ok(manifest) => manifest,
 
-        (None, None) => None,
-    };
+                // Internal повреждён — пробуем Compatibility.
+                Err(internal_error) => {
+                    match read_project_manifest_file(compatibility) {
+                        // Compatibility валиден — восстановим Internal
+                        // при последующей синхронизации.
+                        Ok(manifest) => manifest,
 
-    // ------------------------------------------------------------------------
-    // LEGACY PROJECT MIGRATION
-    // ------------------------------------------------------------------------
-
-    let Some(file) = file else {
-        if let Some(manifest) = migrate_legacy_project_without_manifest(&canonical_root)? {
-            return Ok(ProjectInfo {
-                root: canonical_root.display().to_string(),
-                manifest,
-            });
+                        // Обе копии повреждены.
+                        Err(compatibility_error) => {
+                            return Err(format!(
+                                "Обе копии Project Manifest повреждены.\n\
+                                 Internal Manifest: {internal_error}\n\
+                                 Compatibility Manifest: {compatibility_error}"
+                            ));
+                        }
+                    }
+                }
+            }
         }
 
-        return Err(format!(
-            "Не найден project.json / {} в {}. \
-             Папка не содержит Manifest и не распознана как старый \
-             проект Samp Engine.",
-            PROJECT_FILE,
-            canonical_root.display()
-        ));
+        // Присутствует только Internal Manifest.
+        (Some(internal), None) => {
+            read_project_manifest_file(internal)?
+        }
+
+        // Присутствует только Compatibility Manifest.
+        //
+        // Это обычная ситуация при миграции старого проекта.
+        (None, Some(compatibility)) => {
+            read_project_manifest_file(compatibility)?
+        }
+
+        // Обе копии отсутствуют — проверяем старый формат проекта.
+        (None, None) => {
+            if let Some(manifest) =
+                migrate_legacy_project_without_manifest(&canonical_root)?
+            {
+                return Ok(ProjectInfo {
+                    root: canonical_root.display().to_string(),
+                    manifest,
+                });
+            }
+
+            return Err(format!(
+                "Не найден project.json / {} в {}. \
+                 Папка не содержит Manifest и не распознана как старый \
+                 проект Samp Engine.",
+                PROJECT_FILE,
+                canonical_root.display()
+            ));
+        }
     };
 
-    // ------------------------------------------------------------------------
-    // LOAD MANIFEST
-    // ------------------------------------------------------------------------
-
-    let data = fs::read_to_string(&file)
-        .map_err(|error| format!("Не удалось прочитать Manifest {}: {error}", file.display()))?;
-
-    let mut manifest: ProjectManifest = serde_json::from_str(&data).map_err(|error| {
-        format!(
-            "Manifest {} повреждён или имеет неподдерживаемый формат: {error}",
-            file.display()
-        )
-    })?;
-
-    // ------------------------------------------------------------------------
+    // ========================================================================
     // LEGACY SETTINGS NORMALIZATION
-    // ------------------------------------------------------------------------
+    // ========================================================================
+    //
+    // Восстанавливаем настройки старых проектов.
+    //
 
     if existing_project_file(&canonical_root, "pawno/pawncc.exe")?.is_some() {
         manifest.settings.pawncc_path = "pawno/pawncc.exe".into();
     }
 
     if manifest.settings.include_paths.is_empty() {
-        manifest.settings.include_paths =
-            vec!["pawno/include".into(), "include".into(), "includes".into()];
+        manifest.settings.include_paths = vec![
+            "pawno/include".into(),
+            "include".into(),
+            "includes".into(),
+        ];
     }
 
-    // ------------------------------------------------------------------------
+    // ========================================================================
     // GENERATED ARTIFACT PATH MIGRATION
-    // ------------------------------------------------------------------------
+    // ========================================================================
+    //
+    // Старые проекты могут не содержать:
+    // - generatedScript;
+    // - generatedSourceMap.
+    //
+    // Восстанавливаем безопасные пути, не перезаписывая main_script.
+    //
 
     normalize_manifest_generated_script(&mut manifest)?;
+
+    // ========================================================================
+    // MANIFEST SERIALIZATION
+    // ========================================================================
+    //
+    // Создаём каноническое представление Manifest.
+    //
+    // Оно используется для сравнения обеих копий перед записью.
+    //
+
+    let expected_content = serde_json::to_vec_pretty(&manifest).map_err(|error| {
+        format!("Не удалось сериализовать Project Manifest: {error}")
+    })?;
+
+    // ========================================================================
+    // MANIFEST SYNCHRONIZATION
+    // ========================================================================
+    //
+    // Если хотя бы одна копия:
+    // - отсутствует;
+    // - повреждена;
+    // - содержит устаревшие поля;
+    // - отличается от главной копии;
+    //
+    // обе копии восстанавливаются через существующую транзакционную запись.
+    //
+
+    let matches_expected_content =
+        |path: Option<&PathBuf>, label: &str| -> Result<bool, String> {
+            let Some(path) = path else {
+                return Ok(false);
+            };
+
+            match fs::read(path) {
+                Ok(content) => {
+                    Ok(content.as_slice() == expected_content.as_slice())
+                }
+
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::NotFound =>
+                {
+                    Ok(false)
+                }
+
+                Err(error) => {
+                    Err(format!(
+                        "Не удалось проверить {label} {}: {error}",
+                        path.display()
+                    ))
+                }
+            }
+        };
+
+    let internal_is_valid = matches_expected_content(
+        internal_manifest.as_ref(),
+        "Internal Manifest",
+    )?;
+
+    let compatibility_is_valid = matches_expected_content(
+        compatibility_manifest.as_ref(),
+        "Compatibility Manifest",
+    )?;
+
+    if !internal_is_valid || !compatibility_is_valid {
+        // save_manifest:
+        // 1. Нормализует Manifest.
+        // 2. Подготавливает обе копии.
+        // 3. Записывает их транзакционно.
+        // 4. Проверяет идентичность после записи.
+        //
+        // При ошибке транзакция восстанавливает предыдущие файлы.
+
+        save_manifest(&canonical_root, &manifest)?;
+    }
+
+    // ========================================================================
+    // PROJECT RESULT
+    // ========================================================================
 
     Ok(ProjectInfo {
         root: canonical_root.display().to_string(),

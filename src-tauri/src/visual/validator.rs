@@ -2192,21 +2192,10 @@ fn validate_visual_flow_node_layouts(
             }
 
             // ----------------------------------------------------------------
-            // INTEGER MATH
-            // ----------------------------------------------------------------
-            "add_int" | "sub_int" | "mul_int" | "div_int" => {
-                let expected = vec![
-                    expected_visual_node_pin("A", "integer", "input"),
-                    expected_visual_node_pin("B", "integer", "input"),
-                    expected_visual_node_pin("Result", "integer", "output"),
-                ];
-
-                validate_visual_node_pin_layout(node, &node_context, &expected)?;
-            }
-
-            // ----------------------------------------------------------------
             // INTEGER ARITHMETIC
             // ----------------------------------------------------------------
+            // Поддерживаем от двух до восьми входов A-H.
+            // Первые два входа обязательные, остальные динамические.
             "add_int" | "sub_int" | "mul_int" | "div_int" => {
                 validate_visual_variadic_node_pin_layout(
                     node,
