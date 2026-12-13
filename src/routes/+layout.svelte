@@ -111,7 +111,7 @@
 
                 return info;
             })
-            .catch((error) => {
+            .catch(async (error) => {
                 console.error(
                     'Не удалось выполнить восстановление проекта:',
                     error

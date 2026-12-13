@@ -1837,6 +1837,8 @@
 
   <div
     class="pin-context-menu"
+    role="group"
+    aria-label="Действия с пином"
     style={`left: ${pinContextMenu.x}px; top: ${pinContextMenu.y}px`}
     onpointerdown={(event) => event.stopPropagation()}
   >
@@ -1850,7 +1852,7 @@
         class="pin-context-action danger"
         onclick={removePinContextParameter}
       >
-        <icon name="trash-2" size="13"/>
+        <icon name="trash-2" size="13"></icon>
         Удалить параметр
       </button>
     {/if}

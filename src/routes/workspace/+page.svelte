@@ -632,7 +632,8 @@
                     <ProjectPanel />
                 </aside>
 
-                <div
+                <button
+                    type="button"
                     class="dock-resizer vertical"
                     role="separator"
                     aria-label="Изменить ширину Project Explorer"
@@ -647,7 +648,7 @@
                     onkeydown={handleProjectResizeKeydown}
                 >
                     <span></span>
-                </div>
+                </button>
             {/if}
 
             <!-- ========================================================= -->
@@ -683,7 +684,8 @@
         <!-- ============================================================= -->
 
         {#if showCompilerDock}
-            <div
+            <button
+                type="button"
                 class="dock-resizer horizontal"
                 role="separator"
                 aria-label="Изменить высоту Compiler Dock"
@@ -698,7 +700,7 @@
                 onkeydown={handleCompilerResizeKeydown}
             >
                 <span></span>
-            </div>
+            </button>
 
             <section
                 id="workspace-compiler-dock"

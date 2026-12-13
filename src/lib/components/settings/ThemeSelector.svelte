@@ -526,6 +526,7 @@
         line-height: 1.4;
 
         -webkit-box-orient: vertical;
+        line-clamp: 2;
         -webkit-line-clamp: 2;
     }
 
@@ -946,6 +947,7 @@
         line-height: 1.45;
 
         -webkit-box-orient: vertical;
+        line-clamp: 2;
         -webkit-line-clamp: 2;
     }
 

@@ -1337,7 +1337,7 @@
         color: var(--warning);
     }
 
-    .module-chevron {
+    :global(.module-chevron) {
         flex-shrink: 0;
 
         color: var(--text-muted);
@@ -1347,7 +1347,7 @@
             color 0.15s ease;
     }
 
-    .module-card:hover .module-chevron {
+    .module-card:hover :global(.module-chevron) {
         color: var(--accent);
 
         transform: translateX(2px);
@@ -1508,7 +1508,7 @@
         font-size: 9px;
     }
 
-    .recent-chevron {
+    :global(.recent-chevron) {
         flex-shrink: 0;
 
         color: var(--text-muted);

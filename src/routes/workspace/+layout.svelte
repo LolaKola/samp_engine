@@ -249,7 +249,8 @@
 
             {#if sidebarVisible}
                 <!-- Ручка горизонтального изменения ширины Sidebar. -->
-                <div
+                <button
+                    type="button"
                     class="sidebar-resizer"
                     role="separator"
                     aria-label="Изменить ширину Sidebar"
@@ -261,7 +262,7 @@
                     tabindex="0"
                     onpointerdown={startSidebarResize}
                     onkeydown={handleSidebarResizeKeydown}
-                ></div>
+                ></button>
             {/if}
         </div>
 
@@ -404,6 +405,11 @@
         bottom: 0;
 
         width: 6px;
+
+        padding: 0;
+        border: 0;
+        appearance: none;
+        background: transparent;
 
         cursor: col-resize;
         touch-action: none;

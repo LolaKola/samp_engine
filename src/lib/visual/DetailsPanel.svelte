@@ -239,14 +239,6 @@
 
       padding: 12px 12px 16px;
   }
-  .title {
-    font-size: 10px;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.6px;
-    color: var(--text-muted);
-    margin-bottom: 12px;
-  }
   .label {
     display: flex;
     align-items: center;
