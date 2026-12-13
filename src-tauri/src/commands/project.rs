@@ -3,24 +3,14 @@ use std::path::PathBuf;
 use tauri::{AppHandle, State};
 
 use crate::project::{
-    append_log,
-    create_project,
-    list_project_tree,
-    open_project,
-    read_project_text,
-    save_generated_artifact_bundle,
-    save_manifest,
-    validate_generated_artifacts,
-    write_project_text,
-    GeneratedArtifactsValidation,
-    ProjectInfo,
-    ProjectManifest,
-    TreeNode,
+    append_log, create_project, list_project_tree, open_project, read_project_text,
+    save_generated_artifact_bundle, save_manifest, validate_generated_artifacts,
+    write_project_text, GeneratedArtifactsValidation, ProjectInfo, ProjectManifest, TreeNode,
     PROJECT_FILE,
 };
 
-use crate::visual::compiler::backend::PawnGeneratedSource;
 use crate::server_proc::server_status;
+use crate::visual::compiler::backend::PawnGeneratedSource;
 use crate::{resource_include_dir, resource_root_dir, AppState};
 
 /// Запрещает переключение проекта при работающем SA-MP сервере.
@@ -202,18 +192,14 @@ pub fn save_visual_artifact_bundle(
         .lock()
         .map_err(|error| error.to_string())?;
 
-    let active_root = state
-        .inner()
-        .require_active_project_root(&root)?;
+    let active_root = state.inner().require_active_project_root(&root)?;
 
     // ------------------------------------------------------------------------
     // BACKEND CODEGEN VERIFICATION
     // ------------------------------------------------------------------------
 
     let verified_source =
-        crate::commands::visual::generate_pawn_with_source_map_from_json(
-            graph_content.clone(),
-        )?;
+        crate::commands::visual::generate_pawn_with_source_map_from_json(graph_content.clone())?;
 
     if verified_source != generated_source {
         return Err(
@@ -226,11 +212,7 @@ pub fn save_visual_artifact_bundle(
     // SAVE BUNDLE
     // ------------------------------------------------------------------------
 
-    save_generated_artifact_bundle(
-        &active_root,
-        &graph_content,
-        &generated_source,
-    )
+    save_generated_artifact_bundle(&active_root, &graph_content, &generated_source)
 }
 
 /// Проверяет актуальность сохранённых Generated Artifacts.
@@ -245,15 +227,9 @@ pub fn validate_visual_artifact_bundle(
         .lock()
         .map_err(|error| error.to_string())?;
 
-    let active_root = state
-        .inner()
-        .require_active_project_root(&root)?;
+    let active_root = state.inner().require_active_project_root(&root)?;
 
-    validate_generated_artifacts(
-        &active_root,
-        None,
-        None,
-    )
+    validate_generated_artifacts(&active_root, None, None)
 }
 
 /// Читает файл активного проекта.

@@ -668,14 +668,17 @@ export async function compileMain() {
  *
  * Pipeline:
  * 1. Снимает snapshot VisualProject.
- * 2. Вызывает PawnSourceGenerator.
- * 3. Сохраняет Visual Graph JSON.
- * 4. Сохраняет Rust-generated .pwn в отдельный файл.
- * 5. Запускает compile_script_with_source_map.
- * 6. Сохраняет Compiler Diagnostics.
- * 7. Передаёт привязки проблемных узлов в NodeGraph.
+ * 2. Генерирует Pawn + SourceMap через Rust Codegen.
+ * 3. Сохраняет Graph + Pawn + SourceMap + Manifest
+ *    одной транзакцией через save_visual_artifact_bundle.
+ * 4. Backend повторно проверяет Generated Source.
+ * 5. Проверяет fingerprints и revision перед pawncc.
+ * 6. Запускает compile_script_with_source_map.
+ * 7. Сохраняет Compiler Diagnostics.
+ * 8. Передаёт привязки проблемных узлов в NodeGraph.
  *
- * TypeScript Codegen и основной main_script не затрагиваются.
+ * TypeScript Codegen и пользовательский main_script
+ * не участвуют в этом pipeline.
  */
 export async function compileVisualMain(): Promise<CompileResult> {
   const info = get(projectInfo);
@@ -725,16 +728,11 @@ export async function compileVisualMain(): Promise<CompileResult> {
   // OUTPUT PATH
   // --------------------------------------------------------------------------
 
-  const generatedSourceRel = info.manifest.generated_script;
+  const generatedSourceRel =
+    info.manifest.generated_script;
 
   const generatedSourceMapRel =
     info.manifest.generated_source_map;
-
-  if (!generatedSourceMapRel?.trim()) {
-    throw new Error(
-      'Project Manifest не содержит generated_source_map'
-    );
-  }
 
   if (!generatedSourceRel?.trim()) {
     throw new Error(
@@ -742,69 +740,28 @@ export async function compileVisualMain(): Promise<CompileResult> {
     );
   }
 
-  // --------------------------------------------------------------------------
-  // SAVE VISUAL GRAPH
-  // --------------------------------------------------------------------------
-
-  await invoke<void>('write_project_file', {
-    root: info.root,
-    relativePath: info.manifest.visual_graph,
-    content: graphJson
-  });
-
-  if (!isActiveProject(info) || toJSON() !== graphJson) {
+  if (!generatedSourceMapRel?.trim()) {
     throw new Error(
-      'Visual Graph изменился до сохранения Generated Source'
-    );
-  }
-
-  // --------------------------------------------------------------------------
-  // SAVE RUST GENERATED SOURCE
-  // --------------------------------------------------------------------------
-
-  await invoke<void>('write_project_file', {
-    root: info.root,
-    relativePath: generatedSourceRel,
-    content: generatedSource.code
-  });
-
-  if (!isActiveProject(info) || toJSON() !== graphJson) {
-    throw new Error(
-      'Visual Graph изменился при сохранении Generated Pawn'
-    );
-  }
-
-  // --------------------------------------------------------------------------
-  // SAVE SOURCE MAP SIDE-CAR
-  // --------------------------------------------------------------------------
-
-  await invoke<void>('write_project_file', {
-    root: info.root,
-    relativePath: generatedSourceMapRel,
-    content: JSON.stringify(
-      generatedSource.sourceMap,
-      null,
-      2
-    )
-  });
-
-  if (!isActiveProject(info) || toJSON() !== graphJson) {
-    throw new Error(
-      'Visual Graph изменился при сохранении SourceMap'
+      'Project Manifest не содержит generated_source_map'
     );
   }
 
   // --------------------------------------------------------------------------
   // SAVE GENERATED ARTIFACT BUNDLE
   // --------------------------------------------------------------------------
+  //
+  // Graph, Generated Pawn, SourceMap и Manifest сохраняются
+  // одной Backend-транзакцией.
+  //
+  // Здесь намеренно НЕТ отдельных write_project_file:
+  // они обходили бы транзакционную гарантию Bundle.
+  //
 
   const validation = await invoke<GeneratedArtifactsValidation>(
     'save_visual_artifact_bundle',
     {
       root: info.root,
-
       graphContent: graphJson,
-
       generatedSource
     }
   );
@@ -821,6 +778,10 @@ export async function compileVisualMain(): Promise<CompileResult> {
       'Visual Graph изменился во время сохранения Bundle'
     );
   }
+
+  // --------------------------------------------------------------------------
+  // UPDATE FRONTEND ARTIFACT STATE
+  // --------------------------------------------------------------------------
 
   generatedArtifactsValidation.set(validation);
 

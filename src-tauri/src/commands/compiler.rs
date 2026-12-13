@@ -4,12 +4,8 @@ use tauri::{AppHandle, State};
 
 use crate::compile::{compile_pwn, file_path_to_uri, CompileResult};
 use crate::project::{
-    append_log,
-    find_pawncc_near,
-    resolve_pawncc,
-    resolve_project_directory_path,
-    resolve_project_file_path,
-    validate_generated_artifacts,
+    append_log, find_pawncc_near, resolve_pawncc, resolve_project_directory_path,
+    resolve_project_file_path, validate_generated_artifacts,
 };
 use crate::{resource_include_dir, AppState};
 
@@ -233,11 +229,8 @@ fn compile_script_internal(
         // Затем дополнительно проверяем переданный GeneratedSource.
         //
 
-        let validation = validate_generated_artifacts(
-            &root_pb,
-            Some(source_rel),
-            Some(generated_source),
-        )?;
+        let validation =
+            validate_generated_artifacts(&root_pb, Some(source_rel), Some(generated_source))?;
 
         if validation.status != "current" {
             return Err(format!(
@@ -251,10 +244,7 @@ fn compile_script_internal(
         // SOURCE MAP CONSISTENCY
         // ------------------------------------------------------------------------
 
-        validate_generated_source_for_compile(
-            &source,
-            generated_source,
-        )?;
+        validate_generated_source_for_compile(&source, generated_source)?;
     }
 
     // ------------------------------------------------------------------------
