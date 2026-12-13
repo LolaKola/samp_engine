@@ -23,7 +23,6 @@ mod vulkan;
 /// Visual Graph: модель данных, валидация и типизированный compiler IR.
 pub mod visual;
 
-use server_proc::stop_server;
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -37,7 +36,7 @@ const MAX_VISUAL_GRAPH_PINS: usize = 256;
 const MAX_VISUAL_GRAPH_STRING_BYTES: usize = 4_096;
 const MAX_VISUAL_GRAPH_ID_BYTES: usize = 128;
 
-fn stop_vulkan_renderer(state: &AppState) -> Result<(), String> {
+pub(crate) fn stop_vulkan_renderer(state: &AppState) -> Result<(), String> {
     let handle = state
         .renderer
         .lock()
@@ -87,17 +86,24 @@ pub fn run() {
         .manage(AppState::new())
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if let Err(error) = stop_server() {
-                    // Не закрываем окно, пока сервер ещё может работать.
+                let state = window.state::<AppState>();
+
+                // Пока Frontend не сохранил проект,
+                // запрещаем закрытие окна.
+                if !state.shutdown_authorized() {
                     api.prevent_close();
 
-                    let _ = window.emit("server-shutdown-error", error);
-                } else {
-                    let state = window.state::<AppState>();
+                    // Отправляем только одно событие на серию запросов закрытия.
+                    if state.begin_shutdown_request() {
+                        if let Err(error) =
+                            window.emit("application-close-requested", ())
+                        {
+                            state.cancel_shutdown_request();
 
-                    if let Err(error) = stop_vulkan_renderer(state.inner()) {
-                        api.prevent_close();
-                        let _ = window.emit("vulkan-shutdown-error", error);
+                            eprintln!(
+                                "Не удалось отправить запрос сохранения перед выходом: {error}"
+                            );
+                        }
                     }
                 }
             }
@@ -145,6 +151,9 @@ pub fn run() {
             commands::project::get_active_project,
             commands::project::close_active_project,
             commands::app::greet,
+            commands::app::is_application_close_requested,
+            commands::app::confirm_application_close,
+            commands::app::cancel_application_close,
             commands::vulkan::init_vulkan,
             commands::vulkan::init_asset_preview,
             commands::vulkan::resize_vulkan,
@@ -166,17 +175,23 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if let tauri::RunEvent::ExitRequested { api, .. } = event {
-            // Дополнительная страховка для программных запросов выхода,
-            // которые не проходят через обычное закрытие окна.
-            if let Err(error) = stop_server() {
-                let _ = app_handle.emit("server-shutdown-error", error);
-                api.prevent_exit();
-            } else {
-                let state = app_handle.state::<AppState>();
+            let state = app_handle.state::<AppState>();
 
-                if let Err(error) = stop_vulkan_renderer(state.inner()) {
-                    let _ = app_handle.emit("vulkan-shutdown-error", error);
-                    api.prevent_exit();
+            // Перехватываем также программные запросы выхода,
+            // которые не проходят через обычное закрытие окна.
+            if !state.shutdown_authorized() {
+                api.prevent_exit();
+
+                if state.begin_shutdown_request() {
+                    if let Err(error) =
+                        app_handle.emit("application-close-requested", ())
+                    {
+                        state.cancel_shutdown_request();
+
+                        eprintln!(
+                            "Не удалось отправить запрос сохранения перед выходом: {error}"
+                        );
+                    }
                 }
             }
         }
@@ -235,5 +250,41 @@ mod app_state_tests {
         state.clear_active_project_root().unwrap();
 
         assert!(state.active_project_root().unwrap().is_none());
+    }
+
+    #[test]
+    fn shutdown_requires_an_active_request() {
+        let state = create_state();
+
+        assert!(!state.shutdown_authorized());
+        assert!(!state.shutdown_request_pending());
+
+        assert!(state.authorize_shutdown().is_err());
+    }
+
+    #[test]
+    fn shutdown_request_is_single_and_retryable() {
+        let state = create_state();
+
+        // Первый запрос принимается.
+        assert!(state.begin_shutdown_request());
+
+        // Повторный запрос не создаёт второе событие.
+        assert!(!state.begin_shutdown_request());
+
+        assert!(state.shutdown_request_pending());
+
+        // После подтверждения закрытие разрешено.
+        assert!(state.authorize_shutdown().is_ok());
+        assert!(state.shutdown_authorized());
+
+        // При отмене разрешение и pending-состояние сбрасываются.
+        state.cancel_shutdown_request();
+
+        assert!(!state.shutdown_authorized());
+        assert!(!state.shutdown_request_pending());
+
+        // Новый запрос можно выполнить повторно.
+        assert!(state.begin_shutdown_request());
     }
 }

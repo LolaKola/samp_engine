@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -16,6 +17,10 @@ pub struct AppState {
 
     pub(crate) project_lifecycle: Mutex<()>,
 
+    // Защита двухфазного завершения приложения.
+    shutdown_request_pending: AtomicBool,
+    shutdown_authorized: AtomicBool,
+
     /// Индексатор текущего Pawn Workspace.
     pawn_workspace: Mutex<Option<Arc<Mutex<PawnProjectIndexer>>>>,
 
@@ -29,9 +34,63 @@ impl AppState {
             renderer: Mutex::new(None),
             project_root: Mutex::new(None),
             project_lifecycle: Mutex::new(()),
+            shutdown_request_pending: AtomicBool::new(false),
+            shutdown_authorized: AtomicBool::new(false),
             pawn_workspace: Mutex::new(None),
             pawn_watcher: Mutex::new(None),
         }
+    }
+
+    // ========================================================================
+    // APPLICATION SHUTDOWN LIFECYCLE
+    // ========================================================================
+
+    /// Регистрирует запрос на закрытие приложения.
+    ///
+    /// Возвращает true только для первого запроса.
+    /// Повторные CloseRequested / ExitRequested не создают
+    /// дублирующие события во Frontend.
+    pub(crate) fn begin_shutdown_request(&self) -> bool {
+        self.shutdown_request_pending
+            .compare_exchange(
+                false,
+                true,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
+    }
+
+    /// Проверяет, ожидает ли приложение подтверждения Frontend.
+    pub(crate) fn shutdown_request_pending(&self) -> bool {
+        self.shutdown_request_pending.load(Ordering::Acquire)
+    }
+
+    /// Проверяет, разрешено ли закрытие окна.
+    pub(crate) fn shutdown_authorized(&self) -> bool {
+        self.shutdown_authorized.load(Ordering::Acquire)
+    }
+
+    /// Разрешает закрытие после успешного сохранения и остановки ресурсов.
+    pub(crate) fn authorize_shutdown(&self) -> Result<(), String> {
+        if !self.shutdown_request_pending() {
+            return Err(
+                "Нет активного запроса на завершение приложения".into()
+            );
+        }
+
+        self.shutdown_authorized.store(true, Ordering::Release);
+
+        Ok(())
+    }
+
+    /// Отменяет текущий запрос или разрешение на завершение.
+    ///
+    /// Вызывается, если пользовательские данные не удалось сохранить
+    /// или системные ресурсы не удалось корректно остановить.
+    pub(crate) fn cancel_shutdown_request(&self) {
+        self.shutdown_authorized.store(false, Ordering::Release);
+        self.shutdown_request_pending.store(false, Ordering::Release);
     }
 
     /// Устанавливает активный проект.

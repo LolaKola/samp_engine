@@ -395,6 +395,50 @@ async function flushProjectBeforeTransition(): Promise<void> {
 }
 
 /**
+ * Сохраняет все данные приложения перед окончательным завершением.
+ *
+ * В отличие от обычного переключения проекта:
+ * Visual Graph принудительно сохраняется даже при выключенном
+ * auto_save — закрытие приложения не должно терять изменения.
+ *
+ * Операция ставится в общую очередь Project Lifecycle.
+ */
+export function flushProjectForApplicationExit(): Promise<void> {
+  return enqueueProjectTransition(async () => {
+    // Дожидаемся уже выполняющейся записи Visual Graph.
+    if (visualAutosaveInFlight) {
+      try {
+        await visualAutosaveInFlight;
+      } catch {
+        // Ниже выполняем принудительную повторную запись.
+      }
+    }
+
+    // Отменяем ожидающий debounce: ниже будет полное сохранение.
+    cancelAutosave();
+
+    const info = get(projectInfo);
+
+    if (info) {
+      // Принудительно сохраняем актуальный Graph + Generated Pawn
+      // + SourceMap + Manifest одной Backend-транзакцией.
+      await saveProjectFiles();
+
+      if (!isActiveProject(info)) {
+        throw new Error(
+          'Активный проект изменился во время подготовки к выходу'
+        );
+      }
+    }
+
+    // После Visual Graph сохраняем все изменённые Pawn-документы.
+    const { flushPawnEditorAutosaves } = await import('./pawnEditor');
+
+    await flushPawnEditorAutosaves();
+  });
+}
+
+/**
  * Создаёт новый проект.
  *
  * Операция выполняется последовательно с остальными

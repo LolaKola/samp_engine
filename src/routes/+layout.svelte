@@ -1,16 +1,135 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { restoreActiveProject } from '$lib/stores/project';
+
+  import { invoke } from '@tauri-apps/api/core';
+  import { listen } from '@tauri-apps/api/event';
+
+  import {
+    flushProjectForApplicationExit,
+    restoreActiveProject
+  } from '$lib/stores/project';
+
   import TitleBar from '$lib/components/TitleBar.svelte';
   import Splash from '$lib/components/Splash.svelte';
 
   let { children } = $props();
+
   let loading = $state(true);
+  let shutdownInProgress = $state(false);
+
+  // Восстановление проекта должно завершиться до сохранения при выходе.
+  let startupRestorePromise: Promise<unknown> = Promise.resolve();
+
+  /**
+   * Выполняет полный shutdown frontend перед закрытием приложения.
+   *
+   * При ошибке отменяет разрешение Backend и оставляет приложение
+   * открытым, чтобы пользователь мог исправить проблему и повторить выход.
+   */
+  async function handleApplicationClose(): Promise<void> {
+    if (shutdownInProgress) {
+      return;
+    }
+
+    shutdownInProgress = true;
+
+    try {
+      // Не допускаем сохранения пустого состояния во время восстановления.
+      await startupRestorePromise;
+
+      // Сохраняем Visual Graph и все изменённые Pawn-документы.
+      await flushProjectForApplicationExit();
+
+      // Rust остановит SA-MP Server и Vulkan Renderer,
+      // после чего разрешит окончательно закрыть окно.
+      await invoke<void>('confirm_application_close');
+    } catch (error) {
+      const message = error instanceof Error
+        ? error.message
+        : String(error);
+
+      console.error(
+        'Не удалось безопасно завершить Samp Engine:',
+        error
+      );
+
+      // Backend должен снова разрешить обработку следующей попытки выхода.
+      try {
+        await invoke<void>('cancel_application_close');
+      } catch (cancelError) {
+        console.error(
+          'Не удалось отменить запрос завершения:',
+          cancelError
+        );
+      }
+
+      shutdownInProgress = false;
+
+      window.alert(
+        'Samp Engine не удалось закрыть безопасно.\n\n' +
+        'Изменения проекта не были полностью сохранены.\n\n' +
+        message
+      );
+    }
+  }
 
   onMount(() => {
-    restoreActiveProject().catch((error) => {
-      console.error('Не удалось восстановить активный проект:', error);
+    let disposed = false;
+    let unlistenClose: (() => void) | undefined;
+
+    // Сначала запускаем восстановление активного проекта.
+    startupRestorePromise = restoreActiveProject().catch((error) => {
+      console.error(
+        'Не удалось восстановить активный проект:',
+        error
+      );
+
+      // Не блокируем запуск приложения, если проект не восстановился.
+      return null;
     });
+
+    // Регистрируем обработчик запроса завершения приложения.
+    listen<void>(
+      'application-close-requested',
+      () => {
+        void handleApplicationClose();
+      }
+    )
+      .then(async (unlisten) => {
+        if (disposed) {
+          unlisten();
+          return;
+        }
+
+        unlistenClose = unlisten;
+
+        // Проверяем, не поступил ли запрос до регистрации listener.
+        try {
+          const pending = await invoke<boolean>(
+            'is_application_close_requested'
+          );
+
+          if (pending && !disposed) {
+            void handleApplicationClose();
+          }
+        } catch (error) {
+          console.error(
+            'Не удалось проверить запрос завершения приложения:',
+            error
+          );
+        }
+      })
+      .catch((error) => {
+        console.error(
+          'Не удалось зарегистрировать обработчик закрытия приложения:',
+          error
+        );
+      });
+
+    return () => {
+      disposed = true;
+      unlistenClose?.();
+    };
   });
 </script>
 
@@ -20,6 +139,28 @@
   <div class="shell">
     <TitleBar />
     {@render children()}
+  </div>
+{/if}
+
+{#if shutdownInProgress}
+  <div
+    class="shutdown-overlay"
+    role="status"
+    aria-live="polite"
+  >
+    <div class="shutdown-card">
+      <div class="shutdown-spinner"></div>
+
+      <strong>Сохранение перед завершением</strong>
+
+      <span>
+        Сохраняем Visual Graph и открытые Pawn-файлы.
+      </span>
+
+      <span class="shutdown-hint">
+        Не закрывайте приложение.
+      </span>
+    </div>
   </div>
 {/if}
 
@@ -133,5 +274,74 @@
     height: 100vh; display: flex; flex-direction: column;
     background: var(--bg); animation: fadeIn 0.25s ease;
   }
+
+  /* ------------------------------------------------------------------------
+     SAFE APPLICATION SHUTDOWN
+     ------------------------------------------------------------------------ */
+
+  .shutdown-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 9999;
+
+    display: grid;
+    place-items: center;
+
+    padding: 24px;
+
+    background: rgba(5, 7, 11, 0.78);
+    backdrop-filter: blur(7px);
+  }
+
+  .shutdown-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+
+    width: min(390px, 100%);
+    padding: 28px 24px;
+
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+
+    background: var(--bg-panel);
+    box-shadow: var(--shadow);
+    text-align: center;
+  }
+
+  .shutdown-card strong {
+    color: var(--text);
+    font-size: 15px;
+    font-weight: 600;
+  }
+
+  .shutdown-card > span {
+    color: var(--text-dim);
+    font-size: 12px;
+  }
+
+  .shutdown-card .shutdown-hint {
+    color: var(--text-muted);
+    font-size: 10px;
+  }
+
+  .shutdown-spinner {
+    width: 30px;
+    height: 30px;
+
+    border: 3px solid var(--border);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+
+    animation: shutdown-spin 0.8s linear infinite;
+  }
+
+  @keyframes shutdown-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
   @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
 </style>
