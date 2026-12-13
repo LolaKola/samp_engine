@@ -1358,30 +1358,45 @@ pub fn recover_generated_artifact_transaction(root: &Path) -> Result<(), String>
 
     let journal_candidate = canonical_root.join(GENERATED_ARTIFACT_TRANSACTION_FILE);
 
-    match fs::symlink_metadata(&journal_candidate) {
+    // ------------------------------------------------------------------------
+    // JOURNAL DISCOVERY
+    // ------------------------------------------------------------------------
+
+    let journal_path = match fs::symlink_metadata(&journal_candidate) {
         Ok(metadata) => {
             if metadata.file_type().is_symlink() || !metadata.is_file() {
                 return Err("Transaction Journal должен быть обычным файлом".into());
             }
+
+            resolve_project_file_path(&canonical_root, GENERATED_ARTIFACT_TRANSACTION_FILE, false)?
         }
 
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // Journal уже удалён, но приложение могло завершиться
+            // до удаления Commit Marker.
+            //
+            // Такой Marker больше не подтверждает никакую активную
+            // транзакцию и должен быть безопасно очищен.
+
+            let marker_path = transaction_commit_marker_path(&canonical_root)?;
+
+            if transaction_file_exists(&marker_path)? {
+                if !transaction_has_commit_marker(&canonical_root)? {
+                    return Err(
+                        "Обнаружен Commit Marker без Journal с некорректным содержимым".into(),
+                    );
+                }
+
+                remove_transaction_commit_marker(&canonical_root)?;
+            }
+
             return Ok(());
         }
 
         Err(error) => {
             return Err(format!("Не удалось проверить Transaction Journal: {error}"));
         }
-    }
-
-    let journal_path =
-        resolve_project_file_path(&canonical_root, GENERATED_ARTIFACT_TRANSACTION_FILE, false)?;
-
-    let journal_exists = transaction_file_exists(&journal_path)?;
-
-    if !journal_exists {
-        return Ok(());
-    }
+    };
 
     let journal_content = fs::read(&journal_path)
         .map_err(|error| format!("Не удалось прочитать Transaction Journal: {error}"))?;
@@ -1703,7 +1718,7 @@ where
     // Journal должен существовать до первого перемещения оригинала.
     //
 
-    let mut journal = ProjectTransactionJournal {
+    let journal = ProjectTransactionJournal {
         version: 1,
         phase: ProjectTransactionPhase::Prepared,
         entries: journal_entries,
@@ -1816,8 +1831,17 @@ where
     // PHASE 7 — CLEANUP
     // ------------------------------------------------------------------------
     //
-    // Backup удаляется только после commit marker.
-    // При сбое cleanup committed journal позволит повторить очистку.
+    // Порядок критически важен:
+    //
+    // 1. Удаляем backup и временные файлы.
+    // 2. Удаляем Journal.
+    // 3. Удаляем Commit Marker.
+    //
+    // Если приложение завершится между шагами 2 и 3,
+    // следующий Recovery обнаружит orphan Marker и удалит его.
+    //
+    // Если Journal не удалось удалить, Marker оставляем:
+    // Recovery должен увидеть подтверждённую транзакцию.
     //
 
     let mut cleanup_failed = false;
@@ -1835,10 +1859,21 @@ where
     }
 
     if !cleanup_failed {
-        // При невозможности удалить journal новая версия всё равно
-        // остаётся committed. При следующем открытии recovery
-        // завершит очистку безопасным образом.
-        let _ = remove_transaction_journal(&canonical_root);
+        match remove_transaction_journal(&canonical_root) {
+            Ok(()) => {
+                // Journal уже удалён. Если процесс завершится
+                // до удаления Marker, его уберёт следующий Recovery.
+
+                if let Err(error) = remove_transaction_commit_marker(&canonical_root) {
+                    eprintln!("Commit Marker будет очищен при следующем Recovery: {error}");
+                }
+            }
+
+            Err(error) => {
+                // Не удаляем Marker, пока Journal существует.
+                eprintln!("Не удалось завершить очистку Journal: {error}");
+            }
+        }
     }
 
     Ok(())
@@ -2385,9 +2420,9 @@ mod manifest_path_tests {
     use super::{
         open_project, recover_generated_artifact_transaction, save_generated_artifact_bundle,
         save_manifest, validate_generated_artifacts, write_project_files_transactionally,
-        write_project_files_transactionally_with_hook, write_transaction_journal, ProjectManifest,
-        ProjectSettings, ProjectTransactionEntry, ProjectTransactionJournal,
-        ProjectTransactionPhase, PROJECT_FILE,
+        write_project_files_transactionally_with_hook, write_transaction_commit_marker,
+        write_transaction_journal, ProjectManifest, ProjectSettings, ProjectTransactionEntry,
+        ProjectTransactionJournal, ProjectTransactionPhase, PROJECT_FILE,
     };
 
     use crate::visual::compiler::backend::{PawnGeneratedSource, PawnSourceMapping};
@@ -2649,6 +2684,20 @@ mod manifest_path_tests {
 
         assert_eq!(saved.status, "current");
         assert_eq!(saved.revision, Some(1));
+
+        assert!(
+            !root
+                .join(".samp_engine/generated-artifacts.transaction.commit")
+                .exists(),
+            "После завершённого Commit Marker должен быть удалён"
+        );
+
+        assert!(
+            !root
+                .join(".samp_engine/generated-artifacts.transaction.json")
+                .exists(),
+            "После завершённого Commit Journal должен быть удалён"
+        );
 
         let validation = validate_generated_artifacts(&root, None, None).unwrap();
 
@@ -3033,6 +3082,36 @@ mod manifest_path_tests {
         assert!(
             !temporary_path.exists(),
             "Временный файл должен быть удалён"
+        );
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn removes_orphaned_commit_marker_without_journal() {
+        let root = prepare_generated_artifact_project();
+
+        let marker_path = root.join(".samp_engine/generated-artifacts.transaction.commit");
+
+        let journal_path = root.join(".samp_engine/generated-artifacts.transaction.json");
+
+        // Создаём Commit Marker без Journal.
+        //
+        // Это состояние возникает, если приложение завершилось
+        // после удаления Journal, но до удаления Marker.
+
+        write_transaction_commit_marker(&root).expect("Commit Marker должен создаваться");
+
+        assert!(marker_path.is_file());
+
+        assert!(!journal_path.exists());
+
+        recover_generated_artifact_transaction(&root)
+            .expect("Recovery должен очистить Commit Marker без Journal");
+
+        assert!(
+            !marker_path.exists(),
+            "Orphan Commit Marker должен быть удалён"
         );
 
         fs::remove_dir_all(root).unwrap();
