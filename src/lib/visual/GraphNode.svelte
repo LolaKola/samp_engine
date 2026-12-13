@@ -726,7 +726,14 @@
      ======================================================================== */
 
   .node.minimal {
-    position: relative;
+    /*
+     * Все Blueprint Nodes должны оставаться absolute:
+     * координаты left/top задаются моделью Visual Graph.
+     *
+     * position: relative здесь ломает расположение узлов
+     * и может отправлять их за видимую область Canvas.
+     */
+    position: absolute;
 
     background: #151a22;
 

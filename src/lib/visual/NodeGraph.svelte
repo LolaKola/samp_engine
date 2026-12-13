@@ -1,15 +1,6 @@
 <script lang="ts">
-  import GraphNode from './GraphNode.svelte';
-  import {
-    visualNodeDiagnostics,
-    type VisualNodeDiagnostic
-  } from './diagnostics';
-
-  import {
-    pendingVisualNodeFocus,
-    clearPendingVisualNodeFocus
-  } from './editor-state';
   import ContextMenu from './ContextMenu.svelte';
+
   import {
     project,
     currentView,
@@ -17,6 +8,7 @@
     camera,
     linking,
     getActiveGraph,
+    applyActiveGraphLayout,
     moveNodes,
     deleteSelected,
     copySelectedVisualNodes,
@@ -30,8 +22,20 @@
     beginVisualHistoryTransaction,
     endVisualHistoryTransaction,
   } from './store';
-  // addFunctionCall used for sidebar drag-drop
-  import { PIN_COLORS, type Pin, type GraphNode as GNode } from './types';
+
+  // addFunctionCall используется для перетаскивания Function из Sidebar.
+  import {
+    PIN_COLORS,
+    type Pin,
+    type GraphNode as GNode
+  } from './types';
+
+  import {
+    calculateAutomaticNodeLayout
+  } from './layout';
+
+  import LayoutGrid from '@lucide/svelte/icons/layout-grid';
+
   import { appSettings } from '$lib/stores/app';
   import { onMount } from 'svelte';
 
@@ -69,6 +73,157 @@
 
   const graph = $derived(getActiveGraph($project, $currentView));
   const cam = $derived($camera);
+
+  // ==========================================================================
+  // AUTOMATIC NODE FORMATTING
+  // ==========================================================================
+
+  /**
+   * Компактный режим использует меньшие промежутки между Node.
+   *
+   * Сами размеры узлов не меняются:
+   * учитывается выбранное оформление Blueprint Nodes.
+   */
+  let compactLayout = $state(false);
+
+  /**
+   * Автоматически размещает узлы активного Graph.
+   *
+   * Сначала измеряем реальные DOM-размеры Node,
+   * затем рассчитываем слои и новые мировые координаты.
+   *
+   * После применения раскладки:
+   * - центрируем камеру;
+   * - выбираем подходящий Zoom;
+   * - обновляем геометрию Wire.
+   */
+  function autoArrangeGraph(): void {
+    if (!viewport || graph.nodes.length === 0) {
+      return;
+    }
+
+    // ------------------------------------------------------------------------
+    // MEASURE NODE ELEMENTS
+    // ------------------------------------------------------------------------
+
+    const measurements = new Map<
+      string,
+      {
+        width: number;
+        height: number;
+      }
+    >();
+
+    const elements = viewport.querySelectorAll<HTMLElement>(
+      '.node[data-node-id]'
+    );
+
+    for (const element of elements) {
+      const nodeId = element.dataset.nodeId;
+
+      if (!nodeId) {
+        continue;
+      }
+
+      const rect = element.getBoundingClientRect();
+
+      // DOM возвращает экранные размеры с учётом Camera Zoom.
+      // Layout работает только в мировых координатах.
+      measurements.set(nodeId, {
+        width: rect.width / Math.max(cam.zoom, 0.25),
+        height: rect.height / Math.max(cam.zoom, 0.25)
+      });
+    }
+
+    // ------------------------------------------------------------------------
+    // CALCULATE LAYOUT
+    // ------------------------------------------------------------------------
+
+    const layout = calculateAutomaticNodeLayout(
+      graph.nodes,
+      graph.connections,
+      measurements,
+      {
+        // Компактный режим уменьшает промежутки,
+        // но не допускает наложения соседних узлов.
+        horizontalGap: compactLayout ? 92 : 144,
+        verticalGap: compactLayout ? 18 : 36,
+
+        originX: 80,
+        originY: 80
+      }
+    );
+
+    // ------------------------------------------------------------------------
+    // APPLY NODE POSITIONS
+    // ------------------------------------------------------------------------
+
+    const movedCount = applyActiveGraphLayout(
+      layout.positions
+    );
+
+    // Если координаты уже актуальны, история проекта не меняется.
+    // Камеру всё равно можно центрировать на текущем расположении.
+    void movedCount;
+
+    // ------------------------------------------------------------------------
+    // FIT CAMERA TO GRAPH
+    // ------------------------------------------------------------------------
+
+    const viewportRect = viewport.getBoundingClientRect();
+
+    const graphWidth = Math.max(
+      1,
+      layout.bounds.maxX - layout.bounds.minX
+    );
+
+    const graphHeight = Math.max(
+      1,
+      layout.bounds.maxY - layout.bounds.minY
+    );
+
+    const availableWidth = Math.max(
+      1,
+      viewportRect.width - 96
+    );
+
+    const availableHeight = Math.max(
+      1,
+      viewportRect.height - 120
+    );
+
+    const fitZoom = Math.min(
+      availableWidth / graphWidth,
+      availableHeight / graphHeight,
+      1.2
+    );
+
+    const nextZoom = Math.max(
+      0.25,
+      fitZoom
+    );
+
+    const graphCenterX =
+      (layout.bounds.minX + layout.bounds.maxX) / 2;
+
+    const graphCenterY =
+      (layout.bounds.minY + layout.bounds.maxY) / 2;
+
+    camera.set({
+      zoom: nextZoom,
+
+      x:
+        viewportRect.width / 2 -
+        graphCenterX * nextZoom,
+
+      y:
+        viewportRect.height / 2 -
+        graphCenterY * nextZoom
+    });
+
+    // DOM обновит координаты Node, затем пересчитываем Wire.
+    scheduleWireGeometryRefresh();
+  }
 
   // ============================================================================
   // NODE NAVIGATION
@@ -838,6 +993,22 @@
       const code = e.code;
 
       // ======================================================================
+      // CTRL+SHIFT+L — AUTOMATIC NODE FORMATTING
+      // ======================================================================
+
+      if (
+        shortcut &&
+        e.shiftKey &&
+        code === 'KeyL'
+      ) {
+        e.preventDefault();
+
+        autoArrangeGraph();
+
+        return;
+      }
+
+      // ======================================================================
       // CTRL+C — COPY
       // ======================================================================
 
@@ -1015,6 +1186,42 @@
   ondragover={onDragOver}
   ondrop={onDrop}
 >
+  <!-- ====================================================================== -->
+  <!-- BLUEPRINT LAYOUT TOOLBAR                                              -->
+  <!-- ====================================================================== -->
+
+  <div class="graph-toolbar">
+    <button
+      type="button"
+      class="layout-action"
+      onpointerdown={(event) => event.stopPropagation()}
+      onclick={autoArrangeGraph}
+      disabled={graph.nodes.length < 2}
+      title="Автоматически упорядочить узлы — Ctrl+Shift+L"
+    >
+      <LayoutGrid
+        size={14}
+        strokeWidth={1.9}
+      />
+
+      <span>Авто-раскладка</span>
+    </button>
+
+    <button
+      type="button"
+      class="layout-density"
+      class:active={compactLayout}
+      onpointerdown={(event) => event.stopPropagation()}
+      aria-pressed={compactLayout}
+      onclick={() => {
+        compactLayout = !compactLayout;
+      }}
+      title="Переключить компактные интервалы"
+    >
+      Компактно
+    </button>
+  </div>
+
   <div class="world" style="transform: translate({cam.x}px, {cam.y}px) scale({cam.zoom})">
     <div class="grid"></div>
     <svg class="wires">
@@ -1091,7 +1298,11 @@
   </div>
 
   <div class="hint">
-      Shift+клик — мультивыбор · Ctrl+A — все · Ctrl+C/V — копировать/вставить · Ctrl+D — дублировать · Delete — удалить · Alt+ЛКМ на пин — отсоединить · ПКМ — меню · СКМ/Alt — перемещение
+    Shift+клик — мультивыбор · Ctrl+A — все ·
+    Ctrl+C/V — копировать/вставить · Ctrl+D — дублировать ·
+    Ctrl+Shift+L — авто-раскладка ·
+    Delete — удалить · Alt+ЛКМ на пин — отсоединить ·
+    ПКМ — меню · СКМ/Alt — перемещение
   </div>
 </div>
 
@@ -1161,5 +1372,98 @@
     pointer-events: none;
     z-index: 5;
   }
-  .ctx-backdrop { position: fixed; inset: 0; z-index: 199; }
+  /* ========================================================================
+     AUTOMATIC NODE FORMATTING TOOLBAR
+     ======================================================================== */
+
+  .graph-toolbar {
+    position: absolute;
+
+    top: 12px;
+    right: 12px;
+
+    z-index: 8;
+
+    display: flex;
+    align-items: center;
+    gap: 5px;
+
+    padding: 5px;
+
+    background: rgba(20, 25, 34, 0.94);
+
+    border: 1px solid #303b4b;
+    border-radius: 9px;
+
+    box-shadow:
+      0 5px 18px rgba(0, 0, 0, 0.28);
+
+    backdrop-filter: blur(10px);
+  }
+
+  .graph-toolbar button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+
+    min-height: 29px;
+
+    padding: 0 10px;
+
+    border: 1px solid transparent;
+    border-radius: 6px;
+
+    font-size: 11px;
+    font-weight: 650;
+
+    white-space: nowrap;
+
+    color: #aab6c8;
+
+    transition:
+      background 0.12s ease,
+      color 0.12s ease,
+      border-color 0.12s ease;
+  }
+
+  .graph-toolbar button:hover:not(:disabled) {
+    background: #293344;
+    color: #f0f3f8;
+  }
+
+  .graph-toolbar button:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+
+  .graph-toolbar .layout-action {
+    background: #293746;
+    border-color: #3c526a;
+    color: #d7e8fb;
+  }
+
+  .graph-toolbar .layout-action:hover:not(:disabled) {
+    background: #344a60;
+    border-color: #5b7898;
+    color: #ffffff;
+  }
+
+  .graph-toolbar .layout-density {
+    background: transparent;
+    border-color: #303b4b;
+    color: #8793a5;
+  }
+
+  .graph-toolbar .layout-density.active {
+    background: rgba(255, 139, 69, 0.14);
+    border-color: rgba(255, 139, 69, 0.42);
+    color: #ffb27f;
+  }
+
+  .ctx-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 199;
+  }
 </style>

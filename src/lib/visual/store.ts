@@ -963,6 +963,85 @@ export function addFunctionCall(fnId: string, x: number, y: number) {
   selectNodes(new Set([node.id]));
 }
 
+/**
+ * Применяет рассчитанные координаты к активному Visual Graph.
+ *
+ * Важно:
+ * - меняются исключительно координаты x/y;
+ * - Node ID остаются прежними;
+ * - Pin ID остаются прежними;
+ * - Connection ID и связи не изменяются;
+ * - все перемещения записываются одним изменением проекта;
+ * - автоматическая раскладка поддерживает Undo/Redo.
+ *
+ * Возвращает количество реально перемещённых узлов.
+ */
+export function applyActiveGraphLayout(
+  positions: ReadonlyMap<
+    string,
+    {
+      x: number;
+      y: number;
+    }
+  >
+): number {
+  if (positions.size === 0) {
+    return 0;
+  }
+
+  const view = get(currentView);
+
+  const activeGraph = getActiveGraph(
+    get(project),
+    view
+  );
+
+  let movedCount = 0;
+
+  const nextNodes = activeGraph.nodes.map((node) => {
+    const position = positions.get(node.id);
+
+    if (
+      !position ||
+      !Number.isFinite(position.x) ||
+      !Number.isFinite(position.y)
+    ) {
+      return node;
+    }
+
+    const nextX = Math.round(position.x);
+    const nextY = Math.round(position.y);
+
+    if (
+      node.x === nextX &&
+      node.y === nextY
+    ) {
+      return node;
+    }
+
+    movedCount++;
+
+    return {
+      ...node,
+      x: nextX,
+      y: nextY
+    };
+  });
+
+  // Не создаём запись Undo, если расположение уже совпадает.
+  if (movedCount === 0) {
+    return 0;
+  }
+
+  // Один project.update — одна операция Undo.
+  updateActiveGraph(() => ({
+    nodes: nextNodes,
+    connections: activeGraph.connections
+  }));
+
+  return movedCount;
+}
+
 export function moveNodes(ids: Set<string>, dx: number, dy: number) {
   updateActiveGraph((nodes, connections) => ({
     nodes: nodes.map((n) =>
