@@ -43,7 +43,7 @@
   </main>
 </div>
 <footer class="statusbar">
-  <div class="left"><span class="pill">Samp Engine v0.1.0</span><span class="sep">·</span><span>{labels[active] ?? active}</span></div>
+  <div class="left"><span class="pill">Samp Engine v0.1.2</span><span class="sep">·</span><span>{labels[active] ?? active}</span></div>
   <div class="right"><span class="dot online"></span><span>Готов</span></div>
 </footer>
 <style>

@@ -15,6 +15,11 @@ import type {
   VisualProject
 } from '$lib/visual/contracts';
 import { resetWorkspaceState } from '$lib/stores/app';
+import {
+  readLastActiveProject,
+  writeLastActiveProject,
+  removeLastActiveProject
+} from '$lib/utils/project-session.js';
 
 export type ProjectSettings = {
   pawncc_path: string;
@@ -242,6 +247,78 @@ const RECENT_KEY = 'samp_engine_recent_projects';
 
 export const recentProjects = writable<RecentProject[]>(loadRecent());
 
+// ============================================================================
+// PERSISTENT PROJECT RECOVERY
+// ============================================================================
+
+export type ProjectRecoveryState = {
+  root: string | null;
+  message: string;
+};
+
+// Ошибка восстановления последнего проекта.
+// Сохраняется в Store, чтобы StartScreen мог показать её пользователю.
+export const projectRecovery =
+  writable<ProjectRecoveryState | null>(null);
+
+/**
+ * Безопасно получает browser localStorage.
+ *
+ * При SSR или недоступном WebView Storage возвращает null.
+ */
+function getProjectStorage(): Storage | null {
+  try {
+    return typeof localStorage === 'undefined'
+      ? null
+      : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Читает путь последнего активного проекта.
+ */
+function loadLastActiveProject(): string | null {
+  const storage = getProjectStorage();
+
+  return storage
+    ? readLastActiveProject(storage)
+    : null;
+}
+
+/**
+ * Запоминает успешно активированный проект.
+ */
+function persistLastActiveProject(root: string): void {
+  const storage = getProjectStorage();
+
+  if (!storage) {
+    return;
+  }
+
+  if (!writeLastActiveProject(storage, root)) {
+    console.warn(
+      'Не удалось сохранить путь последнего активного проекта'
+    );
+  }
+}
+
+/**
+ * Удаляет указатель последнего проекта.
+ *
+ * Недавние проекты остаются в истории.
+ */
+export function forgetLastActiveProject(): void {
+  const storage = getProjectStorage();
+
+  if (storage) {
+    removeLastActiveProject(storage);
+  }
+
+  projectRecovery.set(null);
+}
+
 function loadRecent(): RecentProject[] {
   try {
     const raw = localStorage.getItem(RECENT_KEY);
@@ -319,15 +396,28 @@ function isActiveProject(info: ProjectInfo) {
 
 /**
  * Переключает Frontend на новый активный проект.
+ *
+ * При успешной активации сохраняет:
+ * - последний активный путь;
+ * - запись в истории проектов.
  */
 async function activateProject(info: ProjectInfo) {
   autosaveSuspended = true;
 
   clearProjectState(info.manifest.name);
+
   projectInfo.set(info);
 
   try {
+    // Запоминаем последнюю успешно открытую папку.
+    persistLastActiveProject(info.root);
+
+    // Убираем сообщение предыдущей неудачной попытки восстановления.
+    projectRecovery.set(null);
+
+    // Обновляем историю.
     pushRecent(info);
+
     await afterOpen(info);
   } finally {
     autosaveSuspended = false;
@@ -483,16 +573,61 @@ export function openProject(root: string): Promise<ProjectInfo> {
 }
 
 /**
- * Восстанавливает активный проект из состояния Backend.
+ * Восстанавливает последний активный проект после перезапуска Samp Engine.
+ *
+ * Приоритет:
+ * 1. Путь из persistent localStorage.
+ * 2. Активный путь Backend — для совместимости с текущей сессией.
+ *
+ * Если проект недоступен, приложение не блокируется:
+ * ошибка передаётся на StartScreen, а сохранённый путь остаётся
+ * доступным для повторной попытки.
  */
-export async function restoreActiveProject() {
-  const root = await invoke<string | null>('get_active_project');
+export async function restoreActiveProject(): Promise<ProjectInfo | null> {
+  let root = loadLastActiveProject();
 
-  if (!root) {
+  try {
+    // Совместимость с Backend-сессией, если persistent path отсутствует.
+    if (!root) {
+      root = await invoke<string | null>('get_active_project');
+    }
+
+    if (!root) {
+      projectRecovery.set(null);
+      return null;
+    }
+
+    const info = await openProject(root);
+
+    projectRecovery.set(null);
+
+    return info;
+  } catch (error) {
+    const activeInfo = get(projectInfo);
+
+    // Если Backend успел открыть проект, но одна из операций
+    // после активации завершилась ошибкой, не считаем путь потерянным.
+    if (root && activeInfo?.root === root) {
+      projectRecovery.set(null);
+      return activeInfo;
+    }
+
+    const message = error instanceof Error
+      ? error.message
+      : String(error);
+
+    projectRecovery.set({
+      root,
+      message
+    });
+
+    console.warn(
+      'Не удалось восстановить последний проект:',
+      error
+    );
+
     return null;
   }
-
-  return openProject(root);
 }
 
 /**
@@ -519,6 +654,10 @@ export function closeProject(): Promise<void> {
 
       // Backend подтвердил закрытие.
       clearProjectState();
+
+      // Явное закрытие проекта отменяет автоматическое восстановление.
+      // Список недавних проектов не очищаем.
+      forgetLastActiveProject();
     } finally {
       autosaveSuspended = false;
 

@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
 
+  import { goto } from '$app/navigation';
+
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
 
@@ -22,9 +24,6 @@
 
   /**
    * Выполняет полный shutdown frontend перед закрытием приложения.
-   *
-   * При ошибке отменяет разрешение Backend и оставляет приложение
-   * открытым, чтобы пользователь мог исправить проблему и повторить выход.
    */
   async function handleApplicationClose(): Promise<void> {
     if (shutdownInProgress) {
@@ -34,14 +33,12 @@
     shutdownInProgress = true;
 
     try {
-      // Не допускаем сохранения пустого состояния во время восстановления.
       await startupRestorePromise;
 
       // Сохраняем Visual Graph и все изменённые Pawn-документы.
       await flushProjectForApplicationExit();
 
-      // Rust остановит SA-MP Server и Vulkan Renderer,
-      // после чего разрешит окончательно закрыть окно.
+      // Rust остановит SA-MP Server и Vulkan Renderer.
       await invoke<void>('confirm_application_close');
     } catch (error) {
       const message = error instanceof Error
@@ -53,7 +50,6 @@
         error
       );
 
-      // Backend должен снова разрешить обработку следующей попытки выхода.
       try {
         await invoke<void>('cancel_application_close');
       } catch (cancelError) {
@@ -77,16 +73,25 @@
     let disposed = false;
     let unlistenClose: (() => void) | undefined;
 
-    // Сначала запускаем восстановление активного проекта.
-    startupRestorePromise = restoreActiveProject().catch((error) => {
-      console.error(
-        'Не удалось восстановить активный проект:',
-        error
-      );
+    // Восстанавливаем последний проект из Persistent Storage.
+    startupRestorePromise = restoreActiveProject()
+      .then(async (info) => {
+        if (info && !disposed) {
+          // После автоматического восстановления открываем Workspace,
+          // а не оставляем пользователя на StartScreen.
+          await goto('/workspace');
+        }
 
-      // Не блокируем запуск приложения, если проект не восстановился.
-      return null;
-    });
+        return info;
+      })
+      .catch((error) => {
+        console.error(
+          'Не удалось выполнить восстановление проекта:',
+          error
+        );
+
+        return null;
+      });
 
     // Регистрируем обработчик запроса завершения приложения.
     listen<void>(
@@ -121,7 +126,7 @@
       })
       .catch((error) => {
         console.error(
-          'Не удалось зарегистрировать обработчик закрытия приложения:',
+          'Не удалось зарегистрировать обработчик закрытия:',
           error
         );
       });

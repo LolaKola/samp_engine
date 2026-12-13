@@ -12,8 +12,11 @@
     openProject,
     projectInfo,
     recentProjects,
+    projectRecovery,
     sortRecent,
-    clearRecent
+    clearRecent,
+    restoreActiveProject,
+    forgetLastActiveProject
   } from '$lib/stores/project';
 
   let name = $state('MyGamemode');
@@ -68,6 +71,31 @@
     }
   }
 
+  /**
+   * Повторная попытка восстановить последний активный проект.
+   */
+  async function retryLastProject() {
+    error = '';
+    busy = true;
+
+    try {
+      const info = await restoreActiveProject();
+
+      if (!info) {
+        error = $projectRecovery?.message
+          ?? 'Не удалось восстановить последний проект';
+
+        return;
+      }
+
+      await goto('/workspace');
+    } catch (e) {
+      error = String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
   function toggleSort() {
     sortBy = sortBy === 'date' ? 'name' : 'date';
     sortRecent(sortBy);
@@ -93,7 +121,7 @@
           <h1>Samp Engine</h1>
           <p class="tagline">IDE нового поколения для SA-MP</p>
         </div>
-        <span class="ver">v0.1.0 · alpha</span>
+        <span class="ver">v0.1.2 · alpha</span>
       </header>
 
       <label class="name-field">
@@ -119,8 +147,115 @@
         </button>
       </div>
 
-      {#if error}<div class="err">{error}</div>{/if}
-      {#if $projectInfo}<div class="ok">Открыт проект: {$projectInfo.manifest.name}</div>{/if}
+      {#if $projectRecovery}
+        <section class="recovery-panel">
+          <div class="recovery-heading">
+            Последний проект недоступен
+          </div>
+
+          <p>
+            Samp Engine не смог автоматически открыть предыдущий проект.
+          </p>
+
+          {#if $projectRecovery.root}
+            <div class="recovery-path">
+              {$projectRecovery.root}
+            </div>
+          {/if}
+
+          <div class="recovery-message">
+            {$projectRecovery.message}
+          </div>
+
+          <div class="recovery-actions">
+            <button
+              class="recovery-retry"
+              onclick={retryLastProject}
+              disabled={busy}
+            >
+              Повторить открытие
+            </button>
+
+            <button
+              class="recovery-forget"
+              onclick={forgetLastActiveProject}
+              disabled={busy}
+            >
+              Забыть этот путь
+            </button>
+          </div>
+        </section>
+      {/if}
+
+      {#if error}
+        <div class="err">{error}</div>
+      {/if}
+
+      {#if $projectInfo}
+        <div class="ok">
+          Открыт проект: {$projectInfo.manifest.name}
+        </div>
+      {/if}
+
+      {#if $recentProjects.length > 0}
+        <section class="recent-projects">
+          <div class="recent-heading">
+            <div class="recent-title">
+              <h2>Недавние проекты</h2>
+              <span>{$recentProjects.length} проектов</span>
+            </div>
+
+            <div class="recent-controls">
+              <button
+                class="recent-control"
+                onclick={toggleSort}
+                title="Изменить сортировку"
+                disabled={busy}
+              >
+                <ArrowUpDown size={13} />
+                {sortBy === 'date' ? 'По дате' : 'По имени'}
+              </button>
+
+              <button
+                class="recent-control clear"
+                onclick={clearRecent}
+                disabled={busy}
+              >
+                Очистить
+              </button>
+            </div>
+          </div>
+
+          <div class="recent-list">
+            {#each $recentProjects as item (item.root)}
+              <button
+                class="recent-project"
+                onclick={() => openRecent(item.root)}
+                disabled={busy}
+                title={item.root}
+              >
+                <span class="recent-icon">
+                  <FolderOpen size={16} />
+                </span>
+
+                <span class="recent-meta">
+                  <strong>{item.name}</strong>
+                  <small class="recent-path">
+                    {item.root}
+                  </small>
+
+                  <small class="recent-date">
+                    <Clock size={11} />
+                    {fmtDate(item.openedAt)}
+                  </small>
+                </span>
+
+                <ChevronRight size={15} class="recent-chevron" />
+              </button>
+            {/each}
+          </div>
+        </section>
+      {/if}
     </div>
 
     <!-- Правая колонка: возможности -->
@@ -248,6 +383,246 @@
 
   .err { margin-top: 14px; padding: 10px 14px; border-radius: var(--radius); font-size: 12px; color: #ffb4b0; background: rgba(229, 72, 77, 0.1); border: 1px solid rgba(229, 72, 77, 0.3); }
   .ok { margin-top: 14px; padding: 10px 14px; border-radius: var(--radius); font-size: 12px; color: #8dffb0; background: rgba(61, 214, 140, 0.08); border: 1px solid rgba(61, 214, 140, 0.25); }
+
+  /* ------------------------------------------------------------------------
+     PROJECT RECOVERY
+     ------------------------------------------------------------------------ */
+
+  .recovery-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+
+    margin-top: 16px;
+    padding: 14px;
+
+    border: 1px solid rgba(229, 72, 77, 0.32);
+    border-radius: var(--radius-lg);
+
+    background: rgba(229, 72, 77, 0.07);
+  }
+
+  .recovery-heading {
+    color: #ffaaa7;
+    font-size: 12px;
+    font-weight: 700;
+  }
+
+  .recovery-panel p {
+    color: var(--text-dim);
+    font-size: 11px;
+  }
+
+  .recovery-path {
+    padding: 7px 9px;
+    border-radius: 5px;
+
+    background: var(--bg);
+    color: var(--text);
+
+    font: 10px/1.5 'Cascadia Code', Consolas, monospace;
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+
+  .recovery-message {
+    color: #ffaaa7;
+    font-size: 10px;
+    overflow-wrap: anywhere;
+  }
+
+  .recovery-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 7px;
+  }
+
+  .recovery-retry,
+  .recovery-forget {
+    min-height: 30px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    font-size: 10px;
+    font-weight: 600;
+  }
+
+  .recovery-retry {
+    color: #fff;
+    background: rgba(229, 72, 77, 0.7);
+  }
+
+  .recovery-retry:hover:not(:disabled) {
+    background: rgba(229, 72, 77, 0.9);
+  }
+
+  .recovery-forget {
+    color: var(--text-dim);
+    border: 1px solid var(--border);
+    background: var(--bg-panel);
+  }
+
+  /* ------------------------------------------------------------------------
+     RECENT PROJECTS
+     ------------------------------------------------------------------------ */
+
+  .recent-projects {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+
+    margin-top: 24px;
+    min-width: 0;
+  }
+
+  .recent-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .recent-title {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+  }
+
+  .recent-title h2 {
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 650;
+  }
+
+  .recent-title span {
+    color: var(--text-muted);
+    font-size: 10px;
+  }
+
+  .recent-controls {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .recent-control {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+
+    min-height: 25px;
+    padding: 4px 7px;
+
+    border: 1px solid var(--border);
+    border-radius: 5px;
+
+    color: var(--text-dim);
+    background: var(--bg-panel);
+
+    font-size: 9.5px;
+  }
+
+  .recent-control:hover:not(:disabled) {
+    color: var(--text);
+    border-color: var(--accent);
+  }
+
+  .recent-control.clear:hover:not(:disabled) {
+    border-color: var(--danger);
+    color: #ffaaa7;
+  }
+
+  .recent-control:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .recent-list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+
+    max-height: 245px;
+    overflow-y: auto;
+  }
+
+  .recent-project {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+
+    width: 100%;
+    min-width: 0;
+    padding: 9px 10px;
+
+    border: 1px solid var(--border-soft);
+    border-radius: 8px;
+
+    background: var(--bg-panel);
+    text-align: left;
+  }
+
+  .recent-project:hover:not(:disabled) {
+    border-color: var(--border);
+    background: var(--bg-elevated);
+  }
+
+  .recent-project:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .recent-icon {
+    display: grid;
+    place-items: center;
+    flex: 0 0 32px;
+
+    width: 32px;
+    height: 32px;
+
+    border-radius: 7px;
+    border: 1px solid var(--border-soft);
+
+    color: var(--accent);
+    background: var(--bg-elevated);
+  }
+
+  .recent-meta {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 3px;
+
+    min-width: 0;
+  }
+
+  .recent-meta strong {
+    color: var(--text);
+    font-size: 11px;
+    font-weight: 600;
+  }
+
+  .recent-path {
+    overflow: hidden;
+    color: var(--text-muted);
+    font: 9px 'Cascadia Code', Consolas, monospace;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .recent-date {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+
+    color: var(--text-muted);
+    font-size: 9px;
+  }
+
+  .recent-chevron {
+    flex: 0 0 auto;
+    color: var(--text-muted);
+  }
 
   /* === Правая панель === */
   .right { animation: fadeUp 0.4s 0.2s ease both; }
