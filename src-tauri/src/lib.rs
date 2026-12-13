@@ -95,9 +95,7 @@ pub fn run() {
 
                     // Отправляем только одно событие на серию запросов закрытия.
                     if state.begin_shutdown_request() {
-                        if let Err(error) =
-                            window.emit("application-close-requested", ())
-                        {
+                        if let Err(error) = window.emit("application-close-requested", ()) {
                             state.cancel_shutdown_request();
 
                             eprintln!(
@@ -183,14 +181,10 @@ pub fn run() {
                 api.prevent_exit();
 
                 if state.begin_shutdown_request() {
-                    if let Err(error) =
-                        app_handle.emit("application-close-requested", ())
-                    {
+                    if let Err(error) = app_handle.emit("application-close-requested", ()) {
                         state.cancel_shutdown_request();
 
-                        eprintln!(
-                            "Не удалось отправить запрос сохранения перед выходом: {error}"
-                        );
+                        eprintln!("Не удалось отправить запрос сохранения перед выходом: {error}");
                     }
                 }
             }

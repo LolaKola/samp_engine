@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use super::super::ir::{
     ArithmeticOperation, ComparisonOperation, IrDataInput, IrDataInputSource, IrExpressionKind,
     IrExpressionOperand, IrFunction, IrGraphKind, IrOpcode, IrOperation, IrPin, IrPinDirection,
-    IrType, IrValueId, IrVariable, OperationId, VisualIr,
+    IrType, IrValueId, IrVariable, LogicOperation, OperationId, VisualIr,
 };
 
 use super::{
@@ -454,6 +454,16 @@ impl PawnExpressionEmitter {
                 self.resolve_binary(operation, output_type, comparison.operator(), true)
             }
 
+            IrOpcode::Logic(logic) => self.resolve_logic(operation, output_type, *logic),
+
+            IrOpcode::ToFloat => {
+                self.resolve_cast(operation, output_type, IrType::Integer, IrType::Float)
+            }
+
+            IrOpcode::ToInteger => {
+                self.resolve_cast(operation, output_type, IrType::Float, IrType::Integer)
+            }
+
             IrOpcode::MakeVector3 => {
                 self.resolve_make_vector(operation, output_type, &["X", "Y", "Z"], IrType::Vector3)
             }
@@ -575,7 +585,23 @@ impl PawnExpressionEmitter {
         Ok((values, prelude))
     }
 
-    /// Генерирует бинарную операцию A/B.
+    /// Генерирует математическую или сравнительную операцию.
+    ///
+    /// Arithmetic:
+    ///   A + B + C
+    ///   A - B - C
+    ///   A * B * C
+    ///   A / B / C
+    ///
+    /// Comparison:
+    ///   A < B < C
+    ///   A == B == C
+    ///
+    /// NotEqual:
+    ///   A != B && A != C && B != C
+    ///
+    /// Для NotEqual используется попарное сравнение,
+    /// чтобы результат действительно означал уникальность значений.
     fn resolve_binary(
         &mut self,
         operation: &IrOperation,
@@ -583,15 +609,34 @@ impl PawnExpressionEmitter {
         operator: &str,
         comparison: bool,
     ) -> Result<PawnExpression, Diagnostic> {
-        let left = self.resolve_named_input(operation, "A")?;
-        let right = self.resolve_named_input(operation, "B")?;
+        let (values, prelude) = self.resolve_all_inputs(operation)?;
 
-        if left.data_type != right.data_type {
+        if values.len() < 2 {
             return Err(self.operation_diagnostic(
                 operation,
-                "VISUAL_BACKEND_BINARY_TYPE_MISMATCH",
-                "Левый и правый операнды имеют разные типы",
+                "VISUAL_BACKEND_INSUFFICIENT_MATH_INPUTS",
+                "Математическая операция должна иметь минимум два входа",
             ));
+        }
+
+        if operation.data_inputs.len() != values.len() {
+            return Err(self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_INVALID_MATH_INPUT_COUNT",
+                "Количество значений не совпадает с количеством входов",
+            ));
+        }
+
+        let first_type = operation.data_inputs[0].data_type;
+
+        for input in &operation.data_inputs {
+            if input.data_type != first_type {
+                return Err(self.operation_diagnostic(
+                    operation,
+                    "VISUAL_BACKEND_BINARY_TYPE_MISMATCH",
+                    "Все входы математической операции должны иметь одинаковый тип",
+                ));
+            }
         }
 
         if comparison {
@@ -603,44 +648,226 @@ impl PawnExpressionEmitter {
                 ));
             }
 
-            if !matches!(
-                left.data_type,
-                IrType::Integer | IrType::Float | IrType::Boolean
-            ) {
+            let supported = matches!(first_type, IrType::Integer | IrType::Float)
+                || (first_type == IrType::Boolean && matches!(operator, "==" | "!="));
+
+            if !supported {
                 return Err(self.operation_diagnostic(
                     operation,
                     "VISUAL_BACKEND_UNSUPPORTED_COMPARISON_TYPE",
                     format!(
-                        "Тип {:?} пока не поддерживается для Compare",
-                        left.data_type
+                        "Тип {:?} не поддерживается для этой операции сравнения",
+                        first_type
                     ),
                 ));
             }
-        } else {
-            if !matches!(left.data_type, IrType::Integer | IrType::Float) {
+
+            let mut comparisons = Vec::new();
+
+            if operator == "!=" {
+                // Каждый операнд сравниваем со всеми остальными.
+                for left_index in 0..values.len() {
+                    for right_index in (left_index + 1)..values.len() {
+                        comparisons.push(format!(
+                            "({} != {})",
+                            values[left_index], values[right_index]
+                        ));
+                    }
+                }
+            } else {
+                // Для равенства и порядка сравниваем соседние значения.
+                for pair in values.windows(2) {
+                    comparisons.push(format!("({} {} {})", pair[0], operator, pair[1]));
+                }
+            }
+
+            if comparisons.is_empty() {
                 return Err(self.operation_diagnostic(
                     operation,
-                    "VISUAL_BACKEND_UNSUPPORTED_ARITHMETIC_TYPE",
-                    format!("Тип {:?} не поддерживается для Arithmetic", left.data_type),
+                    "VISUAL_BACKEND_EMPTY_COMPARISON",
+                    "Не удалось сформировать сравнение",
                 ));
             }
 
-            if output_type != left.data_type {
-                return Err(self.operation_diagnostic(
-                    operation,
-                    "VISUAL_BACKEND_INVALID_ARITHMETIC_OUTPUT",
-                    "Тип результата Arithmetic не совпадает с типом операндов",
-                ));
-            }
+            return Ok(PawnExpression {
+                value: format!("({})", comparisons.join(" && ")),
+                data_type: output_type,
+                prelude,
+            });
         }
 
-        let mut prelude = left.prelude;
-        prelude.extend(right.prelude);
+        if !matches!(first_type, IrType::Integer | IrType::Float) {
+            return Err(self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_UNSUPPORTED_ARITHMETIC_TYPE",
+                format!("Тип {:?} не поддерживается для Arithmetic", first_type),
+            ));
+        }
+
+        if output_type != first_type {
+            return Err(self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_INVALID_ARITHMETIC_OUTPUT",
+                "Тип результата Arithmetic не совпадает с типом входов",
+            ));
+        }
+
+        let expression = values.join(&format!(" {} ", operator));
 
         Ok(PawnExpression {
-            value: format!("({} {} {})", left.value, operator, right.value),
+            value: format!("({})", expression),
             data_type: output_type,
             prelude,
+        })
+    }
+
+    /// Генерирует Boolean AND / OR / NOT.
+    ///
+    /// AND:
+    ///   A && B && C
+    ///
+    /// OR:
+    ///   A || B || C
+    ///
+    /// NOT:
+    ///   !Value
+    fn resolve_logic(
+        &mut self,
+        operation: &IrOperation,
+        output_type: IrType,
+        logic: LogicOperation,
+    ) -> Result<PawnExpression, Diagnostic> {
+        if output_type != IrType::Boolean {
+            return Err(self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_INVALID_LOGIC_OUTPUT",
+                "Boolean Logic должен возвращать Boolean",
+            ));
+        }
+
+        let (values, prelude) = self.resolve_all_inputs(operation)?;
+
+        match logic {
+            LogicOperation::Not => {
+                if values.len() != 1 {
+                    return Err(self.operation_diagnostic(
+                        operation,
+                        "VISUAL_BACKEND_INVALID_NOT_INPUTS",
+                        "NOT должен иметь ровно один вход",
+                    ));
+                }
+
+                if operation.data_inputs[0].data_type != IrType::Boolean {
+                    return Err(self.operation_diagnostic(
+                        operation,
+                        "VISUAL_BACKEND_INVALID_NOT_TYPE",
+                        "Вход NOT должен иметь Boolean-тип",
+                    ));
+                }
+
+                Ok(PawnExpression {
+                    value: format!("(!{})", values[0]),
+                    data_type: IrType::Boolean,
+                    prelude,
+                })
+            }
+
+            LogicOperation::And | LogicOperation::Or => {
+                if values.len() < 2 {
+                    return Err(self.operation_diagnostic(
+                        operation,
+                        "VISUAL_BACKEND_INSUFFICIENT_LOGIC_INPUTS",
+                        "AND / OR должны иметь минимум два входа",
+                    ));
+                }
+
+                if operation
+                    .data_inputs
+                    .iter()
+                    .any(|input| input.data_type != IrType::Boolean)
+                {
+                    return Err(self.operation_diagnostic(
+                        operation,
+                        "VISUAL_BACKEND_INVALID_LOGIC_INPUT_TYPE",
+                        "Все входы AND / OR должны иметь Boolean-тип",
+                    ));
+                }
+
+                let operator = match logic {
+                    LogicOperation::And => " && ",
+                    LogicOperation::Or => " || ",
+                    LogicOperation::Not => {
+                        return Err(self.operation_diagnostic(
+                            operation,
+                            "VISUAL_BACKEND_INVALID_LOGIC_OPERATION",
+                            "NOT не поддерживает бинарный оператор AND / OR",
+                        ));
+                    }
+                };
+
+                Ok(PawnExpression {
+                    value: format!("({})", values.join(operator)),
+                    data_type: IrType::Boolean,
+                    prelude,
+                })
+            }
+        }
+    }
+
+    /// Генерирует числовое преобразование.
+    ///
+    /// Integer -> Float:
+    ///   float(value)
+    ///
+    /// Float -> Integer:
+    ///   floatround(value)
+    fn resolve_cast(
+        &mut self,
+        operation: &IrOperation,
+        output_type: IrType,
+        expected_input_type: IrType,
+        expected_output_type: IrType,
+    ) -> Result<PawnExpression, Diagnostic> {
+        if output_type != expected_output_type {
+            return Err(self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_INVALID_CAST_OUTPUT",
+                "Выходной тип конвертера не соответствует операции",
+            ));
+        }
+
+        let input = self.resolve_named_input(operation, "Value")?;
+
+        if input.data_type != expected_input_type {
+            return Err(self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_INVALID_CAST_INPUT",
+                "Входной тип конвертера не соответствует операции",
+            ));
+        }
+
+        let expression = match (expected_input_type, expected_output_type) {
+            (IrType::Integer, IrType::Float) => {
+                format!("float({})", input.value)
+            }
+
+            (IrType::Float, IrType::Integer) => {
+                format!("floatround({})", input.value)
+            }
+
+            _ => {
+                return Err(self.operation_diagnostic(
+                    operation,
+                    "VISUAL_BACKEND_UNSUPPORTED_CAST",
+                    "Такое числовое преобразование не поддерживается",
+                ));
+            }
+        };
+
+        Ok(PawnExpression {
+            value: expression,
+            data_type: output_type,
+            prelude: input.prelude,
         })
     }
 

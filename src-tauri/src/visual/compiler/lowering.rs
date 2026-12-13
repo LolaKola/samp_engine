@@ -83,10 +83,8 @@ fn lower_data_inputs(
                         })
                 })
                 .or_else(|| {
-                    default_data_pin_value(pin.pin_type).map(|value| {
-                        IrDataInputSource::Literal {
-                            value: value.to_string(),
-                        }
+                    default_data_pin_value(pin.pin_type).map(|value| IrDataInputSource::Literal {
+                        value: value.to_string(),
                     })
                 })
                 .unwrap_or(IrDataInputSource::Unbound);
@@ -590,12 +588,7 @@ mod tests {
     use super::lower_data_inputs;
     use super::{lower_expression_graph, lower_visual_project_json};
 
-    use crate::visual::model::{
-        PinDirection,
-        PinType,
-        VisualNode,
-        VisualPin,
-    };
+    use crate::visual::model::{PinDirection, PinType, VisualNode, VisualPin};
 
     use crate::visual::compiler::ir::{
         ArithmeticOperation, IrDataInput, IrDataInputSource, IrGraphKind, IrOpcode, IrOperation,
@@ -1021,25 +1014,18 @@ mod tests {
         );
 
         for ((expected_id, _, expected_value), input) in cases.iter().zip(&inputs) {
-            assert_eq!(
-                &input.target_pin_id,
-                expected_id,
-                "Неверный Target Pin"
-            );
+            assert_eq!(&input.target_pin_id, expected_id, "Неверный Target Pin");
 
             match &input.source {
                 IrDataInputSource::Literal { value } => {
                     assert_eq!(
-                        value,
-                        expected_value,
+                        value, expected_value,
                         "Неверное значение по умолчанию для {expected_id}"
                     );
                 }
 
                 other => {
-                    panic!(
-                        "Pin {expected_id} должен получить Literal, получено: {other:?}"
-                    );
+                    panic!("Pin {expected_id} должен получить Literal, получено: {other:?}");
                 }
             }
         }

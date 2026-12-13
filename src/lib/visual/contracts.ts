@@ -14,6 +14,18 @@ export interface Pin {
   name: string;
   type: PinType;
   direction: PinDirection;
+
+  /**
+   * Дополнительный динамический вход Blueprint Node.
+   *
+   * Такие пины создаются через кнопку "+".
+   * В отличие от базовых A/B, их можно удалить через ПКМ.
+   *
+   * Поле сохраняется в VisualProject JSON.
+   * Rust Validator использует его для проверки
+   * динамической структуры математических узлов.
+   */
+  dynamic?: boolean;
 }
 
 export interface GraphNode {

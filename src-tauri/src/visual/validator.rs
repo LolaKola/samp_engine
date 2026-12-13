@@ -802,6 +802,116 @@ fn validate_visual_node_pin_layout(
     Ok(())
 }
 
+/// Проверяет вариативные Math / Logic Nodes.
+///
+/// Контракт:
+/// - минимум два Input Pin;
+/// - A и B являются базовыми пинами;
+/// - C, D, E... помечаются dynamic = true;
+/// - все входы имеют один тип;
+/// - последний пин является единственным Output Pin.
+///
+/// Разрешено максимум восемь входов.
+fn validate_visual_variadic_node_pin_layout(
+    node: &serde_json::Value,
+    context: &str,
+    expected_input_type: &str,
+    expected_output_type: &str,
+    expected_output_name: &str,
+) -> Result<(), String> {
+    let pins = visual_graph_array_field(node, "pins", context, MAX_VISUAL_GRAPH_PINS)?;
+
+    if !(3..=9).contains(&pins.len()) {
+        return Err(format!(
+            "Неверное количество пинов вариативной ноды {context}: \
+             требуется от двух до восьми входов и один выход"
+        ));
+    }
+
+    let input_count = pins.len() - 1;
+
+    // ------------------------------------------------------------------------
+    // INPUT PINS: A, B, C, D...
+    // ------------------------------------------------------------------------
+
+    for (index, pin) in pins.iter().take(input_count).enumerate() {
+        let pin_context = format!("{context}.pins[{index}]");
+
+        let (_, actual_type, actual_direction) = validate_visual_graph_pin(pin, &pin_context)?;
+
+        let actual_name = visual_graph_string_field(pin, "name", &pin_context, 256, false)?;
+
+        let expected_name = char::from(b'A' + index as u8).to_string();
+
+        if actual_name != expected_name {
+            return Err(format!(
+                "Неверное имя входного пина {pin_context}: \
+                 ожидалось {expected_name}, получено {actual_name}"
+            ));
+        }
+
+        if actual_type != expected_input_type {
+            return Err(format!(
+                "Неверный тип входа {pin_context}: \
+                 ожидалось {expected_input_type}, получено {actual_type}"
+            ));
+        }
+
+        if actual_direction != "input" {
+            return Err(format!("Пин {pin_context} должен иметь направление input"));
+        }
+
+        let dynamic = pin
+            .get("dynamic")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+
+        // A и B нельзя помечать динамическими.
+        // Все дополнительные входы обязаны иметь dynamic = true.
+        let should_be_dynamic = index >= 2;
+
+        if dynamic != should_be_dynamic {
+            return Err(format!("Неверный признак dynamic у пина {pin_context}"));
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // OUTPUT PIN: RESULT
+    // ------------------------------------------------------------------------
+
+    let output_index = pins.len() - 1;
+
+    let output = &pins[output_index];
+
+    let output_context = format!("{context}.pins[{output_index}]");
+
+    let (_, actual_type, actual_direction) = validate_visual_graph_pin(output, &output_context)?;
+
+    let actual_name = visual_graph_string_field(output, "name", &output_context, 256, false)?;
+
+    if actual_name != expected_output_name {
+        return Err(format!(
+            "Неверное имя Output Pin {output_context}: \
+             ожидалось {expected_output_name}, получено {actual_name}"
+        ));
+    }
+
+    if actual_type != expected_output_type {
+        return Err(format!(
+            "Неверный тип Output Pin {output_context}: \
+             ожидалось {expected_output_type}, получено {actual_type}"
+        ));
+    }
+
+    if actual_direction != "output" {
+        return Err(format!(
+            "Output Pin {output_context} должен иметь направление output"
+        ));
+    }
+
+    Ok(())
+}
+
 /// Проверяет имя узла и его соответствие функции.
 ///
 /// TypeScript Codegen использует node.title как имя вызываемой функции.
@@ -2095,26 +2205,98 @@ fn validate_visual_flow_node_layouts(
             }
 
             // ----------------------------------------------------------------
-            // FLOAT MATH
+            // INTEGER ARITHMETIC
             // ----------------------------------------------------------------
-            "add_float" => {
-                let expected = vec![
-                    expected_visual_node_pin("A", "float", "input"),
-                    expected_visual_node_pin("B", "float", "input"),
-                    expected_visual_node_pin("Result", "float", "output"),
-                ];
+            "add_int" | "sub_int" | "mul_int" | "div_int" => {
+                validate_visual_variadic_node_pin_layout(
+                    node,
+                    &node_context,
+                    "integer",
+                    "integer",
+                    "Result",
+                )?;
+            }
 
-                validate_visual_node_pin_layout(node, &node_context, &expected)?;
+            // ----------------------------------------------------------------
+            // FLOAT ARITHMETIC
+            // ----------------------------------------------------------------
+            "add_float" | "sub_float" | "mul_float" | "div_float" => {
+                validate_visual_variadic_node_pin_layout(
+                    node,
+                    &node_context,
+                    "float",
+                    "float",
+                    "Result",
+                )?;
             }
 
             // ----------------------------------------------------------------
             // INTEGER COMPARISON
             // ----------------------------------------------------------------
             "eq_int" | "neq_int" | "lt_int" | "lte_int" | "gt_int" | "gte_int" => {
+                validate_visual_variadic_node_pin_layout(
+                    node,
+                    &node_context,
+                    "integer",
+                    "boolean",
+                    "Result",
+                )?;
+            }
+
+            // ----------------------------------------------------------------
+            // FLOAT COMPARISON
+            // ----------------------------------------------------------------
+            "eq_float" | "neq_float" | "lt_float" | "lte_float" | "gt_float" | "gte_float" => {
+                validate_visual_variadic_node_pin_layout(
+                    node,
+                    &node_context,
+                    "float",
+                    "boolean",
+                    "Result",
+                )?;
+            }
+
+            // ----------------------------------------------------------------
+            // BOOLEAN AND / OR
+            // ----------------------------------------------------------------
+            "and_bool" | "or_bool" => {
+                validate_visual_variadic_node_pin_layout(
+                    node,
+                    &node_context,
+                    "boolean",
+                    "boolean",
+                    "Result",
+                )?;
+            }
+
+            // ----------------------------------------------------------------
+            // BOOLEAN NOT
+            // ----------------------------------------------------------------
+            "not_bool" => {
                 let expected = vec![
-                    expected_visual_node_pin("A", "integer", "input"),
-                    expected_visual_node_pin("B", "integer", "input"),
+                    expected_visual_node_pin("Value", "boolean", "input"),
                     expected_visual_node_pin("Result", "boolean", "output"),
+                ];
+
+                validate_visual_node_pin_layout(node, &node_context, &expected)?;
+            }
+
+            // ----------------------------------------------------------------
+            // NUMERIC CAST NODES
+            // ----------------------------------------------------------------
+            "to_float" => {
+                let expected = vec![
+                    expected_visual_node_pin("Value", "integer", "input"),
+                    expected_visual_node_pin("Result", "float", "output"),
+                ];
+
+                validate_visual_node_pin_layout(node, &node_context, &expected)?;
+            }
+
+            "to_integer" => {
+                let expected = vec![
+                    expected_visual_node_pin("Value", "float", "input"),
+                    expected_visual_node_pin("Result", "integer", "output"),
                 ];
 
                 validate_visual_node_pin_layout(node, &node_context, &expected)?;

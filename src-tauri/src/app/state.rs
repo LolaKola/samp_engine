@@ -52,12 +52,7 @@ impl AppState {
     /// дублирующие события во Frontend.
     pub(crate) fn begin_shutdown_request(&self) -> bool {
         self.shutdown_request_pending
-            .compare_exchange(
-                false,
-                true,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_ok()
     }
 
@@ -74,9 +69,7 @@ impl AppState {
     /// Разрешает закрытие после успешного сохранения и остановки ресурсов.
     pub(crate) fn authorize_shutdown(&self) -> Result<(), String> {
         if !self.shutdown_request_pending() {
-            return Err(
-                "Нет активного запроса на завершение приложения".into()
-            );
+            return Err("Нет активного запроса на завершение приложения".into());
         }
 
         self.shutdown_authorized.store(true, Ordering::Release);
@@ -90,7 +83,8 @@ impl AppState {
     /// или системные ресурсы не удалось корректно остановить.
     pub(crate) fn cancel_shutdown_request(&self) {
         self.shutdown_authorized.store(false, Ordering::Release);
-        self.shutdown_request_pending.store(false, Ordering::Release);
+        self.shutdown_request_pending
+            .store(false, Ordering::Release);
     }
 
     /// Устанавливает активный проект.

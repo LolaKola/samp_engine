@@ -77,6 +77,14 @@ pub enum ComparisonOperation {
     GreaterOrEqual,
 }
 
+/// Логические операции Blueprint Boolean Nodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LogicOperation {
+    And,
+    Or,
+    Not,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IrOpcode {
     Event {
@@ -107,6 +115,13 @@ pub enum IrOpcode {
 
     Arithmetic(ArithmeticOperation),
     Compare(ComparisonOperation),
+    Logic(LogicOperation),
+
+    /// Преобразование Integer -> Float.
+    ToFloat,
+
+    /// Преобразование Float -> Integer.
+    ToInteger,
 
     MakeVector3,
     BreakVector3,
@@ -153,25 +168,47 @@ impl IrOpcode {
             "var_get" => Self::GetVariable,
             "var_set" => Self::SetVariable,
 
+            // -----------------------------------------------------------------
+            // INTEGER / FLOAT ARITHMETIC
+            // -----------------------------------------------------------------
             "add_int" | "add_float" => Self::Arithmetic(ArithmeticOperation::Add),
 
-            "sub_int" => Self::Arithmetic(ArithmeticOperation::Subtract),
+            "sub_int" | "sub_float" => Self::Arithmetic(ArithmeticOperation::Subtract),
 
-            "mul_int" => Self::Arithmetic(ArithmeticOperation::Multiply),
+            "mul_int" | "mul_float" => Self::Arithmetic(ArithmeticOperation::Multiply),
 
-            "div_int" => Self::Arithmetic(ArithmeticOperation::Divide),
+            "div_int" | "div_float" => Self::Arithmetic(ArithmeticOperation::Divide),
 
-            "eq_int" => Self::Compare(ComparisonOperation::Equal),
+            // -----------------------------------------------------------------
+            // INTEGER / FLOAT COMPARISON
+            // -----------------------------------------------------------------
+            "eq_int" | "eq_float" => Self::Compare(ComparisonOperation::Equal),
 
-            "neq_int" => Self::Compare(ComparisonOperation::NotEqual),
+            "neq_int" | "neq_float" => Self::Compare(ComparisonOperation::NotEqual),
 
-            "lt_int" => Self::Compare(ComparisonOperation::Less),
+            "lt_int" | "lt_float" => Self::Compare(ComparisonOperation::Less),
 
-            "lte_int" => Self::Compare(ComparisonOperation::LessOrEqual),
+            "lte_int" | "lte_float" => Self::Compare(ComparisonOperation::LessOrEqual),
 
-            "gt_int" => Self::Compare(ComparisonOperation::Greater),
+            "gt_int" | "gt_float" => Self::Compare(ComparisonOperation::Greater),
 
-            "gte_int" => Self::Compare(ComparisonOperation::GreaterOrEqual),
+            "gte_int" | "gte_float" => Self::Compare(ComparisonOperation::GreaterOrEqual),
+
+            // -----------------------------------------------------------------
+            // BOOLEAN LOGIC
+            // -----------------------------------------------------------------
+            "and_bool" => Self::Logic(LogicOperation::And),
+
+            "or_bool" => Self::Logic(LogicOperation::Or),
+
+            "not_bool" => Self::Logic(LogicOperation::Not),
+
+            // -----------------------------------------------------------------
+            // NUMERIC CONVERSIONS
+            // -----------------------------------------------------------------
+            "to_float" => Self::ToFloat,
+
+            "to_integer" => Self::ToInteger,
 
             "make_vector" => Self::MakeVector3,
             "break_vector" => Self::BreakVector3,

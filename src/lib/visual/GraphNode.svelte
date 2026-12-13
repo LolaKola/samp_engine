@@ -31,7 +31,9 @@
     onSelect,
     onDragStart,
     onPinDown,
-    onOpenFunction
+    onOpenFunction,
+    onPinContextMenu,
+    onAddInput
   }: {
     node: GraphNode;
     selected?: boolean;
@@ -41,6 +43,15 @@
     onDragStart: (e: MouseEvent) => void;
     onPinDown: (e: MouseEvent, pin: Pin) => void;
     onOpenFunction?: (fnId: string) => void;
+
+    onPinContextMenu?: (
+      e: MouseEvent,
+      pin: Pin
+    ) => void;
+
+    onAddInput?: (
+      nodeId: string
+    ) => void;
   } = $props();
 
   // ==========================================================================
@@ -103,9 +114,22 @@
 
   const isPure = $derived(
     isGet ||
-      /add|sub|mul|div|eq|neq|lt|gt|break_|make_|get_name/.test(
+      /add|sub|mul|div|eq|neq|lt|lte|gt|gte|break_|make_|get_name|and_|or_|not_|to_float|to_integer/.test(
         node.kind
       )
+  );
+
+  // Make/Break оформляются как отдельные синие Struct Nodes.
+  const isStructNode = $derived(
+    node.kind.startsWith('make_') ||
+    node.kind.startsWith('break_')
+  );
+
+  // Arithmetic, Comparison и AND/OR поддерживают динамические Inputs.
+  const canAddMathInput = $derived(
+    /^(add|sub|mul|div|eq|neq|lt|lte|gt|gte)_(int|float)$/.test(node.kind) ||
+    node.kind === 'and_bool' ||
+    node.kind === 'or_bool'
   );
 
   const isEvent = $derived(
@@ -161,7 +185,7 @@
     }
 
     if (
-      /add_|sub_|mul_|div_|eq_|neq_|lt_|lte_|gt_|gte_|make_|break_/.test(
+      /add_|sub_|mul_|div_|eq_|neq_|lt_|lte_|gt_|gte_|make_|break_|and_|or_|not_|to_float|to_integer/.test(
         kind
       )
     ) {
@@ -198,6 +222,23 @@
    * а в Classic режиме — как фон заголовка.
    */
   function headerColor(kind: string): string {
+    // Struct Make/Break используют синий цвет, как в UE Blueprint.
+    if (
+      kind.startsWith('make_') ||
+      kind.startsWith('break_')
+    ) {
+      return '#317fc1';
+    }
+
+    // Boolean Logic имеет отдельный фиолетовый акцент.
+    if (
+      kind === 'and_bool' ||
+      kind === 'or_bool' ||
+      kind === 'not_bool'
+    ) {
+      return '#8874b8';
+    }
+
     if (kind.startsWith('event')) {
       return '#a33a3a';
     }
@@ -289,6 +330,7 @@
   class:comfortable={nodeSettings.density === 'comfortable'}
   class:selected
   class:pure={isPure}
+  class:struct-node={isStructNode}
   class:get={isGet}
   class:set={isSet}
   class:is-event={isEvent}
@@ -451,6 +493,11 @@
                 e.stopPropagation();
                 onPinDown(e, pin);
               }}
+              oncontextmenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onPinContextMenu?.(e, pin);
+              }}
             ></span>
 
             {#if nodeSettings.showPinLabels}
@@ -531,6 +578,19 @@
         {/each}
       </div>
 
+        {#if canAddMathInput}
+          <button
+            type="button"
+            class="add-input-pin"
+            title="Добавить входной параметр"
+            onmousedown={(e) => e.stopPropagation()}
+            onpointerdown={(e) => e.stopPropagation()}
+            onclick={() => onAddInput?.(node.id)}
+          >
+            <span>+</span>
+          </button>
+        {/if}
+
       <!-- ============================================================== -->
       <!-- OUTPUT PINS                                                    -->
       <!-- ============================================================== -->
@@ -556,6 +616,11 @@
               class:exec={pin.type === 'exec'}
               data-pin={pin.id}
               style={`--pc: ${PIN_COLORS[pin.type]}`}
+              oncontextmenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onPinContextMenu?.(e, pin);
+              }}
             ></span>
           </div>
         {/each}
@@ -781,6 +846,95 @@
   .node.minimal .body {
     padding-top: 7px;
     padding-bottom: 8px;
+  }
+
+  /* ========================================================================
+     BLUEPRINT STRUCT NODES — MAKE / BREAK
+     ======================================================================== */
+
+  .node.struct-node {
+    border-color: #315d85;
+    background: #152231;
+  }
+
+  .node.struct-node .head {
+    background:
+      linear-gradient(
+        180deg,
+        #285985 0%,
+        #1e4367 100%
+      );
+
+    border-bottom: 1px solid rgba(125, 185, 240, 0.22);
+  }
+
+  .node.struct-node .head-accent {
+    background: #65b5ff;
+    opacity: 1;
+  }
+
+  .node.struct-node .category {
+    color: #b6dcff;
+  }
+
+  .node.struct-node .title {
+    color: #f0f8ff;
+  }
+
+  .node.struct-node .body {
+    padding-top: 6px;
+    padding-bottom: 7px;
+  }
+
+  .node.struct-node .pname {
+    color: #c4d9ef;
+  }
+
+  /* ========================================================================
+     ADD INPUT PIN BUTTON
+     ======================================================================== */
+
+  .add-input-pin {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+
+    width: calc(100% - 16px);
+    min-height: 21px;
+
+    margin: 3px 8px 2px;
+    padding: 0;
+
+    border: 1px dashed #45576e;
+    border-radius: 5px;
+
+    background: rgba(91, 126, 165, 0.08);
+
+    color: #9eb4cd;
+
+    cursor: pointer;
+
+    transition:
+      background 0.12s ease,
+      border-color 0.12s ease,
+      color 0.12s ease;
+  }
+
+  .add-input-pin span {
+    font-size: 15px;
+    font-weight: 750;
+    line-height: 1;
+  }
+
+  .add-input-pin:hover {
+    background: rgba(91, 156, 255, 0.18);
+    border-color: #669bd0;
+    color: #d7edff;
+  }
+
+  .node.compact .add-input-pin {
+    min-height: 17px;
+    margin-top: 1px;
   }
 
   /* ========================================================================

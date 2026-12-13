@@ -12,6 +12,7 @@
   } from './editor-state';
 
   import ContextMenu from './ContextMenu.svelte';
+  import SpawnNodeMenu from './SpawnNodeMenu.svelte';
 
   import {
     project,
@@ -39,6 +40,16 @@
     reconnectConnectionEndpoint,
     selectConnectedNodes,
     duplicateConnectionsFromSelection
+    
+    // Создание узла непосредственно из перетаскиваемого пина.
+    addNodeConnectedToPin,
+
+    // Динамические входы Math Nodes.
+    addDynamicMathInput,
+    removeDynamicMathInput,
+    convertMathNodeType,
+
+    type PinDragOrigin
   } from './store';
 
   // addFunctionCall используется для перетаскивания Function из Sidebar.
@@ -108,6 +119,82 @@
     connectionId: string;
     endpoint: 'source' | 'target';
   } | null>(null);
+
+    // ==========================================================================
+  // PIN DRAG SPAWN MENU
+  // ==========================================================================
+
+  /**
+   * Контекстное меню, которое появляется после отпускания
+   * провода в пустом месте Canvas.
+   */
+  let pinSpawnCtx = $state<{
+    x: number;
+    y: number;
+
+    worldX: number;
+    worldY: number;
+
+    origin: PinDragOrigin;
+  } | null>(null);
+
+  // ==========================================================================
+  // PIN CONTEXT MENU
+  // ==========================================================================
+
+  /**
+   * Контекстное меню конкретного пина.
+   *
+   * Используется для:
+   * - Format to Integer;
+   * - Format to Float;
+   * - Remove Parameter.
+   */
+  let pinContextMenu = $state<{
+    x: number;
+    y: number;
+    nodeId: string;
+    pinId: string;
+  } | null>(null);
+
+  const pinContextNode = $derived.by(() => {
+    if (!pinContextMenu) {
+      return null;
+    }
+
+    return graph.nodes.find(
+      (node) => node.id === pinContextMenu.nodeId
+    ) ?? null;
+  });
+
+  const pinContextPin = $derived.by(() => {
+    if (!pinContextMenu || !pinContextNode) {
+      return null;
+    }
+
+    return pinContextNode.pins.find(
+      (pin) => pin.id === pinContextMenu.pinId
+    ) ?? null;
+  });
+
+  /**
+   * Определяет текущий тип числовой математической ноды.
+   */
+  function getNumericMathType(
+    kind: string
+  ): 'integer' | 'float' | null {
+    const match = kind.match(
+      /^(add|sub|mul|div|eq|neq|lt|lte|gt|gte)_(int|float)$/
+    );
+
+    if (!match) {
+      return null;
+    }
+
+    return match[2] === 'int'
+      ? 'integer'
+      : 'float';
+  }
 
   /**
    * Результат последней операции Assistant Tools.
@@ -410,6 +497,89 @@
       : 'Нет свободных совместимых входов для копирования.';
   }
 
+  // Открывает контекстное меню конкретного пина.
+  function openPinContextMenu(
+    event: MouseEvent,
+    node: GNode,
+    pin: Pin
+  ): void {
+    event.preventDefault();
+    event.stopPropagation();
+
+    ctx = null;
+    pinSpawnCtx = null;
+
+    pinContextMenu = {
+      x: event.clientX,
+      y: event.clientY,
+      nodeId: node.id,
+      pinId: pin.id
+    };
+  }
+
+  // Создаёт Node из меню перетаскиваемого пина.
+  function selectSpawnNode(
+    kind: string,
+    worldX: number,
+    worldY: number,
+    origin: PinDragOrigin
+  ): void {
+    const nodeId = addNodeConnectedToPin(
+      kind,
+      worldX,
+      worldY,
+      origin
+    );
+
+    if (!nodeId) {
+      assistantStatus =
+        'Не удалось создать совместимое соединение.';
+
+      return;
+    }
+
+    pinSpawnCtx = null;
+    assistantStatus = 'Нода создана и подключена.';
+  }
+
+  // Меняет тип всей Math Node.
+  function formatPinContextNode(
+    targetType: 'integer' | 'float'
+  ): void {
+    if (!pinContextMenu) {
+      return;
+    }
+
+    const success = convertMathNodeType(
+      pinContextMenu.nodeId,
+      targetType
+    );
+
+    assistantStatus = success
+      ? `Node преобразована в ${targetType === 'integer' ? 'Integer' : 'Float'}.`
+      : 'Тип Node уже соответствует выбранному формату.';
+
+    pinContextMenu = null;
+  }
+
+  // Удаляет только дополнительный Input Pin.
+  function removePinContextParameter(): void {
+    if (!pinContextMenu) {
+      return;
+    }
+
+    const removed = removeDynamicMathInput(
+      pinContextMenu.nodeId,
+      pinContextMenu.pinId
+    );
+
+    assistantStatus = removed
+      ? 'Дополнительный параметр удалён.'
+      : 'Этот параметр нельзя удалить.';
+
+    pinContextMenu = null;
+  }
+
   function onWheel(e: WheelEvent) {
     lastPointerClient = {
       x: e.clientX,
@@ -511,6 +681,9 @@
 
     e.preventDefault();
 
+    pinSpawnCtx = null;
+    pinContextMenu = null;
+
     const target = e.target instanceof Element
       ? e.target
       : null;
@@ -596,7 +769,9 @@
       if (reconnected) {
         pendingWireReconnect = null;
 
-        assistantStatus = 'Соединение успешно переподключено.';
+        assistantStatus =
+          'Соединение успешно переподключено.';
+
         ctx = null;
       } else {
         const expectedPin =
@@ -622,8 +797,15 @@
     }
 
     // ========================================================================
-    // NORMAL PIN CONNECTION
+    // START WIRE DRAGGING
     // ========================================================================
+
+    const origin: PinDragOrigin = {
+      nodeId: node.id,
+      pinId: pin.id,
+      pinType: pin.type,
+      direction: pin.direction
+    };
 
     linking.set({
       fromNode: node.id,
@@ -636,16 +818,22 @@
       mouseY: e.clientY
     });
 
-    const onUp = (ev: MouseEvent) => {
+    const onUp = (event: PointerEvent) => {
       window.removeEventListener(
         'pointerup',
         onUp
       );
 
+      const activeLink = $linking;
+
       const element = document.elementFromPoint(
-        ev.clientX,
-        ev.clientY
+        event.clientX,
+        event.clientY
       ) as HTMLElement | null;
+
+      // ----------------------------------------------------------------------
+      // DROP ON ANOTHER PIN
+      // ----------------------------------------------------------------------
 
       const pinElement = element?.closest(
         '[data-pin]'
@@ -658,7 +846,7 @@
       if (
         pinElement &&
         nodeElement &&
-        $linking
+        activeLink
       ) {
         const targetNodeId =
           nodeElement.dataset.nodeId;
@@ -668,14 +856,66 @@
 
         if (targetNodeId && targetPinId) {
           tryConnect(
-            $linking.fromNode,
-            $linking.fromPin,
+            activeLink.fromNode,
+            activeLink.fromPin,
             targetNodeId,
             targetPinId
           );
         }
+
+        linking.set(null);
+
+        return;
       }
 
+      // ----------------------------------------------------------------------
+      // DROP ON EMPTY CANVAS — OPEN COMPATIBLE NODE MENU
+      // ----------------------------------------------------------------------
+
+      if (activeLink && viewport) {
+        const rect = viewport.getBoundingClientRect();
+
+        const insideCanvas =
+          event.clientX >= rect.left &&
+          event.clientX <= rect.right &&
+          event.clientY >= rect.top &&
+          event.clientY <= rect.bottom;
+
+        const overNode = Boolean(
+          element?.closest('.node')
+        );
+
+        const overToolbar = Boolean(
+          element?.closest('.graph-toolbar')
+        );
+
+        if (
+          insideCanvas &&
+          !overNode &&
+          !overToolbar
+        ) {
+          const world = screenToWorld(
+            event.clientX,
+            event.clientY
+          );
+
+          // Открываем меню вместо обрыва соединения.
+          pinSpawnCtx = {
+            x: event.clientX,
+            y: event.clientY,
+
+            worldX: world.x,
+            worldY: world.y,
+
+            origin
+          };
+
+          ctx = null;
+          pinContextMenu = null;
+        }
+      }
+
+      // Временный провод убираем только после обработки drop.
       linking.set(null);
     };
 
@@ -1250,6 +1490,9 @@
       if (code === 'Escape') {
         ctx = null;
 
+        pinSpawnCtx = null;
+        pinContextMenu = null;
+
         linking.set(null);
 
         pendingWireReconnect = null;
@@ -1513,6 +1756,18 @@
 
     {#each graph.nodes as node (node.id)}
       <GraphNode
+        onPinContextMenu={(e, pin) =>
+          openPinContextMenu(e, node, pin)
+        }
+
+        onAddInput={(nodeId) => {
+          const pinId = addDynamicMathInput(nodeId);
+
+          assistantStatus = pinId
+            ? 'Добавлен новый входной параметр.'
+            : 'Невозможно добавить ещё один параметр.';
+        }}
+
         {node}
         selected={$selectedNodeIds.has(node.id)}
         diagnostics={diagnosticsByNode.get(node.id) ?? []}
@@ -1533,6 +1788,99 @@
     СКМ/Alt — перемещение
   </div>
 </div>
+
+{#if pinSpawnCtx}
+  <button
+    class="spawn-menu-backdrop"
+    type="button"
+    aria-label="Закрыть меню совместимых узлов"
+    tabindex="-1"
+    onclick={() => {
+      pinSpawnCtx = null;
+    }}
+  ></button>
+
+  <SpawnNodeMenu
+    x={pinSpawnCtx.x}
+    y={pinSpawnCtx.y}
+
+    worldX={pinSpawnCtx.worldX}
+    worldY={pinSpawnCtx.worldY}
+
+    origin={pinSpawnCtx.origin}
+
+    onClose={() => {
+      pinSpawnCtx = null;
+    }}
+
+    onSelect={selectSpawnNode}
+  />
+{/if}
+
+{#if pinContextMenu && pinContextNode && pinContextPin}
+  <button
+    class="pin-context-backdrop"
+    type="button"
+    aria-label="Закрыть меню пина"
+    tabindex="-1"
+    onclick={() => {
+      pinContextMenu = null;
+    }}
+  ></button>
+
+  <div
+    class="pin-context-menu"
+    style={`left: ${pinContextMenu.x}px; top: ${pinContextMenu.y}px`}
+    onpointerdown={(event) => event.stopPropagation()}
+  >
+    <div class="pin-context-title">
+      {pinContextPin.name}
+    </div>
+
+    {#if pinContextPin.dynamic}
+      <button
+        type="button"
+        class="pin-context-action danger"
+        onclick={removePinContextParameter}
+      >
+        <icon name="trash-2" size="13"/>
+        Удалить параметр
+      </button>
+    {/if}
+
+    {#if getNumericMathType(pinContextNode.kind)}
+      <div class="pin-context-divider"></div>
+
+      <div class="pin-context-section">
+        Формат математической ноды
+      </div>
+
+      <button
+        type="button"
+        class="pin-context-action"
+        onclick={() => formatPinContextNode('integer')}
+      >
+        <span class="format-type integer"></span>
+        Format to Integer
+      </button>
+
+      <button
+        type="button"
+        class="pin-context-action"
+        onclick={() => formatPinContextNode('float')}
+      >
+        <span class="format-type float"></span>
+        Format to Float
+      </button>
+    {/if}
+
+    {#if !pinContextPin.dynamic && !getNumericMathType(pinContextNode.kind)}
+      <div class="pin-context-empty">
+        Для этого пина нет дополнительных действий.
+      </div>
+    {/if}
+  </div>
+{/if}
 
 {#if ctx}
   <button
@@ -1826,6 +2174,141 @@
 
     font-size: 10px;
     font-weight: 550;
+  }
+
+  /* ========================================================================
+     PIN SPAWN MENU
+     ======================================================================== */
+
+  .spawn-menu-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 208;
+
+    background: transparent;
+  }
+
+  /* ========================================================================
+     PIN CONTEXT MENU
+     ======================================================================== */
+
+  .pin-context-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 218;
+
+    background: transparent;
+  }
+
+  .pin-context-menu {
+    position: fixed;
+    z-index: 220;
+
+    min-width: 210px;
+    max-width: 280px;
+
+    padding: 6px;
+
+    background: #1a202b;
+
+    border: 1px solid #3b4b60;
+    border-radius: 8px;
+
+    box-shadow:
+      0 12px 36px rgba(0, 0, 0, 0.5);
+
+    color: #e7edf5;
+  }
+
+  .pin-context-title {
+    padding: 7px 9px;
+
+    color: #c7d7e9;
+
+    font-size: 11px;
+    font-weight: 750;
+  }
+
+  .pin-context-section {
+    padding: 7px 9px 4px;
+
+    color: #8595aa;
+
+    font-size: 9px;
+    font-weight: 750;
+
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+  }
+
+  .pin-context-action {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+
+    width: 100%;
+    min-height: 31px;
+
+    padding: 6px 9px;
+
+    border: 1px solid transparent;
+    border-radius: 5px;
+
+    background: transparent;
+
+    color: #d2deed;
+
+    font-size: 11px;
+    text-align: left;
+  }
+
+  .pin-context-action:hover {
+    background: #2a384a;
+    border-color: #455e7a;
+    color: #ffffff;
+  }
+
+  .pin-context-action.danger {
+    color: #ef9c9c;
+  }
+
+  .pin-context-action.danger:hover {
+    background: rgba(220, 65, 65, 0.13);
+    border-color: rgba(220, 65, 65, 0.3);
+    color: #ffb6b6;
+  }
+
+  .pin-context-divider {
+    height: 1px;
+    margin: 4px 3px;
+
+    background: #344154;
+  }
+
+  .format-type {
+    width: 9px;
+    height: 9px;
+
+    flex-shrink: 0;
+
+    border-radius: 50%;
+  }
+
+  .format-type.integer {
+    background: #3dd68c;
+  }
+
+  .format-type.float {
+    background: #3dd6b0;
+  }
+
+  .pin-context-empty {
+    padding: 8px 9px;
+
+    color: #8998ab;
+
+    font-size: 10px;
+    line-height: 1.4;
   }
 
   .ctx-backdrop {

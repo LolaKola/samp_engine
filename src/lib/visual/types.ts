@@ -286,6 +286,46 @@ export const NODE_LIBRARY: NodeTemplate[] = [
       makeDataPin('output', 'float', 'Result')
     ]
   },
+  // ==========================================================================
+  // FLOAT ARITHMETIC
+  // ==========================================================================
+
+  {
+    kind: 'sub_float',
+    title: 'Float −',
+    category: 'Samp Engine',
+    subcategory: 'Math',
+    color: '#3d8a7a',
+    pins: () => [
+      makeDataPin('input', 'float', 'A'),
+      makeDataPin('input', 'float', 'B'),
+      makeDataPin('output', 'float', 'Result')
+    ]
+  },
+  {
+    kind: 'mul_float',
+    title: 'Float ×',
+    category: 'Samp Engine',
+    subcategory: 'Math',
+    color: '#3d8a7a',
+    pins: () => [
+      makeDataPin('input', 'float', 'A'),
+      makeDataPin('input', 'float', 'B'),
+      makeDataPin('output', 'float', 'Result')
+    ]
+  },
+  {
+    kind: 'div_float',
+    title: 'Float ÷',
+    category: 'Samp Engine',
+    subcategory: 'Math',
+    color: '#3d8a7a',
+    pins: () => [
+      makeDataPin('input', 'float', 'A'),
+      makeDataPin('input', 'float', 'B'),
+      makeDataPin('output', 'float', 'Result')
+    ]
+  },
   {
     kind: 'eq_int',
     title: '==',
@@ -362,6 +402,157 @@ export const NODE_LIBRARY: NodeTemplate[] = [
       makeDataPin('input', 'integer', 'A'),
       makeDataPin('input', 'integer', 'B'),
       makeDataPin('output', 'boolean', 'Result')
+    ]
+  },
+  // ==========================================================================
+  // FLOAT COMPARISON
+  // ==========================================================================
+
+  {
+    kind: 'eq_float',
+    title: '==',
+    category: 'Samp Engine',
+    subcategory: 'Math',
+    subtitle: 'Float',
+    color: '#3d8a7a',
+    pins: () => [
+      makeDataPin('input', 'float', 'A'),
+      makeDataPin('input', 'float', 'B'),
+      makeDataPin('output', 'boolean', 'Result')
+    ]
+  },
+  {
+    kind: 'neq_float',
+    title: '!=',
+    category: 'Samp Engine',
+    subcategory: 'Math',
+    subtitle: 'Float',
+    color: '#3d8a7a',
+    pins: () => [
+      makeDataPin('input', 'float', 'A'),
+      makeDataPin('input', 'float', 'B'),
+      makeDataPin('output', 'boolean', 'Result')
+    ]
+  },
+  {
+    kind: 'lt_float',
+    title: '<',
+    category: 'Samp Engine',
+    subcategory: 'Math',
+    subtitle: 'Float',
+    color: '#3d8a7a',
+    pins: () => [
+      makeDataPin('input', 'float', 'A'),
+      makeDataPin('input', 'float', 'B'),
+      makeDataPin('output', 'boolean', 'Result')
+    ]
+  },
+  {
+    kind: 'lte_float',
+    title: '<=',
+    category: 'Samp Engine',
+    subcategory: 'Math',
+    subtitle: 'Float',
+    color: '#3d8a7a',
+    pins: () => [
+      makeDataPin('input', 'float', 'A'),
+      makeDataPin('input', 'float', 'B'),
+      makeDataPin('output', 'boolean', 'Result')
+    ]
+  },
+  {
+    kind: 'gt_float',
+    title: '>',
+    category: 'Samp Engine',
+    subcategory: 'Math',
+    subtitle: 'Float',
+    color: '#3d8a7a',
+    pins: () => [
+      makeDataPin('input', 'float', 'A'),
+      makeDataPin('input', 'float', 'B'),
+      makeDataPin('output', 'boolean', 'Result')
+    ]
+  },
+  {
+    kind: 'gte_float',
+    title: '>=',
+    category: 'Samp Engine',
+    subcategory: 'Math',
+    subtitle: 'Float',
+    color: '#3d8a7a',
+    pins: () => [
+      makeDataPin('input', 'float', 'A'),
+      makeDataPin('input', 'float', 'B'),
+      makeDataPin('output', 'boolean', 'Result')
+    ]
+  },
+  // ==========================================================================
+  // BOOLEAN LOGIC
+  // ==========================================================================
+
+  {
+    kind: 'and_bool',
+    title: 'AND',
+    category: 'Samp Engine',
+    subcategory: 'Math',
+    subtitle: 'Boolean',
+    color: '#8874b8',
+    pins: () => [
+      makeDataPin('input', 'boolean', 'A'),
+      makeDataPin('input', 'boolean', 'B'),
+      makeDataPin('output', 'boolean', 'Result')
+    ]
+  },
+  {
+    kind: 'or_bool',
+    title: 'OR',
+    category: 'Samp Engine',
+    subcategory: 'Math',
+    subtitle: 'Boolean',
+    color: '#8874b8',
+    pins: () => [
+      makeDataPin('input', 'boolean', 'A'),
+      makeDataPin('input', 'boolean', 'B'),
+      makeDataPin('output', 'boolean', 'Result')
+    ]
+  },
+  {
+    kind: 'not_bool',
+    title: 'NOT',
+    category: 'Samp Engine',
+    subcategory: 'Math',
+    subtitle: 'Boolean',
+    color: '#8874b8',
+    pins: () => [
+      makeDataPin('input', 'boolean', 'Value'),
+      makeDataPin('output', 'boolean', 'Result')
+    ]
+  },
+
+  // ==========================================================================
+  // NUMERIC CONVERSIONS
+  // ==========================================================================
+
+  {
+    kind: 'to_float',
+    title: 'To Float',
+    category: 'Samp Engine',
+    subcategory: 'Math',
+    color: '#3d8a7a',
+    pins: () => [
+      makeDataPin('input', 'integer', 'Value'),
+      makeDataPin('output', 'float', 'Result')
+    ]
+  },
+  {
+    kind: 'to_integer',
+    title: 'To Integer',
+    category: 'Samp Engine',
+    subcategory: 'Math',
+    color: '#3d8a7a',
+    pins: () => [
+      makeDataPin('input', 'float', 'Value'),
+      makeDataPin('output', 'integer', 'Result')
     ]
   },
   {

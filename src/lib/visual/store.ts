@@ -840,41 +840,695 @@ export function focusFunction(id: string) {
   currentView.set(id);
 }
 
-export function addNodeFromTemplate(kind: string, x: number, y: number) {
-  const tpl = NODE_LIBRARY.find((t) => t.kind === kind);
-  if (!tpl) return;
+/**
+ * Создаёт Blueprint Node из библиотеки шаблонов.
+ *
+ * Возвращает ID созданной ноды, чтобы другие операции
+ * могли сразу подключить её к существующему пину.
+ */
+export function addNodeFromTemplate(
+  kind: string,
+  x: number,
+  y: number
+): string | null {
+  const template = NODE_LIBRARY.find(
+    (item) => item.kind === kind
+  );
 
-  let pins = tpl.pins();
-  let title = tpl.title;
-  let subtitle = tpl.subtitle;
+  if (!template) {
+    return null;
+  }
 
-  // Return node picks up current function outputs
+  let pins = template.pins();
+  let subtitle = template.subtitle;
+
+  // Return Node получает актуальные Output Parameters функции.
   if (kind === 'return') {
-    const p = get(project);
+    const currentProject = get(project);
     const view = get(currentView);
-    const fn = view !== 'event' ? p.functions.find((f) => f.id === view) : undefined;
+
+    const fn = view !== 'event'
+      ? currentProject.functions.find(
+          (item) => item.id === view
+        )
+      : undefined;
+
     pins = [
       makeExecPin('input', 'In'),
-      ...(fn?.outputs.map((op) => makeDataPin('input', op.type, op.name)) ?? [])
+
+      ...(fn?.outputs.map((output) =>
+        makeDataPin(
+          'input',
+          output.type,
+          output.name
+        )
+      ) ?? [])
     ];
+
     subtitle = fn?.name;
   }
 
   const node: GraphNode = {
     id: uid('node'),
-    kind: tpl.kind,
-    title,
+    kind: template.kind,
+    title: template.title,
     subtitle,
     x,
     y,
     pins,
     pinValues: {}
   };
+
   updateActiveGraph((nodes, connections) => ({
-    nodes: [...nodes, node],
+    nodes: [
+      ...nodes,
+      node
+    ],
     connections
   }));
-  selectNodes(new Set([node.id]));
+
+  selectNodes(
+    new Set([node.id])
+  );
+
+  return node.id;
+}
+
+// ============================================================================
+// CONNECT NODE FROM DRAGGED PIN
+// ============================================================================
+
+/**
+ * Информация о пине, с которого пользователь начал протягивать соединение.
+ */
+export interface PinDragOrigin {
+  nodeId: string;
+  pinId: string;
+  pinType: PinType;
+  direction: Pin['direction'];
+}
+
+/**
+ * Возвращает совместимые шаблоны для перетаскиваемого пина.
+ *
+ * Если пользователь тянет Output:
+ *   ищем узлы с подходящим Input.
+ *
+ * Если пользователь тянет Input:
+ *   ищем узлы с подходящим Output.
+ *
+ * Благодаря этому:
+ * - Vector Output показывает Break Vector;
+ * - Vector2D Output показывает Break Vector2D;
+ * - Vector Input показывает Make Vector;
+ * - Float Output показывает To Integer и Make Vector;
+ * - Integer Output показывает To Float.
+ */
+export function getConnectableNodeKinds(
+  pinType: PinType,
+  direction: Pin['direction']
+): string[] {
+  const requiredDirection =
+    direction === 'output'
+      ? 'input'
+      : 'output';
+
+  return NODE_LIBRARY
+    .filter((template) => {
+      const pins = template.pins();
+
+      return pins.some(
+        (pin) =>
+          pin.direction === requiredDirection &&
+          pin.type === pinType
+      );
+    })
+    .map((template) => template.kind);
+}
+
+/**
+ * Создаёт выбранную ноду и автоматически соединяет её
+ * с исходным пином, от которого пользователь тянул провод.
+ *
+ * Выполняется одной транзакцией Visual History.
+ *
+ * В результате:
+ * - Node создаётся;
+ * - подходящий Input/Output подключается;
+ * - второй конец соединения остаётся свободным;
+ * - новая Node выделяется;
+ * - Undo отменяет создание и подключение одновременно.
+ */
+export function addNodeConnectedToPin(
+  kind: string,
+  x: number,
+  y: number,
+  origin: PinDragOrigin
+): string | null {
+  const currentProject = get(project);
+  const view = get(currentView);
+
+  const graph = getActiveGraph(
+    currentProject,
+    view
+  );
+
+  const sourceNode = graph.nodes.find(
+    (node) => node.id === origin.nodeId
+  );
+
+  const sourcePin = sourceNode?.pins.find(
+    (pin) => pin.id === origin.pinId
+  );
+
+  if (
+    !sourceNode ||
+    !sourcePin ||
+    sourcePin.type !== origin.pinType ||
+    sourcePin.direction !== origin.direction
+  ) {
+    return null;
+  }
+
+  const template = NODE_LIBRARY.find(
+    (item) => item.kind === kind
+  );
+
+  if (!template) {
+    return null;
+  }
+
+  const requiredDirection =
+    sourcePin.direction === 'output'
+      ? 'input'
+      : 'output';
+
+  // Проверяем совместимость до создания ноды.
+  const templatePins = template.pins();
+
+  const compatibleTemplatePin = templatePins.find(
+    (pin) =>
+      pin.direction === requiredDirection &&
+      pin.type === sourcePin.type
+  );
+
+  if (!compatibleTemplatePin) {
+    return null;
+  }
+
+  // Создание и подключение должны быть одной операцией Undo.
+  beginVisualHistoryTransaction();
+
+  const nodeId = addNodeFromTemplate(
+    kind,
+    x,
+    y
+  );
+
+  if (!nodeId) {
+    endVisualHistoryTransaction();
+    return null;
+  }
+
+  const updatedGraph = getActiveGraph(
+    get(project),
+    view
+  );
+
+  const createdNode = updatedGraph.nodes.find(
+    (node) => node.id === nodeId
+  );
+
+  const createdPin = createdNode?.pins.find(
+    (pin) =>
+      pin.direction === requiredDirection &&
+      pin.type === sourcePin.type
+  );
+
+  if (!createdNode || !createdPin) {
+    // Защита от неполного или устаревшего шаблона.
+    updateActiveGraph((nodes, connections) => ({
+      nodes: nodes.filter(
+        (node) => node.id !== nodeId
+      ),
+      connections
+    }));
+
+    endVisualHistoryTransaction();
+
+    return null;
+  }
+
+  const connection: Connection = {
+    id: uid('conn'),
+
+    fromNode:
+      sourcePin.direction === 'output'
+        ? sourceNode.id
+        : createdNode.id,
+
+    fromPin:
+      sourcePin.direction === 'output'
+        ? sourcePin.id
+        : createdPin.id,
+
+    toNode:
+      sourcePin.direction === 'output'
+        ? createdNode.id
+        : sourceNode.id,
+
+    toPin:
+      sourcePin.direction === 'output'
+        ? createdPin.id
+        : sourcePin.id
+  };
+
+  updateActiveGraph((nodes, connections) => {
+    // Если пользователь тянул провод от уже занятого Input,
+    // новое подключение заменяет только этот вход.
+    const retainedConnections = connections.filter(
+      (item) =>
+        !(
+          item.toNode === connection.toNode &&
+          item.toPin === connection.toPin
+        )
+    );
+
+    return {
+      nodes,
+
+      connections: [
+        ...retainedConnections,
+        connection
+      ]
+    };
+  });
+
+  selectNodes(
+    new Set([createdNode.id])
+  );
+
+  endVisualHistoryTransaction();
+
+  return createdNode.id;
+}
+
+// ============================================================================
+// DYNAMIC MATH INPUT PINS
+// ============================================================================
+
+/**
+ * Проверяет, поддерживает ли нода дополнительные входы.
+ *
+ * Arithmetic:
+ * - Add
+ * - Subtract
+ * - Multiply
+ * - Divide
+ *
+ * Comparison:
+ * - Equal
+ * - Not Equal
+ * - Less
+ * - Less Or Equal
+ * - Greater
+ * - Greater Or Equal
+ *
+ * Boolean:
+ * - AND
+ * - OR
+ */
+function supportsDynamicMathInputs(
+  kind: string
+): boolean {
+  return (
+    /^(add|sub|mul|div|eq|neq|lt|lte|gt|gte)_(int|float)$/.test(kind) ||
+    kind === 'and_bool' ||
+    kind === 'or_bool'
+  );
+}
+
+/**
+ * Добавляет новый Input Pin в математическую ноду.
+ *
+ * A и B всегда остаются базовыми.
+ * Новые входы получают имена C, D, E...
+ *
+ * Ограничиваем количество входов восемью,
+ * чтобы не создавать бесконечные массивы пинов.
+ */
+export function addDynamicMathInput(
+  nodeId: string
+): string | null {
+  const graph = getActiveGraph(
+    get(project),
+    get(currentView)
+  );
+
+  const targetNode = graph.nodes.find(
+    (node) => node.id === nodeId
+  );
+
+  if (
+    !targetNode ||
+    !supportsDynamicMathInputs(targetNode.kind)
+  ) {
+    return null;
+  }
+
+  const inputPins = targetNode.pins.filter(
+    (pin) => pin.direction === 'input'
+  );
+
+  if (
+    inputPins.length < 2 ||
+    inputPins.length >= 8
+  ) {
+    return null;
+  }
+
+  let pinType: PinType;
+
+  if (targetNode.kind.endsWith('_int')) {
+    pinType = 'integer';
+  } else if (targetNode.kind.endsWith('_float')) {
+    pinType = 'float';
+  } else {
+    pinType = 'boolean';
+  }
+
+  const pinName = String.fromCharCode(
+    65 + inputPins.length
+  );
+
+  const newPin: Pin = {
+    ...makeDataPin(
+      'input',
+      pinType,
+      pinName
+    ),
+    dynamic: true
+  };
+
+  updateActiveGraph((nodes, connections) => ({
+    nodes: nodes.map((node) => {
+      if (node.id !== nodeId) {
+        return node;
+      }
+
+      const inputs = node.pins.filter(
+        (pin) => pin.direction === 'input'
+      );
+
+      const outputs = node.pins.filter(
+        (pin) => pin.direction === 'output'
+      );
+
+      return {
+        ...node,
+
+        // Все Input Pins находятся перед Output Pins.
+        pins: [
+          ...inputs,
+          newPin,
+          ...outputs
+        ],
+
+        pinValues: {
+          ...(node.pinValues ?? {}),
+          [newPin.id]: defaultValueFor(pinType)
+        }
+      };
+    }),
+    connections
+  }));
+
+  return newPin.id;
+}
+
+/**
+ * Удаляет дополнительный Input Pin через контекстное меню.
+ *
+ * Базовые A/B удалить нельзя.
+ * После удаления динамические входы перенумеровываются:
+ * C, D, E...
+ *
+ * ID оставшихся пинов и их значения сохраняются.
+ */
+export function removeDynamicMathInput(
+  nodeId: string,
+  pinId: string
+): boolean {
+  const graph = getActiveGraph(
+    get(project),
+    get(currentView)
+  );
+
+  const node = graph.nodes.find(
+    (item) => item.id === nodeId
+  );
+
+  if (!node || !supportsDynamicMathInputs(node.kind)) {
+    return false;
+  }
+
+  const pin = node.pins.find(
+    (item) => item.id === pinId
+  );
+
+  if (
+    !pin ||
+    pin.direction !== 'input' ||
+    pin.dynamic !== true
+  ) {
+    return false;
+  }
+
+  const inputCount = node.pins.filter(
+    (item) => item.direction === 'input'
+  ).length;
+
+  if (inputCount <= 2) {
+    return false;
+  }
+
+  updateActiveGraph((nodes, connections) => ({
+    nodes: nodes.map((item) => {
+      if (item.id !== nodeId) {
+        return item;
+      }
+
+      const pinValues = {
+        ...(item.pinValues ?? {})
+      };
+
+      delete pinValues[pinId];
+
+      const remainingInputs = item.pins
+        .filter(
+          (itemPin) =>
+            itemPin.direction === 'input' &&
+            itemPin.id !== pinId
+        )
+        .map((itemPin, index) => ({
+          ...itemPin,
+          name: String.fromCharCode(65 + index),
+          dynamic: index >= 2
+        }));
+
+      const outputs = item.pins.filter(
+        (itemPin) => itemPin.direction === 'output'
+      );
+
+      return {
+        ...item,
+
+        // Сохраняем ID и значения, меняем только названия.
+        pins: [
+          ...remainingInputs,
+          ...outputs
+        ],
+
+        pinValues
+      };
+    }),
+
+    // Удаляем Wire только удалённого пина.
+    connections: connections.filter(
+      (connection) =>
+        !(
+          (
+            connection.fromNode === nodeId &&
+            connection.fromPin === pinId
+          ) ||
+          (
+            connection.toNode === nodeId &&
+            connection.toPin === pinId
+          )
+        )
+    )
+  }));
+
+  return true;
+}
+
+/**
+ * Переключает математическую ноду между Integer и Float.
+ *
+ * Node ID и Pin ID сохраняются.
+ * Значения входов преобразуются.
+ * Несовместимые Wire удаляются через Graph Integrity.
+ *
+ * Для преобразования значений между разными узлами
+ * используйте отдельные To Float / To Integer.
+ */
+export function convertMathNodeType(
+  nodeId: string,
+  targetType: 'integer' | 'float'
+): boolean {
+  const graph = getActiveGraph(
+    get(project),
+    get(currentView)
+  );
+
+  const node = graph.nodes.find(
+    (item) => item.id === nodeId
+  );
+
+  if (!node) {
+    return false;
+  }
+
+  const match = node.kind.match(
+    /^(add|sub|mul|div|eq|neq|lt|lte|gt|gte)_(int|float)$/
+  );
+
+  if (!match) {
+    return false;
+  }
+
+  const currentType =
+    match[2] === 'int'
+      ? 'integer'
+      : 'float';
+
+  if (currentType === targetType) {
+    return false;
+  }
+
+  const nextSuffix =
+    targetType === 'integer'
+      ? 'int'
+      : 'float';
+
+  const nextKind = `${match[1]}_${nextSuffix}`;
+
+  const isComparison = /^(eq|neq|lt|lte|gt|gte)_/.test(
+    node.kind
+  );
+
+  const typeLabel =
+    targetType === 'integer'
+      ? 'Integer'
+      : 'Float';
+
+  const operator = node.title.replace(
+    /^(Integer|Float)\s+/,
+    ''
+  );
+
+  const nextTitle = isComparison
+    ? operator
+    : `${typeLabel} ${operator}`;
+
+  const nextConnections = graph.connections;
+
+  const nextNodes = graph.nodes.map((item) => {
+    if (item.id !== nodeId) {
+      return item;
+    }
+
+    const nextPinValues = {
+      ...(item.pinValues ?? {})
+    };
+
+    for (const pin of item.pins) {
+      if (
+        pin.direction !== 'input' ||
+        pin.type !== currentType
+      ) {
+        continue;
+      }
+
+      const rawValue = nextPinValues[pin.id];
+
+      if (rawValue === undefined) {
+        continue;
+      }
+
+      const parsed = Number(rawValue);
+
+      if (!Number.isFinite(parsed)) {
+        nextPinValues[pin.id] = defaultValueFor(targetType);
+      } else if (targetType === 'integer') {
+        nextPinValues[pin.id] = String(
+          Math.trunc(parsed)
+        );
+      } else {
+        nextPinValues[pin.id] = Number.isInteger(parsed)
+          ? `${parsed}.0`
+          : String(parsed);
+      }
+    }
+
+    const nextPins = item.pins.map((pin) => {
+      if (
+        pin.direction === 'input' &&
+        pin.type === currentType
+      ) {
+        return {
+          ...pin,
+          type: targetType
+        };
+      }
+
+      if (
+        !isComparison &&
+        pin.direction === 'output' &&
+        pin.type === currentType
+      ) {
+        return {
+          ...pin,
+          type: targetType
+        };
+      }
+
+      return pin;
+    });
+
+    return {
+      ...item,
+
+      kind: nextKind,
+      title: nextTitle,
+
+      subtitle: isComparison
+        ? typeLabel
+        : item.subtitle,
+
+      pins: nextPins,
+      pinValues: nextPinValues
+    };
+  });
+
+  const safeGraph = pruneGraphConnections({
+    nodes: nextNodes,
+    connections: nextConnections
+  });
+
+  updateActiveGraph(() => safeGraph);
+
+  return true;
 }
 
 export function addVariableGet(varId: string, x: number, y: number) {
