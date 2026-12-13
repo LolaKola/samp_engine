@@ -34,6 +34,23 @@ export type PawnIncludeParameter = {
     has_default: boolean;
 };
 
+/**
+ * Контракт постраничного ответа Rust Include Index.
+ *
+ * Имена полей совпадают с Serialize DTO в Rust.
+ */
+export type PawnWorkspaceIncludeSymbolsPage = {
+    items: PawnWorkspaceIncludeSymbol[];
+
+    offset: number;
+
+    limit: number;
+
+    total: number;
+
+    has_more: boolean;
+};
+
 export type PawnWorkspaceIncludeSymbol = {
     name: string;
 
@@ -70,15 +87,16 @@ export function getIncludeSymbolKind(kind: string): string {
 }
 
 /**
- * Проверяет, относится ли символ к внешнему .inc.
+ * Проверяет расширение .inc.
+ *
+ * Не проверяем is_external:
+ * самостоятельный .inc проекта тоже должен отображаться
+ * в Includes Browser.
  */
 export function isPawnIncludeSymbol(
     symbol: PawnWorkspaceIncludeSymbol
 ): boolean {
-    return (
-        symbol.is_external &&
-        /\.inc(?:$|[?#])/i.test(symbol.uri)
-    );
+    return /\.inc(?:$|[?#])/i.test(symbol.uri);
 }
 
 /**

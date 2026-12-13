@@ -742,6 +742,28 @@ impl PawnProjectIndexer {
             .collect()
     }
 
+    /// Возвращает страницу символов Include Index.
+    ///
+    /// Workspace уже содержит рекурсивно подключённые .inc,
+    /// поэтому повторно запускать Include Parser не требуется.
+    pub fn search_include_symbols(
+        &self,
+        query: &str,
+        offset: usize,
+        limit: usize,
+    ) -> (Vec<super::WorkspaceSymbol>, usize) {
+        let (symbols, total) = self.workspace.search_include_symbols(
+            query,
+            offset,
+            limit,
+        );
+
+        (
+            symbols.into_iter().cloned().collect(),
+            total,
+        )
+    }
+
     // ========================================================================
     // INTERNAL
     // ========================================================================

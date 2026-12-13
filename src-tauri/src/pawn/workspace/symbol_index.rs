@@ -108,6 +108,75 @@ impl WorkspaceSymbolIndex {
         result
     }
 
+    /// Возвращает страницу символов из .inc-файлов.
+    ///
+    /// В отличие от общего поиска:
+    /// - включает как внешние Include, так и самостоятельные .inc;
+    /// - ищет по имени, пути и detail/signature;
+    /// - возвращает общее количество результатов;
+    /// - не ограничивает весь набор первыми 1000 символами.
+    pub fn search_include_page(
+        &self,
+        query: &str,
+        offset: usize,
+        limit: usize,
+    ) -> (Vec<&WorkspaceSymbol>, usize) {
+        if limit == 0 {
+            return (Vec::new(), 0);
+        }
+
+        let query = query.trim().to_ascii_lowercase();
+
+        let mut result: Vec<&WorkspaceSymbol> = self
+            .symbols
+            .values()
+            .filter(|symbol| is_pawn_include_uri(&symbol.uri))
+            .filter(|symbol| {
+                if query.is_empty() {
+                    return true;
+                }
+
+                let name = symbol.name.to_ascii_lowercase();
+                let uri = symbol.uri.to_ascii_lowercase();
+
+                let detail = symbol
+                    .detail
+                    .as_deref()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+
+                name.contains(&query)
+                    || uri.contains(&query)
+                    || detail.contains(&query)
+            })
+            .collect();
+
+        result.sort_by(|left, right| {
+            let left_score = search_score(&left.name, &query);
+            let right_score = search_score(&right.name, &query);
+
+            left_score
+                .cmp(&right_score)
+                .then_with(|| left.name.cmp(&right.name))
+                .then_with(|| left.uri.cmp(&right.uri))
+                .then_with(|| {
+                    left.selection_range
+                        .start
+                        .cmp(&right.selection_range.start)
+                })
+        });
+
+        let total = result.len();
+
+        let page = result
+            .into_iter()
+            .skip(offset.min(total))
+            .take(limit)
+            .collect();
+
+        (page, total)
+    }
+
     /// Ищет символ непосредственно под курсором.
     ///
     /// Используется selection_range, а не полный range объявления.
@@ -190,6 +259,26 @@ impl WorkspaceSymbolIndex {
     pub fn is_empty(&self) -> bool {
         self.symbols.is_empty()
     }
+}
+
+/// Проверяет расширение URI, не завися от is_external.
+///
+/// Самостоятельные документы .inc тоже должны попадать
+/// в библиотеку Includes.
+fn is_pawn_include_uri(uri: &str) -> bool {
+    let path = uri
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(uri);
+
+    let file_name = path
+        .rsplit(|character| character == '/' || character == '\\')
+        .next()
+        .unwrap_or(path);
+
+    file_name
+        .to_ascii_lowercase()
+        .ends_with(".inc")
 }
 
 fn search_score(name: &str, query: &str) -> u8 {

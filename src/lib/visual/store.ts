@@ -413,32 +413,29 @@ function withReconciledPins(
   };
 }
 
+
 /**
- * Сопоставляет старые пины узла с пинами интерфейса функции.
+ * Сопоставляет старые Call / Entry / Return Pins
+ * с новой сигнатурой Function.
  *
- * Важно:
- * ID узловых пинов не совпадают с ID интерфейсных пинов функции.
- * Поэтому связь восстанавливается через соответствие:
+ * Exec Pins не входят в сигнатуру параметров.
+ * Это позволяет менять Pure / Impure без потери ID Data Pins.
  *
- * previousSignature[index] -> existingNodePins[index]
- *
- * После переименования или изменения типа ID существующего
- * узлового пина сохраняется, а его соединения остаются рабочими.
- *
- * При удалении параметра соответствующий пин исчезает.
- * При добавлении нового параметра создаётся новый ID.
+ * Существующие Data Pin ID сохраняются:
+ * - соединения с данными остаются рабочими;
+ * - значения pinValues остаются привязанными;
+ * - новые параметры получают новые ID.
  */
 function reconcileSignaturePins(
   node: GraphNode,
   previousSignature: Pin[],
   nextSignature: Pin[],
-  direction: Pin['direction'],
-  executionPin: Pin
+  direction: Pin['direction']
 ): Pin[] {
   const previousNodePins = node.pins.filter(
     (pin) =>
-      pin !== executionPin &&
-      pin.direction === direction
+      pin.direction === direction &&
+      pin.type !== 'exec'
   );
 
   const previousPinsBySignatureId = new Map<string, Pin>();
@@ -469,7 +466,10 @@ function reconcileSignaturePins(
 }
 
 /**
- * Обновляет Entry node функции.
+ * Синхронизирует Entry Node с интерфейсом функции.
+ *
+ * Entry остаётся исполнительной точкой входа Function Graph,
+ * даже если сама функция имеет Pure-режим.
  */
 function syncFunctionEntryNode(
   node: GraphNode,
@@ -487,8 +487,7 @@ function syncFunctionEntryNode(
     node,
     previousFunction.inputs,
     nextFunction.inputs,
-    'output',
-    executionPin
+    'output'
   );
 
   return withReconciledPins(
@@ -505,7 +504,10 @@ function syncFunctionEntryNode(
 }
 
 /**
- * Обновляет Return node функции.
+ * Синхронизирует Return Node с выходами функции.
+ *
+ * Return внутри Function Graph остаётся структурным
+ * узлом завершения функции. Pure влияет только на Call Node.
  */
 function syncFunctionReturnNode(
   node: GraphNode,
@@ -523,8 +525,7 @@ function syncFunctionReturnNode(
     node,
     previousFunction.outputs,
     nextFunction.outputs,
-    'input',
-    executionPin
+    'input'
   );
 
   return withReconciledPins(
@@ -541,55 +542,82 @@ function syncFunctionReturnNode(
 }
 
 /**
- * Обновляет Call node, ссылающийся на функцию.
+ * Обновляет Call Node после изменения интерфейса функции.
+ *
+ * Impure:
+ * - Exec In;
+ * - Input Data;
+ * - Exec Then;
+ * - Output Data.
+ *
+ * Pure:
+ * - Input Data;
+ * - Output Data.
+ *
+ * При переходе в Pure Exec Pins удаляются.
+ * pruneGraphConnections() затем удалит только связи,
+ * которые использовали удалённые Exec Pins.
  */
 function syncFunctionCallNode(
   node: GraphNode,
   previousFunction: GraphFunction,
   nextFunction: GraphFunction
 ): GraphNode {
-  const inputExecutionPin =
-    node.pins.find(
-      (pin) =>
-        pin.type === 'exec' &&
-        pin.direction === 'input'
-    ) ?? makeExecPin('input', 'In');
+  const inputExecutionPin = nextFunction.pure
+    ? null
+    : (
+        node.pins.find(
+          (pin) =>
+            pin.type === 'exec' &&
+            pin.direction === 'input'
+        ) ?? makeExecPin('input', 'In')
+      );
 
-  const outputExecutionPin =
-    node.pins.find(
-      (pin) =>
-        pin.type === 'exec' &&
-        pin.direction === 'output'
-    ) ?? makeExecPin('output', 'Then');
+  const outputExecutionPin = nextFunction.pure
+    ? null
+    : (
+        node.pins.find(
+          (pin) =>
+            pin.type === 'exec' &&
+            pin.direction === 'output'
+        ) ?? makeExecPin('output', 'Then')
+      );
 
   const inputPins = reconcileSignaturePins(
     node,
     previousFunction.inputs,
     nextFunction.inputs,
-    'input',
-    inputExecutionPin
+    'input'
   );
 
   const outputPins = reconcileSignaturePins(
     node,
     previousFunction.outputs,
     nextFunction.outputs,
-    'output',
-    outputExecutionPin
+    'output'
   );
+
+  const pins: Pin[] = [
+    ...(inputExecutionPin
+      ? [inputExecutionPin]
+      : []),
+
+    ...inputPins,
+
+    ...(outputExecutionPin
+      ? [outputExecutionPin]
+      : []),
+
+    ...outputPins
+  ];
 
   return withReconciledPins(
     {
       ...node,
       title: nextFunction.name,
-      subtitle: 'Function'
+      subtitle: nextFunction.pure ? 'Pure' : 'Function'
     },
-    [
-      inputExecutionPin,
-      ...inputPins,
-      outputExecutionPin,
-      ...outputPins
-    ]
+    pins
   );
 }
 
@@ -1590,30 +1618,88 @@ export function addVariableSet(varId: string, x: number, y: number) {
   selectNodes(new Set([node.id]));
 }
 
-export function addFunctionCall(fnId: string, x: number, y: number) {
-  const p = get(project);
-  const fn = p.functions.find((f) => f.id === fnId);
-  if (!fn) return;
+/**
+ * Создаёт Call Node пользовательской функции.
+ *
+ * Pure Call Node работает только через Data Pins.
+ * Impure Call Node использует Exec In / Then.
+ */
+export function addFunctionCall(
+  fnId: string,
+  x: number,
+  y: number
+): void {
+  const currentProject = get(project);
+
+  const fn = currentProject.functions.find(
+    (item) => item.id === fnId
+  );
+
+  if (!fn) {
+    return;
+  }
+
+  if (fn.pure && fn.outputs.length === 0) {
+    return;
+  }
+
   const pins: Pin[] = [
-    makeExecPin('input', 'In'),
-    ...fn.inputs.map((ip) => makeDataPin('input', ip.type, ip.name)),
-    makeExecPin('output', 'Then'),
-    ...fn.outputs.map((op) => makeDataPin('output', op.type, op.name))
+    ...(
+      fn.pure
+        ? []
+        : [makeExecPin('input', 'In')]
+    ),
+
+    ...fn.inputs.map((input) =>
+      makeDataPin(
+        'input',
+        input.type,
+        input.name
+      )
+    ),
+
+    ...(
+      fn.pure
+        ? []
+        : [makeExecPin('output', 'Then')]
+    ),
+
+    ...fn.outputs.map((output) =>
+      makeDataPin(
+        'output',
+        output.type,
+        output.name
+      )
+    )
   ];
+
   const node: GraphNode = {
     id: uid('node'),
+
     kind: 'call',
+
     title: fn.name,
-    subtitle: 'Function',
+
+    subtitle: fn.pure
+      ? 'Pure'
+      : 'Function',
+
     x,
     y,
+
     functionId: fn.id,
+
     pins
   };
+
   updateActiveGraph((nodes, connections) => ({
-    nodes: [...nodes, node],
+    nodes: [
+      ...nodes,
+      node
+    ],
     connections
   }));
+
   selectNodes(new Set([node.id]));
 }
 
@@ -2888,6 +2974,7 @@ export function addFunction(name: string) {
   const fn: GraphFunction = {
     id,
     name,
+    pure: false,
     inputs: [],
     outputs: [],
     nodes: [],
@@ -3184,6 +3271,7 @@ export function duplicateFunction(id: string): string | null {
   const duplicatedFunction: GraphFunction = {
     id: newFunctionId,
     name: newName,
+    pure: source.pure,
 
     inputs,
     outputs,
@@ -3210,7 +3298,12 @@ export function duplicateFunction(id: string): string | null {
 
 export function updateFunctionMeta(
   id: string,
-  patch: Partial<Pick<GraphFunction, 'name' | 'inputs' | 'outputs'>>
+  patch: Partial<
+    Pick<
+      GraphFunction,
+      'name' | 'inputs' | 'outputs' | 'pure'
+    >
+  >
 ) {
   project.update((p) => {
     const previousFunction = p.functions.find(
@@ -3218,6 +3311,16 @@ export function updateFunctionMeta(
     );
 
     if (!previousFunction) {
+      return p;
+    }
+
+    // Pure обязана возвращать хотя бы одно значение.
+    // Это значение будет доступно через Data Output Pin.
+    const nextOutputs = patch.outputs ?? previousFunction.outputs;
+
+    const nextPure = patch.pure ?? previousFunction.pure;
+
+    if (nextPure && nextOutputs.length === 0) {
       return p;
     }
 
@@ -3275,7 +3378,13 @@ export function loadProject(data: VisualProject) {
     name: data?.name || 'main',
     globals: data?.globals || [],
     eventGraph: data?.eventGraph || { nodes: [], connections: [] },
-    functions: data?.functions || []
+
+    functions: (data?.functions ?? []).map((fn) => ({
+      ...fn,
+
+      // Старые VisualProject автоматически остаются Impure.
+      pure: fn.pure === true
+    }))
   };
   if (!next.eventGraph.nodes.length) {
     next.eventGraph = createEmptyProject(next.name).eventGraph;
@@ -3362,7 +3471,13 @@ export function loadVisualProject(data: VisualProject) {
     name: data.name || 'main',
     globals: data.globals || [],
     eventGraph: data.eventGraph || { nodes: [], connections: [] },
-    functions: data.functions || []
+    
+    functions: (data?.functions ?? []).map((fn) => ({
+      ...fn,
+
+      // Старые VisualProject автоматически остаются Impure.
+      pure: fn.pure === true
+    }))
   };
 
   if (!next.eventGraph.nodes.length) {

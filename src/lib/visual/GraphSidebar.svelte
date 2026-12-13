@@ -80,7 +80,17 @@
           title="Клик — детали · Двойной клик — открыть · Перетащи на граф"
         >
           <span class="swatch" style="background: {CATEGORY_COLORS.Functions}"></span>
-          {f.name}
+
+          <span class="function-name">
+            {f.name}
+          </span>
+
+          {#if f.pure}
+            <span class="pure-chip">
+              PURE
+            </span>
+          {/if}
+
         </button>
         <button
           class="icon-btn"
@@ -211,6 +221,33 @@
   }
   .row-line.active { background: var(--accent-soft); }
   .row.flex { flex: 1; min-width: 0; }
+
+  .function-name {
+    min-width: 0;
+
+    overflow: hidden;
+
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .pure-chip {
+    flex-shrink: 0;
+
+    padding: 2px 5px;
+
+    color: #8eddb7;
+
+    background: rgba(57, 178, 121, 0.1);
+
+    border: 1px solid rgba(57, 178, 121, 0.2);
+    border-radius: 4px;
+
+    font-size: 8px;
+    font-weight: 800;
+    letter-spacing: 0.35px;
+  }
+
   .swatch {
     width: 8px;
     height: 8px;

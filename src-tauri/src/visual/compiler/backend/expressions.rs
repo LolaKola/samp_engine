@@ -1252,6 +1252,135 @@ impl PawnExpressionEmitter {
         Ok(prelude)
     }
 
+    /// Генерирует вызов обычной внешней Pawn Function из .inc.
+    ///
+    /// ABI:
+    /// - Input Pins — обычные аргументы;
+    /// - Output Pins[0] — scalar ReturnValue;
+    /// - Output Pins[1..] — ref/out параметры.
+    ///
+    /// Function ID проекта не используется.
+    fn emit_external_function_call(
+        &mut self,
+        operation: &IrOperation,
+        symbol: &str,
+    ) -> Result<Vec<PawnExpressionStatement>, Diagnostic> {
+        validate_pawn_identifier(symbol).map_err(|diagnostic| {
+            diagnostic.with_graph_context(
+                self.graph_id.clone(),
+                Some(operation.source_node_id.clone()),
+            )
+        })?;
+
+        let output_pins = operation
+            .pins
+            .iter()
+            .filter(|pin| {
+                pin.direction == IrPinDirection::Output
+                    && pin.data_type != IrType::Execution
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+
+        let (input_values, mut prelude) =
+            self.resolve_all_inputs(operation)?;
+
+        // Выходы после первого являются ref/out аргументами.
+        let mut ref_out_arguments = Vec::new();
+
+        for pin in output_pins.iter().skip(1) {
+            let temp_name = self.allocate_temp_name();
+
+            let declaration = self.temporary_declaration(
+                operation,
+                &temp_name,
+                pin.data_type,
+            )?;
+
+            prelude.push(
+                self.statement(operation, declaration)
+            );
+
+            ref_out_arguments.push(temp_name.clone());
+
+            self.cache_output(
+                operation,
+                pin,
+                &temp_name,
+            );
+        }
+
+        // Первый Output Pin — обычный scalar ReturnValue.
+        let result_temp = if let Some(return_pin) = output_pins.first() {
+            let pawn_type = PawnType::from_ir(return_pin.data_type)
+                .ok_or_else(|| {
+                    self.operation_diagnostic(
+                        operation,
+                        "VISUAL_BACKEND_INVALID_EXTERNAL_FUNCTION_RESULT",
+                        "External Function ReturnValue не может иметь Execution-тип",
+                    )
+                })?;
+
+            if pawn_type.is_array() {
+                return Err(self.operation_diagnostic(
+                    operation,
+                    "VISUAL_BACKEND_INVALID_EXTERNAL_FUNCTION_RESULT",
+                    "Pawn Function не может возвращать массив",
+                ));
+            }
+
+            let temp_name = self.allocate_temp_name();
+
+            let declaration = self.temporary_declaration(
+                operation,
+                &temp_name,
+                return_pin.data_type,
+            )?;
+
+            prelude.push(
+                self.statement(operation, declaration)
+            );
+
+            self.cache_output(
+                operation,
+                return_pin,
+                &temp_name,
+            );
+
+            Some(temp_name)
+        } else {
+            None
+        };
+
+        let mut arguments = input_values;
+
+        arguments.extend(ref_out_arguments);
+
+        let call = format!(
+            "{}({})",
+            symbol,
+            arguments.join(", ")
+        );
+
+        if let Some(result_temp) = result_temp {
+            prelude.push(
+                self.statement(
+                    operation,
+                    format!("{} = {};", result_temp, call),
+                )
+            );
+        } else {
+            prelude.push(
+                self.statement(
+                    operation,
+                    format!("{};", call),
+                )
+            );
+        }
+
+        Ok(prelude)
+    }
+
     /// Генерирует пользовательский Function Call.
     ///
     /// outputs[0] — scalar return.

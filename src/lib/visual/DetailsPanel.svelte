@@ -74,18 +74,125 @@
       ]
     });
   }
-  function removePin(dir: 'inputs' | 'outputs', pinId: string) {
-    if (!selectedFn) return;
+
+  function removePin(
+    dir: 'inputs' | 'outputs',
+    pinId: string
+  ): void {
+    if (!selectedFn) {
+      return;
+    }
+
+    // Pure Function должна иметь хотя бы один Return Value.
+    if (
+      dir === 'outputs' &&
+      selectedFn.pure &&
+      selectedFn.outputs.length <= 1
+    ) {
+      window.alert(
+        'Pure Function должна иметь хотя бы один выходной параметр. ' +
+        'Сначала отключи Pure или добавь другой выход.'
+      );
+
+      return;
+    }
+
     updateFunctionMeta(selectedFn.id, {
-      [dir]: selectedFn[dir].filter((p) => p.id !== pinId)
+      [dir]: selectedFn[dir].filter(
+        (pin) => pin.id !== pinId
+      )
     });
   }
+
   function patchPin(dir: 'inputs' | 'outputs', pinId: string, patch: Partial<Pin>) {
     if (!selectedFn) return;
     updateFunctionMeta(selectedFn.id, {
       [dir]: selectedFn[dir].map((p) => (p.id === pinId ? { ...p, ...patch } : p))
     });
   }
+
+  /**
+   * Переключает Pure / Impure у пользовательской функции.
+   *
+   * При переходе в Pure:
+   * - проверяем наличие Return Value;
+   * - предупреждаем об удалении существующих Exec-соединений;
+   * - обновляем все Function Call Nodes через Store.
+   */
+  function setFunctionPure(event: Event): void {
+    if (!selectedFn) {
+      return;
+    }
+
+    const control = event.currentTarget as HTMLInputElement;
+    const nextPure = control.checked;
+
+    if (
+      nextPure &&
+      selectedFn.outputs.length === 0
+    ) {
+      control.checked = false;
+
+      window.alert(
+        'Для Pure Function сначала добавь хотя бы один Output.'
+      );
+
+      return;
+    }
+
+    if (nextPure) {
+      const graphs = [
+        $project.eventGraph,
+        ...$project.functions
+      ];
+
+      const hasConnectedExecutionPins = graphs.some((graph) =>
+        graph.nodes.some((node) => {
+          if (
+            node.kind !== 'call' ||
+            node.functionId !== selectedFn.id
+          ) {
+            return false;
+          }
+
+          return node.pins.some((pin) => {
+            if (pin.type !== 'exec') {
+              return false;
+            }
+
+            return graph.connections.some(
+              (connection) =>
+                (
+                  connection.fromNode === node.id &&
+                  connection.fromPin === pin.id
+                ) ||
+                (
+                  connection.toNode === node.id &&
+                  connection.toPin === pin.id
+                )
+            );
+          });
+        })
+      );
+
+      if (
+        hasConnectedExecutionPins &&
+        !window.confirm(
+          'Переключение в Pure удалит Exec In / Then у всех вызовов этой функции. ' +
+          'Соединения исполнительного потока, использующие эти пины, будут удалены. ' +
+          'Продолжить?'
+        )
+      ) {
+        control.checked = false;
+        return;
+      }
+    }
+
+    updateFunctionMeta(selectedFn.id, {
+      pure: nextPure
+    });
+  }
+
 </script>
 
 <div class="details">
@@ -148,6 +255,43 @@
             })}
         />
       </label>
+
+      <!-- PURE FUNCTION -->
+      <label class="pure-setting">
+        <input
+          type="checkbox"
+          checked={selectedFn.pure}
+          disabled={
+            !selectedFn.pure &&
+            selectedFn.outputs.length === 0
+          }
+          onchange={setFunctionPure}
+        />
+
+        <span class="pure-setting-content">
+          <strong>
+            Pure Function
+          </strong>
+
+          <small>
+            Функция без Exec-пинов. Вычисляется через Data Pins,
+            когда другой узел использует её результат.
+          </small>
+        </span>
+
+        <span
+          class="pure-state"
+          class:enabled={selectedFn.pure}
+        >
+          {selectedFn.pure ? 'PURE' : 'IMPURE'}
+        </span>
+      </label>
+
+      {#if selectedFn.pure && selectedFn.outputs.length === 0}
+        <div class="pure-warning">
+          Pure Function требует хотя бы один выходной параметр.
+        </div>
+      {/if}
 
       <div class="subhead">
         <span>Входы</span>
@@ -273,6 +417,107 @@
     font-weight: 600;
     color: var(--text-dim);
   }
+
+  /* ========================================================================
+     PURE FUNCTION SETTING
+     ======================================================================== */
+
+  .pure-setting {
+    display: flex;
+    align-items: center;
+
+    gap: 10px;
+
+    padding: 10px;
+
+    margin: 10px 0 12px;
+
+    background: var(--bg-secondary);
+
+    border: 1px solid var(--border-soft);
+    border-radius: 8px;
+
+    cursor: pointer;
+  }
+
+  .pure-setting:hover {
+    border-color: var(--accent);
+  }
+
+  .pure-setting > input {
+    width: 15px;
+    height: 15px;
+
+    flex-shrink: 0;
+
+    accent-color: var(--accent);
+  }
+
+  .pure-setting-content {
+    display: flex;
+    flex-direction: column;
+
+    min-width: 0;
+
+    gap: 4px;
+  }
+
+  .pure-setting-content strong {
+    color: var(--text-primary);
+
+    font-size: 11px;
+    font-weight: 700;
+  }
+
+  .pure-setting-content small {
+    color: var(--text-muted);
+
+    font-size: 9px;
+    line-height: 1.45;
+  }
+
+  .pure-state {
+    flex-shrink: 0;
+
+    margin-left: auto;
+    padding: 3px 6px;
+
+    color: var(--text-muted);
+
+    background: var(--bg-elevated);
+
+    border: 1px solid var(--border-soft);
+    border-radius: 5px;
+
+    font-size: 8px;
+    font-weight: 800;
+    letter-spacing: 0.45px;
+  }
+
+  .pure-state.enabled {
+    color: #8eddb7;
+
+    background: rgba(57, 178, 121, 0.1);
+
+    border-color: rgba(57, 178, 121, 0.25);
+  }
+
+  .pure-warning {
+    padding: 8px 10px;
+
+    margin-bottom: 10px;
+
+    color: var(--warning);
+
+    background: var(--warning-soft);
+
+    border: 1px solid rgba(232, 173, 80, 0.2);
+    border-radius: 6px;
+
+    font-size: 10px;
+    line-height: 1.45;
+  }
+
   .mini {
     display: flex;
     align-items: center;

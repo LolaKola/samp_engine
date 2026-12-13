@@ -100,6 +100,14 @@ pub enum IrOpcode {
         symbol: String,
     },
 
+    /// Вызов обычной Pawn-функции из внешнего .inc.
+    ///
+    /// В отличие от FunctionCall, внешняя функция не имеет
+    /// Function ID внутри VisualProject.
+    ExternalFunctionCall {
+        symbol: String,
+    },
+
     FunctionCall {
         function_id: Option<String>,
         symbol: String,
@@ -154,6 +162,15 @@ impl IrOpcode {
             "call" if node.subtitle.as_deref() == Some("native") => Self::NativeCall {
                 symbol: node.title.clone(),
             },
+
+            "call"
+                if node.subtitle.as_deref() == Some("function")
+                    && node.function_id.is_none() =>
+            {
+                Self::ExternalFunctionCall {
+                    symbol: node.title.clone(),
+                }
+            }
 
             "call" => Self::FunctionCall {
                 function_id: node.function_id.clone(),
@@ -455,9 +472,16 @@ pub struct IrVariable {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IrFunction {
     pub id: String,
+
     pub name: String,
+
+    /// Pure является частью семантического контракта Function IR.
+    pub pure: bool,
+
     pub inputs: Vec<IrPin>,
+
     pub outputs: Vec<IrPin>,
+
     pub local_variables: Vec<IrVariable>,
 }
 

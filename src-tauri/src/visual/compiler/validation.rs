@@ -1172,6 +1172,127 @@ fn validate_ir_signature_pins(
     Ok(())
 }
 
+
+/// Проверяет ABI внешней Pawn Function из Include.
+///
+/// In -> Input Data Pins -> Then -> ReturnValue / ref-out.
+fn validate_ir_external_function_call_layout(
+    operation: &IrOperation,
+) -> Result<(), String> {
+    let pins = &operation.pins;
+
+    let Some(first) = pins.first() else {
+        return Err(format!(
+            "External Function {} не содержит In",
+            operation.title
+        ));
+    };
+
+    if first.name != "In"
+        || first.data_type != IrType::Execution
+        || first.direction != IrPinDirection::Input
+    {
+        return Err(format!(
+            "External Function {} имеет неправильный Exec In",
+            operation.title
+        ));
+    }
+
+    let mut then_index = None;
+
+    for (index, pin) in pins.iter().enumerate().skip(1) {
+        if pin.data_type == IrType::Execution
+            && pin.direction == IrPinDirection::Output
+        {
+            if then_index.replace(index).is_some() {
+                return Err(format!(
+                    "External Function {} содержит несколько Then",
+                    operation.title
+                ));
+            }
+        }
+    }
+
+    let then_index = then_index.ok_or_else(|| {
+        format!(
+            "External Function {} не содержит Then",
+            operation.title
+        )
+    })?;
+
+    if pins[then_index].name != "Then" {
+        return Err(format!(
+            "External Function {} имеет неправильное имя Exec Output",
+            operation.title
+        ));
+    }
+
+    let mut names = HashSet::<String>::new();
+
+    let mut output_pins = Vec::new();
+
+    for (index, pin) in pins.iter().enumerate().skip(1) {
+        if index == then_index {
+            continue;
+        }
+
+        if pin.data_type == IrType::Execution {
+            return Err(format!(
+                "External Function {} содержит дополнительный Exec Pin",
+                operation.title
+            ));
+        }
+
+        let expected_direction = if index < then_index {
+            IrPinDirection::Input
+        } else {
+            IrPinDirection::Output
+        };
+
+        if pin.direction != expected_direction {
+            return Err(format!(
+                "External Function {} содержит неправильное направление Pin {}",
+                operation.title,
+                pin.name
+            ));
+        }
+
+        if !names.insert(pin.name.to_ascii_lowercase()) {
+            return Err(format!(
+                "External Function {} содержит повторяющийся Pin {}",
+                operation.title,
+                pin.name
+            ));
+        }
+
+        if pin.direction == IrPinDirection::Output {
+            output_pins.push(pin);
+        }
+    }
+
+    if let Some(return_pin) = output_pins.first() {
+        if return_pin.name != "ReturnValue" {
+            return Err(format!(
+                "External Function {} должна начинать Output Pins с ReturnValue",
+                operation.title
+            ));
+        }
+
+        if matches!(
+            return_pin.data_type,
+            IrType::String | IrType::Vector3 | IrType::Vector2
+        ) {
+            return Err(format!(
+                "External Function {} имеет недопустимый массивный ReturnValue",
+                operation.title
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+
 /// Проверяет полный порядок и типы пинов операции.
 ///
 /// Pin ID намеренно не сравнивается с ID пина определения функции:
@@ -1361,6 +1482,13 @@ pub fn validate_visual_ir(ir: &VisualIr, source_map: &SourceMap) -> Result<(), S
             &format!("Function {} Outputs", function.name),
         )?;
 
+        if function.pure && function.outputs.is_empty() {
+            return fail_project(format!(
+                "Pure Function {} не содержит Output Pins",
+                function.name
+            ));
+        }
+
         // -----------------------------------------------------------------
         // LOCAL VARIABLES
         // -----------------------------------------------------------------
@@ -1505,12 +1633,99 @@ pub fn validate_visual_ir(ir: &VisualIr, source_map: &SourceMap) -> Result<(), S
     // ---------------------------------------------------------------------
 
     for graph in &ir.graphs {
+
         let current_function_id = match &graph.kind {
             IrGraphKind::Event => None,
-            IrGraphKind::Function { function_id } => Some(function_id.as_str()),
+
+            IrGraphKind::Function { function_id } => {
+                Some(function_id.as_str())
+            }
         };
 
+        let current_function = current_function_id
+            .and_then(|function_id| {
+                functions_by_id.get(function_id).copied()
+            });
+
         for operation in &graph.operations {
+            // ---------------------------------------------------------
+            // PURE FUNCTION SEMANTIC VALIDATION
+            // ---------------------------------------------------------
+
+            if current_function.is_some_and(|function| function.pure) {
+                match &operation.opcode {
+                    // Entry и Return остаются структурными узлами.
+                    IrOpcode::Entry | IrOpcode::Return => {}
+
+                    // Pure разрешает вызовы только других Pure.
+                    IrOpcode::FunctionCall {
+                        function_id,
+                        ..
+                    } => {
+                        let target_id = function_id
+                            .as_deref()
+                            .or(operation.function_id.as_deref())
+                            .ok_or_else(|| {
+                                format!(
+                                    "Pure Function {} содержит Function Call без ID",
+                                    current_function
+                                        .map(|function| function.name.as_str())
+                                        .unwrap_or("<unknown>")
+                                )
+                            })?;
+
+                        let target = functions_by_id
+                            .get(target_id)
+                            .copied()
+                            .ok_or_else(|| {
+                                format!(
+                                    "Pure Function вызывает неизвестную функцию {}",
+                                    target_id
+                                )
+                            })?;
+
+                        if !target.pure {
+                            return fail_project(format!(
+                                "Pure Function {} не может вызвать Impure Function {}",
+                                current_function
+                                    .map(|function| function.name.as_str())
+                                    .unwrap_or("<unknown>"),
+                                target.name
+                            ));
+                        }
+                    }
+
+                    // Native Call пока не имеет Pure-контракта.
+                    IrOpcode::NativeCall { .. } => {
+                        return fail_project(format!(
+                            "Pure Function {} не может содержать Native Call {}",
+                            current_function
+                                .map(|function| function.name.as_str())
+                                .unwrap_or("<unknown>"),
+                            operation.title
+                        ));
+                    }
+
+                    // Остальные операции не должны содержать Exec Pins.
+                    _ => {
+                        let has_execution_pin = operation
+                            .pins
+                            .iter()
+                            .any(|pin| pin.data_type == IrType::Execution);
+
+                        if has_execution_pin {
+                            return fail_project(format!(
+                                "Pure Function {} содержит исполнительную операцию {}",
+                                current_function
+                                    .map(|function| function.name.as_str())
+                                    .unwrap_or("<unknown>"),
+                                operation.title
+                            ));
+                        }
+                    }
+                }
+            }
+
             let is_function_call = matches!(&operation.opcode, IrOpcode::FunctionCall { .. });
 
             let is_variable_operation = matches!(
@@ -1718,6 +1933,24 @@ pub fn validate_visual_ir(ir: &VisualIr, source_map: &SourceMap) -> Result<(), S
                     );
 
                     validate_ir_operation_pin_contract(operation, &expected)?;
+                }
+
+                IrOpcode::ExternalFunctionCall { symbol } => {
+                    if symbol != &operation.title {
+                        return fail_project(format!(
+                            "External Function Call {} содержит несогласованное имя",
+                            operation.source_node_id
+                        ));
+                    }
+
+                    if operation.function_id.is_some() {
+                        return fail_project(format!(
+                            "External Function Call {} не должен иметь Function ID проекта",
+                            operation.source_node_id
+                        ));
+                    }
+
+                    validate_ir_external_function_call_layout(operation)?;
                 }
 
                 _ => {}

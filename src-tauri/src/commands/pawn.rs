@@ -9,7 +9,10 @@ use crate::inc_parser::{index_include_dirs, parse_inc_file, IncFileInfo, IncInde
 use crate::pawn::language_services::PawnCompletionItem;
 use crate::pawn::lexer::TokenKind;
 use crate::pawn::workspace::{
-    PawnProjectIndexReport, PawnProjectIndexer, WorkspaceReferenceLocation,
+    PawnProjectIndexReport,
+    PawnProjectIndexer,
+    WorkspaceReferenceLocation,
+    WorkspaceSymbol,
 };
 use crate::{filesystem, resource_include_dir, AppState};
 
@@ -214,6 +217,25 @@ pub struct PawnWorkspaceSymbolDto {
 
     /// Имеет ли символ определение.
     pub is_definition: bool,
+}
+
+/// Страница символов из Pawn Include Index.
+#[derive(Debug, Clone, Serialize)]
+pub struct PawnWorkspaceIncludeSymbolsPageDto {
+    /// Символы текущей страницы.
+    pub items: Vec<PawnWorkspaceSymbolDto>,
+
+    /// Смещение страницы.
+    pub offset: usize,
+
+    /// Размер страницы.
+    pub limit: usize,
+
+    /// Общее число найденных символов.
+    pub total: usize,
+
+    /// Есть ли следующая страница.
+    pub has_more: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -443,12 +465,63 @@ pub fn pawn_document_references(
         .collect())
 }
 
+/// Преобразует внутренний WorkspaceSymbol в DTO Frontend.
+fn pawn_workspace_symbol_to_dto(
+    symbol: &WorkspaceSymbol,
+) -> PawnWorkspaceSymbolDto {
+    let params = symbol
+        .parameters
+        .iter()
+        .map(|parameter| {
+            PawnWorkspaceParameterDto {
+                name: parameter.name.clone(),
 
-/// Поиск символов по всему Pawn Workspace.
+                type_hint: pawn_visual_type_hint(
+                    parameter.tag.as_deref(),
+                    parameter.dimensions,
+                    parameter.is_variadic,
+                ),
+
+                tag: parameter.tag.clone(),
+
+                dimensions: parameter.dimensions,
+
+                is_ref: parameter.is_reference,
+
+                is_const: parameter.is_const,
+
+                is_variadic: parameter.is_variadic,
+
+                has_default: parameter.has_default,
+            }
+        })
+        .collect();
+
+    PawnWorkspaceSymbolDto {
+        name: symbol.name.clone(),
+        uri: symbol.uri.clone(),
+        kind: format!("{:?}", symbol.kind),
+        detail: symbol.detail.clone(),
+        range: symbol.range,
+        selection_range: symbol.selection_range,
+        is_external: symbol.is_external,
+        tag: symbol.tag.clone(),
+        dimensions: symbol.dimensions,
+
+        return_type: pawn_visual_type_hint(
+            symbol.tag.as_deref(),
+            symbol.dimensions,
+            false,
+        ),
+
+        params,
+        is_definition: symbol.is_definition,
+    }
+}
+
+/// Общий поиск символов Pawn Workspace.
 ///
-/// Include Index уже разрешает рекурсивные зависимости,
-/// поэтому Frontend получает функции и символы из подключённых
-/// .inc-файлов без повторного чтения или разбора исходников.
+/// Сохраняет прежний контракт для IntelliSense и Pawn Editor.
 #[tauri::command]
 pub fn pawn_workspace_search_symbols(
     query: String,
@@ -467,72 +540,63 @@ pub fn pawn_workspace_search_symbols(
         .unwrap_or(100)
         .clamp(1, 1000);
 
-    let symbols = indexer.search_symbols(&query, limit);
+    Ok(indexer
+        .search_symbols(&query, limit)
+        .iter()
+        .map(pawn_workspace_symbol_to_dto)
+        .collect())
+}
 
-    let result = symbols
-        .into_iter()
-        .map(|symbol| {
-            let params = symbol
-                .parameters
-                .iter()
-                .map(|parameter| {
-                    PawnWorkspaceParameterDto {
-                        name: parameter.name.clone(),
+/// Постраничный поиск всех символов Pawn .inc.
+///
+/// Включает:
+/// - рекурсивные Include;
+/// - самостоятельные .inc проекта;
+/// - встроенные .inc приложения;
+/// - Native, Function, Forward, Variable и Macro.
+///
+/// limit ограничен 500 элементов на один запрос.
+#[tauri::command]
+pub fn pawn_workspace_search_include_symbols(
+    query: String,
+    offset: Option<usize>,
+    limit: Option<usize>,
+    state: State<'_, AppState>,
+) -> Result<PawnWorkspaceIncludeSymbolsPageDto, String> {
+    let indexer = state
+        .inner()
+        .pawn_workspace_indexer()?;
 
-                        type_hint: pawn_visual_type_hint(
-                            parameter.tag.as_deref(),
-                            parameter.dimensions,
-                            parameter.is_variadic,
-                        ),
+    let indexer = indexer
+        .lock()
+        .map_err(|error| error.to_string())?;
 
-                        tag: parameter.tag.clone(),
+    let offset = offset.unwrap_or(0);
 
-                        dimensions: parameter.dimensions,
+    let limit = limit
+        .unwrap_or(250)
+        .clamp(1, 500);
 
-                        is_ref: parameter.is_reference,
+    let (symbols, total) = indexer.search_include_symbols(
+        &query,
+        offset,
+        limit,
+    );
 
-                        is_const: parameter.is_const,
+    let items = symbols
+        .iter()
+        .map(pawn_workspace_symbol_to_dto)
+        .collect::<Vec<_>>();
 
-                        is_variadic: parameter.is_variadic,
+    let next_offset = offset.saturating_add(items.len());
 
-                        has_default: parameter.has_default,
-                    }
-                })
-                .collect();
-
-            PawnWorkspaceSymbolDto {
-                name: symbol.name.clone(),
-
-                uri: symbol.uri.clone(),
-
-                kind: format!("{:?}", symbol.kind),
-
-                detail: symbol.detail.clone(),
-
-                range: symbol.range,
-
-                selection_range: symbol.selection_range,
-
-                is_external: symbol.is_external,
-
-                tag: symbol.tag.clone(),
-
-                dimensions: symbol.dimensions,
-
-                return_type: pawn_visual_type_hint(
-                    symbol.tag.as_deref(),
-                    symbol.dimensions,
-                    false,
-                ),
-
-                params,
-
-                is_definition: symbol.is_definition,
-            }
-        })
-        .collect();
-
-    Ok(result)
+    Ok(PawnWorkspaceIncludeSymbolsPageDto {
+        items,
+        offset,
+        limit,
+        total,
+        has_more: next_offset < total,
+    })
 }
 
 /// Открывает Pawn-документ в текущем Workspace.

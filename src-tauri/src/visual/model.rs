@@ -106,6 +106,12 @@ pub struct VisualFunction {
     pub id: String,
     pub name: String,
 
+    /// Pure Function не имеет Exec-пинов на Call Nodes.
+    ///
+    /// Старые VisualProject без этого поля остаются совместимыми.
+    #[serde(default)]
+    pub pure: bool,
+
     pub inputs: Vec<VisualPin>,
     pub outputs: Vec<VisualPin>,
 

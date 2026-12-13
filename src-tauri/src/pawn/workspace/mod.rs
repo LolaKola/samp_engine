@@ -603,6 +603,22 @@ impl PawnWorkspaceIndex {
         self.symbols.search(query, limit)
     }
 
+    /// Ищет символы только в Pawn .inc-файлах.
+    ///
+    /// Возвращает страницу результатов и общее количество символов.
+    pub fn search_include_symbols(
+        &self,
+        query: &str,
+        offset: usize,
+        limit: usize,
+    ) -> (Vec<&WorkspaceSymbol>, usize) {
+        self.symbols.search_include_page(
+            query,
+            offset,
+            limit,
+        )
+    }
+
     /// Возвращает символы документа.
     pub fn document_symbols(&self, uri: &str) -> Vec<&WorkspaceSymbol> {
         self.symbols.symbols_in_document(uri)

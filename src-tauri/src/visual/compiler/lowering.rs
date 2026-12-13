@@ -359,12 +359,21 @@ fn lower_variable(variable: &VisualVariable) -> IrVariable {
     }
 }
 
+/// Преобразует Visual Function в типизированный Function IR.
+///
+/// Pure сохраняется как семантическая характеристика функции.
+/// Pawn ABI при этом остаётся обычным:
+/// outputs[0] — scalar return, outputs[1..] — ref/out.
 fn lower_function(function: &VisualFunction) -> IrFunction {
     IrFunction {
         id: function.id.clone(),
+
         name: function.name.clone(),
 
+        pure: function.pure,
+
         inputs: function.inputs.iter().map(lower_pin).collect(),
+
         outputs: function.outputs.iter().map(lower_pin).collect(),
 
         local_variables: function

@@ -20,7 +20,7 @@
   } from './store';
 
   import type {
-    PawnWorkspaceIncludeSymbol
+    PawnWorkspaceIncludeSymbol,PawnWorkspaceIncludeSymbolsPage
   } from './include-types';
 
   import {
@@ -414,19 +414,22 @@
     includeLoading = true;
     includeError = '';
 
-    void invoke<PawnWorkspaceIncludeSymbol[]>(
-      'pawn_workspace_search_symbols',
+    void invoke<PawnWorkspaceIncludeSymbolsPage>(
+      'pawn_workspace_search_include_symbols',
       {
-        query: '',
-        limit: 1000
+        // Поиск выполняется Rust Workspace Index,
+        // поэтому доступны результаты за пределами первой страницы.
+        query: q,
+        offset: 0,
+        limit: 250
       }
     )
-      .then((result) => {
+      .then((page) => {
         if (!requestActive) {
           return;
         }
 
-        includeSymbols = result.filter(
+        includeSymbols = page.items.filter(
           isPawnIncludeSymbol
         );
       })

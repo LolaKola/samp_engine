@@ -31,9 +31,10 @@
   import Code2 from '@lucide/svelte/icons/code-2';
   import Layers from '@lucide/svelte/icons/layers';
 
-  import type {
-    PawnWorkspaceIncludeSymbol
-  } from '$lib/visual/include-types';
+    import type {
+        PawnWorkspaceIncludeSymbol,
+        PawnWorkspaceIncludeSymbolsPage
+    } from '$lib/visual/include-types';
 
   import {
     getIncludeSymbolKind,
@@ -365,10 +366,13 @@
   // RUST WORKSPACE INDEX
   // ==========================================================================
 
+
   /**
-   * Перезагружает символы активного Pawn Workspace.
+   * Загружает все страницы Rust Include Index.
    *
-   * При смене проекта старый ответ не может перезаписать новый.
+   * Нет произвольного ограничения в 1000 символов.
+   * При смене проекта или повторном обновлении устаревшие
+   * ответы не могут перезаписать актуальные данные.
    */
   async function reloadIncludes(): Promise<void> {
     const info = get(projectInfo);
@@ -388,20 +392,50 @@
     const revision = ++loadRevision;
     const expectedRoot = info.root;
 
+    const pageSize = 500;
+
+    let offset = 0;
+    let total = 0;
+
+    const collected: PawnWorkspaceIncludeSymbol[] = [];
+
     loading = true;
     loadError = '';
 
     try {
-      const result = await invoke<PawnWorkspaceIncludeSymbol[]>(
-        'pawn_workspace_search_symbols',
-        {
-          query: '',
-          limit: 1000
-        }
-      );
+      while (true) {
+        const page = await invoke<PawnWorkspaceIncludeSymbolsPage>(
+          'pawn_workspace_search_include_symbols',
+          {
+            query: '',
+            offset,
+            limit: pageSize
+          }
+        );
 
-      // Проверяем ревизию и корень проекта.
-      // Старый ответ не должен попасть в новый Workspace.
+        // Отменяем устаревший результат сразу после каждого ответа.
+        if (
+          revision !== loadRevision ||
+          get(projectInfo)?.root !== expectedRoot
+        ) {
+          return;
+        }
+
+        collected.push(...page.items);
+
+        total = page.total;
+
+        // Не допускаем бесконечный цикл при некорректном ответе.
+        if (
+          !page.has_more ||
+          page.items.length === 0
+        ) {
+          break;
+        }
+
+        offset = page.offset + page.items.length;
+      }
+
       if (
         revision !== loadRevision ||
         get(projectInfo)?.root !== expectedRoot
@@ -409,7 +443,7 @@
         return;
       }
 
-      includeSymbols = result.filter(
+      includeSymbols = collected.filter(
         isPawnIncludeSymbol
       );
 
@@ -420,6 +454,14 @@
         )
       ) {
         selectedSymbolKey = null;
+      }
+
+      // Важно: total — количество всех индексированных символов .inc,
+      // а includeSymbols содержит все успешно загруженные страницы.
+      if (includeSymbols.length < total) {
+        console.warn(
+          `Include Index вернул ${includeSymbols.length} из ${total} символов`
+        );
       }
     } catch (error) {
       if (revision !== loadRevision) {

@@ -66,6 +66,19 @@ export interface GraphFunction {
   id: string;
   name: string;
 
+  /**
+   * Pure Function, как в Unreal Engine Blueprints.
+   *
+   * true:
+   * - Call Node не содержит Exec In / Then;
+   * - вызов выполняется через Data Flow;
+   * - функция не должна содержать исполнительные операции.
+   *
+   * false:
+   * - обычная функция с Exec In / Then.
+   */
+  pure: boolean;
+
   inputs: Pin[];
   outputs: Pin[];
 
