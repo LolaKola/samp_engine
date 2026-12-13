@@ -23,10 +23,21 @@ export type WorkspacePresetOption =
     Exclude<WorkspaceLayoutPreset, 'custom'>;
 
 type WorkspaceResizeLimits = {
+    // Главный Sidebar приложения.
+    sidebarMin: number;
+    sidebarMax: number;
+
+    // Project Explorer.
     projectMin: number;
     projectMax: number;
+
+    // Нижняя панель Compiler.
     compilerMin: number;
     compilerMax: number;
+
+    // Боковые панели Visual Graph.
+    visualPanelMin: number;
+    visualPanelMax: number;
 };
 
 // ============================================================================
@@ -39,10 +50,17 @@ const LEGACY_SIDEBAR_STORAGE_KEY =
     'samp_engine_workspace_sidebar_visible';
 
 const RESIZE_LIMITS: WorkspaceResizeLimits = {
+    sidebarMin: 68,
+    sidebarMax: 420,
+
     projectMin: 190,
     projectMax: 420,
+
     compilerMin: 150,
-    compilerMax: 430
+    compilerMax: 430,
+
+    visualPanelMin: 180,
+    visualPanelMax: 460
 };
 
 // ============================================================================
@@ -108,11 +126,22 @@ function normalizeDimension(
 }
 
 // ============================================================================
-// DEFAULT WORKSPACE
+// DEFAULT WORKSPACE DIMENSIONS
 // ============================================================================
 
+// Главный Sidebar.
+const DEFAULT_SIDEBAR_WIDTH = 252;
+
+// При ширине ниже этого значения Sidebar показывает только иконки.
+export const SIDEBAR_COMPACT_THRESHOLD = 96;
+
+// Project Explorer и Compiler.
 const DEFAULT_PROJECT_DOCK_WIDTH = 280;
 const DEFAULT_COMPILER_DOCK_HEIGHT = 250;
+
+// Боковые панели Visual Graph.
+const DEFAULT_VISUAL_DETAILS_WIDTH = 250;
+const DEFAULT_VISUAL_GRAPH_SIDEBAR_WIDTH = 235;
 
 // ============================================================================
 // REACTIVE WORKSPACE STATE
@@ -121,34 +150,70 @@ const DEFAULT_COMPILER_DOCK_HEIGHT = 250;
 /**
  * Глобальная раскладка рабочего пространства.
  *
- * Состояние интерфейса не входит в ProjectManifest или VisualProject.
- * Оно принадлежит пользователю и сохраняется отдельно.
+ * Состояние интерфейса принадлежит пользователю и не входит
+ * в ProjectManifest или VisualProject.
+ *
+ * Здесь хранятся:
+ * - главный Sidebar;
+ * - Project Explorer;
+ * - Compiler Dock;
+ * - боковые панели Visual Graph;
+ * - открытые вкладки Workspace;
+ * - активный редактор и пресет раскладки.
  */
 export const workspaceLayoutState = $state({
-    // Навигационная панель приложения.
+    // =====================================================================
+    // APPLICATION SIDEBAR
+    // =====================================================================
+
     sidebarVisible: true,
 
-    // Dock панели.
+    sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
+
+    // =====================================================================
+    // WORKSPACE DOCKS
+    // =====================================================================
+
     projectDockVisible: true,
     compilerDockVisible: false,
 
-    // Геометрия Dock-панелей.
     projectDockWidth: DEFAULT_PROJECT_DOCK_WIDTH,
     compilerDockHeight: DEFAULT_COMPILER_DOCK_HEIGHT,
 
-    // Открытые вкладки модулей.
+    // =====================================================================
+    // VISUAL GRAPH DOCKS
+    // =====================================================================
+
+    visualDetailsVisible: true,
+    visualGraphSidebarVisible: true,
+
+    visualDetailsWidth: DEFAULT_VISUAL_DETAILS_WIDTH,
+    visualGraphSidebarWidth: DEFAULT_VISUAL_GRAPH_SIDEBAR_WIDTH,
+
+    // =====================================================================
+    // WORKSPACE TABS
+    // =====================================================================
+
     openTabs: ['editor'] as ModuleId[],
 
-    // Активная вкладка.
     activeTab: 'editor' as ModuleId,
 
-    // Текущий режим Pawn / Visual Editor.
+    // =====================================================================
+    // EDITOR
+    // =====================================================================
+
     editorMode: 'code' as EditorMode,
 
-    // Текущий пресет раскладки.
+    // =====================================================================
+    // LAYOUT PRESET
+    // =====================================================================
+
     layoutPreset: 'default' as WorkspaceLayoutPreset,
 
-    // Защита от работы до восстановления сохранённого состояния.
+    // =====================================================================
+    // INITIALIZATION
+    // =====================================================================
+
     initialized: false
 });
 
@@ -168,8 +233,11 @@ export function persistWorkspaceLayout(): void {
     }
 
     const snapshot = {
+        // Главный Sidebar.
         sidebarVisible: workspaceLayoutState.sidebarVisible,
+        sidebarWidth: workspaceLayoutState.sidebarWidth,
 
+        // Project Explorer и Compiler.
         projectDockVisible:
             workspaceLayoutState.projectDockVisible,
 
@@ -182,12 +250,28 @@ export function persistWorkspaceLayout(): void {
         compilerDockHeight:
             workspaceLayoutState.compilerDockHeight,
 
+        // Visual Graph.
+        visualDetailsVisible:
+            workspaceLayoutState.visualDetailsVisible,
+
+        visualGraphSidebarVisible:
+            workspaceLayoutState.visualGraphSidebarVisible,
+
+        visualDetailsWidth:
+            workspaceLayoutState.visualDetailsWidth,
+
+        visualGraphSidebarWidth:
+            workspaceLayoutState.visualGraphSidebarWidth,
+
+        // Открытые вкладки.
         openTabs: [...workspaceLayoutState.openTabs],
 
         activeTab: workspaceLayoutState.activeTab,
 
+        // Режим редактора.
         editorMode: workspaceLayoutState.editorMode,
 
+        // Пресет.
         layoutPreset: workspaceLayoutState.layoutPreset
     };
 
@@ -232,12 +316,34 @@ export function initializeWorkspaceLayout(): void {
 
             if (isRecord(parsed)) {
                 // ---------------------------------------------------------
-                // SIDEBAR
+                // APPLICATION SIDEBAR
                 // ---------------------------------------------------------
 
                 if (typeof parsed.sidebarVisible === 'boolean') {
                     workspaceLayoutState.sidebarVisible =
                         parsed.sidebarVisible;
+                }
+
+                workspaceLayoutState.sidebarWidth =
+                    normalizeDimension(
+                        parsed.sidebarWidth,
+                        RESIZE_LIMITS.sidebarMin,
+                        RESIZE_LIMITS.sidebarMax,
+                        DEFAULT_SIDEBAR_WIDTH
+                    );
+
+                // ---------------------------------------------------------
+                // VISUAL GRAPH DOCK VISIBILITY
+                // ---------------------------------------------------------
+
+                if (typeof parsed.visualDetailsVisible === 'boolean') {
+                    workspaceLayoutState.visualDetailsVisible =
+                        parsed.visualDetailsVisible;
+                }
+
+                if (typeof parsed.visualGraphSidebarVisible === 'boolean') {
+                    workspaceLayoutState.visualGraphSidebarVisible =
+                        parsed.visualGraphSidebarVisible;
                 }
 
                 // ---------------------------------------------------------
@@ -253,6 +359,38 @@ export function initializeWorkspaceLayout(): void {
                     workspaceLayoutState.compilerDockVisible =
                         parsed.compilerDockVisible;
                 }
+
+                // ---------------------------------------------------------
+                // APPLICATION SIDEBAR GEOMETRY
+                // ---------------------------------------------------------
+
+                workspaceLayoutState.sidebarWidth =
+                    normalizeDimension(
+                        parsed.sidebarWidth,
+                        RESIZE_LIMITS.sidebarMin,
+                        RESIZE_LIMITS.sidebarMax,
+                        DEFAULT_SIDEBAR_WIDTH
+                    );
+
+                // ---------------------------------------------------------
+                // VISUAL GRAPH DOCK GEOMETRY
+                // ---------------------------------------------------------
+
+                workspaceLayoutState.visualDetailsWidth =
+                    normalizeDimension(
+                        parsed.visualDetailsWidth,
+                        RESIZE_LIMITS.visualPanelMin,
+                        RESIZE_LIMITS.visualPanelMax,
+                        DEFAULT_VISUAL_DETAILS_WIDTH
+                    );
+
+                workspaceLayoutState.visualGraphSidebarWidth =
+                    normalizeDimension(
+                        parsed.visualGraphSidebarWidth,
+                        RESIZE_LIMITS.visualPanelMin,
+                        RESIZE_LIMITS.visualPanelMax,
+                        DEFAULT_VISUAL_GRAPH_SIDEBAR_WIDTH
+                    );
 
                 // ---------------------------------------------------------
                 // DOCK GEOMETRY
@@ -568,6 +706,125 @@ export function showSidebar(): void {
 
 export function hideSidebar(): void {
     setSidebarVisible(false);
+}
+
+// ============================================================================
+// APPLICATION SIDEBAR WIDTH
+// ============================================================================
+
+/**
+ * Изменяет ширину главного Sidebar.
+ *
+ * persist=false используется при перетаскивании мышью:
+ * localStorage обновляется только после завершения resize.
+ */
+export function setSidebarWidth(
+    width: number,
+    persist = true
+): void {
+    workspaceLayoutState.sidebarWidth =
+        normalizeDimension(
+            width,
+            RESIZE_LIMITS.sidebarMin,
+            RESIZE_LIMITS.sidebarMax,
+            DEFAULT_SIDEBAR_WIDTH
+        );
+
+    workspaceLayoutState.layoutPreset = 'custom';
+
+    if (persist) {
+        persistWorkspaceLayout();
+    }
+}
+
+// ============================================================================
+// VISUAL DETAILS PANEL
+// ============================================================================
+
+/**
+ * Управляет видимостью панели свойств Visual Graph.
+ */
+export function setVisualDetailsVisible(
+    visible: boolean
+): void {
+    workspaceLayoutState.visualDetailsVisible = visible;
+
+    workspaceLayoutState.layoutPreset = 'custom';
+
+    persistWorkspaceLayout();
+}
+
+export function toggleVisualDetailsVisible(): void {
+    setVisualDetailsVisible(
+        !workspaceLayoutState.visualDetailsVisible
+    );
+}
+
+/**
+ * Изменяет ширину Details Panel.
+ */
+export function setVisualDetailsWidth(
+    width: number,
+    persist = true
+): void {
+    workspaceLayoutState.visualDetailsWidth =
+        normalizeDimension(
+            width,
+            RESIZE_LIMITS.visualPanelMin,
+            RESIZE_LIMITS.visualPanelMax,
+            DEFAULT_VISUAL_DETAILS_WIDTH
+        );
+
+    workspaceLayoutState.layoutPreset = 'custom';
+
+    if (persist) {
+        persistWorkspaceLayout();
+    }
+}
+
+// ============================================================================
+// VISUAL GRAPH SIDEBAR
+// ============================================================================
+
+/**
+ * Управляет видимостью панели графов, функций и переменных.
+ */
+export function setVisualGraphSidebarVisible(
+    visible: boolean
+): void {
+    workspaceLayoutState.visualGraphSidebarVisible = visible;
+
+    workspaceLayoutState.layoutPreset = 'custom';
+
+    persistWorkspaceLayout();
+}
+
+export function toggleVisualGraphSidebarVisible(): void {
+    setVisualGraphSidebarVisible(
+        !workspaceLayoutState.visualGraphSidebarVisible
+    );
+}
+
+/**
+ * Изменяет ширину Graph Sidebar.
+ */
+export function setVisualGraphSidebarWidth(
+    width: number,
+    persist = true
+): void {
+    workspaceLayoutState.visualGraphSidebarWidth =
+        normalizeDimension(
+            width,
+            RESIZE_LIMITS.visualPanelMin,
+            RESIZE_LIMITS.visualPanelMax,
+            DEFAULT_VISUAL_GRAPH_SIDEBAR_WIDTH
+        );
+
+    workspaceLayoutState.layoutPreset = 'custom';
+
+    if (persist) {
+        persistWorkspaceLayout();
+    }
 }
 
 // ============================================================================

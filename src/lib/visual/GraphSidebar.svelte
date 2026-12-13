@@ -158,13 +158,21 @@
 
 <style>
   .side {
-    width: 200px;
-    flex-shrink: 0;
-    background: var(--bg-panel);
-    border-left: 1px solid var(--border);
-    overflow: auto;
-    display: flex;
-    flex-direction: column;
+      display: flex;
+      flex-direction: column;
+
+      flex: 1 1 auto;
+
+      width: 100%;
+      min-width: 0;
+      min-height: 0;
+      height: 100%;
+
+      background: var(--bg-panel);
+
+      overflow: auto;
+
+      border-left: 0;
   }
   section {
     padding: 10px 8px;

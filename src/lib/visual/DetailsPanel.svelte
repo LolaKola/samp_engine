@@ -89,8 +89,6 @@
 </script>
 
 <div class="details">
-  <div class="title">Детали</div>
-
   {#if mode === 'var' && selectedVar}
     <div class="block">
       <div class="label">
@@ -225,13 +223,21 @@
 
 <style>
   .details {
-    width: 240px;
-    flex-shrink: 0;
-    height: 100%;
-    background: var(--bg-panel);
-    border-right: 1px solid var(--border);
-    overflow: auto;
-    padding: 12px 12px 16px;
+      display: flex;
+      flex-direction: column;
+
+      flex: 1 1 auto;
+
+      width: 100%;
+      min-width: 0;
+      min-height: 0;
+      height: 100%;
+
+      background: var(--bg-panel);
+
+      overflow: auto;
+
+      padding: 12px 12px 16px;
   }
   .title {
     font-size: 10px;

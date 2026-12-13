@@ -16,7 +16,10 @@
     import {
         workspaceLayoutState,
         initializeWorkspaceLayout,
-        toggleSidebar
+        toggleSidebar,
+        setSidebarWidth,
+        persistWorkspaceLayout,
+        SIDEBAR_COMPACT_THRESHOLD
     } from '$lib/stores/workspace-layout.svelte';
 
     let { children } = $props();
@@ -47,6 +50,109 @@
                     : 'CODE EDITOR'
             : null
     );
+
+    // ============================================================================
+    // SIDEBAR RESIZING
+    // ============================================================================
+
+    type SidebarResizeState = {
+        startX: number;
+        startWidth: number;
+    };
+
+    let sidebarResize = $state<SidebarResizeState | null>(null);
+
+    let sidebarWidth = $derived(
+        workspaceLayoutState.sidebarWidth
+    );
+
+    let sidebarCompact = $derived(
+        sidebarWidth <= SIDEBAR_COMPACT_THRESHOLD
+    );
+
+    let sidebarResizing = $derived(
+        sidebarResize !== null
+    );
+
+    /**
+     * Начинает горизонтальное изменение ширины Sidebar.
+     *
+     * Pointer Capture позволяет продолжить изменение размера,
+     * даже если курсор мыши покинул область ручки.
+     */
+    function startSidebarResize(event: PointerEvent): void {
+        if (event.button !== 0) {
+            return;
+        }
+
+        event.preventDefault();
+
+        const target = event.currentTarget;
+
+        if (target instanceof HTMLElement) {
+            target.setPointerCapture(event.pointerId);
+        }
+
+        sidebarResize = {
+            startX: event.clientX,
+            startWidth: sidebarWidth
+        };
+    }
+
+    /**
+     * Обновляет ширину во время перетаскивания.
+     *
+     * Сохранение localStorage здесь отключено:
+     * оно выполняется только при отпускании мыши.
+     */
+    function handleSidebarPointerMove(event: PointerEvent): void {
+        const operation = sidebarResize;
+
+        if (!operation) {
+            return;
+        }
+
+        const delta = event.clientX - operation.startX;
+
+        setSidebarWidth(
+            operation.startWidth + delta,
+            false
+        );
+    }
+
+    /**
+     * Завершает изменение ширины Sidebar.
+     */
+    function finishSidebarResize(): void {
+        if (!sidebarResize) {
+            return;
+        }
+
+        sidebarResize = null;
+
+        persistWorkspaceLayout();
+    }
+
+    /**
+     * Изменение ширины с клавиатуры.
+     *
+     * Влево — уменьшить.
+     * Вправо — увеличить.
+     * Shift — более крупный шаг.
+     */
+    function handleSidebarResizeKeydown(event: KeyboardEvent): void {
+        const step = event.shiftKey ? 40 : 12;
+
+        if (event.key === 'ArrowLeft') {
+            event.preventDefault();
+
+            setSidebarWidth(sidebarWidth - step);
+        } else if (event.key === 'ArrowRight') {
+            event.preventDefault();
+
+            setSidebarWidth(sidebarWidth + step);
+        }
+    }
 
     // =========================================================================
     // KEYBOARD SHORTCUTS
@@ -102,7 +208,12 @@
     });
 </script>
 
-<svelte:window onkeydown={handleWorkspaceShortcut} />
+<svelte:window
+    onkeydown={handleWorkspaceShortcut}
+    onpointermove={handleSidebarPointerMove}
+    onpointerup={finishSidebarResize}
+    onpointercancel={finishSidebarResize}
+/>
 
 <!-- =======================================================================
      WORKSPACE SHELL
@@ -118,10 +229,30 @@
             id="workspace-sidebar"
             class="sidebar-viewport"
             class:collapsed={!sidebarVisible}
+            class:compact={sidebarCompact}
+            class:resizing={sidebarResizing}
+            style={`--sidebar-size: ${sidebarWidth}px`}
             aria-hidden={!sidebarVisible}
             inert={!sidebarVisible}
         >
             <SideBar />
+
+            {#if sidebarVisible}
+                <!-- Ручка горизонтального изменения ширины Sidebar. -->
+                <div
+                    class="sidebar-resizer"
+                    role="separator"
+                    aria-label="Изменить ширину Sidebar"
+                    aria-orientation="vertical"
+                    aria-valuemin={68}
+                    aria-valuemax={420}
+                    aria-valuenow={Math.round(sidebarWidth)}
+                    aria-valuetext={`${Math.round(sidebarWidth)} пикселей`}
+                    tabindex="0"
+                    onpointerdown={startSidebarResize}
+                    onkeydown={handleSidebarResizeKeydown}
+                ></div>
+            {/if}
         </div>
 
         <!-- ============================================================= -->
@@ -203,16 +334,16 @@
     }
 
     /* =========================================================================
-       SIDEBAR VIEWPORT
-       ========================================================================= */
+    SIDEBAR VIEWPORT
+    ========================================================================= */
 
     .sidebar-viewport {
         position: relative;
         z-index: 5;
 
-        flex: 0 0 var(--sidebar-w);
+        flex: 0 0 var(--sidebar-size);
 
-        width: var(--sidebar-w);
+        width: var(--sidebar-size);
         min-width: 0;
         min-height: 0;
 
@@ -222,22 +353,79 @@
         transform: translateX(0);
 
         transition:
-            flex-basis 0.24s cubic-bezier(0.2, 0.7, 0.2, 1),
-            width 0.24s cubic-bezier(0.2, 0.7, 0.2, 1),
+            flex-basis 0.22s cubic-bezier(0.2, 0.7, 0.2, 1),
+            width 0.22s cubic-bezier(0.2, 0.7, 0.2, 1),
             opacity 0.17s ease,
-            transform 0.24s cubic-bezier(0.2, 0.7, 0.2, 1);
+            transform 0.22s cubic-bezier(0.2, 0.7, 0.2, 1);
     }
 
-    /* Sidebar полностью убирается из рабочей области. */
+    /* При перетаскивании убираем анимацию, чтобы Sidebar не отставал от мыши. */
+    .sidebar-viewport.resizing {
+        transition: none;
+    }
+
+    /* Полностью скрытый Sidebar. */
     .sidebar-viewport.collapsed {
         flex-basis: 0;
-
         width: 0;
 
         opacity: 0;
         transform: translateX(-12px);
 
         pointer-events: none;
+    }
+
+    /* Внутренняя навигация растягивается на всю высоту и ширину контейнера. */
+    .sidebar-viewport :global(.sidebar) {
+        width: 100%;
+        height: 100%;
+    }
+
+    /* =========================================================================
+    SIDEBAR RESIZE HANDLE
+    ========================================================================= */
+
+    .sidebar-resizer {
+        position: absolute;
+        z-index: 20;
+
+        top: 0;
+        right: 0;
+        bottom: 0;
+
+        width: 6px;
+
+        cursor: col-resize;
+        touch-action: none;
+        user-select: none;
+    }
+
+    .sidebar-resizer::after {
+        position: absolute;
+
+        top: 0;
+        bottom: 0;
+        left: 2px;
+
+        width: 2px;
+
+        content: '';
+
+        background: var(--accent-primary);
+
+        opacity: 0;
+
+        transition: opacity 0.15s ease;
+    }
+
+    .sidebar-resizer:hover::after,
+    .sidebar-viewport.resizing .sidebar-resizer::after,
+    .sidebar-resizer:focus-visible::after {
+        opacity: 0.8;
+    }
+
+    .sidebar-resizer:focus-visible {
+        outline: none;
     }
 
     /* Навигационная панель занимает всю доступную высоту. */
@@ -376,12 +564,6 @@
     /* =========================================================================
        RESPONSIVE
        ========================================================================= */
-
-    @media (max-width: 900px) {
-        .workspace-body {
-            --sidebar-w: 190px;
-        }
-    }
 
     @media (max-width: 650px) {
         .statusbar {

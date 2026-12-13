@@ -3,6 +3,11 @@
     import { activeModule } from '$lib/stores/app';
 
     import {
+        workspaceLayoutState,
+        SIDEBAR_COMPACT_THRESHOLD
+    } from '$lib/stores/workspace-layout.svelte';
+
+    import {
         openWorkspaceTab
     } from '$lib/stores/workspace-layout.svelte';
 
@@ -14,11 +19,17 @@
     // Svelte 5 автоматически подписывается на store.
     let active = $derived($activeModule);
 
+    // Компактный режим активируется при сужении Sidebar.
+    let compact = $derived(
+        workspaceLayoutState.sidebarWidth <= SIDEBAR_COMPACT_THRESHOLD
+    );
+
     const SettingsIcon = WORKSPACE_SETTINGS_MODULE.icon;
 </script>
 
 <nav
     class="sidebar"
+    class:compact={compact}
     aria-label="Основная навигация Samp Engine"
 >
     <div class="navigation-heading">
@@ -41,6 +52,8 @@
                         type="button"
                         class="nav-item"
                         class:active={active === item.id}
+                        aria-label={item.label}
+                        title={item.label}
                         aria-current={active === item.id ? 'page' : undefined}
                         onclick={() => openWorkspaceTab(item.id)}
                     >
@@ -107,9 +120,11 @@
         display: flex;
         flex-direction: column;
 
-        flex: 0 0 var(--sidebar-w);
-        width: var(--sidebar-w);
+        /* Размером управляет внешний Workspace Sidebar Viewport. */
+        flex: 1 1 auto;
 
+        width: 100%;
+        min-width: 0;
         min-height: 0;
 
         padding: 14px 10px 9px;
@@ -394,6 +409,101 @@
 
         font-family: var(--font-mono);
         font-size: 9px;
+    }
+
+    /* =========================================================================
+    COMPACT SIDEBAR
+    ========================================================================= */
+
+    /*
+    * При ширине до SIDEBAR_COMPACT_THRESHOLD:
+    * - скрываются подписи;
+    * - скрываются названия секций;
+    * - скрываются бейджи;
+    * - навигация превращается в вертикальную колонку иконок.
+    *
+    * Кнопки сохраняют доступность через aria-label и title.
+    */
+
+    .sidebar.compact {
+        padding: 14px 5px 9px;
+    }
+
+    /* Заголовок превращается в небольшой индикатор. */
+    .sidebar.compact .navigation-heading {
+        justify-content: center;
+
+        gap: 0;
+
+        padding: 3px 0 16px;
+    }
+
+    .sidebar.compact .navigation-heading > span:last-child {
+        display: none;
+    }
+
+    /* Названия групп больше не занимают место. */
+    .sidebar.compact .section-label {
+        display: none;
+    }
+
+    .sidebar.compact .group {
+        margin-bottom: 14px;
+    }
+
+    /* Все кнопки выравниваются по центру. */
+    .sidebar.compact .nav-item {
+        justify-content: center;
+
+        gap: 0;
+
+        width: 100%;
+        min-height: 42px;
+
+        padding: 0;
+    }
+
+    /* Подписи и бейджи скрываются. */
+    .sidebar.compact .label,
+    .sidebar.compact .badge {
+        display: none;
+    }
+
+    /* Иконки центрируются. */
+    .sidebar.compact .icon-wrap {
+        display: grid;
+
+        width: 20px;
+        height: 20px;
+
+        margin: 0 auto;
+    }
+
+    /* Активный индикатор остаётся видимым. */
+    .sidebar.compact .nav-item.active::before {
+        left: -5px;
+    }
+
+    /* Settings остаётся полноценной кнопкой. */
+    .sidebar.compact .settings-item {
+        justify-content: center;
+
+        min-height: 42px;
+    }
+
+    /* Нижний статус превращается в один индикатор. */
+    .sidebar.compact .sidebar-footer {
+        justify-content: center;
+
+        padding: 10px 0 3px;
+    }
+
+    .sidebar.compact .sidebar-footer > span:not(.footer-dot) {
+        display: none;
+    }
+
+    .sidebar.compact .sidebar-bottom {
+        gap: 8px;
     }
 
     /* -------------------------------------------------------------------------

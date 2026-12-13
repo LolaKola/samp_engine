@@ -23,6 +23,26 @@
   import GraphSidebar from '$lib/visual/GraphSidebar.svelte';
   import DetailsPanel from '$lib/visual/DetailsPanel.svelte';
   import GraphTabs from '$lib/visual/GraphTabs.svelte';
+  // ==========================================================================
+  // WORKSPACE VISUAL DOCKS
+  // ==========================================================================
+
+  import {
+      workspaceLayoutState,
+      persistWorkspaceLayout,
+
+      setVisualDetailsWidth,
+      setVisualGraphSidebarWidth,
+
+      toggleVisualDetailsVisible,
+      toggleVisualGraphSidebarVisible
+  } from '$lib/stores/workspace-layout.svelte';
+
+  // Управление боковыми Visual Dock.
+  import PanelLeftClose from '@lucide/svelte/icons/panel-left-close';
+  import PanelLeftOpen from '@lucide/svelte/icons/panel-left-open';
+  import PanelRightClose from '@lucide/svelte/icons/panel-right-close';
+  import PanelRightOpen from '@lucide/svelte/icons/panel-right-open';
   import FileCode from '@lucide/svelte/icons/file-code';
   import X from '@lucide/svelte/icons/x';
   import Plus from '@lucide/svelte/icons/plus';
@@ -37,6 +57,147 @@
   editorMode.subscribe((value) => {
     mode = value;
   });
+
+  // ==========================================================================
+  // VISUAL WORKSPACE DOCKS
+  // ==========================================================================
+
+  type VisualDockResizePanel = 'details' | 'graph-sidebar';
+
+  type VisualDockResizeState = {
+      panel: VisualDockResizePanel;
+      startX: number;
+      startWidth: number;
+  };
+
+  let visualDockResize = $state<VisualDockResizeState | null>(null);
+
+  // Размеры боковых панелей.
+  let visualDetailsWidth = $derived(
+      workspaceLayoutState.visualDetailsWidth
+  );
+
+  let visualGraphSidebarWidth = $derived(
+      workspaceLayoutState.visualGraphSidebarWidth
+  );
+
+  // Состояние видимости.
+  let visualDetailsVisible = $derived(
+      workspaceLayoutState.visualDetailsVisible
+  );
+
+  let visualGraphSidebarVisible = $derived(
+      workspaceLayoutState.visualGraphSidebarVisible
+  );
+
+  /**
+   * Начинает изменение размера одной из боковых панелей.
+   *
+   * Details находится слева от графа.
+   * Graph Sidebar находится справа от графа.
+   */
+  function startVisualDockResize(
+      event: PointerEvent,
+      panel: VisualDockResizePanel
+  ): void {
+      if (event.button !== 0) {
+          return;
+      }
+
+      event.preventDefault();
+
+      const target = event.currentTarget;
+
+      if (target instanceof HTMLElement) {
+          target.setPointerCapture(event.pointerId);
+      }
+
+      const startWidth = panel === 'details'
+          ? visualDetailsWidth
+          : visualGraphSidebarWidth;
+
+      visualDockResize = {
+          panel,
+          startX: event.clientX,
+          startWidth
+      };
+  }
+
+  /**
+   * Обновляет ширину Visual Dock во время перетаскивания.
+   *
+   * Для правой панели направление изменения инвертировано:
+   * перемещение ручки влево увеличивает ширину правой панели.
+   */
+  function handleVisualDockPointerMove(event: PointerEvent): void {
+      const operation = visualDockResize;
+
+      if (!operation) {
+          return;
+      }
+
+      const delta = event.clientX - operation.startX;
+
+      if (operation.panel === 'details') {
+          setVisualDetailsWidth(
+              operation.startWidth + delta,
+              false
+          );
+
+          return;
+      }
+
+      setVisualGraphSidebarWidth(
+          operation.startWidth - delta,
+          false
+      );
+  }
+
+  /**
+   * Сохраняет итоговый размер после отпускания мыши.
+   */
+  function finishVisualDockResize(): void {
+      if (!visualDockResize) {
+          return;
+      }
+
+      visualDockResize = null;
+
+      persistWorkspaceLayout();
+  }
+
+  /**
+   * Поддержка изменения ширины клавиатурой.
+   */
+  function handleVisualDockResizeKeydown(
+      event: KeyboardEvent,
+      panel: VisualDockResizePanel
+  ): void {
+      const step = event.shiftKey ? 40 : 12;
+
+      if (
+          event.key !== 'ArrowLeft' &&
+          event.key !== 'ArrowRight'
+      ) {
+          return;
+      }
+
+      event.preventDefault();
+
+      const direction = event.key === 'ArrowRight' ? 1 : -1;
+
+      if (panel === 'details') {
+          setVisualDetailsWidth(
+              visualDetailsWidth + direction * step
+          );
+
+          return;
+      }
+
+      setVisualGraphSidebarWidth(
+          visualGraphSidebarWidth - direction * step
+      );
+  }
 
   // ==========================================================================
   // RUST VISUAL CODE GENERATION
@@ -216,6 +377,12 @@
   }
 </script>
 
+<svelte:window
+    onpointermove={handleVisualDockPointerMove}
+    onpointerup={finishVisualDockResize}
+    onpointercancel={finishVisualDockResize}
+/>
+
 <div class="panel">
   <div class="tabs">
     <button class="tab" class:active={mode === 'code'}>
@@ -318,15 +485,137 @@
 
     <GraphTabs />
 
-    <div class="visual-root">
-      <DetailsPanel />
+      <div class="visual-root">
+          <!-- ============================================================= -->
+          <!-- LEFT DOCK: DETAILS                                            -->
+          <!-- ============================================================= -->
 
-      <div class="visual-main">
-        <NodeGraph />
+          {#if visualDetailsVisible}
+              <section
+                  class="visual-dock details-dock"
+                  style={`width: ${visualDetailsWidth}px`}
+                  aria-label="Панель свойств"
+              >
+                  <header class="visual-dock-header">
+                      <div class="visual-dock-title">
+                          <span class="dock-title-indicator"></span>
+
+                          <span>Детали</span>
+                      </div>
+
+                      <button
+                          type="button"
+                          class="visual-dock-action"
+                          title="Скрыть панель деталей"
+                          aria-label="Скрыть панель деталей"
+                          onclick={toggleVisualDetailsVisible}
+                      >
+                          <PanelLeftClose size={14} strokeWidth={1.8} />
+                      </button>
+                  </header>
+
+                  <div class="visual-dock-content">
+                      <DetailsPanel />
+                  </div>
+              </section>
+
+              <!-- Ручка изменения ширины Details Panel. -->
+              <div
+                  class="visual-resizer"
+                  role="separator"
+                  aria-label="Изменить ширину панели деталей"
+                  aria-orientation="vertical"
+                  aria-valuemin={180}
+                  aria-valuemax={460}
+                  aria-valuenow={Math.round(visualDetailsWidth)}
+                  tabindex="0"
+                  onpointerdown={(event) =>
+                      startVisualDockResize(event, 'details')}
+                  onkeydown={(event) =>
+                      handleVisualDockResizeKeydown(event, 'details')}
+              ></div>
+          {:else}
+              <!-- Кнопка возвращения Details Panel. -->
+              <button
+                  type="button"
+                  class="visual-panel-restore"
+                  title="Показать панель деталей"
+                  aria-label="Показать панель деталей"
+                  onclick={toggleVisualDetailsVisible}
+              >
+                  <PanelLeftOpen size={16} strokeWidth={1.8} />
+              </button>
+          {/if}
+
+          <!-- ============================================================= -->
+          <!-- CENTER: NODE GRAPH                                            -->
+          <!-- ============================================================= -->
+
+          <div class="visual-main">
+              <NodeGraph />
+          </div>
+
+          <!-- ============================================================= -->
+          <!-- RIGHT DOCK: GRAPH SIDEBAR                                     -->
+          <!-- ============================================================= -->
+
+          {#if visualGraphSidebarVisible}
+              <!-- Ручка изменения ширины Graph Sidebar. -->
+              <div
+                  class="visual-resizer"
+                  role="separator"
+                  aria-label="Изменить ширину панели графов"
+                  aria-orientation="vertical"
+                  aria-valuemin={180}
+                  aria-valuemax={460}
+                  aria-valuenow={Math.round(visualGraphSidebarWidth)}
+                  tabindex="0"
+                  onpointerdown={(event) =>
+                      startVisualDockResize(event, 'graph-sidebar')}
+                  onkeydown={(event) =>
+                      handleVisualDockResizeKeydown(event, 'graph-sidebar')}
+              ></div>
+
+              <section
+                  class="visual-dock graph-sidebar-dock"
+                  style={`width: ${visualGraphSidebarWidth}px`}
+                  aria-label="Графы, функции и переменные"
+              >
+                  <header class="visual-dock-header">
+                      <div class="visual-dock-title">
+                          <span class="dock-title-indicator"></span>
+
+                          <span>Графы и переменные</span>
+                      </div>
+
+                      <button
+                          type="button"
+                          class="visual-dock-action"
+                          title="Скрыть панель графов"
+                          aria-label="Скрыть панель графов"
+                          onclick={toggleVisualGraphSidebarVisible}
+                      >
+                          <PanelRightClose size={14} strokeWidth={1.8} />
+                      </button>
+                  </header>
+
+                  <div class="visual-dock-content">
+                      <GraphSidebar />
+                  </div>
+              </section>
+          {:else}
+              <!-- Кнопка возвращения Graph Sidebar. -->
+              <button
+                  type="button"
+                  class="visual-panel-restore"
+                  title="Показать панель графов"
+                  aria-label="Показать панель графов"
+                  onclick={toggleVisualGraphSidebarVisible}
+              >
+                  <PanelRightOpen size={16} strokeWidth={1.8} />
+              </button>
+          {/if}
       </div>
-
-      <GraphSidebar />
-    </div>
 
   {/if}
 </div>
@@ -489,16 +778,244 @@
     white-space: pre-wrap;
   }
 
+  /* ==========================================================================
+    VISUAL ROOT
+    ========================================================================== */
+
   .visual-root {
-    flex: 1;
-    display: flex;
-    min-height: 0;
+      display: flex;
+      flex: 1 1 0;
+
+      width: 100%;
+      min-width: 0;
+      min-height: 0;
+
+      overflow: hidden;
+
+      background: var(--bg);
   }
+
+  /* ==========================================================================
+    VISUAL DOCK PANELS
+    ========================================================================== */
+
+  .visual-dock {
+      display: flex;
+      flex-direction: column;
+
+      flex: 0 0 auto;
+
+      min-width: 180px;
+      max-width: min(45vw, 460px);
+      min-height: 0;
+
+      overflow: hidden;
+
+      background: var(--bg-panel);
+  }
+
+  .details-dock {
+      border-right: 1px solid var(--border);
+  }
+
+  .graph-sidebar-dock {
+      border-left: 1px solid var(--border);
+  }
+
+  /* ==========================================================================
+    DOCK HEADER
+    ========================================================================== */
+
+  .visual-dock-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+
+      flex: 0 0 36px;
+
+      width: 100%;
+      min-width: 0;
+      height: 36px;
+
+      padding: 0 9px 0 12px;
+
+      background: var(--bg-panel);
+
+      border-bottom: 1px solid var(--border-soft);
+  }
+
+  .visual-dock-title {
+      display: flex;
+      align-items: center;
+
+      gap: 8px;
+
+      min-width: 0;
+
+      overflow: hidden;
+
+      color: var(--text-muted);
+
+      font-size: 10px;
+      font-weight: 750;
+
+      letter-spacing: 0.55px;
+      text-transform: uppercase;
+
+      white-space: nowrap;
+  }
+
+  .dock-title-indicator {
+      width: 6px;
+      height: 6px;
+
+      flex-shrink: 0;
+
+      background: var(--accent);
+
+      border-radius: 50%;
+
+      box-shadow: 0 0 8px var(--accent-glow);
+  }
+
+  .visual-dock-action {
+      display: grid;
+      place-items: center;
+
+      flex: 0 0 25px;
+
+      width: 25px;
+      height: 25px;
+
+      color: var(--text-muted);
+
+      background: transparent;
+
+      border: 1px solid transparent;
+      border-radius: 5px;
+
+      transition:
+          color 0.14s ease,
+          background 0.14s ease,
+          border-color 0.14s ease;
+  }
+
+  .visual-dock-action:hover {
+      color: var(--text);
+
+      background: var(--bg-hover);
+
+      border-color: var(--border-soft);
+  }
+
+  .visual-dock-content {
+      display: flex;
+
+      flex: 1 1 0;
+
+      width: 100%;
+      min-width: 0;
+      min-height: 0;
+
+      overflow: hidden;
+  }
+
+  /* ==========================================================================
+    VISUAL DOCK RESIZERS
+    ========================================================================== */
+
+  .visual-resizer {
+      position: relative;
+      z-index: 3;
+
+      flex: 0 0 5px;
+
+      width: 5px;
+      min-height: 0;
+
+      cursor: col-resize;
+
+      background: transparent;
+
+      touch-action: none;
+      user-select: none;
+  }
+
+  .visual-resizer::after {
+      position: absolute;
+
+      top: 0;
+      bottom: 0;
+      left: 1px;
+
+      width: 2px;
+
+      content: '';
+
+      background: var(--accent-primary);
+
+      opacity: 0;
+
+      transition: opacity 0.15s ease;
+  }
+
+  .visual-resizer:hover::after,
+  .visual-resizer:focus-visible::after {
+      opacity: 0.8;
+  }
+
+  .visual-resizer:focus-visible {
+      outline: none;
+  }
+
+  /* ==========================================================================
+    COLLAPSED PANEL RESTORE BUTTONS
+    ========================================================================== */
+
+  .visual-panel-restore {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+
+      flex: 0 0 34px;
+
+      width: 34px;
+      min-height: 0;
+
+      color: var(--text-muted);
+
+      background: var(--bg-panel);
+
+      border: 0;
+      border-right: 1px solid var(--border-soft);
+
+      transition:
+          color 0.14s ease,
+          background 0.14s ease;
+  }
+
+  .visual-panel-restore:hover {
+      color: var(--accent-primary);
+
+      background: var(--bg-hover);
+  }
+
+  /* ==========================================================================
+    NODE GRAPH CENTER
+    ========================================================================== */
+
   .visual-main {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    min-height: 0;
+      display: flex;
+      flex-direction: column;
+
+      flex: 1 1 0;
+
+      width: 0;
+      min-width: 0;
+      min-height: 0;
+
+      overflow: hidden;
+
+      background: var(--bg);
   }
 </style>
