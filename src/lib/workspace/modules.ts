@@ -13,6 +13,8 @@ import MessageSquare from '@lucide/svelte/icons/message-square';
 import LayoutDashboard from '@lucide/svelte/icons/layout-dashboard';
 import Shirt from '@lucide/svelte/icons/shirt';
 import Package from '@lucide/svelte/icons/package';
+import BookOpen from '@lucide/svelte/icons/book-open';
+
 
 // Рабочие панели.
 import EditorPanel from '$lib/components/panels/EditorPanel.svelte';
@@ -26,6 +28,7 @@ import DialogEditorPanel from '$lib/components/panels/DialogEditorPanel.svelte';
 import TextDrawEditorPanel from '$lib/components/panels/TextDrawEditorPanel.svelte';
 import AccessoriesPanel from '$lib/components/panels/AccessoriesPanel.svelte';
 import AssetBrowserPanel from '$lib/components/panels/AssetBrowserPanel.svelte';
+import IncludesPanel from '$lib/components/panels/IncludesPanel.svelte';
 
 // ============================================================================
 // WORKSPACE MODULE CONTRACT
@@ -79,6 +82,15 @@ const compilerModule = {
     description: 'Сборка, ошибки и предупреждения',
     icon: Hammer,
     panel: CompilerPanel
+} satisfies WorkspaceModule;
+
+// Библиотека функций, Native и символов из Pawn Include Index.
+const includesModule = {
+    id: 'includes',
+    label: 'Includes',
+    description: 'Функции и символы подключённых Pawn .inc',
+    icon: BookOpen,
+    panel: IncludesPanel
 } satisfies WorkspaceModule;
 
 // Единый менеджер ресурсов.
@@ -174,6 +186,7 @@ const settingsModule = {
 export const WORKSPACE_MODULES: readonly WorkspaceModule[] = [
     editorModule,
     compilerModule,
+    includesModule,
     assetsModule,
     mapModule,
     projectModule,
@@ -194,7 +207,8 @@ export const WORKSPACE_NAV_GROUPS: readonly WorkspaceNavigationGroup[] = [
         title: 'Разработка',
         items: [
             editorModule,
-            compilerModule
+            compilerModule,
+            includesModule
         ]
     },
     {

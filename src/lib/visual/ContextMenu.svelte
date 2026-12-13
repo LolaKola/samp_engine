@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { tick } from 'svelte';
+  import { invoke } from '@tauri-apps/api/core';
+
   import {
     NODE_LIBRARY,
     CATEGORY_COLORS,
@@ -13,14 +16,18 @@
     addNativeCall,
     getInsertableNodeKinds,
     insertNodeIntoConnection,
-    project,
-    currentView
+    project
   } from './store';
 
+  import type {
+    PawnWorkspaceIncludeSymbol
+  } from './include-types';
+
   import {
-    includeIndex,
-    type IncIndex
-  } from '$lib/stores/project';
+    getIncludeSymbolKind,
+    isPawnIncludeSymbol,
+    includeUriToName
+  } from './include-types';
 
   import ChevronDown from '@lucide/svelte/icons/chevron-down';
   import ChevronRight from '@lucide/svelte/icons/chevron-right';
@@ -29,6 +36,7 @@
   import Cpu from '@lucide/svelte/icons/cpu';
   import Variable from '@lucide/svelte/icons/variable';
   import FunctionSquare from '@lucide/svelte/icons/function-square';
+  import BookOpen from '@lucide/svelte/icons/book-open';
 
   let {
     x,
@@ -66,36 +74,193 @@
     ) => void;
   } = $props();
 
-  const STORAGE_KEY = 'samp_engine_ctx_cats_v2';
+  // ==========================================================================
+  // CATEGORY STATE
+  // ==========================================================================
+
+  const STORAGE_KEY = 'samp_engine_ctx_cats_v3';
 
   function loadOpen(): Record<string, boolean> {
     try {
+      if (typeof localStorage === 'undefined') {
+        return {};
+      }
+
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) return JSON.parse(raw);
-    } catch { /* */ }
-    return {};
+
+      if (!raw) {
+        return {};
+      }
+
+      const parsed: unknown = JSON.parse(raw);
+
+      if (
+        typeof parsed !== 'object' ||
+        parsed === null ||
+        Array.isArray(parsed)
+      ) {
+        return {};
+      }
+
+      const validEntries = Object.entries(parsed).filter(
+        ([, value]) => typeof value === 'boolean'
+      );
+
+      return Object.fromEntries(validEntries);
+    } catch (error) {
+      console.warn(
+        'Не удалось восстановить категории Blueprint ContextMenu:',
+        error
+      );
+
+      return {};
+    }
   }
 
   let openState = $state<Record<string, boolean>>(loadOpen());
+
   let query = $state('');
+
   let searchEl: HTMLInputElement | undefined = $state();
 
-  $effect(() => {
-    // focus search when menu opens
-    queueMicrotask(() => searchEl?.focus());
+  let menuElement: HTMLDivElement | undefined = $state();
+
+  let menuPosition = $state({
+    x: 0,
+    y: 0
   });
 
-  function isOpen(key: string, defaultOpen = true): boolean {
+  const q = $derived(
+    query.trim().toLowerCase()
+  );
+
+  /**
+   * При активном поиске раскрываем подходящие группы автоматически.
+   */
+  function isOpen(
+    key: string,
+    defaultOpen = true
+  ): boolean {
+    if (q) {
+      return true;
+    }
+
     return openState[key] ?? defaultOpen;
   }
 
-  function toggle(key: string, defaultOpen = true) {
-    const cur = isOpen(key, defaultOpen);
-    openState = { ...openState, [key]: !cur };
+  /**
+   * Сохраняет раскрытие категорий между открытиями меню.
+   */
+  function toggle(
+    key: string,
+    defaultOpen = true
+  ): void {
+    const current = isOpen(key, defaultOpen);
+
+    openState = {
+      ...openState,
+      [key]: !current
+    };
+
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(openState));
-    } catch { /* */ }
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify(openState)
+      );
+    } catch (error) {
+      console.warn(
+        'Не удалось сохранить категории ContextMenu:',
+        error
+      );
+    }
   }
+
+  // ==========================================================================
+  // MENU LIFECYCLE
+  // ==========================================================================
+
+  // Фокусируем поиск при открытии ContextMenu.
+  $effect(() => {
+    void tick().then(() => {
+      searchEl?.focus();
+    });
+  });
+
+  // Ограничиваем позицию меню размерами окна.
+  // Сначала измеряем реальную высоту, потом применяем координаты.
+  $effect(() => {
+    const requestedX = x;
+    const requestedY = y;
+
+    void tick().then(() => {
+      if (!menuElement) {
+        return;
+      }
+
+      const rect = menuElement.getBoundingClientRect();
+
+      const maxX = Math.max(
+        8,
+        window.innerWidth - rect.width - 8
+      );
+
+      const maxY = Math.max(
+        8,
+        window.innerHeight - rect.height - 8
+      );
+
+      menuPosition = {
+        x: Math.min(
+          Math.max(8, requestedX),
+          maxX
+        ),
+
+        y: Math.min(
+          Math.max(8, requestedY),
+          maxY
+        )
+      };
+    });
+  });
+
+  /**
+   * Escape закрывает меню.
+   */
+  function handleMenuKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+
+      onClose();
+    }
+  }
+
+  /**
+   * Обработка клавиатуры в поле поиска.
+   */
+  function handleSearchKeydown(event: KeyboardEvent): void {
+    event.stopPropagation();
+
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      onClose();
+      return;
+    }
+
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+
+      const firstItem = menuElement?.querySelector<HTMLButtonElement>(
+        '.item:not(:disabled)'
+      );
+
+      firstItem?.focus();
+    }
+  }
+
+  // ==========================================================================
+  // BUILT-IN NODE LIBRARY
+  // ==========================================================================
 
   const catIcons: Record<string, typeof Box> = {
     'samp.inc': Box,
@@ -104,13 +269,8 @@
     Functions: FunctionSquare
   };
 
-  const q = $derived(
-    query.trim().toLowerCase()
-  );
-
   /**
-   * Если меню открыто над Wire, оставляем только те Node,
-   * у которых существуют совместимые входной и выходной пины.
+   * Если меню открыто над Wire, оставляем только совместимые Node.
    */
   const insertableKinds = $derived.by(() => {
     if (!connectionId) {
@@ -130,48 +290,292 @@
 
   const groups = $derived.by(() => {
     const map = new Map<string, Group>();
-    for (const t of NODE_LIBRARY) {
+
+    for (const template of NODE_LIBRARY) {
       if (
         connectionId &&
-        !insertableKinds?.has(t.kind)
+        !insertableKinds?.has(template.kind)
       ) {
         continue;
       }
-      if (q && !t.title.toLowerCase().includes(q) && !t.kind.toLowerCase().includes(q) && !t.subcategory.toLowerCase().includes(q)) {
+
+      const searchText = [
+        template.title,
+        template.kind,
+        template.subcategory,
+        template.category
+      ]
+        .join(' ')
+        .toLowerCase();
+
+      if (q && !searchText.includes(q)) {
         continue;
       }
-      const key = `${t.category}::${t.subcategory}`;
-      if (!map.has(key)) {
-        map.set(key, { category: t.category, subcategory: t.subcategory, items: [] });
+
+      const key =
+        `${template.category}::${template.subcategory}`;
+
+      let group = map.get(key);
+
+      if (!group) {
+        group = {
+          category: template.category,
+          subcategory: template.subcategory,
+          items: []
+        };
+
+        map.set(key, group);
       }
-      map.get(key)!.items.push(t);
+
+      group.items.push(template);
     }
-    
-    // order
-    const catOrder = ['samp.inc', 'Samp Engine'];
-    const subOrder = ['Events', 'Players', 'Debug', 'Flow', 'Math'];
-    return [...map.values()].sort((a, b) => {
-      const ca = catOrder.indexOf(a.category);
-      const cb = catOrder.indexOf(b.category);
-      if (ca !== cb) return (ca === -1 ? 99 : ca) - (cb === -1 ? 99 : cb);
-      const sa = subOrder.indexOf(a.subcategory);
-      const sb = subOrder.indexOf(b.subcategory);
-      return (sa === -1 ? 99 : sa) - (sb === -1 ? 99 : sb);
+
+    const categoryOrder = [
+      'samp.inc',
+      'Samp Engine'
+    ];
+
+    const subcategoryOrder = [
+      'Events',
+      'Players',
+      'Debug',
+      'Flow',
+      'Math'
+    ];
+
+    return [...map.values()].sort((left, right) => {
+      const leftCategory = categoryOrder.indexOf(left.category);
+      const rightCategory = categoryOrder.indexOf(right.category);
+
+      if (leftCategory !== rightCategory) {
+        return (
+          (leftCategory === -1 ? 99 : leftCategory) -
+          (rightCategory === -1 ? 99 : rightCategory)
+        );
+      }
+
+      const leftSubcategory = subcategoryOrder.indexOf(
+        left.subcategory
+      );
+
+      const rightSubcategory = subcategoryOrder.indexOf(
+        right.subcategory
+      );
+
+      return (
+        (leftSubcategory === -1 ? 99 : leftSubcategory) -
+        (rightSubcategory === -1 ? 99 : rightSubcategory)
+      );
     });
   });
 
   const byCategory = $derived.by(() => {
-    const m = new Map<string, Group[]>();
-    for (const g of groups) {
-      if (!m.has(g.category)) m.set(g.category, []);
-      m.get(g.category)!.push(g);
+    const result = new Map<string, Group[]>();
+
+    for (const group of groups) {
+      let category = result.get(group.category);
+
+      if (!category) {
+        category = [];
+        result.set(group.category, category);
+      }
+
+      category.push(group);
     }
-    return m;
+
+    return result;
   });
 
+  // ==========================================================================
+  // PAWN INCLUDE LIBRARY
+  // ==========================================================================
+
+  let includeSymbols = $state<PawnWorkspaceIncludeSymbol[]>([]);
+
+  let includeLoading = $state(false);
+
+  let includeError = $state('');
+
   /**
-   * Добавляет Node обычным способом или вставляет
-   * непосредственно в выбранное соединение.
+   * Загружаем symbols непосредственно из общего Rust Workspace Index.
+   *
+   * Не используем старый IncIndex и не запускаем второй parser.
+   */
+  $effect(() => {
+    if (connectionId) {
+      includeSymbols = [];
+      includeLoading = false;
+      includeError = '';
+      return;
+    }
+
+    let requestActive = true;
+
+    includeLoading = true;
+    includeError = '';
+
+    void invoke<PawnWorkspaceIncludeSymbol[]>(
+      'pawn_workspace_search_symbols',
+      {
+        query: '',
+        limit: 1000
+      }
+    )
+      .then((result) => {
+        if (!requestActive) {
+          return;
+        }
+
+        includeSymbols = result.filter(
+          isPawnIncludeSymbol
+        );
+      })
+      .catch((error: unknown) => {
+        if (!requestActive) {
+          return;
+        }
+
+        includeSymbols = [];
+
+        includeError =
+          error instanceof Error
+            ? error.message
+            : String(error);
+      })
+      .finally(() => {
+        if (requestActive) {
+          includeLoading = false;
+        }
+      });
+
+    return () => {
+      requestActive = false;
+    };
+  });
+
+  type IncludeMenuFile = {
+    uri: string;
+    name: string;
+    symbols: PawnWorkspaceIncludeSymbol[];
+  };
+
+  /**
+   * В ContextMenu показываем только вызываемые Native и Function.
+   *
+   * Все остальные типы символов доступны в отдельной вкладке Includes.
+   */
+  const includeFiles = $derived.by(() => {
+    const map = new Map<string, IncludeMenuFile>();
+
+    for (const symbol of includeSymbols) {
+      const symbolKind = getIncludeSymbolKind(symbol.kind);
+
+      if (
+        symbolKind !== 'Native' &&
+        symbolKind !== 'Function'
+      ) {
+        continue;
+      }
+
+      const name = includeUriToName(symbol.uri);
+
+      const fileMatches = q !== '' &&
+        `${name} ${symbol.uri}`.toLowerCase().includes(q);
+
+      const symbolText = [
+        symbol.name,
+        symbol.detail ?? '',
+        symbol.tag ?? '',
+        ...symbol.params.map((parameter) => parameter.name)
+      ]
+        .join(' ')
+        .toLowerCase();
+
+      if (
+        q &&
+        !fileMatches &&
+        !symbolText.includes(q)
+      ) {
+        continue;
+      }
+
+      let file = map.get(symbol.uri);
+
+      if (!file) {
+        file = {
+          uri: symbol.uri,
+          name,
+          symbols: []
+        };
+
+        map.set(symbol.uri, file);
+      }
+
+      file.symbols.push(symbol);
+    }
+
+    return [...map.values()]
+      .map((file) => ({
+        ...file,
+        symbols: [...file.symbols].sort((a, b) =>
+          a.name.localeCompare(b.name)
+        )
+      }))
+      .sort((a, b) =>
+        a.name.localeCompare(b.name)
+      );
+  });
+
+  const includeSymbolCount = $derived(
+    includeFiles.reduce(
+      (total, file) => total + file.symbols.length,
+      0
+    )
+  );
+
+  /**
+   * Создаёт Node по символу из Include Index.
+   *
+   * Native использует native ABI.
+   * Обычная Pawn Function использует user function ABI.
+   */
+  function placeIncludeSymbol(
+    symbol: PawnWorkspaceIncludeSymbol
+  ): void {
+    const kind = getIncludeSymbolKind(symbol.kind);
+
+    if (
+      kind !== 'Native' &&
+      kind !== 'Function'
+    ) {
+      return;
+    }
+
+    addNativeCall(
+      symbol.name,
+      symbol.return_type,
+      symbol.params.map((parameter) => ({
+        name: parameter.name,
+        type_hint: parameter.type_hint,
+        is_ref: parameter.is_ref,
+        is_const: parameter.is_const,
+        is_variadic: parameter.is_variadic
+      })),
+      worldX,
+      worldY,
+      kind === 'Native' ? 'native' : 'function'
+    );
+
+    onClose();
+  }
+
+  // ==========================================================================
+  // NODE PLACEMENT
+  // ==========================================================================
+
+  /**
+   * Создаёт встроенную Samp Engine Node
+   * или вставляет совместимую Node прямо в Wire.
    */
   function place(kind: string): void {
     if (connectionId) {
@@ -182,8 +586,7 @@
         worldY
       );
 
-      // Если соединение изменилось или стало невалидным,
-      // не закрываем меню и не теряем выбранное действие.
+      // Если Wire изменился, меню остаётся открытым.
       if (!inserted) {
         return;
       }
@@ -200,30 +603,54 @@
 
     onClose();
   }
-  function placeGet(id: string) {
+
+  function placeGet(id: string): void {
     addVariableGet(id, worldX, worldY);
     onClose();
   }
-  function placeSet(id: string) {
+
+  function placeSet(id: string): void {
     addVariableSet(id, worldX, worldY);
     onClose();
   }
-  function placeCall(id: string) {
+
+  function placeCall(id: string): void {
     addFunctionCall(id, worldX, worldY);
     onClose();
   }
 
+  // ==========================================================================
+  // PROJECT VARIABLES / FUNCTIONS
+  // ==========================================================================
+
   const filteredVars = $derived(
-    $project.globals.filter(
-      (v) => !q || v.name.toLowerCase().includes(q) || v.type.includes(q)
-    )
+    $project.globals.filter((variable) => {
+      if (!q) {
+        return true;
+      }
+
+      return (
+        variable.name.toLowerCase().includes(q) ||
+        variable.type.toLowerCase().includes(q)
+      );
+    })
   );
+
   const filteredFns = $derived(
-    $project.functions.filter((f) => !q || f.name.toLowerCase().includes(q))
+    $project.functions.filter((fn) =>
+      !q || fn.name.toLowerCase().includes(q)
+    )
   );
 </script>
 
-<div class="menu" style="left: {x}px; top: {y}px">
+<div
+  class="menu"
+  bind:this={menuElement}
+  style={`left: ${menuPosition.x}px; top: ${menuPosition.y}px;`}
+  onkeydown={handleMenuKeydown}
+  onpointerdown={(event) => event.stopPropagation()}
+>
+
   <div class="search">
     <Search size={14} strokeWidth={2} />
     <input
@@ -232,7 +659,7 @@
       placeholder={connectionId
         ? 'Поиск совместимых узлов…'
         : 'Поиск узлов, событий, функций…'}
-      onkeydown={(e) => e.stopPropagation()}
+      onkeydown={handleSearchKeydown}
     />
   </div>
 
@@ -354,53 +781,103 @@
 
   <!-- Variables -->
   
-  <!-- Natives from .inc -->
-  {#if $includeIndex}
-    {@const uniqueInc = (() => {
-      const m = new Map<string, IncIndex['files'][number]>();
-      for (const f of $includeIndex.files) {
-        const k = f.name.toLowerCase();
-        const existing = m.get(k);
 
-        if (!existing || f.natives.length > existing.natives.length) {
-          m.set(k, f);
-        }
-      }
-      return [...m.values()].sort((a, b) => a.name.localeCompare(b.name));
-    })()}
-    {#each uniqueInc as file}
-      {#if file.natives.length}
-        {@const catKey = `inc:${file.name.toLowerCase()}`}
-        {#if !q || file.name.toLowerCase().includes(q) || file.natives.some((n) => n.name.toLowerCase().includes(q))}
-          <button class="cat" onclick={() => toggle(catKey)} style="--cc: #5b9cff">
-            {#if isOpen(catKey, false)}
+  <!-- ====================================================================== -->
+  <!-- RUST PAWN INCLUDE LIBRARY                                             -->
+  <!-- ====================================================================== -->
+
+  {#if !connectionId}
+    <section class="include-library">
+      <div class="include-library-heading">
+        <span class="include-library-icon">
+          <BookOpen size={13} strokeWidth={2} />
+        </span>
+
+        <span>Подключённые Includes</span>
+
+        <span class="include-library-count">
+          {includeSymbolCount}
+        </span>
+      </div>
+
+      {#if includeLoading}
+        <div class="include-library-status">
+          <span class="include-loading-indicator"></span>
+          Индексация Pawn Include Index...
+        </div>
+
+      {:else if includeError}
+        <div class="include-library-error">
+          {includeError}
+        </div>
+
+      {:else if includeFiles.length === 0}
+        <div class="include-library-empty">
+          {q
+            ? 'Подходящие функции не найдены.'
+            : 'В активном Pawn Workspace нет вызываемых символов из .inc.'}
+        </div>
+
+      {:else}
+        {#each includeFiles as file (file.uri)}
+          {@const fileKey = `include:${file.uri}`}
+
+          <button
+            type="button"
+            class="cat include-file"
+            class:include-file-open={isOpen(fileKey, false)}
+            onclick={() => toggle(fileKey, false)}
+            title={file.uri}
+          >
+            {#if isOpen(fileKey, false)}
               <ChevronDown size={13} strokeWidth={2} />
             {:else}
               <ChevronRight size={13} strokeWidth={2} />
             {/if}
-            <span class="cat-icon"><Box size={13} strokeWidth={2} /></span>
-            <span>{file.name}</span>
-            <span class="dot" style="background: #5b9cff"></span>
+
+            <span class="cat-icon">
+              <Box size={13} strokeWidth={2} />
+            </span>
+
+            <span class="include-file-name">
+              {file.name}
+            </span>
+
+            <span class="count">
+              {file.symbols.length}
+            </span>
           </button>
-          {#if isOpen(catKey, false)}
-            {#each file.natives.filter((n) => !q || n.name.toLowerCase().includes(q)) as n}
+
+          {#if isOpen(fileKey, false)}
+            {#each file.symbols as symbol (`${symbol.uri}:${symbol.name}:${symbol.kind}:${symbol.selection_range.start.line}`)}
+              {@const symbolKind = getIncludeSymbolKind(symbol.kind)}
+
               <button
-                class="item"
-                onclick={() => {
-                  addNativeCall(n.name, n.return_type, n.params, worldX, worldY);
-                  onClose();
-                }}
-                style="--ic: #5b9cff"
+                type="button"
+                class="item include-item"
+                class:include-native={symbolKind === 'Native'}
+                class:include-function={symbolKind === 'Function'}
+                onclick={() => placeIncludeSymbol(symbol)}
+                title={symbol.detail ?? symbol.name}
               >
-                <span class="ibar"></span>
-                {n.name}
-                <span class="type-tag" style="color: #8f96a3">{n.return_type}</span>
+                <span
+                  class="ibar"
+                  style={`--ic: ${symbolKind === 'Native' ? '#5b9cff' : '#a78bfa'}`}
+                ></span>
+
+                <span class="include-symbol-name">
+                  {symbol.name}
+                </span>
+
+                <span class="type-tag">
+                  {symbolKind === 'Native' ? 'NATIVE' : 'FUNCTION'}
+                </span>
               </button>
             {/each}
           {/if}
-        {/if}
+        {/each}
       {/if}
-    {/each}
+    </section>
   {/if}
 
   <button class="cat" onclick={() => toggle('cat:Variables')} style="--cc: {CATEGORY_COLORS.Variables}">
@@ -549,17 +1026,50 @@
   .menu {
     position: fixed;
     z-index: 200;
-    min-width: 280px;
-    max-width: 320px;
-    max-height: 480px;
-    overflow: auto;
+
+    display: flex;
+    flex-direction: column;
+
+    width: 350px;
+    min-width: 290px;
+    max-width: min(390px, calc(100vw - 16px));
+
+    max-height: min(620px, calc(100vh - 16px));
+
+    overflow-x: hidden;
+    overflow-y: auto;
+
+    overscroll-behavior: contain;
+
     background: #1a1e26;
+
     border: 1px solid #2e3542;
-    border-radius: 10px;
-    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.55);
-    padding: 6px;
+    border-radius: 12px;
+
+    box-shadow:
+      0 16px 48px rgba(0, 0, 0, 0.55),
+      0 2px 8px rgba(0, 0, 0, 0.24);
+
+    padding: 7px;
+
+    scrollbar-width: thin;
+    scrollbar-color: #3b4658 transparent;
   }
+
+  .menu::-webkit-scrollbar {
+    width: 7px;
+  }
+
+  .menu::-webkit-scrollbar-thumb {
+    background: #3b4658;
+    border-radius: 10px;
+  }
+
   .search {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    flex-shrink: 0;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -646,4 +1156,171 @@
     text-transform: uppercase;
   }
   .empty { padding: 6px 10px 6px 36px; font-size: 11.5px; color: #5c6573; }
+
+  /* ========================================================================
+     PAWN INCLUDE LIBRARY
+     ======================================================================== */
+
+  .include-library {
+    display: flex;
+    flex-direction: column;
+
+    gap: 3px;
+
+    margin: 7px 0 8px;
+    padding: 7px 5px 5px;
+
+    background: rgba(91, 156, 255, 0.045);
+
+    border: 1px solid rgba(91, 156, 255, 0.13);
+    border-radius: 8px;
+  }
+
+  .include-library-heading {
+    display: flex;
+    align-items: center;
+
+    gap: 7px;
+
+    padding: 4px 7px 7px;
+
+    color: #a9bfd9;
+
+    font-size: 9px;
+    font-weight: 800;
+
+    text-transform: uppercase;
+    letter-spacing: 0.65px;
+  }
+
+  .include-library-icon {
+    display: grid;
+    place-items: center;
+
+    color: #7eafff;
+  }
+
+  .include-library-count {
+    display: grid;
+    place-items: center;
+
+    min-width: 20px;
+    height: 17px;
+
+    padding: 0 5px;
+
+    margin-left: auto;
+
+    color: #9dc5ff;
+
+    background: rgba(91, 156, 255, 0.13);
+
+    border: 1px solid rgba(91, 156, 255, 0.2);
+    border-radius: 5px;
+
+    font-size: 9px;
+  }
+
+  .include-library-status,
+  .include-library-empty,
+  .include-library-error {
+    padding: 8px 9px;
+
+    color: #8795a8;
+
+    font-size: 10px;
+    line-height: 1.5;
+  }
+
+  .include-library-error {
+    color: #e58b8b;
+  }
+
+  .include-loading-indicator {
+    display: inline-block;
+
+    width: 7px;
+    height: 7px;
+
+    margin-right: 7px;
+
+    background: #7eafff;
+
+    border-radius: 50%;
+
+    box-shadow: 0 0 8px rgba(91, 156, 255, 0.55);
+
+    animation: includePulse 1s ease-in-out infinite alternate;
+  }
+
+  @keyframes includePulse {
+    from {
+      opacity: 0.35;
+    }
+
+    to {
+      opacity: 1;
+    }
+  }
+
+  .include-file {
+    min-height: 31px;
+
+    color: #aabbd2;
+  }
+
+  .include-file-open {
+    color: #e0eaff;
+    background: rgba(91, 156, 255, 0.08);
+  }
+
+  .include-file .cat-icon {
+    color: #7eafff;
+  }
+
+  .include-file-name {
+    min-width: 0;
+
+    overflow: hidden;
+
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .include-item {
+    min-height: 29px;
+
+    padding-left: 35px;
+
+    text-transform: none;
+  }
+
+  .include-item.native:hover {
+    background: rgba(91, 156, 255, 0.2);
+    color: #eaf3ff;
+  }
+
+  .include-item.function:hover {
+    background: rgba(167, 139, 250, 0.2);
+    color: #f0eaff;
+  }
+
+  .include-symbol-name {
+    min-width: 0;
+
+    overflow: hidden;
+
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .include-item .type-tag {
+    flex-shrink: 0;
+
+    color: #8395ad;
+
+    font-size: 8px;
+    letter-spacing: 0.35px;
+  }
+
 </style>

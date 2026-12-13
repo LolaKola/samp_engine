@@ -391,28 +391,31 @@
 
       <div class="node-grid">
 
-        <!-- GRID SIZE -->
+        <!-- GRID SIZE SLIDER -->
         <label class="node-field">
-          <span>Размер сетки</span>
+          <span class="range-heading">
+            Размер сетки
+            <strong>
+              {$appSettings.blueprintCanvas.gridSize} px
+            </strong>
+          </span>
 
-          <select
+          <input
+            class="range"
+            type="range"
+            min="12"
+            max="64"
+            step="4"
             value={$appSettings.blueprintCanvas.gridSize}
-            onchange={(e) =>
+            oninput={(event) =>
               updateBlueprintCanvas({
-                gridSize: Number(e.currentTarget.value)
+                gridSize: Number(event.currentTarget.value)
               })}
-          >
-            <option value="12">12 px — очень мелкая</option>
-            <option value="16">16 px — мелкая</option>
-            <option value="24">24 px — стандартная</option>
-            <option value="32">32 px — средняя</option>
-            <option value="48">48 px — крупная</option>
-            <option value="64">64 px — очень крупная</option>
-          </select>
+          />
 
           <small>
-            Интервал, на который будут перемещаться ноды
-            при включённой привязке.
+            Передвигай ползунок для изменения шага сетки.
+            Применяется при включённой привязке нод.
           </small>
         </label>
 

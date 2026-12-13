@@ -3373,60 +3373,144 @@ export function loadVisualProject(data: VisualProject) {
   resetVisualEditorState();
 }
 
-// Seed default events if graph empty
 
+/**
+ * Создаёт Blueprint-ноду для Pawn Native или Function из Include.
+ *
+ * Native:
+ * - сначала идут ref/out выходы;
+ * - последним идёт ReturnValue или Success.
+ *
+ * Function:
+ * - первым идёт возвращаемое значение;
+ * - затем идут ref/out выходы.
+ *
+ * Это соответствует существующему Rust Pawn Codegen ABI.
+ */
 export function addNativeCall(
   name: string,
   returnType: string,
-  params: { name: string; type_hint: string; is_ref?: boolean; is_const?: boolean }[],
+  params: {
+    name: string;
+    type_hint: string;
+    is_ref?: boolean;
+    is_const?: boolean;
+    is_variadic?: boolean;
+  }[],
   x: number,
-  y: number
-) {
-  const mapType = (h: string): PinType => {
-    if (h === 'float') return 'float';
-    if (h === 'boolean') return 'boolean';
-    if (h === 'string') return 'string';
-    if (h === 'vector') return 'vector';
+  y: number,
+  callKind: 'native' | 'function' = 'native'
+): void {
+  // Преобразуем Pawn-типы в Blueprint Data Pin.
+  const mapType = (hint: string): PinType => {
+    if (hint === 'float') return 'float';
+    if (hint === 'boolean') return 'boolean';
+    if (hint === 'string') return 'string';
+    if (hint === 'vector') return 'vector';
+    if (hint === 'vector2d') return 'vector2d';
+
     return 'integer';
   };
 
-  const inputs = params.filter((p) => p.type_hint !== 'varargs' && !p.is_ref);
-  const refOuts = params.filter((p) => p.is_ref && p.type_hint !== 'varargs');
+  // Variadic параметры пока не имеют отдельного Data Pin.
+  const usableParams = params.filter(
+    (parameter) =>
+      parameter.type_hint !== 'varargs' &&
+      !parameter.is_variadic
+  );
+
+  // Обычные входные значения.
+  const inputParams = usableParams.filter(
+    (parameter) => !parameter.is_ref
+  );
+
+  // Параметры, которые возвращаются через ссылку.
+  const outputParams = usableParams.filter(
+    (parameter) => parameter.is_ref
+  );
+
+  const inputPins: Pin[] = inputParams.map((parameter) =>
+    makeDataPin(
+      'input',
+      mapType(parameter.type_hint),
+      parameter.name
+    )
+  );
+
+  const outputReferencePins: Pin[] = outputParams.map((parameter) =>
+    makeDataPin(
+      'output',
+      mapType(parameter.type_hint),
+      parameter.name
+    )
+  );
+
+  const resultType = mapType(returnType || 'integer');
+
+  // Native с ref/out-параметрами использует Success,
+  // если возвращаемое значение integer.
+  const resultPinName =
+    callKind === 'native' &&
+    outputReferencePins.length > 0 &&
+    resultType === 'integer'
+      ? 'Success'
+      : 'ReturnValue';
+
+  const returnPin = makeDataPin(
+    'output',
+    resultType,
+    resultPinName
+  );
+
+  // Порядок выходов зависит от вида Pawn-вызова.
+  const outputPins =
+    callKind === 'native'
+      ? [
+          ...outputReferencePins,
+          returnPin
+        ]
+      : [
+          returnPin,
+          ...outputReferencePins
+        ];
 
   const pins: Pin[] = [
     makeExecPin('input', 'In'),
-    ...inputs.map((p) => makeDataPin('input', mapType(p.type_hint), p.name)),
-    makeExecPin('output', 'Then'),
-    ...refOuts.map((p) => makeDataPin('output', mapType(p.type_hint), p.name))
-  ];
 
-  // integer/bool return as success pin when useful
-  const rt = mapType(returnType || 'integer');
-  if (rt === 'boolean' || rt === 'float' || rt === 'string') {
-    pins.push(makeDataPin('output', rt, 'ReturnValue'));
-  } else if (refOuts.length === 0) {
-    pins.push(makeDataPin('output', 'integer', 'ReturnValue'));
-  } else {
-    // e.g. GetPlayerPos — still expose success
-    pins.push(makeDataPin('output', 'integer', 'Success'));
-  }
+    ...inputPins,
+
+    makeExecPin('output', 'Then'),
+
+    ...outputPins
+  ];
 
   const node: GraphNode = {
     id: uid('node'),
+
     kind: 'call',
+
     title: name,
-    subtitle: 'native',
+
+    // Codegen различает Native и обычный вызов функции.
+    subtitle: callKind,
+
     x,
     y,
+
     pins,
+
     pinValues: {}
   };
+
   updateActiveGraph((nodes, connections) => ({
-    nodes: [...nodes, node],
+    nodes: [
+      ...nodes,
+      node
+    ],
     connections
   }));
+
   selectNodes(new Set([node.id]));
 }
-
 
 export { PIN_COLORS };

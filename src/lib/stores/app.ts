@@ -8,6 +8,7 @@ export type ModuleId =
   | 'assets'
   | 'editor'
   | 'compiler'
+  | 'includes'
   | 'map'
   | 'project'
   | 'server'
@@ -346,13 +347,19 @@ function normalizeBlueprintCanvasSettings(
       ? value as Partial<BlueprintCanvasSettings>
       : {};
 
-  const allowedGridSizes = [12, 16, 24, 32, 48, 64];
-
-  const gridSize =
+  // Размер задаётся непрерывным ползунком с шагом 4 px.
+  // Допустимый диапазон: 12–64 px.
+  const isValidGridSize =
     typeof source.gridSize === 'number' &&
-    allowedGridSizes.includes(source.gridSize)
-      ? source.gridSize
-      : DEFAULT_BLUEPRINT_CANVAS_SETTINGS.gridSize;
+    Number.isFinite(source.gridSize) &&
+    source.gridSize >= 12 &&
+    source.gridSize <= 64 &&
+    Number.isInteger(source.gridSize) &&
+    (source.gridSize - 12) % 4 === 0;
+
+  const gridSize = isValidGridSize
+    ? source.gridSize!
+    : DEFAULT_BLUEPRINT_CANVAS_SETTINGS.gridSize;
 
   return {
     // Старые настройки приложения сохраняют свободное перемещение.

@@ -125,14 +125,95 @@ pub struct PawnReferenceDto {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct PawnWorkspaceParameterDto {
+    /// Имя параметра.
+    pub name: String,
+
+    /// Тип для построения Blueprint Data Pin.
+    pub type_hint: String,
+
+    /// Оригинальный Pawn tag.
+    pub tag: Option<String>,
+
+    /// Размерность массива.
+    pub dimensions: usize,
+
+    /// Передача параметра по ссылке.
+    pub is_ref: bool,
+
+    /// Параметр объявлен как const.
+    pub is_const: bool,
+
+    /// Variadic parameter.
+    pub is_variadic: bool,
+
+    /// Наличие значения по умолчанию.
+    pub has_default: bool,
+}
+
+/// Преобразует Pawn type metadata в тип Blueprint Pin.
+///
+/// Оригинальный tag и размерность отдельно сохраняются в DTO.
+/// type_hint используется только для построения графа.
+fn pawn_visual_type_hint(
+    tag: Option<&str>,
+    dimensions: usize,
+    is_variadic: bool,
+) -> String {
+    if is_variadic {
+        return "varargs".to_owned();
+    }
+
+    let normalized_tag = tag
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+
+    match normalized_tag.as_str() {
+        "float" => "float".to_owned(),
+
+        "bool" | "boolean" => "boolean".to_owned(),
+
+        "string" | "text" => "string".to_owned(),
+
+        "vector" | "vector3" => "vector".to_owned(),
+
+        _ if dimensions > 0 => "string".to_owned(),
+
+        _ => "integer".to_owned(),
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct PawnWorkspaceSymbolDto {
     pub name: String,
+
     pub uri: String,
+
+    /// Например Pawn(Native), Pawn(Function), Pawn(Forward), Macro.
     pub kind: String,
+
     pub detail: Option<String>,
+
     pub range: SourceRange,
+
     pub selection_range: SourceRange,
+
     pub is_external: bool,
+
+    /// Оригинальный Pawn tag.
+    pub tag: Option<String>,
+
+    /// Размерность массива.
+    pub dimensions: usize,
+
+    /// Тип возвращаемого значения для Blueprint.
+    pub return_type: String,
+
+    /// Параметры функции / native.
+    pub params: Vec<PawnWorkspaceParameterDto>,
+
+    /// Имеет ли символ определение.
+    pub is_definition: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -362,32 +443,96 @@ pub fn pawn_document_references(
         .collect())
 }
 
+
 /// Поиск символов по всему Pawn Workspace.
+///
+/// Include Index уже разрешает рекурсивные зависимости,
+/// поэтому Frontend получает функции и символы из подключённых
+/// .inc-файлов без повторного чтения или разбора исходников.
 #[tauri::command]
 pub fn pawn_workspace_search_symbols(
     query: String,
     limit: Option<usize>,
     state: State<'_, AppState>,
 ) -> Result<Vec<PawnWorkspaceSymbolDto>, String> {
-    let indexer = state.inner().pawn_workspace_indexer()?;
+    let indexer = state
+        .inner()
+        .pawn_workspace_indexer()?;
 
-    let indexer = indexer.lock().map_err(|error| error.to_string())?;
+    let indexer = indexer
+        .lock()
+        .map_err(|error| error.to_string())?;
 
-    let limit = limit.unwrap_or(100).clamp(1, 1000);
+    let limit = limit
+        .unwrap_or(100)
+        .clamp(1, 1000);
 
-    Ok(indexer
-        .search_symbols(&query, limit)
+    let symbols = indexer.search_symbols(&query, limit);
+
+    let result = symbols
         .into_iter()
-        .map(|symbol| PawnWorkspaceSymbolDto {
-            name: symbol.name,
-            uri: symbol.uri,
-            kind: format!("{:?}", symbol.kind),
-            detail: symbol.detail,
-            range: symbol.range,
-            selection_range: symbol.selection_range,
-            is_external: symbol.is_external,
+        .map(|symbol| {
+            let params = symbol
+                .parameters
+                .iter()
+                .map(|parameter| {
+                    PawnWorkspaceParameterDto {
+                        name: parameter.name.clone(),
+
+                        type_hint: pawn_visual_type_hint(
+                            parameter.tag.as_deref(),
+                            parameter.dimensions,
+                            parameter.is_variadic,
+                        ),
+
+                        tag: parameter.tag.clone(),
+
+                        dimensions: parameter.dimensions,
+
+                        is_ref: parameter.is_reference,
+
+                        is_const: parameter.is_const,
+
+                        is_variadic: parameter.is_variadic,
+
+                        has_default: parameter.has_default,
+                    }
+                })
+                .collect();
+
+            PawnWorkspaceSymbolDto {
+                name: symbol.name.clone(),
+
+                uri: symbol.uri.clone(),
+
+                kind: format!("{:?}", symbol.kind),
+
+                detail: symbol.detail.clone(),
+
+                range: symbol.range,
+
+                selection_range: symbol.selection_range,
+
+                is_external: symbol.is_external,
+
+                tag: symbol.tag.clone(),
+
+                dimensions: symbol.dimensions,
+
+                return_type: pawn_visual_type_hint(
+                    symbol.tag.as_deref(),
+                    symbol.dimensions,
+                    false,
+                ),
+
+                params,
+
+                is_definition: symbol.is_definition,
+            }
         })
-        .collect())
+        .collect();
+
+    Ok(result)
 }
 
 /// Открывает Pawn-документ в текущем Workspace.
