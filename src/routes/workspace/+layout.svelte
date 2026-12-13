@@ -1,5 +1,7 @@
 
 <script lang="ts">
+    import { onMount } from 'svelte';
+
     import SideBar from '$lib/components/SideBar.svelte';
 
     import {
@@ -8,25 +10,34 @@
     } from '$lib/stores/app';
 
     import {
-        WORKSPACE_MODULES
+        findWorkspaceModule
     } from '$lib/workspace/modules';
+
+    import {
+        workspaceLayoutState,
+        initializeWorkspaceLayout,
+        toggleSidebar
+    } from '$lib/stores/workspace-layout.svelte';
 
     let { children } = $props();
 
-    // Активный модуль Workspace.
-    let active = $derived($activeModule);
+    // =========================================================================
+    // REACTIVE STATE
+    // =========================================================================
 
-    // Текущий режим редактора.
-    let mode = $derived($editorMode);
-
-    // Находим описание и компонент активной панели.
-    let activeDefinition = $derived(
-        WORKSPACE_MODULES.find(
-            (module) => module.id === active
-        ) ?? WORKSPACE_MODULES[0]
+    let sidebarVisible = $derived(
+        workspaceLayoutState.sidebarVisible
     );
 
-    // Дополнительная информация в статусной панели.
+    let active = $derived($activeModule);
+
+    let mode = $derived($editorMode);
+
+    let activeDefinition = $derived(
+        findWorkspaceModule(active)
+    );
+
+    // Название текущего режима редактора.
     let modeLabel = $derived(
         active === 'editor'
             ? mode === 'visual'
@@ -36,25 +47,95 @@
                     : 'CODE EDITOR'
             : null
     );
+
+    // =========================================================================
+    // KEYBOARD SHORTCUTS
+    // =========================================================================
+
+    /**
+     * Ctrl+B / Cmd+B — показать или скрыть Sidebar.
+     *
+     * Не перехватываем сочетание, если пользователь вводит текст
+     * в input, textarea или contenteditable.
+     */
+    function handleWorkspaceShortcut(event: KeyboardEvent): void {
+        const key = event.key.toLowerCase();
+
+        if (
+            !(event.ctrlKey || event.metaKey) ||
+            event.altKey ||
+            event.shiftKey ||
+            key !== 'b'
+        ) {
+            return;
+        }
+
+        const target = event.target;
+
+        if (target instanceof HTMLElement) {
+            const tagName = target.tagName;
+
+            const isTextEditing =
+                target.isContentEditable ||
+                tagName === 'INPUT' ||
+                tagName === 'TEXTAREA' ||
+                tagName === 'SELECT' ||
+                target.closest('[role="textbox"]') !== null;
+
+            if (isTextEditing) {
+                return;
+            }
+        }
+
+        event.preventDefault();
+
+        toggleSidebar();
+    }
+
+    // =========================================================================
+    // INITIALIZATION
+    // =========================================================================
+
+    onMount(() => {
+        // Восстанавливаем последнее расположение Sidebar.
+        initializeWorkspaceLayout();
+    });
 </script>
+
+<svelte:window onkeydown={handleWorkspaceShortcut} />
+
+<!-- =======================================================================
+     WORKSPACE SHELL
+     ======================================================================= -->
 
 <div class="workspace-shell">
     <div class="workspace-body">
-        <SideBar />
+        <!-- ============================================================= -->
+        <!-- SIDEBAR                                                       -->
+        <!-- ============================================================= -->
 
-        <main
-            class="workspace"
-            aria-label={activeDefinition.label}
+        <div
+            id="workspace-sidebar"
+            class="sidebar-viewport"
+            class:collapsed={!sidebarVisible}
+            aria-hidden={!sidebarVisible}
+            inert={!sidebarVisible}
         >
-            {#if activeDefinition}
-                {@const ActivePanel = activeDefinition.panel}
+            <SideBar />
+        </div>
 
-                <ActivePanel />
-            {:else}
-                {@render children()}
-            {/if}
-        </main>
+        <!-- ============================================================= -->
+        <!-- PAGE CONTENT                                                  -->
+        <!-- ============================================================= -->
+
+        <div class="workspace-content">
+            {@render children()}
+        </div>
     </div>
+
+    <!-- ================================================================= -->
+    <!-- STATUS BAR                                                        -->
+    <!-- ================================================================= -->
 
     <footer
         class="statusbar"
@@ -105,6 +186,8 @@
         min-height: 0;
 
         overflow: hidden;
+
+        background: var(--bg-primary);
     }
 
     .workspace-body {
@@ -112,30 +195,73 @@
 
         flex: 1;
 
+        width: 100%;
         min-width: 0;
         min-height: 0;
 
         overflow: hidden;
     }
 
-    .workspace {
-        display: flex;
-        flex-direction: column;
+    /* =========================================================================
+       SIDEBAR VIEWPORT
+       ========================================================================= */
 
-        flex: 1;
+    .sidebar-viewport {
+        position: relative;
+        z-index: 5;
 
+        flex: 0 0 var(--sidebar-w);
+
+        width: var(--sidebar-w);
         min-width: 0;
         min-height: 0;
 
         overflow: hidden;
 
-        background:
-            radial-gradient(
-                ellipse at 55% 0%,
-                rgba(112, 169, 255, 0.018),
-                transparent 50%
-            ),
-            var(--bg);
+        opacity: 1;
+        transform: translateX(0);
+
+        transition:
+            flex-basis 0.24s cubic-bezier(0.2, 0.7, 0.2, 1),
+            width 0.24s cubic-bezier(0.2, 0.7, 0.2, 1),
+            opacity 0.17s ease,
+            transform 0.24s cubic-bezier(0.2, 0.7, 0.2, 1);
+    }
+
+    /* Sidebar полностью убирается из рабочей области. */
+    .sidebar-viewport.collapsed {
+        flex-basis: 0;
+
+        width: 0;
+
+        opacity: 0;
+        transform: translateX(-12px);
+
+        pointer-events: none;
+    }
+
+    /* Навигационная панель занимает всю доступную высоту. */
+    .sidebar-viewport :global(.sidebar) {
+        height: 100%;
+    }
+
+    /* =========================================================================
+       PAGE HOST
+       ========================================================================= */
+
+    .workspace-content {
+        display: flex;
+        flex-direction: column;
+
+        flex: 1;
+
+        width: 0;
+        min-width: 0;
+        min-height: 0;
+
+        overflow: hidden;
+
+        background: var(--bg-primary);
     }
 
     /* =========================================================================
@@ -149,16 +275,17 @@
 
         flex: 0 0 var(--statusbar-h);
 
+        width: 100%;
         min-width: 0;
         height: var(--statusbar-h);
 
         padding: 0 13px;
 
-        background: #10161e;
+        background: var(--bg-secondary);
 
-        border-top: 1px solid var(--border-soft);
+        border-top: 1px solid var(--border-color);
 
-        color: var(--text-muted);
+        color: var(--text-secondary);
 
         font-size: 10px;
     }
@@ -174,7 +301,7 @@
     }
 
     .product-tag {
-        color: var(--accent);
+        color: var(--accent-primary);
 
         font-size: 9px;
         font-weight: 800;
@@ -188,13 +315,13 @@
 
         flex-shrink: 0;
 
-        background: var(--border);
+        background: var(--border-color);
     }
 
     .module-name {
         overflow: hidden;
 
-        color: var(--text-dim);
+        color: var(--text-secondary);
 
         font-size: 10px;
         font-weight: 600;
@@ -209,11 +336,11 @@
 
         padding: 2px 6px;
 
-        color: #9ebcff;
+        color: var(--accent-secondary);
 
-        background: rgba(112, 169, 255, 0.09);
+        background: var(--accent-soft);
 
-        border: 1px solid rgba(112, 169, 255, 0.15);
+        border: 1px solid var(--glass-border);
         border-radius: 4px;
 
         font-size: 8px;
@@ -246,6 +373,16 @@
         font-weight: 550;
     }
 
+    /* =========================================================================
+       RESPONSIVE
+       ========================================================================= */
+
+    @media (max-width: 900px) {
+        .workspace-body {
+            --sidebar-w: 190px;
+        }
+    }
+
     @media (max-width: 650px) {
         .statusbar {
             padding: 0 8px;
@@ -253,6 +390,13 @@
 
         .mode-chip {
             display: none;
+        }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .sidebar-viewport,
+        .sidebar-viewport.collapsed {
+            transition-duration: 0.01ms;
         }
     }
 </style>
