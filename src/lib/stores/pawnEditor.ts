@@ -426,51 +426,51 @@ export async function openPawnDocument(
 /**
  * Обновляет текст открытого документа.
  *
- * Каждое изменение текста увеличивает версию.
+ * Каждое изменение увеличивает версию документа.
+ * После изменения запускается debounce-автосохранение.
  */
 export function updatePawnDocument(
   path: string,
   source: string
 ): PawnEditorDocument | null {
-  const key = pathKey(path);
+  const document = findPawnDocument(path);
 
-  let updated: PawnEditorDocument | null = null;
+  if (!document) {
+    return null;
+  }
 
-  pawnEditorTabs.update((tabs) =>
-    tabs.map((document) => {
-      if (pathKey(document.path) !== key) {
-        return document;
-      }
+  if (document.source === source) {
+    return document;
+  }
 
-      if (document.source === source) {
-        updated = document;
-        return document;
-      }
-
-      const version = nextVersion(
-        document.path,
-        document.version
-      );
-
-      updated = {
-        ...document,
-        source,
-        version,
-        isDirty: source !== document.savedSource
-      };
-
-      return updated;
-    })
+  const version = nextVersion(
+    document.path,
+    document.version
   );
 
-  // После изменения текста запускаем или сбрасываем debounce.
-  // Если пользователь вернул исходное содержимое, таймер больше не нужен.
-  if (updated) {
-    if (updated.isDirty) {
-      schedulePawnDocumentAutosave(updated.path);
-    } else {
-      clearPawnAutosaveTimer(updated.path);
-    }
+  const updated: PawnEditorDocument = {
+    ...document,
+    source,
+    version,
+    isDirty: source !== document.savedSource
+  };
+
+  const key = pathKey(document.path);
+
+  pawnEditorTabs.update((tabs) =>
+    tabs.map((item) =>
+      pathKey(item.path) === key
+        ? updated
+        : item
+    )
+  );
+
+  // Если документ изменён — запускаем автосохранение.
+  // Если пользователь вернул исходное содержимое — отменяем таймер.
+  if (updated.isDirty) {
+    schedulePawnDocumentAutosave(updated.path);
+  } else {
+    clearPawnAutosaveTimer(updated.path);
   }
 
   return updated;

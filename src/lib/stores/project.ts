@@ -198,7 +198,37 @@ export const projectTree = writable<TreeNode[]>([]);
 
 let autoTimer: ReturnType<typeof setTimeout> | null = null;
 let autosaveSuspended = false;
-let closePromise: Promise<void> | null = null;
+
+// ============================================================================
+// PROJECT LIFECYCLE SERIALIZATION
+// ============================================================================
+
+// Все операции создания, открытия и закрытия проекта выполняются
+// последовательно. Это предотвращает рассинхронизацию Rust и Frontend.
+let projectTransitionQueue: Promise<void> = Promise.resolve();
+
+/**
+ * Добавляет операцию жизненного цикла проекта в общую очередь.
+ *
+ * Ошибка одной операции передаётся её вызывающему коду,
+ * но не блокирует выполнение следующих операций.
+ */
+function enqueueProjectTransition<T>(
+  operation: () => Promise<T>
+): Promise<T> {
+  const result = projectTransitionQueue.then(
+    operation,
+    operation
+  );
+
+  // Очередь продолжает работу независимо от результата операции.
+  projectTransitionQueue = result.then(
+    () => undefined,
+    () => undefined
+  );
+
+  return result;
+}
 
 // Текущая операция автоматического сохранения Visual Graph.
 let visualAutosaveInFlight: Promise<void> | null = null;
@@ -305,94 +335,107 @@ async function activateProject(info: ProjectInfo) {
 }
 
 /**
- * Готовит текущий проект к переключению или закрытию.
+ * Подготавливает текущий проект к переключению или закрытию.
  *
  * Порядок:
- * 1. Дожидаемся уже запущенного сохранения Visual Graph.
- * 2. Принудительно выполняем ожидающее сохранение Visual Graph.
- * 3. Проверяем, не осталось ли ошибки сохранения Graph.
+ * 1. Дожидаемся текущего сохранения Visual Graph.
+ * 2. При необходимости повторяем неудачную запись Graph.
+ * 3. Сохраняем ожидающие изменения Visual Graph.
  * 4. Сохраняем все изменённые Pawn-документы.
  *
- * При любой ошибке переход прерывается.
+ * При ошибке операция перехода отменяется.
  */
 async function flushProjectBeforeTransition(): Promise<void> {
-  // Не переключаем проект, пока работает предыдущая запись Graph.
-  if (visualAutosaveInFlight) {
-    try {
-      await visualAutosaveInFlight;
-    } catch {
-      // Ошибка будет обработана ниже повторной попыткой сохранения.
+  try {
+    // Ждём уже выполняющуюся запись Visual Graph.
+    if (visualAutosaveInFlight) {
+      try {
+        await visualAutosaveInFlight;
+      } catch {
+        // Ниже повторим сохранение и проверим результат.
+      }
     }
+
+    // Если debounce ещё не сработал, сохраняем Graph вручную.
+    if (autoTimer) {
+      cancelAutosave();
+      await saveProjectFiles();
+    }
+
+    // Если предыдущая автоматическая запись завершилась ошибкой,
+    // выполняем повторную попытку до переключения проекта.
+    if (visualAutosaveError) {
+      await saveProjectFiles();
+    }
+
+    // Сохранять проект дальше нельзя, если Graph всё ещё не сохранён.
+    if (visualAutosaveError) {
+      const detail = visualAutosaveError instanceof Error
+        ? visualAutosaveError.message
+        : String(visualAutosaveError);
+
+      throw new Error(
+        `Не удалось сохранить Visual Graph: ${detail}`
+      );
+    }
+
+    // После Visual Graph сохраняем изменённые Pawn-документы.
+    const { flushPawnEditorAutosaves } = await import('./pawnEditor');
+
+    await flushPawnEditorAutosaves();
+  } catch (error) {
+    // После неудачного перехода проект остаётся активным.
+    // Возвращаем автоматическое сохранение Graph.
+    if (get(projectInfo)) {
+      scheduleAutosave();
+    }
+
+    throw error;
   }
-
-  // Если debounce ещё не сработал, сохраняем Graph прямо сейчас.
-  if (autoTimer) {
-    cancelAutosave();
-
-    await saveProjectFiles();
-  }
-
-  // Если предыдущая автоматическая запись завершилась ошибкой,
-  // пробуем ещё раз перед переключением проекта.
-  if (visualAutosaveError) {
-    await saveProjectFiles();
-  }
-
-  // Если последняя попытка автосохранения завершилась ошибкой,
-  // не разрешаем потерять несохранённый Visual Graph.
-  if (visualAutosaveError) {
-    const detail = visualAutosaveError instanceof Error
-      ? visualAutosaveError.message
-      : String(visualAutosaveError);
-
-    throw new Error(
-      `Не удалось сохранить Visual Graph перед переключением проекта: ${detail}`
-    );
-  }
-
-  // После Graph сохраняем изменённые Pawn-файлы.
-  const { flushPawnEditorAutosaves } = await import('./pawnEditor');
-
-  await flushPawnEditorAutosaves();
 }
 
 /**
- * Завершает сохранение Pawn-документов перед изменением активного проекта.
+ * Создаёт новый проект.
  *
- * Динамический импорт исключает статическую циклическую зависимость:
- * pawnEditor.ts использует projectInfo из этого модуля.
+ * Операция выполняется последовательно с остальными
+ * действиями жизненного цикла проекта.
  */
-async function flushPawnDocumentsBeforeProjectTransition(): Promise<void> {
-  const { flushPawnEditorAutosaves } = await import('./pawnEditor');
+export function createProject(
+  parentDir: string,
+  name: string
+): Promise<ProjectInfo> {
+  return enqueueProjectTransition(async () => {
+    await flushProjectBeforeTransition();
 
-  await flushPawnEditorAutosaves();
+    const info = await invoke<ProjectInfo>('create_new_project', {
+      parentDir,
+      name
+    });
+
+    await activateProject(info);
+
+    return info;
+  });
 }
 
-export async function createProject(parentDir: string, name: string) {
-  // Перед созданием другого проекта сохраняем документы текущего.
-  await flushProjectBeforeTransition();
+/**
+ * Открывает существующий проект.
+ *
+ * Backend и Frontend не могут одновременно активировать
+ * разные проекты из-за общей очереди переходов.
+ */
+export function openProject(root: string): Promise<ProjectInfo> {
+  return enqueueProjectTransition(async () => {
+    await flushProjectBeforeTransition();
 
-  const info = await invoke<ProjectInfo>('create_new_project', {
-    parentDir,
-    name
+    const info = await invoke<ProjectInfo>('open_existing_project', {
+      root
+    });
+
+    await activateProject(info);
+
+    return info;
   });
-
-  await activateProject(info);
-
-  return info;
-}
-
-export async function openProject(root: string) {
-  // Не переключаем Backend и Frontend, пока есть несохранённый Pawn Source.
-  await flushProjectBeforeTransition();
-
-  const info = await invoke<ProjectInfo>('open_existing_project', {
-    root
-  });
-
-  await activateProject(info);
-
-  return info;
 }
 
 /**
@@ -411,44 +454,37 @@ export async function restoreActiveProject() {
 /**
  * Безопасно закрывает активный проект.
  *
+ * Закрытие проходит через ту же очередь, что создание и открытие.
  * Frontend очищается только после успешного ответа Backend.
  */
 export function closeProject(): Promise<void> {
-  if (closePromise) {
-    return closePromise;
-  }
-
-  const pending = (async () => {
-    let closeAttempted = false;
+  return enqueueProjectTransition(async () => {
+    // Повторное закрытие уже закрытого проекта не требуется.
+    if (!get(projectInfo)) {
+      return;
+    }
 
     try {
-      // Сначала гарантируем сохранность Pawn-документов.
+      // Сначала гарантируем сохранность всех изменённых файлов.
       await flushProjectBeforeTransition();
 
       autosaveSuspended = true;
       cancelAutosave();
 
-      closeAttempted = true;
-
       await invoke<void>('close_active_project');
 
-      // Frontend очищается только после успешного ответа Backend.
+      // Backend подтвердил закрытие.
       clearProjectState();
     } finally {
       autosaveSuspended = false;
-      closePromise = null;
 
-      // Если Backend отказал закрывать проект,
-      // возвращаем запланированное сохранение Visual Graph.
-      if (closeAttempted && get(projectInfo)) {
+      // При отказе Backend или ошибке сохранения
+      // оставляем активный проект и возвращаем autosave.
+      if (get(projectInfo)) {
         scheduleAutosave();
       }
     }
-  })();
-
-  closePromise = pending;
-
-  return pending;
+  });
 }
 
 async function afterOpen(info: ProjectInfo) {
