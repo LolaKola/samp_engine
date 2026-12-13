@@ -794,6 +794,21 @@
     void wireSettings.leadLength;
     void wireSettings.opacity;
 
+    // Оформление нод меняет реальные DOM-размеры пинов.
+    // После настройки ширины, плотности или размера пина
+    // заново измеряем координаты всех подключений.
+    const nodeSettings = $appSettings.blueprintNodes;
+
+    void nodeSettings.style;
+    void nodeSettings.density;
+    void nodeSettings.cornerRadius;
+    void nodeSettings.minWidth;
+    void nodeSettings.pinSize;
+    void nodeSettings.showCategory;
+    void nodeSettings.showSubtitles;
+    void nodeSettings.showPinLabels;
+    void nodeSettings.showShadows;
+
     scheduleWireGeometryRefresh();
   });
 

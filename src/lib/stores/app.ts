@@ -31,47 +31,102 @@ export function resetWorkspaceState() {
 // BLUEPRINT WIRES SETTINGS
 // ============================================================================
 
-/**
- * Алгоритм построения соединений между Blueprint Nodes.
- */
 export type BlueprintWireStyle =
   | 'bezier'
   | 'manhattan'
   | 'subway';
 
-/**
- * Визуальные параметры соединений Blueprint.
- *
- * Значения толщины, радиуса и выноса задаются в экранных пикселях.
- */
 export type BlueprintWireSettings = {
   style: BlueprintWireStyle;
-
   thickness: number;
-
   cornerRadius: number;
-
   leadLength: number;
-
   opacity: number;
 };
 
-/**
- * Настройки по умолчанию.
- *
- * Manhattan выбран как основной стиль:
- * он обеспечивает хорошо читаемую структуру связей.
- */
 export const DEFAULT_BLUEPRINT_WIRE_SETTINGS: BlueprintWireSettings = {
   style: 'manhattan',
-
   thickness: 2,
+  cornerRadius: 10,
+  leadLength: 32,
+  opacity: 0.92
+};
+
+// ============================================================================
+// BLUEPRINT NODE APPEARANCE SETTINGS
+// ============================================================================
+
+/**
+ * Вариант оформления Blueprint Node.
+ *
+ * modern:
+ *   Тёмный корпус, контрастная полоса категории.
+ *
+ * classic:
+ *   Цветная шапка, классический Blueprint-подход.
+ *
+ * minimal:
+ *   Минимальная карточка с боковым цветовым акцентом.
+ */
+export type BlueprintNodeStyle =
+  | 'modern'
+  | 'classic'
+  | 'minimal';
+
+/**
+ * Плотность расположения элементов внутри Node.
+ */
+export type BlueprintNodeDensity =
+  | 'comfortable'
+  | 'compact';
+
+/**
+ * Настраиваемое оформление Blueprint Nodes.
+ *
+ * Все параметры применяются динамически ко всем открытым графам.
+ * Эти настройки не входят в VisualProject и не влияют на Rust IR.
+ */
+export type BlueprintNodeSettings = {
+  style: BlueprintNodeStyle;
+
+  density: BlueprintNodeDensity;
+
+  cornerRadius: number;
+
+  minWidth: number;
+
+  pinSize: number;
+
+  showCategory: boolean;
+
+  showSubtitles: boolean;
+
+  showPinLabels: boolean;
+
+  showShadows: boolean;
+};
+
+/**
+ * Настройки оформления по умолчанию.
+ */
+export const DEFAULT_BLUEPRINT_NODE_SETTINGS: BlueprintNodeSettings = {
+  style: 'modern',
+
+  density: 'comfortable',
 
   cornerRadius: 10,
 
-  leadLength: 32,
+  minWidth: 190,
 
-  opacity: 0.92
+  pinSize: 12,
+
+  showCategory: true,
+
+  showSubtitles: true,
+
+  showPinLabels: true,
+
+  showShadows: true
 };
 
 // ============================================================================
@@ -84,10 +139,21 @@ export type AppSettings = {
   language: string;
 
   blueprintWires: BlueprintWireSettings;
+
+  blueprintNodes: BlueprintNodeSettings;
 };
 
 const SETTINGS_KEY = 'samp_engine_app_settings';
 
+// ============================================================================
+// SETTINGS NORMALIZATION
+// ============================================================================
+
+/**
+ * Ограничивает числовые настройки допустимым диапазоном.
+ *
+ * Повреждённые или устаревшие значения заменяются безопасным default.
+ */
 function clampSetting(
   value: unknown,
   min: number,
@@ -105,10 +171,7 @@ function clampSetting(
 }
 
 /**
- * Проверяет старые и новые настройки перед использованием.
- *
- * Это важно при обновлении приложения: ранее сохранённые настройки
- * не обязаны содержать поля Blueprint Wires.
+ * Проверяет старые и новые настройки Blueprint Wires.
  */
 function normalizeBlueprintWireSettings(
   value: unknown
@@ -160,6 +223,87 @@ function normalizeBlueprintWireSettings(
   };
 }
 
+/**
+ * Проверяет настройки внешнего вида Blueprint Nodes.
+ *
+ * Дополняет настройки, сохранённые в старых версиях Samp Engine,
+ * поэтому обновление не сбрасывает существующие параметры пользователя.
+ */
+function normalizeBlueprintNodeSettings(
+  value: unknown
+): BlueprintNodeSettings {
+  const source =
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value)
+      ? value as Partial<BlueprintNodeSettings>
+      : {};
+
+  const style: BlueprintNodeStyle =
+    source.style === 'modern' ||
+    source.style === 'classic' ||
+    source.style === 'minimal'
+      ? source.style
+      : DEFAULT_BLUEPRINT_NODE_SETTINGS.style;
+
+  const density: BlueprintNodeDensity =
+    source.density === 'comfortable' ||
+    source.density === 'compact'
+      ? source.density
+      : DEFAULT_BLUEPRINT_NODE_SETTINGS.density;
+
+  return {
+    style,
+
+    density,
+
+    cornerRadius: clampSetting(
+      source.cornerRadius,
+      2,
+      20,
+      DEFAULT_BLUEPRINT_NODE_SETTINGS.cornerRadius
+    ),
+
+    minWidth: clampSetting(
+      source.minWidth,
+      150,
+      300,
+      DEFAULT_BLUEPRINT_NODE_SETTINGS.minWidth
+    ),
+
+    pinSize: clampSetting(
+      source.pinSize,
+      8,
+      18,
+      DEFAULT_BLUEPRINT_NODE_SETTINGS.pinSize
+    ),
+
+    showCategory:
+      typeof source.showCategory === 'boolean'
+        ? source.showCategory
+        : DEFAULT_BLUEPRINT_NODE_SETTINGS.showCategory,
+
+    showSubtitles:
+      typeof source.showSubtitles === 'boolean'
+        ? source.showSubtitles
+        : DEFAULT_BLUEPRINT_NODE_SETTINGS.showSubtitles,
+
+    showPinLabels:
+      typeof source.showPinLabels === 'boolean'
+        ? source.showPinLabels
+        : DEFAULT_BLUEPRINT_NODE_SETTINGS.showPinLabels,
+
+    showShadows:
+      typeof source.showShadows === 'boolean'
+        ? source.showShadows
+        : DEFAULT_BLUEPRINT_NODE_SETTINGS.showShadows
+  };
+}
+
+// ============================================================================
+// LOAD SETTINGS
+// ============================================================================
+
 function loadSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
@@ -189,6 +333,10 @@ function loadSettings(): AppSettings {
 
           blueprintWires: normalizeBlueprintWireSettings(
             stored.blueprintWires
+          ),
+
+          blueprintNodes: normalizeBlueprintNodeSettings(
+            stored.blueprintNodes
           )
         };
       }
@@ -207,14 +355,27 @@ function loadSettings(): AppSettings {
 
     blueprintWires: {
       ...DEFAULT_BLUEPRINT_WIRE_SETTINGS
+    },
+
+    blueprintNodes: {
+      ...DEFAULT_BLUEPRINT_NODE_SETTINGS
     }
   };
 }
+
+// ============================================================================
+// SETTINGS STORE
+// ============================================================================
 
 export const appSettings = writable<AppSettings>(
   loadSettings()
 );
 
+/**
+ * Сохраняет параметры приложения после каждого изменения.
+ *
+ * Включая новые настройки Blueprint Nodes.
+ */
 appSettings.subscribe((value) => {
   try {
     localStorage.setItem(

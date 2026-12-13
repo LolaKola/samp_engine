@@ -2,7 +2,9 @@
   import {
     appSettings,
     DEFAULT_BLUEPRINT_WIRE_SETTINGS,
-    type BlueprintWireSettings
+    DEFAULT_BLUEPRINT_NODE_SETTINGS,
+    type BlueprintWireSettings,
+    type BlueprintNodeSettings
   } from '$lib/stores/app';
 
   import { open } from '@tauri-apps/plugin-dialog';
@@ -11,6 +13,7 @@
   import Settings from '@lucide/svelte/icons/settings';
   import Gamepad2 from '@lucide/svelte/icons/gamepad-2';
   import GitBranch from '@lucide/svelte/icons/git-branch';
+  import Blocks from '@lucide/svelte/icons/blocks';
 
   import PanelShell from '$lib/components/PanelShell.svelte';
 
@@ -63,6 +66,35 @@
   function resetBlueprintWires(): void {
     updateBlueprintWires({
       ...DEFAULT_BLUEPRINT_WIRE_SETTINGS
+    });
+  }
+
+  // ==========================================================================
+  // BLUEPRINT NODE APPEARANCE
+  // ==========================================================================
+
+  /**
+   * Меняет оформление нод без изменения данных VisualProject.
+   */
+  function updateBlueprintNodes(
+    patch: Partial<BlueprintNodeSettings>
+  ): void {
+    appSettings.update((settings) => ({
+      ...settings,
+
+      blueprintNodes: {
+        ...settings.blueprintNodes,
+        ...patch
+      }
+    }));
+  }
+
+  /**
+   * Возвращает стандартное оформление Blueprint Nodes.
+   */
+  function resetBlueprintNodes(): void {
+    updateBlueprintNodes({
+      ...DEFAULT_BLUEPRINT_NODE_SETTINGS
     });
   }
 </script>
@@ -297,6 +329,249 @@
       </div>
     </section>
 
+    <!-- ================================================================== -->
+    <!-- BLUEPRINT NODES                                                     -->
+    <!-- ================================================================== -->
+
+    <section class="card">
+      <div class="card-head">
+        <div class="cicon nodes">
+          <Blocks size={16} />
+        </div>
+
+        <div>
+          <h3>Blueprint — оформление нод</h3>
+
+          <p>
+            Внешний вид узлов, плотность расположения, заголовки,
+            размеры пинов и визуальные эффекты.
+          </p>
+        </div>
+      </div>
+
+      <div class="node-grid">
+
+        <!-- NODE STYLE -->
+        <label class="node-field">
+          <span>Стиль нод</span>
+
+          <select
+            value={$appSettings.blueprintNodes.style}
+            onchange={(e) =>
+              updateBlueprintNodes({
+                style: e.currentTarget.value as BlueprintNodeSettings['style']
+              })}
+          >
+            <option value="modern">
+              Modern — современный
+            </option>
+
+            <option value="classic">
+              Classic — классический Blueprint
+            </option>
+
+            <option value="minimal">
+              Minimal — минималистичный
+            </option>
+          </select>
+
+          <small>
+            Выбери оформление заголовков и корпуса нод.
+          </small>
+        </label>
+
+        <!-- NODE DENSITY -->
+        <label class="node-field">
+          <span>Плотность нод</span>
+
+          <select
+            value={$appSettings.blueprintNodes.density}
+            onchange={(e) =>
+              updateBlueprintNodes({
+                density: e.currentTarget.value as BlueprintNodeSettings['density']
+              })}
+          >
+            <option value="comfortable">
+              Comfortable — свободная
+            </option>
+
+            <option value="compact">
+              Compact — компактная
+            </option>
+          </select>
+
+          <small>
+            Уменьшает расстояния между пинами и высоту строк.
+          </small>
+        </label>
+
+        <!-- CORNER RADIUS -->
+        <label class="node-field">
+          <span class="range-heading">
+            Скругление углов
+            <strong>
+              {$appSettings.blueprintNodes.cornerRadius} px
+            </strong>
+          </span>
+
+          <input
+            class="range"
+            type="range"
+            min="2"
+            max="20"
+            step="1"
+            value={$appSettings.blueprintNodes.cornerRadius}
+            oninput={(e) =>
+              updateBlueprintNodes({
+                cornerRadius: Number(e.currentTarget.value)
+              })}
+          />
+
+          <small>
+            Радиус углов корпуса каждой ноды.
+          </small>
+        </label>
+
+        <!-- MINIMUM WIDTH -->
+        <label class="node-field">
+          <span class="range-heading">
+            Минимальная ширина
+            <strong>
+              {$appSettings.blueprintNodes.minWidth} px
+            </strong>
+          </span>
+
+          <input
+            class="range"
+            type="range"
+            min="150"
+            max="300"
+            step="5"
+            value={$appSettings.blueprintNodes.minWidth}
+            oninput={(e) =>
+              updateBlueprintNodes({
+                minWidth: Number(e.currentTarget.value)
+              })}
+          />
+
+          <small>
+            Минимальная ширина обычных нод.
+          </small>
+        </label>
+
+        <!-- PIN SIZE -->
+        <label class="node-field">
+          <span class="range-heading">
+            Размер пинов
+            <strong>
+              {$appSettings.blueprintNodes.pinSize} px
+            </strong>
+          </span>
+
+          <input
+            class="range"
+            type="range"
+            min="8"
+            max="18"
+            step="1"
+            value={$appSettings.blueprintNodes.pinSize}
+            oninput={(e) =>
+              updateBlueprintNodes({
+                pinSize: Number(e.currentTarget.value)
+              })}
+          />
+
+          <small>
+            Диаметр точек подключения и размер Exec Pins.
+          </small>
+        </label>
+
+      </div>
+
+      <div class="node-toggle-grid">
+
+        <label class="node-toggle">
+          <input
+            type="checkbox"
+            checked={$appSettings.blueprintNodes.showCategory}
+            onchange={(e) =>
+              updateBlueprintNodes({
+                showCategory: e.currentTarget.checked
+              })}
+          />
+
+          <span>
+            <strong>Категории</strong>
+            <small>EVENT, FLOW, MATH, FUNCTION, VARIABLE</small>
+          </span>
+        </label>
+
+        <label class="node-toggle">
+          <input
+            type="checkbox"
+            checked={$appSettings.blueprintNodes.showSubtitles}
+            onchange={(e) =>
+              updateBlueprintNodes({
+                showSubtitles: e.currentTarget.checked
+              })}
+          />
+
+          <span>
+            <strong>Подзаголовки</strong>
+            <small>Дополнительная информация о нодах</small>
+          </span>
+        </label>
+
+        <label class="node-toggle">
+          <input
+            type="checkbox"
+            checked={$appSettings.blueprintNodes.showPinLabels}
+            onchange={(e) =>
+              updateBlueprintNodes({
+                showPinLabels: e.currentTarget.checked
+              })}
+          />
+
+          <span>
+            <strong>Названия пинов</strong>
+            <small>Названия входов и выходов</small>
+          </span>
+        </label>
+
+        <label class="node-toggle">
+          <input
+            type="checkbox"
+            checked={$appSettings.blueprintNodes.showShadows}
+            onchange={(e) =>
+              updateBlueprintNodes({
+                showShadows: e.currentTarget.checked
+              })}
+          />
+
+          <span>
+            <strong>Тени нод</strong>
+            <small>Глубина и отделение от Canvas</small>
+          </span>
+        </label>
+
+      </div>
+
+      <div class="node-footer">
+        <div class="node-status">
+          <span class="node-status-dot"></span>
+          Оформление применяется автоматически
+        </div>
+
+        <button
+          type="button"
+          class="btn reset"
+          onclick={resetBlueprintNodes}
+        >
+          Сбросить оформление
+        </button>
+      </div>
+    </section>
+
   </div>
 </PanelShell>
 
@@ -496,6 +771,180 @@
 
   .btn.reset {
     padding: 7px 11px;
+  }
+
+  /* ========================================================================
+     BLUEPRINT NODE CONTROLS
+     ======================================================================== */
+
+  .cicon.nodes {
+    background: rgba(153, 113, 220, 0.12);
+    color: #b28ce8;
+  }
+
+  .node-grid {
+    display: grid;
+
+    grid-template-columns:
+      repeat(2, minmax(0, 1fr));
+
+    gap: 18px 22px;
+  }
+
+  .node-field {
+    display: flex;
+    flex-direction: column;
+
+    gap: 8px;
+
+    min-width: 0;
+
+    color: var(--text-dim);
+    font-size: 11px;
+  }
+
+  .node-field > span:first-child {
+    color: var(--text);
+    font-size: 11px;
+    font-weight: 600;
+  }
+
+  .node-field select {
+    width: 100%;
+
+    padding: 9px 11px;
+
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+
+    background: var(--bg-elevated);
+    color: var(--text);
+
+    font-size: 12px;
+  }
+
+  .node-field small {
+    color: var(--text-muted);
+    font-size: 10.5px;
+  }
+
+  .node-field .range {
+    width: 100%;
+
+    padding: 0;
+
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+
+  .node-toggle-grid {
+    display: grid;
+
+    grid-template-columns:
+      repeat(2, minmax(0, 1fr));
+
+    gap: 10px;
+
+    margin-top: 20px;
+  }
+
+  .node-toggle {
+    display: flex;
+    align-items: flex-start;
+
+    gap: 9px;
+
+    min-width: 0;
+
+    padding: 10px 11px;
+
+    border: 1px solid var(--border-soft);
+    border-radius: var(--radius);
+
+    background: var(--bg);
+
+    cursor: pointer;
+  }
+
+  .node-toggle:hover {
+    border-color: var(--border);
+    background: var(--bg-elevated);
+  }
+
+  .node-toggle input {
+    width: 14px;
+    height: 14px;
+
+    margin: 2px 0 0;
+
+    flex-shrink: 0;
+
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+
+  .node-toggle > span {
+    display: flex;
+    flex-direction: column;
+
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .node-toggle strong {
+    color: var(--text);
+    font-size: 11px;
+    font-weight: 650;
+  }
+
+  .node-toggle small {
+    color: var(--text-muted);
+    font-size: 9.5px;
+    line-height: 1.35;
+  }
+
+  .node-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+
+    gap: 12px;
+
+    margin-top: 20px;
+    padding-top: 14px;
+
+    border-top: 1px solid var(--border-soft);
+  }
+
+  .node-status {
+    display: flex;
+    align-items: center;
+
+    gap: 8px;
+
+    color: var(--text-muted);
+    font-size: 11px;
+  }
+
+  .node-status-dot {
+    width: 7px;
+    height: 7px;
+
+    border-radius: 50%;
+
+    background: var(--success);
+  }
+
+  @media (max-width: 700px) {
+    .node-grid,
+    .node-toggle-grid {
+      grid-template-columns: 1fr;
+    }
+
+    .node-footer {
+      align-items: flex-start;
+      flex-direction: column;
+    }
   }
 
   @media (max-width: 700px) {
