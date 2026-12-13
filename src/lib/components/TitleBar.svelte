@@ -131,24 +131,49 @@
 
   let maximized = $state(false);
 
+  // =========================================================================
+  // PROJECT NAVIGATION
+  // =========================================================================
+
   let closingProject = $state(false);
-let projectActionError = $state('');
+  let projectActionError = $state('');
 
-async function onCloseProject() {
-  if (closingProject) return;
+  /**
+   * Безопасно возвращает пользователя на StartScreen.
+   *
+   * Если проект активен:
+   * 1. closeProject() сохраняет изменённые данные.
+   * 2. Backend закрывает активный проект.
+   * 3. Frontend очищает состояние проекта.
+   *
+   * После успешного закрытия открывается StartScreen.
+   * Само приложение и его окно остаются запущенными.
+   */
+  async function onReturnToStartScreen(): Promise<void> {
+    if (closingProject) {
+      return;
+    }
 
-  closingProject = true;
-  projectActionError = '';
+    closingProject = true;
+    projectActionError = '';
 
-  try {
-    await closeProject();
-    await goto('/');
-  } catch (error) {
-    projectActionError = `Не удалось закрыть проект: ${String(error)}`;
-  } finally {
-    closingProject = false;
+    try {
+      if ($projectInfo) {
+        await closeProject();
+      }
+
+      await goto('/');
+    } catch (error) {
+      const message = error instanceof Error
+        ? error.message
+        : String(error);
+
+      projectActionError =
+        `Не удалось вернуться на StartScreen: ${message}`;
+    } finally {
+      closingProject = false;
+    }
   }
-}
 
   // Следим за размером окна и ошибками остановки сервера.
   onMount(() => {
@@ -212,12 +237,43 @@ async function onCloseProject() {
       id: 'project',
       label: 'Проект',
       items: [
-        { label: 'Новый проект', shortcut: 'Ctrl+N', icon: FilePlus2, action: () => goto('/workspace') },
-        { label: 'Сохранить', shortcut: 'Ctrl+S', icon: Save, action: () => {} },
-        { label: 'Открыть', shortcut: 'Ctrl+O', icon: FolderOpen, action: () => {} },
-        { label: 'Закрыть проект', icon: LogOut, action: () => { void onCloseProject(); }, requiresProject: true},
-        { separator: true },
-        { label: 'Выход', icon: LogOut, action: () => appWindow.close(), danger: true }
+        {
+          label: 'Новый проект',
+          shortcut: 'Ctrl+N',
+          icon: FilePlus2,
+          action: () => goto('/')
+        },
+        {
+          label: 'Сохранить',
+          shortcut: 'Ctrl+S',
+          icon: Save,
+          action: () => {}
+        },
+        {
+          label: 'Открыть',
+          shortcut: 'Ctrl+O',
+          icon: FolderOpen,
+          action: () => goto('/')
+        },
+        {
+          label: 'Закрыть проект',
+          icon: LogOut,
+          action: () => {
+            void onReturnToStartScreen();
+          },
+          requiresProject: false
+        },
+        {
+          separator: true
+        },
+        {
+          label: 'Выход',
+          icon: LogOut,
+          action: () => {
+            appWindow.close();
+          },
+          danger: true
+        }
       ]
     },
     {

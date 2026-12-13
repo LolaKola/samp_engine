@@ -1,16 +1,10 @@
 <script lang="ts">
-    import { open } from '@tauri-apps/plugin-dialog';
-
     import {
-        createProject,
-        openProject,
         projectInfo,
-        recentProjects,
-        projectRecovery,
-        restoreActiveProject,
-        forgetLastActiveProject,
-        sortRecent,
-        clearRecent
+        generatedArtifactsValidation,
+        lastCompile,
+        saveStatus,
+        projectTree
     } from '$lib/stores/project';
 
     import {
@@ -26,861 +20,965 @@
         ModuleId
     } from '$lib/stores/app';
 
-    import FilePlus2 from '@lucide/svelte/icons/file-plus-2';
-    import FolderOpen from '@lucide/svelte/icons/folder-open';
-    import Clock from '@lucide/svelte/icons/clock';
-    import ArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
-    import ChevronRight from '@lucide/svelte/icons/chevron-right';
+    import type {
+        TreeNode
+    } from '$lib/stores/project';
+
     import Box from '@lucide/svelte/icons/box';
+    import ChevronRight from '@lucide/svelte/icons/chevron-right';
+    import Clock from '@lucide/svelte/icons/clock';
+    import FolderOpen from '@lucide/svelte/icons/folder-open';
     import RefreshCw from '@lucide/svelte/icons/refresh-cw';
     import SettingsIcon from '@lucide/svelte/icons/settings';
-
-    // =========================================================================
-    // REACTIVE STATE
-    // =========================================================================
-
-    let projectName = $state('MyGamemode');
-
-    let busy = $state(false);
-
-    let error = $state('');
-
-    let sortBy = $state<'date' | 'name'>('date');
 
     // =========================================================================
     // WORKSPACE NAVIGATION
     // =========================================================================
 
     /**
-     * Открывает выбранный модуль как Workspace Tab.
+     * Открывает инструмент во вкладке Workspace.
      *
-     * Повторное открытие существующего модуля
-     * не создаёт дубликатов.
+     * Store самостоятельно предотвращает появление дубликатов вкладок.
      */
     function openModule(id: ModuleId): void {
         openWorkspaceTab(id);
     }
 
     /**
-     * Быстрый переход к Pawn / Visual Editor.
+     * Быстрый переход к основному редактору.
      */
     function openEditor(): void {
-        openWorkspaceTab('editor');
+        openModule('editor');
     }
 
     // =========================================================================
-    // CREATE PROJECT
+    // PROJECT TREE STATISTICS
     // =========================================================================
 
+    type ProjectTreeStats = {
+        files: number;
+        directories: number;
+    };
+
     /**
-     * Создаёт проект в выбранной родительской папке.
+     * Подсчитывает файлы и папки во всём дереве проекта.
      *
-     * После создания открываем Editor.
+     * Вложенные каталоги обходятся рекурсивно.
      */
-    async function onNewProject(): Promise<void> {
-        error = '';
+    function countProjectTree(nodes: TreeNode[]): ProjectTreeStats {
+        const stats: ProjectTreeStats = {
+            files: 0,
+            directories: 0
+        };
 
-        busy = true;
-
-        try {
-            const parent = await open({
-                directory: true,
-                multiple: false,
-                title: 'Куда создать проект?'
-            });
-
-            if (!parent || typeof parent !== 'string') {
-                return;
+        const visit = (items: TreeNode[]): void => {
+            for (const item of items) {
+                if (item.is_dir) {
+                    stats.directories += 1;
+                    visit(item.children);
+                } else {
+                    stats.files += 1;
+                }
             }
+        };
 
-            await createProject(
-                parent,
-                projectName.trim() || 'MyGamemode'
-            );
+        visit(nodes);
 
-            openEditor();
-        } catch (e) {
-            error = e instanceof Error
-                ? e.message
-                : String(e);
-        } finally {
-            busy = false;
-        }
+        return stats;
     }
 
+    let projectTreeStats = $derived.by(() =>
+        countProjectTree($projectTree)
+    );
+
     // =========================================================================
-    // OPEN PROJECT
+    // GENERATED ARTIFACT STATUS
     // =========================================================================
 
     /**
-     * Открывает существующий проект.
-     */
-    async function onOpenProject(): Promise<void> {
-        error = '';
-
-        busy = true;
-
-        try {
-            const root = await open({
-                directory: true,
-                multiple: false,
-                title: 'Выбери папку проекта'
-            });
-
-            if (!root || typeof root !== 'string') {
-                return;
-            }
-
-            await openProject(root);
-
-            openEditor();
-        } catch (e) {
-            error = e instanceof Error
-                ? e.message
-                : String(e);
-        } finally {
-            busy = false;
-        }
-    }
-
-    // =========================================================================
-    // RECENT PROJECTS
-    // =========================================================================
-
-    /**
-     * Открывает проект из истории.
-     */
-    async function openRecentProject(root: string): Promise<void> {
-        error = '';
-
-        busy = true;
-
-        try {
-            await openProject(root);
-
-            openEditor();
-        } catch (e) {
-            error = e instanceof Error
-                ? e.message
-                : String(e);
-        } finally {
-            busy = false;
-        }
-    }
-
-    /**
-     * Переключает сортировку недавних проектов.
-     */
-    function toggleRecentSort(): void {
-        sortBy = sortBy === 'date'
-            ? 'name'
-            : 'date';
-
-        sortRecent(sortBy);
-    }
-
-    /**
-     * Форматирует дату последнего открытия.
-     */
-    function formatDate(timestamp: number): string {
-        return new Date(timestamp).toLocaleString();
-    }
-
-    // =========================================================================
-    // PROJECT RECOVERY
-    // =========================================================================
-
-    /**
-     * Повторно пытается восстановить последний проект.
+     * Формирует понятное состояние сгенерированных файлов.
      *
-     * После восстановления остаёмся на HomeScreen:
-     * пользователь сам выбирает нужный инструмент.
+     * Статус берётся из Backend Validation, а не вычисляется
+     * на Frontend по косвенным признакам.
      */
-    async function retryProjectRecovery(): Promise<void> {
-        error = '';
-
-        busy = true;
-
-        try {
-            const info = await restoreActiveProject();
-
-            if (!info) {
-                error = $projectRecovery?.message
-                    ?? 'Не удалось восстановить последний проект';
-
-                return;
-            }
-        } catch (e) {
-            error = e instanceof Error
-                ? e.message
-                : String(e);
-        } finally {
-            busy = false;
+    let artifactStatus = $derived.by(() => {
+        if (!$projectInfo) {
+            return {
+                label: 'Нет активного проекта',
+                description: 'Проверка артефактов недоступна.',
+                tone: 'neutral'
+            };
         }
-    }
+
+        const validation = $generatedArtifactsValidation;
+
+        if (!validation) {
+            return {
+                label: 'Ожидает проверки',
+                description: 'Состояние Generated Artifact Bundle ещё не получено.',
+                tone: 'neutral'
+            };
+        }
+
+        switch (validation.status) {
+            case 'current':
+                return {
+                    label: 'Актуален',
+                    description: 'Граф, Pawn Source и SourceMap согласованы.',
+                    tone: 'success'
+                };
+
+            case 'stale':
+                return {
+                    label: 'Требует обновления',
+                    description: 'Обнаружено расхождение между исходными и сгенерированными файлами.',
+                    tone: 'warning'
+                };
+
+            case 'missing':
+                return {
+                    label: 'Файлы отсутствуют',
+                    description: 'Не найден полный набор сгенерированных артефактов.',
+                    tone: 'danger'
+                };
+
+            case 'untracked':
+                return {
+                    label: 'Не зарегистрирован',
+                    description: 'Состояние артефактов ещё не подтверждено.',
+                    tone: 'warning'
+                };
+
+            default:
+                return {
+                    label: 'Неизвестное состояние',
+                    description: 'Backend вернул неподдерживаемый статус.',
+                    tone: 'neutral'
+                };
+        }
+    });
+
+    // =========================================================================
+    // COMPILER STATUS
+    // =========================================================================
+
+    /**
+     * Представляет последнюю компиляцию в виде краткой сводки.
+     */
+    let compileStatus = $derived.by(() => {
+        const result = $lastCompile;
+
+        if (!result) {
+            return {
+                label: 'Не запускалась',
+                description: 'Результат компиляции ещё не получен.',
+                tone: 'neutral'
+            };
+        }
+
+        const errors = result.diagnostics.filter(
+            (diagnostic) => diagnostic.severity === 'error'
+        ).length;
+
+        const warnings = result.diagnostics.filter(
+            (diagnostic) => diagnostic.severity === 'warning'
+        ).length;
+
+        if (result.success) {
+            return {
+                label: 'Успешно',
+                description: warnings > 0
+                    ? `Ошибок нет, предупреждений: ${warnings}.`
+                    : 'Компиляция завершилась без ошибок.',
+                tone: 'success'
+            };
+        }
+
+        return {
+            label: 'Ошибка компиляции',
+            description: errors > 0
+                ? `Ошибок: ${errors}, предупреждений: ${warnings}.`
+                : `Код завершения: ${result.exit_code}.`,
+            tone: 'danger'
+        };
+    });
+
+    // =========================================================================
+    // PROJECT SUMMARY
+    // =========================================================================
+
+    let projectName = $derived(
+        $projectInfo?.manifest.name ?? 'Проект не открыт'
+    );
+
+    let projectRoot = $derived(
+        $projectInfo?.root ?? ''
+    );
+
+    let mainScript = $derived(
+        $projectInfo?.manifest.main_script ?? ''
+    );
+
+    let projectIsOpen = $derived(
+        $projectInfo !== null
+    );
+
+    let saveStatusLabel = $derived(
+        $saveStatus.trim() || 'Нет недавних операций сохранения'
+    );
 </script>
 
 <!-- =========================================================================
-     HOME SCREEN
+     WORKSPACE DASHBOARD
      ========================================================================= -->
 
-<div class="home-screen">
-    <div class="home-background"></div>
-    <div class="home-glow"></div>
+<div class="home-dashboard">
+    <div class="dashboard-background"></div>
 
-    <div class="home-content">
+    <div class="dashboard-content">
 
-        <!-- ============================================================= -->
-        <!-- WELCOME HEADER                                                -->
-        <!-- ============================================================= -->
+        <!-- ================================================================= -->
+        <!-- DASHBOARD HEADER                                                  -->
+        <!-- ================================================================= -->
 
-        <header class="welcome-header">
-            <div class="welcome-eyebrow">
-                <span class="welcome-dot"></span>
-                SAMP ENGINE WORKSPACE
+        <header class="dashboard-header">
+            <div class="header-copy">
+                <div class="header-eyebrow">
+                    <span class="eyebrow-line"></span>
+                    WORKSPACE / OVERVIEW
+                </div>
+
+                <h1>Рабочая панель</h1>
+
+                <p>
+                    Управляй инструментами разработки и следи за состоянием проекта.
+                </p>
             </div>
 
-            <div class="welcome-title-row">
-                <div class="welcome-logo">
-                    <span>S</span>
-                </div>
-
-                <div class="welcome-title">
-                    <h1>Главная</h1>
-
-                    <p>
-                        Добро пожаловать в Samp Engine.
-                        Выбери инструмент или продолжи разработку.
-                    </p>
-                </div>
-            </div>
-        </header>
-
-        <!-- ============================================================= -->
-        <!-- PROJECT OVERVIEW                                              -->
-        <!-- ============================================================= -->
-
-        <section class="project-overview">
-            <div class="project-overview-main">
-                <div class="section-eyebrow">
-                    ТЕКУЩЕЕ РАБОЧЕЕ ПРОСТРАНСТВО
-                </div>
-
-                {#if $projectInfo}
-                    <div class="project-status">
-                        <span class="project-status-dot"></span>
-                        Проект открыт
-                    </div>
-
-                    <h2>
-                        {$projectInfo.manifest.name}
-                    </h2>
-
-                    <p class="project-path">
-                        {$projectInfo.root}
-                    </p>
-                {:else}
-                    <div class="project-status neutral">
-                        <span class="project-status-dot"></span>
-                        Без активного проекта
-                    </div>
-
-                    <h2>
-                        Начни новую разработку
-                    </h2>
-
-                    <p>
-                        Создай проект, открой существующий
-                        или используй инструменты без проекта.
-                    </p>
-                {/if}
-            </div>
-
-            <div class="project-overview-action">
-                {#if $projectInfo}
-                    <button
-                        type="button"
-                        class="continue-button"
-                        onclick={openEditor}
-                    >
-                        <Box size={17} />
-
-                        Продолжить работу
-
-                        <ChevronRight size={15} />
-                    </button>
-                {:else}
-                    <button
-                        type="button"
-                        class="continue-button"
-                        onclick={openEditor}
-                    >
-                        <Box size={17} />
-
-                        Быстрый старт
-
-                        <ChevronRight size={15} />
-                    </button>
-                {/if}
-            </div>
-        </section>
-
-        <!-- ============================================================= -->
-        <!-- PROJECT RECOVERY                                              -->
-        <!-- ============================================================= -->
-
-        {#if $projectRecovery}
-            <section class="recovery-panel">
-                <div class="recovery-icon">
-                    <RefreshCw size={17} />
-                </div>
-
-                <div class="recovery-content">
-                    <strong>
-                        Не удалось восстановить последний проект
-                    </strong>
-
-                    {#if $projectRecovery.root}
-                        <code>
-                            {$projectRecovery.root}
-                        </code>
-                    {/if}
-
-                    <p>
-                        {$projectRecovery.message}
-                    </p>
-
-                    <div class="recovery-actions">
-                        <button
-                            type="button"
-                            onclick={retryProjectRecovery}
-                            disabled={busy}
-                        >
-                            Повторить восстановление
-                        </button>
-
-                        <button
-                            type="button"
-                            class="recovery-forget"
-                            onclick={forgetLastActiveProject}
-                            disabled={busy}
-                        >
-                            Забыть путь
-                        </button>
-                    </div>
-                </div>
-            </section>
-        {/if}
-
-        <!-- ============================================================= -->
-        <!-- PROJECT ACTIONS                                               -->
-        <!-- ============================================================= -->
-
-        <section class="project-actions">
-            <div class="section-heading">
-                <div>
-                    <h2>Проекты</h2>
-
-                    <p>
-                        Создание и открытие игровых проектов.
-                    </p>
-                </div>
-            </div>
-
-            <div class="project-action-grid">
-
-                <!-- NEW PROJECT -->
-
-                <article class="action-card">
-                    <div class="action-icon primary">
-                        <FilePlus2 size={20} />
-                    </div>
-
-                    <div class="action-info">
-                        <strong>Новый проект</strong>
-
-                        <span>
-                            Создать новый SA-MP проект
-                        </span>
-                    </div>
-
-                    <label class="project-name-input">
-                        <span>Название проекта</span>
-
-                        <input
-                            bind:value={projectName}
-                            disabled={busy}
-                            placeholder="MyGamemode"
-                            spellcheck="false"
-                        />
-                    </label>
-
-                    <button
-                        type="button"
-                        class="action-button primary"
-                        onclick={onNewProject}
-                        disabled={busy}
-                    >
-                        Создать проект
-
-                        <ChevronRight size={14} />
-                    </button>
-                </article>
-
-                <!-- OPEN PROJECT -->
-
-                <article class="action-card">
-                    <div class="action-icon">
-                        <FolderOpen size={20} />
-                    </div>
-
-                    <div class="action-info">
-                        <strong>Открыть проект</strong>
-
-                        <span>
-                            Продолжить существующую разработку
-                        </span>
-                    </div>
-
-                    <div class="action-description">
-                        Выбери папку, содержащую
-                        samp_engine.project.json.
-                    </div>
-
-                    <button
-                        type="button"
-                        class="action-button"
-                        onclick={onOpenProject}
-                        disabled={busy}
-                    >
-                        Выбрать папку
-
-                        <ChevronRight size={14} />
-                    </button>
-                </article>
-
-            </div>
-        </section>
-
-        <!-- ============================================================= -->
-        <!-- WORKSPACE MODULES                                             -->
-        <!-- ============================================================= -->
-
-        <section class="modules-section">
-            <div class="section-heading">
-                <div>
-                    <h2>Инструменты</h2>
-
-                    <p>
-                        Выбери инструмент, чтобы открыть его в новой вкладке.
-                    </p>
-                </div>
-
-                <span class="module-count">
-                    {WORKSPACE_NAV_GROUPS.reduce(
-                        (total, group) => total + group.items.length,
-                        0
-                    ) + 1}
-                    инструментов
-                </span>
-            </div>
-
-            {#each WORKSPACE_NAV_GROUPS as group (group.title)}
-                <div class="module-group">
-                    <div class="module-group-heading">
-                        {group.title}
-                    </div>
-
-                    <div class="module-grid">
-                        {#each group.items as item (item.id)}
-                            {@const Icon = item.icon}
-
-                            <button
-                                type="button"
-                                class="module-card"
-                                onclick={() => openModule(item.id)}
-                            >
-                                <div class="module-card-icon">
-                                    <Icon
-                                        size={20}
-                                        strokeWidth={1.8}
-                                    />
-                                </div>
-
-                                <div class="module-card-info">
-                                    <strong>{item.label}</strong>
-
-                                    <span>
-                                        Открыть инструмент
-                                    </span>
-                                </div>
-
-                                {#if item.badge}
-                                    <span
-                                        class="module-badge"
-                                        class:success={item.badgeTone === 'success'}
-                                        class:warning={item.badgeTone === 'warning'}
-                                    >
-                                        {item.badge}
-                                    </span>
-                                {/if}
-
-                                <ChevronRight
-                                    size={15}
-                                    class="module-chevron"
-                                />
-                            </button>
-                        {/each}
-                    </div>
-                </div>
-            {/each}
-
-            <!-- SETTINGS -->
-
-            <button
-                type="button"
-                class="module-card settings-card"
-                onclick={() => openModule(WORKSPACE_SETTINGS_MODULE.id)}
-            >
-                <div class="module-card-icon">
-                    <SettingsIcon size={20} strokeWidth={1.8} />
-                </div>
-
-                <div class="module-card-info">
-                    <strong>Настройки приложения</strong>
+            <div class="header-actions">
+                <div class="workspace-state">
+                    <span
+                        class="state-indicator"
+                        class:online={projectIsOpen}
+                    ></span>
 
                     <span>
-                        Темы, параметры и конфигурация
+                        {projectIsOpen ? 'PROJECT CONNECTED' : 'WORKSPACE READY'}
                     </span>
                 </div>
 
-                <ChevronRight
-                    size={15}
-                    class="module-chevron"
-                />
-            </button>
+                <button
+                    type="button"
+                    class="primary-action"
+                    onclick={openEditor}
+                >
+                    <Box size={16} strokeWidth={1.9} />
+
+                    <span>Открыть редактор</span>
+
+                    <ChevronRight size={15} strokeWidth={2} />
+                </button>
+            </div>
+        </header>
+
+        <!-- ================================================================= -->
+        <!-- PROJECT OVERVIEW                                                   -->
+        <!-- ================================================================= -->
+
+        <section class="project-overview">
+            <div class="overview-main">
+                <div class="overview-heading">
+                    <div class="overview-icon">
+                        <FolderOpen size={19} strokeWidth={1.8} />
+                    </div>
+
+                    <div>
+                        <span class="section-eyebrow">
+                            ACTIVE PROJECT
+                        </span>
+
+                        <span class="overview-caption">
+                            Текущее рабочее пространство
+                        </span>
+                    </div>
+                </div>
+
+                {#if projectIsOpen}
+                    <h2>{projectName}</h2>
+
+                    <p class="project-path" title={projectRoot}>
+                        {projectRoot}
+                    </p>
+
+                    {#if mainScript}
+                        <div class="main-script">
+                            <span class="script-label">MAIN SCRIPT</span>
+
+                            <code>{mainScript}</code>
+                        </div>
+                    {/if}
+                {:else}
+                    <h2>Рабочее пространство готово</h2>
+
+                    <p class="project-path empty-project">
+                        Сейчас нет активного проекта. Инструменты Workspace
+                        доступны, а проектные операции появятся после его открытия.
+                    </p>
+                {/if}
+            </div>
+
+            <div class="overview-side">
+                {#if projectIsOpen}
+                    <div class="project-badge connected">
+                        <span></span>
+                        Проект открыт
+                    </div>
+
+                    <button
+                        type="button"
+                        class="text-action"
+                        onclick={() => openModule('project')}
+                    >
+                        Управление проектом
+
+                        <ChevronRight size={14} />
+                    </button>
+                {:else}
+                    <div class="project-badge disconnected">
+                        <span></span>
+                        Без проекта
+                    </div>
+
+                    <button
+                        type="button"
+                        class="text-action"
+                        onclick={() => openModule('project')}
+                    >
+                        Открыть Project Explorer
+
+                        <ChevronRight size={14} />
+                    </button>
+                {/if}
+            </div>
         </section>
 
-        <!-- ============================================================= -->
-        <!-- RECENT PROJECTS                                               -->
-        <!-- ============================================================= -->
+        <!-- ================================================================= -->
+        <!-- WORKSPACE METRICS                                                  -->
+        <!-- ================================================================= -->
 
-        {#if $recentProjects.length > 0}
-            <section class="recent-section">
+        <section class="metrics-grid">
+            <article class="metric-card">
+                <div class="metric-top">
+                    <span class="metric-label">ФАЙЛЫ ПРОЕКТА</span>
+
+                    <span class="metric-icon">
+                        <FolderOpen size={16} />
+                    </span>
+                </div>
+
+                <strong class="metric-value">
+                    {projectIsOpen ? projectTreeStats.files : '—'}
+                </strong>
+
+                <span class="metric-description">
+                    {projectIsOpen
+                        ? `${projectTreeStats.directories} папок в дереве проекта`
+                        : 'Нет данных активного проекта'}
+                </span>
+            </article>
+
+            <article class="metric-card">
+                <div class="metric-top">
+                    <span class="metric-label">GENERATED ARTIFACTS</span>
+
+                    <span class="metric-icon">
+                        <RefreshCw size={16} />
+                    </span>
+                </div>
+
+                <strong
+                    class="metric-value metric-status"
+                    class:success={artifactStatus.tone === 'success'}
+                    class:warning={artifactStatus.tone === 'warning'}
+                    class:danger={artifactStatus.tone === 'danger'}
+                >
+                    {artifactStatus.label}
+                </strong>
+
+                <span class="metric-description">
+                    {artifactStatus.description}
+                </span>
+            </article>
+
+            <article class="metric-card">
+                <div class="metric-top">
+                    <span class="metric-label">PAWN COMPILER</span>
+
+                    <span class="metric-icon">
+                        <Box size={16} />
+                    </span>
+                </div>
+
+                <strong
+                    class="metric-value metric-status"
+                    class:success={compileStatus.tone === 'success'}
+                    class:warning={compileStatus.tone === 'warning'}
+                    class:danger={compileStatus.tone === 'danger'}
+                >
+                    {compileStatus.label}
+                </strong>
+
+                <span class="metric-description">
+                    {compileStatus.description}
+                </span>
+            </article>
+
+            <article class="metric-card">
+                <div class="metric-top">
+                    <span class="metric-label">СОХРАНЕНИЕ</span>
+
+                    <span class="metric-icon">
+                        <Clock size={16} />
+                    </span>
+                </div>
+
+                <strong class="metric-value metric-save">
+                    {projectIsOpen ? 'PROJECT' : 'WORKSPACE'}
+                </strong>
+
+                <span class="metric-description" title={saveStatusLabel}>
+                    {saveStatusLabel}
+                </span>
+            </article>
+        </section>
+
+        <!-- ================================================================= -->
+        <!-- MAIN DASHBOARD CONTENT                                             -->
+        <!-- ================================================================= -->
+
+        <div class="dashboard-columns">
+
+            <!-- ============================================================= -->
+            <!-- TOOL LAUNCHER                                                  -->
+            <!-- ============================================================= -->
+
+            <section class="tools-section">
                 <div class="section-heading">
                     <div>
-                        <h2>Недавние проекты</h2>
+                        <span class="section-eyebrow">YOUR WORKSPACE</span>
+
+                        <h2>Инструменты</h2>
 
                         <p>
-                            Быстрый доступ к ранее открытым проектам.
+                            Открывай рабочие панели в отдельных вкладках Workspace.
                         </p>
                     </div>
 
-                    <div class="recent-controls">
-                        <button
-                            type="button"
-                            class="recent-control"
-                            onclick={toggleRecentSort}
-                            disabled={busy}
-                        >
-                            <ArrowUpDown size={13} />
-
-                            {sortBy === 'date' ? 'По дате' : 'По имени'}
-                        </button>
-
-                        <button
-                            type="button"
-                            class="recent-control clear"
-                            onclick={clearRecent}
-                            disabled={busy}
-                        >
-                            Очистить
-                        </button>
-                    </div>
+                    <span class="section-count">
+                        {WORKSPACE_NAV_GROUPS.reduce(
+                            (total, group) => total + group.items.length,
+                            0
+                        ) + 1}
+                        MODULES
+                    </span>
                 </div>
 
-                <div class="recent-list">
-                    {#each $recentProjects as item (item.root)}
-                        <button
-                            type="button"
-                            class="recent-item"
-                            onclick={() => openRecentProject(item.root)}
-                            disabled={busy}
-                            title={item.root}
-                        >
-                            <div class="recent-icon">
-                                <FolderOpen size={17} />
-                            </div>
+                {#each WORKSPACE_NAV_GROUPS as group (group.title)}
+                    <div class="tool-group">
+                        <div class="tool-group-heading">
+                            <span>{group.title}</span>
 
-                            <div class="recent-info">
-                                <strong>{item.name}</strong>
+                            <span class="group-line"></span>
 
-                                <span class="recent-path">
-                                    {item.root}
-                                </span>
+                            <span class="group-count">
+                                {group.items.length}
+                            </span>
+                        </div>
 
-                                <span class="recent-date">
-                                    <Clock size={11} />
+                        <div class="tool-grid">
+                            {#each group.items as item (item.id)}
+                                {@const ModuleIcon = item.icon}
 
-                                    {formatDate(item.openedAt)}
-                                </span>
-                            </div>
+                                <button
+                                    type="button"
+                                    class="tool-card"
+                                    onclick={() => openModule(item.id)}
+                                    title={`Открыть: ${item.label}`}
+                                >
+                                    <span class="tool-icon">
+                                        <ModuleIcon
+                                            size={19}
+                                            strokeWidth={1.8}
+                                        />
+                                    </span>
 
-                            <ChevronRight
-                                size={16}
-                                class="recent-chevron"
-                            />
-                        </button>
-                    {/each}
+                                    <span class="tool-copy">
+                                        <strong>{item.label}</strong>
+
+                                        <small>
+                                            {item.id === 'editor'
+                                                ? 'Pawn и Visual Scripting'
+                                                : item.id === 'compiler'
+                                                    ? 'Сборка и диагностика'
+                                                    : item.id === 'assets'
+                                                        ? 'Модели, текстуры и ресурсы'
+                                                        : item.id === 'map'
+                                                            ? 'Работа с игровой картой'
+                                                            : item.id === 'project'
+                                                                ? 'Файлы и структура проекта'
+                                                                : item.id === 'server'
+                                                                    ? 'Управление SA-MP сервером'
+                                                                    : item.id === 'cfg'
+                                                                        ? 'Конфигурация сервера'
+                                                                        : item.id === 'dialogs'
+                                                                            ? 'Редактор игровых диалогов'
+                                                                            : item.id === 'ui_builder'
+                                                                                ? 'TextDraw и интерфейс'
+                                                                                : item.id === 'accessories'
+                                                                                    ? 'Аксессуары персонажей'
+                                                                                    : 'Рабочий инструмент'}
+                                        </small>
+                                    </span>
+
+                                    {#if item.badge}
+                                        <span
+                                            class="tool-badge"
+                                            class:success={item.badgeTone === 'success'}
+                                            class:warning={item.badgeTone === 'warning'}
+                                        >
+                                            {item.badge}
+                                        </span>
+                                    {/if}
+
+                                    <ChevronRight
+                                        class="tool-chevron"
+                                        size={15}
+                                        strokeWidth={1.9}
+                                    />
+                                </button>
+                            {/each}
+                        </div>
+                    </div>
+                {/each}
+
+                <!-- SETTINGS -->
+
+                <div class="tool-group settings-group">
+                    <div class="tool-group-heading">
+                        <span>ПЕРСОНАЛИЗАЦИЯ</span>
+
+                        <span class="group-line"></span>
+                    </div>
+
+                    <button
+                        type="button"
+                        class="tool-card settings-card"
+                        onclick={() => openModule(WORKSPACE_SETTINGS_MODULE.id)}
+                    >
+                        <span class="tool-icon">
+                            <SettingsIcon size={19} strokeWidth={1.8} />
+                        </span>
+
+                        <span class="tool-copy">
+                            <strong>Настройки приложения</strong>
+
+                            <small>
+                                Темы, параметры редактора и конфигурация
+                            </small>
+                        </span>
+
+                        <ChevronRight
+                            class="tool-chevron"
+                            size={15}
+                            strokeWidth={1.9}
+                        />
+                    </button>
                 </div>
             </section>
-        {/if}
 
-        <!-- ============================================================= -->
-        <!-- ERROR MESSAGE                                                 -->
-        <!-- ============================================================= -->
+            <!-- ============================================================= -->
+            <!-- PROJECT HEALTH                                                 -->
+            <!-- ============================================================= -->
 
-        {#if error}
-            <div class="home-error" role="alert">
-                {error}
-            </div>
-        {/if}
+            <aside class="dashboard-sidebar">
 
-        <!-- ============================================================= -->
-        <!-- FOOTER                                                        -->
-        <!-- ============================================================= -->
+                <section class="health-panel">
+                    <div class="panel-heading">
+                        <div>
+                            <span class="section-eyebrow">PROJECT HEALTH</span>
 
-        <footer class="home-footer">
-            <span>Samp Engine</span>
+                            <h2>Состояние проекта</h2>
+                        </div>
 
-            <span>Rust · Tauri 2 · Svelte 5 · Vulkan</span>
+                        <span
+                            class="health-indicator"
+                            class:healthy={projectIsOpen && artifactStatus.tone === 'success'}
+                        ></span>
+                    </div>
 
-            <span>0.1.2</span>
+                    {#if projectIsOpen}
+                        <div class="health-row">
+                            <div class="health-row-copy">
+                                <strong>Generated Artifact Bundle</strong>
+
+                                <small>
+                                    Graph / Pawn Source / SourceMap
+                                </small>
+                            </div>
+
+                            <span
+                                class="health-state"
+                                class:success={artifactStatus.tone === 'success'}
+                                class:warning={artifactStatus.tone === 'warning'}
+                                class:danger={artifactStatus.tone === 'danger'}
+                            >
+                                {artifactStatus.label}
+                            </span>
+                        </div>
+
+                        <div class="health-divider"></div>
+
+                        <div class="health-row">
+                            <div class="health-row-copy">
+                                <strong>Последняя компиляция</strong>
+
+                                <small>
+                                    Результат Pawn Compiler
+                                </small>
+                            </div>
+
+                            <span
+                                class="health-state"
+                                class:success={compileStatus.tone === 'success'}
+                                class:warning={compileStatus.tone === 'warning'}
+                                class:danger={compileStatus.tone === 'danger'}
+                            >
+                                {compileStatus.label}
+                            </span>
+                        </div>
+
+                        <div class="health-divider"></div>
+
+                        <div class="health-row">
+                            <div class="health-row-copy">
+                                <strong>Структура проекта</strong>
+
+                                <small>
+                                    Индексированное дерево файлов
+                                </small>
+                            </div>
+
+                            <span class="health-value">
+                                {projectTreeStats.files + projectTreeStats.directories}
+                            </span>
+                        </div>
+
+                        <div class="health-divider"></div>
+
+                        <div class="health-row">
+                            <div class="health-row-copy">
+                                <strong>Последнее сохранение</strong>
+
+                                <small>
+                                    Состояние Project Store
+                                </small>
+                            </div>
+
+                            <span class="health-save">
+                                {saveStatusLabel}
+                            </span>
+                        </div>
+                    {:else}
+                        <div class="health-empty">
+                            <div class="empty-indicator"></div>
+
+                            <strong>Проект не подключён</strong>
+
+                            <p>
+                                Здесь появится информация о Generated Artifacts,
+                                компиляции и файлах после открытия проекта.
+                            </p>
+
+                            <button
+                                type="button"
+                                onclick={() => openModule('project')}
+                            >
+                                Project Explorer
+
+                                <ChevronRight size={14} />
+                            </button>
+                        </div>
+                    {/if}
+                </section>
+
+                <!-- ========================================================= -->
+                <!-- WORKSPACE NOTE                                             -->
+                <!-- ========================================================= -->
+
+                <section class="workspace-note">
+                    <div class="note-topline">
+                        <span class="note-mark"></span>
+
+                        <span>WORKSPACE SESSION</span>
+                    </div>
+
+                    <h3>Твоя рабочая среда</h3>
+
+                    <p>
+                        HomeScreen — центральная панель Workspace.
+                        Открывай инструменты, переключайся между вкладками
+                        и возвращайся сюда после закрытия всех вкладок.
+                    </p>
+
+                    <div class="note-footer">
+                        <span>SESSION READY</span>
+
+                        <span class="note-version">SAMP ENGINE</span>
+                    </div>
+                </section>
+
+            </aside>
+        </div>
+
+        <!-- ================================================================= -->
+        <!-- FOOTER                                                             -->
+        <!-- ================================================================= -->
+
+        <footer class="dashboard-footer">
+            <span>
+                <span class="footer-dot"></span>
+                WORKSPACE OPERATIONAL
+            </span>
+
+            <span>
+                {projectIsOpen ? projectName : 'Без активного проекта'}
+            </span>
         </footer>
-
     </div>
 </div>
 
 <style>
     /* =========================================================================
-       HOME SCREEN
+       DASHBOARD ROOT
        ========================================================================= */
 
-    .home-screen {
+    .home-dashboard {
         position: relative;
 
         display: block;
 
-        flex: 1 1 0;
-
         width: 100%;
+        height: 100%;
         min-width: 0;
         min-height: 0;
-        height: 100%;
 
         overflow: auto;
 
-        background:
-            radial-gradient(
-                ellipse at 50% -20%,
-                rgba(242, 138, 69, 0.055),
-                transparent 55%
-            ),
-            var(--bg);
+        background: var(--bg-primary);
+
+        scrollbar-width: thin;
+        scrollbar-color: var(--border-strong) transparent;
     }
 
-    .home-background {
-        position: absolute;
-
-        inset: 0;
-
-        pointer-events: none;
-
-        background-image:
-            linear-gradient(
-                rgba(255, 255, 255, 0.018) 1px,
-                transparent 1px
-            ),
-            linear-gradient(
-                90deg,
-                rgba(255, 255, 255, 0.018) 1px,
-                transparent 1px
-            );
-
-        background-size: 40px 40px;
-
-        mask-image:
-            linear-gradient(
-                to bottom,
-                black,
-                transparent 85%
-            );
-    }
-
-    .home-glow {
+    .dashboard-background {
         position: absolute;
 
         top: 0;
-        left: 50%;
+        left: 0;
+        right: 0;
 
-        width: min(700px, 85%);
-        height: 260px;
-
-        transform: translateX(-50%);
+        height: 390px;
 
         pointer-events: none;
 
         background:
             radial-gradient(
-                ellipse,
-                var(--accent-glow),
-                transparent 70%
+                ellipse at 12% 0%,
+                color-mix(in srgb, var(--accent-primary) 10%, transparent),
+                transparent 48%
+            ),
+            radial-gradient(
+                ellipse at 88% 8%,
+                color-mix(in srgb, var(--accent-primary) 5%, transparent),
+                transparent 42%
             );
 
-        opacity: 0.12;
+        opacity: 0.9;
     }
 
-    .home-content {
+    .dashboard-content {
         position: relative;
-        z-index: 1;
 
         display: flex;
         flex-direction: column;
 
-        gap: 29px;
+        width: min(1480px, 100%);
 
-        width: 100%;
-        max-width: 1240px;
+        min-height: 100%;
 
         margin: 0 auto;
 
-        padding: 38px 34px 26px;
+        padding: 31px 34px 22px;
+
+        gap: 23px;
     }
 
     /* =========================================================================
-       WELCOME HEADER
+       HEADER
        ========================================================================= */
 
-    .welcome-header {
+    .dashboard-header {
         display: flex;
-        flex-direction: column;
+        align-items: flex-end;
+        justify-content: space-between;
 
-        gap: 13px;
+        gap: 24px;
     }
 
-    .welcome-eyebrow {
+    .header-copy {
+        min-width: 0;
+    }
+
+    .header-eyebrow {
         display: flex;
         align-items: center;
 
         gap: 9px;
+
+        margin-bottom: 12px;
 
         color: var(--text-muted);
 
         font-size: 9px;
         font-weight: 800;
 
-        letter-spacing: 1.3px;
+        letter-spacing: 1.25px;
     }
 
-    .welcome-dot {
-        width: 7px;
-        height: 7px;
+    .eyebrow-line {
+        width: 20px;
+        height: 2px;
 
-        background: var(--accent);
+        border-radius: 2px;
 
-        border-radius: 50%;
+        background: var(--accent-primary);
 
-        box-shadow: 0 0 12px var(--accent-glow);
+        box-shadow: 0 0 10px var(--accent-glow);
     }
 
-    .welcome-title-row {
+    .dashboard-header h1 {
+        margin: 0;
+
+        color: var(--text-primary);
+
+        font-size: clamp(24px, 3vw, 33px);
+        font-weight: 750;
+
+        letter-spacing: -0.9px;
+        line-height: 1.16;
+    }
+
+    .dashboard-header p {
+        margin: 9px 0 0;
+
+        color: var(--text-secondary);
+
+        font-size: 12px;
+        line-height: 1.6;
+    }
+
+    .header-actions {
+        display: flex;
+        align-items: flex-end;
+
+        gap: 13px;
+        flex-shrink: 0;
+    }
+
+    .workspace-state {
         display: flex;
         align-items: center;
 
-        gap: 17px;
+        gap: 7px;
+
+        height: 34px;
+
+        padding: 0 10px;
+
+        color: var(--text-muted);
+
+        background: var(--bg-secondary);
+
+        border: 1px solid var(--border-color);
+        border-radius: 7px;
+
+        font-size: 8px;
+        font-weight: 800;
+
+        letter-spacing: 0.55px;
     }
 
-    .welcome-logo {
-        display: grid;
-        place-items: center;
+    .state-indicator,
+    .project-badge > span,
+    .footer-dot {
+        width: 7px;
+        height: 7px;
 
-        flex: 0 0 56px;
+        flex-shrink: 0;
 
-        width: 56px;
-        height: 56px;
+        border-radius: 50%;
+
+        background: var(--text-muted);
+    }
+
+    .state-indicator.online,
+    .project-badge.connected > span,
+    .footer-dot {
+        background: #42bd83;
+
+        box-shadow: 0 0 9px rgba(66, 189, 131, 0.35);
+    }
+
+    .primary-action {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+
+        gap: 9px;
+
+        min-width: 174px;
+        height: 36px;
+
+        padding: 0 12px;
 
         color: #14100c;
 
         background: var(--gradient-accent);
 
-        border-radius: 15px;
+        border: 1px solid transparent;
+        border-radius: 7px;
 
-        box-shadow: 0 7px 25px var(--accent-glow);
-    }
+        box-shadow: 0 4px 16px var(--accent-glow);
 
-    .welcome-logo span {
-        font-size: 29px;
-        font-weight: 850;
-    }
-
-    .welcome-title {
-        min-width: 0;
-    }
-
-    .welcome-title h1 {
-        color: var(--text);
-
-        font-size: 27px;
+        font-size: 11px;
         font-weight: 750;
 
-        letter-spacing: -0.5px;
+        transition:
+            transform 0.16s ease,
+            box-shadow 0.16s ease,
+            filter 0.16s ease;
     }
 
-    .welcome-title p {
-        margin-top: 4px;
+    .primary-action:hover {
+        transform: translateY(-1px);
 
-        color: var(--text-dim);
+        filter: brightness(1.05);
 
-        font-size: 12px;
-        line-height: 1.5;
+        box-shadow: 0 6px 21px var(--accent-glow);
     }
 
-    /* =========================================================================
-       SECTION HEADINGS
-       ========================================================================= */
-
-    .section-heading {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-
-        gap: 14px;
-
-        margin-bottom: 13px;
-    }
-
-    .section-heading h2 {
-        color: var(--text);
-
-        font-size: 14px;
-        font-weight: 700;
-    }
-
-    .section-heading p {
-        margin-top: 4px;
-
-        color: var(--text-muted);
-
-        font-size: 10.5px;
-    }
-
-    .section-eyebrow {
-        color: var(--text-muted);
-
-        font-size: 9px;
-        font-weight: 750;
-
-        letter-spacing: 0.85px;
+    .primary-action:active {
+        transform: translateY(0);
     }
 
     /* =========================================================================
@@ -888,362 +986,507 @@
        ========================================================================= */
 
     .project-overview {
+        position: relative;
+
         display: flex;
         align-items: center;
         justify-content: space-between;
 
-        gap: 20px;
+        min-height: 152px;
 
-        min-width: 0;
-
-        padding: 19px 21px;
-
-        background:
-            linear-gradient(
-                105deg,
-                rgba(242, 138, 69, 0.09),
-                transparent 65%
-            ),
-            var(--bg-panel);
-
-        border: 1px solid var(--border-soft);
-        border-radius: 12px;
-    }
-
-    .project-overview-main {
-        min-width: 0;
-    }
-
-    .project-status {
-        display: flex;
-        align-items: center;
-
-        gap: 7px;
-
-        margin-top: 10px;
-
-        color: var(--success);
-
-        font-size: 10px;
-        font-weight: 650;
-    }
-
-    .project-status.neutral {
-        color: var(--text-muted);
-    }
-
-    .project-status-dot {
-        width: 6px;
-        height: 6px;
-
-        background: currentColor;
-
-        border-radius: 50%;
-    }
-
-    .project-overview h2 {
-        margin-top: 7px;
-
-        color: var(--text);
-
-        font-size: 18px;
-        font-weight: 700;
-    }
-
-    .project-overview p {
-        margin-top: 6px;
-
-        color: var(--text-muted);
-
-        font-size: 10.5px;
-        line-height: 1.55;
-    }
-
-    .project-path {
-        max-width: 650px;
+        padding: 21px 24px;
 
         overflow: hidden;
 
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        background:
+            linear-gradient(
+                112deg,
+                color-mix(in srgb, var(--accent-primary) 8%, var(--bg-secondary)),
+                var(--bg-secondary) 55%
+            );
+
+        border: 1px solid var(--border-color);
+        border-radius: 12px;
+
+        box-shadow: 0 8px 26px rgba(0, 0, 0, 0.09);
     }
 
-    .project-overview-action {
-        flex-shrink: 0;
+    .project-overview::after {
+        position: absolute;
+
+        top: -105px;
+        right: 17%;
+
+        width: 270px;
+        height: 270px;
+
+        content: '';
+
+        border: 1px solid color-mix(in srgb, var(--accent-primary) 11%, transparent);
+        border-radius: 50%;
+
+        pointer-events: none;
     }
 
-    .continue-button {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
+    .overview-main {
+        position: relative;
+        z-index: 1;
 
-        gap: 9px;
-
-        min-height: 38px;
-
-        padding: 0 13px;
-
-        color: #14100c;
-
-        background: var(--gradient-accent);
-
-        border-radius: 7px;
-
-        font-size: 10.5px;
-        font-weight: 750;
-
-        transition:
-            transform 0.15s ease,
-            box-shadow 0.15s ease;
-    }
-
-    .continue-button:hover {
-        transform: translateY(-1px);
-
-        box-shadow: 0 5px 16px var(--accent-glow);
-    }
-
-    /* =========================================================================
-       PROJECT ACTIONS
-       ========================================================================= */
-
-    .project-actions {
         min-width: 0;
+        max-width: 75%;
     }
 
-    .project-action-grid {
-        display: grid;
-
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-
-        gap: 12px;
-    }
-
-    .action-card {
+    .overview-heading {
         display: flex;
-        flex-direction: column;
+        align-items: center;
 
-        min-width: 0;
-        min-height: 208px;
+        gap: 11px;
 
-        padding: 16px;
-
-        background: var(--bg-panel);
-
-        border: 1px solid var(--border-soft);
-        border-radius: 10px;
-
-        transition:
-            border-color 0.15s ease,
-            background 0.15s ease;
+        margin-bottom: 15px;
     }
 
-    .action-card:hover {
-        background: var(--bg-elevated);
-
-        border-color: var(--border);
-    }
-
-    .action-icon {
+    .overview-icon {
         display: grid;
         place-items: center;
 
         width: 37px;
         height: 37px;
 
-        color: var(--text-dim);
+        flex-shrink: 0;
 
-        background: var(--bg-elevated);
+        color: var(--accent-primary);
 
-        border: 1px solid var(--border-soft);
+        background: var(--accent-soft);
+
+        border: 1px solid color-mix(in srgb, var(--accent-primary) 18%, transparent);
         border-radius: 9px;
     }
 
-    .action-icon.primary {
-        color: #14100c;
-
-        background: var(--gradient-accent);
-
-        border-color: transparent;
-    }
-
-    .action-info {
+    .overview-heading > div:last-child {
         display: flex;
         flex-direction: column;
 
-        gap: 4px;
+        gap: 3px;
+    }
+
+    .section-eyebrow {
+        color: var(--accent-primary);
+
+        font-size: 8px;
+        font-weight: 850;
+
+        letter-spacing: 1.05px;
+    }
+
+    .overview-caption {
+        color: var(--text-muted);
+
+        font-size: 10px;
+    }
+
+    .project-overview h2 {
+        max-width: 100%;
+
+        margin: 0;
+
+        overflow: hidden;
+
+        color: var(--text-primary);
+
+        font-size: 20px;
+        font-weight: 750;
+
+        letter-spacing: -0.45px;
+
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .project-path {
+        max-width: 100%;
+
+        margin: 7px 0 0;
+
+        overflow: hidden;
+
+        color: var(--text-muted);
+
+        font-family: var(--font-mono, monospace);
+        font-size: 10px;
+
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .empty-project {
+        max-width: 650px;
+
+        white-space: normal;
+
+        line-height: 1.6;
+    }
+
+    .main-script {
+        display: flex;
+        align-items: center;
+
+        gap: 9px;
 
         margin-top: 12px;
     }
 
-    .action-info strong {
-        color: var(--text);
-
-        font-size: 12px;
-        font-weight: 700;
-    }
-
-    .action-info span {
+    .script-label {
         color: var(--text-muted);
 
-        font-size: 10px;
+        font-size: 8px;
+        font-weight: 800;
+
+        letter-spacing: 0.65px;
     }
 
-    .project-name-input {
+    .main-script code {
+        max-width: min(520px, 55vw);
+
+        overflow: hidden;
+
+        color: var(--text-secondary);
+
+        font-size: 10px;
+
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .overview-side {
+        position: relative;
+        z-index: 1;
+
+        display: flex;
+        flex-direction: column;
+        align-items: flex-end;
+
+        gap: 16px;
+
+        flex-shrink: 0;
+    }
+
+    .project-badge {
+        display: flex;
+        align-items: center;
+
+        gap: 7px;
+
+        min-height: 26px;
+
+        padding: 0 9px;
+
+        border-radius: 6px;
+
+        font-size: 9px;
+        font-weight: 750;
+    }
+
+    .project-badge.connected {
+        color: #64d49b;
+
+        background: rgba(66, 189, 131, 0.09);
+
+        border: 1px solid rgba(66, 189, 131, 0.18);
+    }
+
+    .project-badge.disconnected {
+        color: var(--text-muted);
+
+        background: var(--bg-elevated);
+
+        border: 1px solid var(--border-color);
+    }
+
+    .text-action {
+        display: flex;
+        align-items: center;
+
+        gap: 6px;
+
+        padding: 6px 0;
+
+        color: var(--accent-primary);
+
+        background: transparent;
+
+        font-size: 10px;
+        font-weight: 700;
+
+        transition: gap 0.15s ease;
+    }
+
+    .text-action:hover {
+        gap: 10px;
+    }
+
+    /* =========================================================================
+       METRICS
+       ========================================================================= */
+
+    .metrics-grid {
+        display: grid;
+
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+
+        gap: 11px;
+    }
+
+    .metric-card {
         display: flex;
         flex-direction: column;
 
-        gap: 5px;
+        min-width: 0;
+        min-height: 112px;
 
-        margin-top: 13px;
+        padding: 14px 15px;
+
+        background: var(--bg-secondary);
+
+        border: 1px solid var(--border-color);
+        border-radius: 9px;
+
+        transition:
+            border-color 0.15s ease,
+            transform 0.15s ease;
     }
 
-    .project-name-input span {
-        color: var(--text-muted);
+    .metric-card:hover {
+        transform: translateY(-2px);
 
-        font-size: 9px;
-        font-weight: 650;
+        border-color: var(--border-strong);
     }
 
-    .project-name-input input {
-        width: 100%;
-
-        padding: 7px 9px;
-
-        color: var(--text);
-
-        background: var(--bg);
-
-        border: 1px solid var(--border);
-        border-radius: 6px;
-
-        font-size: 11px;
-    }
-
-    .action-description {
-        margin-top: 15px;
-
-        color: var(--text-muted);
-
-        font-size: 10.5px;
-        line-height: 1.6;
-    }
-
-    .action-button {
+    .metric-top {
         display: flex;
         align-items: center;
         justify-content: space-between;
 
-        gap: 8px;
-
-        width: 100%;
-        min-height: 32px;
-
-        margin-top: auto;
-        padding: 0 10px;
-
-        color: var(--text-dim);
-
-        background: var(--bg-elevated);
-
-        border: 1px solid var(--border);
-        border-radius: 6px;
-
-        font-size: 10px;
-        font-weight: 650;
+        gap: 9px;
     }
 
-    .action-button.primary {
-        margin-top: 10px;
+    .metric-label {
+        color: var(--text-muted);
 
-        color: var(--accent);
+        font-size: 8px;
+        font-weight: 850;
+
+        letter-spacing: 0.6px;
+    }
+
+    .metric-icon {
+        display: grid;
+        place-items: center;
+
+        width: 27px;
+        height: 27px;
+
+        flex-shrink: 0;
+
+        color: var(--accent-primary);
 
         background: var(--accent-soft);
 
-        border-color: rgba(242, 138, 69, 0.2);
+        border-radius: 7px;
     }
 
-    .action-button:hover:not(:disabled) {
-        color: var(--text);
+    .metric-value {
+        display: block;
 
-        border-color: var(--accent);
+        margin-top: 9px;
+
+        overflow: hidden;
+
+        color: var(--text-primary);
+
+        font-size: 21px;
+        font-weight: 750;
+
+        letter-spacing: -0.5px;
+
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
 
-    .action-button:disabled {
-        opacity: 0.5;
-        cursor: not-allowed;
+    .metric-status {
+        font-size: 14px;
+        letter-spacing: -0.2px;
+    }
+
+    .metric-status.success {
+        color: #55c98c;
+    }
+
+    .metric-status.warning {
+        color: #e2b45e;
+    }
+
+    .metric-status.danger {
+        color: #e67878;
+    }
+
+    .metric-save {
+        font-size: 16px;
+    }
+
+    .metric-description {
+        display: block;
+
+        margin-top: 5px;
+
+        overflow: hidden;
+
+        color: var(--text-muted);
+
+        font-size: 9px;
+        line-height: 1.45;
+
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
 
     /* =========================================================================
-       WORKSPACE MODULES
+       DASHBOARD COLUMNS
        ========================================================================= */
 
-    .modules-section {
-        display: flex;
-        flex-direction: column;
+    .dashboard-columns {
+        display: grid;
 
-        gap: 17px;
+        grid-template-columns: minmax(0, 1.55fr) minmax(270px, 0.82fr);
 
+        align-items: start;
+
+        gap: 20px;
+    }
+
+    .tools-section,
+    .dashboard-sidebar {
         min-width: 0;
     }
 
-    .module-count {
-        flex-shrink: 0;
-
-        padding: 5px 8px;
-
-        color: var(--text-muted);
-
-        background: var(--bg-panel);
-
-        border: 1px solid var(--border-soft);
-        border-radius: 6px;
-
-        font-size: 9px;
-        font-weight: 650;
-    }
-
-    .module-group {
+    .tools-section {
         display: flex;
         flex-direction: column;
 
-        gap: 8px;
+        gap: 20px;
     }
 
-    .module-group-heading {
-        color: var(--text-muted);
+    .section-heading {
+        display: flex;
+        align-items: flex-end;
+        justify-content: space-between;
 
-        font-size: 9px;
+        gap: 12px;
+
+        margin-bottom: 2px;
+    }
+
+    .section-heading h2 {
+        margin: 5px 0 0;
+
+        color: var(--text-primary);
+
+        font-size: 17px;
         font-weight: 750;
 
-        letter-spacing: 0.65px;
-        text-transform: uppercase;
+        letter-spacing: -0.3px;
     }
 
-    .module-grid {
-        display: grid;
+    .section-heading p {
+        margin: 5px 0 0;
 
-        grid-template-columns: repeat(3, minmax(0, 1fr));
+        color: var(--text-muted);
 
-        gap: 8px;
+        font-size: 10px;
+        line-height: 1.5;
     }
 
-    .module-card {
+    .section-count {
+        padding: 5px 7px;
+
+        color: var(--text-muted);
+
+        background: var(--bg-secondary);
+
+        border: 1px solid var(--border-color);
+        border-radius: 5px;
+
+        font-size: 8px;
+        font-weight: 800;
+
+        letter-spacing: 0.5px;
+    }
+
+    /* =========================================================================
+       TOOL GROUPS
+       ========================================================================= */
+
+    .tool-group {
+        display: flex;
+        flex-direction: column;
+
+        gap: 9px;
+    }
+
+    .tool-group-heading {
         display: flex;
         align-items: center;
 
-        gap: 10px;
+        gap: 9px;
+
+        color: var(--text-muted);
+
+        font-size: 8px;
+        font-weight: 850;
+
+        letter-spacing: 0.85px;
+    }
+
+    .group-line {
+        height: 1px;
+
+        flex: 1;
+
+        background: var(--border-color);
+    }
+
+    .group-count {
+        color: var(--text-muted);
+
+        font-size: 8px;
+        font-weight: 700;
+
+        font-variant-numeric: tabular-nums;
+    }
+
+    .tool-grid {
+        display: grid;
+
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+
+        gap: 8px;
+    }
+
+    .tool-card {
+        display: flex;
+        align-items: center;
 
         min-width: 0;
-        min-height: 58px;
+        min-height: 62px;
 
-        padding: 9px 10px;
+        gap: 11px;
 
-        color: var(--text);
+        padding: 10px 11px;
 
-        background: var(--bg-panel);
+        color: var(--text-primary);
 
-        border: 1px solid var(--border-soft);
+        background: var(--bg-secondary);
+
+        border: 1px solid var(--border-color);
         border-radius: 8px;
 
         text-align: left;
@@ -1251,457 +1494,629 @@
         transition:
             background 0.15s ease,
             border-color 0.15s ease,
-            transform 0.15s ease;
+            transform 0.15s ease,
+            box-shadow 0.15s ease;
     }
 
-    .module-card:hover {
+    .tool-card:hover {
         transform: translateY(-1px);
 
         background: var(--bg-elevated);
 
-        border-color: var(--border);
+        border-color: color-mix(in srgb, var(--accent-primary) 43%, var(--border-color));
+
+        box-shadow: 0 5px 15px rgba(0, 0, 0, 0.08);
     }
 
-    .module-card-icon {
+    .tool-card:focus-visible,
+    .primary-action:focus-visible,
+    .text-action:focus-visible,
+    .health-empty button:focus-visible {
+        outline: 2px solid var(--accent-primary);
+        outline-offset: 2px;
+    }
+
+    .tool-icon {
         display: grid;
         place-items: center;
 
-        flex: 0 0 34px;
+        width: 38px;
+        height: 38px;
 
-        width: 34px;
-        height: 34px;
+        flex-shrink: 0;
 
-        color: var(--accent);
+        color: var(--accent-primary);
 
         background: var(--accent-soft);
 
-        border: 1px solid rgba(242, 138, 69, 0.1);
-        border-radius: 7px;
+        border: 1px solid color-mix(in srgb, var(--accent-primary) 13%, transparent);
+        border-radius: 8px;
+
+        transition:
+            background 0.15s ease,
+            color 0.15s ease;
     }
 
-    .module-card-info {
+    .tool-card:hover .tool-icon {
+        color: var(--text-primary);
+
+        background: color-mix(in srgb, var(--accent-primary) 19%, var(--bg-elevated));
+    }
+
+    .tool-copy {
         display: flex;
         flex-direction: column;
 
-        flex: 1;
-
         min-width: 0;
+        flex: 1;
 
         gap: 4px;
     }
 
-    .module-card-info strong {
+    .tool-copy strong {
         overflow: hidden;
 
-        color: var(--text);
+        color: var(--text-primary);
 
-        font-size: 10.5px;
-        font-weight: 650;
+        font-size: 10px;
+        font-weight: 750;
 
         text-overflow: ellipsis;
         white-space: nowrap;
     }
 
-    .module-card-info span {
+    .tool-copy small {
         overflow: hidden;
 
         color: var(--text-muted);
 
         font-size: 9px;
+        line-height: 1.35;
 
         text-overflow: ellipsis;
         white-space: nowrap;
     }
 
-    .module-badge {
+    .tool-badge {
         flex-shrink: 0;
 
-        padding: 3px 5px;
+        padding: 4px 5px;
 
-        color: var(--text-muted);
-
-        background: var(--bg-elevated);
-
-        border: 1px solid var(--border-soft);
         border-radius: 4px;
 
-        font-size: 8px;
-        font-weight: 800;
+        font-size: 7px;
+        font-weight: 850;
+
+        letter-spacing: 0.45px;
     }
 
-    .module-badge.success {
-        color: var(--success);
+    .tool-badge.success {
+        color: #63d49c;
+
+        background: rgba(66, 189, 131, 0.1);
     }
 
-    .module-badge.warning {
-        color: var(--warning);
+    .tool-badge.warning {
+        color: #e1b45e;
+
+        background: rgba(226, 180, 94, 0.11);
     }
 
-    :global(.module-chevron) {
+    .tool-chevron {
         flex-shrink: 0;
 
         color: var(--text-muted);
 
+        opacity: 0.55;
+
         transition:
+            color 0.15s ease,
             transform 0.15s ease,
-            color 0.15s ease;
+            opacity 0.15s ease;
     }
 
-    .module-card:hover :global(.module-chevron) {
-        color: var(--accent);
-
+    .tool-card:hover .tool-chevron {
         transform: translateX(2px);
+
+        color: var(--accent-primary);
+
+        opacity: 1;
+    }
+
+    .settings-group {
+        margin-top: 1px;
     }
 
     .settings-card {
         width: 100%;
-
-        margin-top: 2px;
     }
 
     /* =========================================================================
-       RECENT PROJECTS
+       PROJECT HEALTH PANEL
        ========================================================================= */
 
-    .recent-section {
+    .dashboard-sidebar {
         display: flex;
         flex-direction: column;
 
-        min-width: 0;
+        gap: 13px;
     }
 
-    .recent-controls {
+    .health-panel {
+        padding: 16px;
+
+        background: var(--bg-secondary);
+
+        border: 1px solid var(--border-color);
+        border-radius: 10px;
+    }
+
+    .panel-heading {
         display: flex;
         align-items: center;
-
-        gap: 6px;
-    }
-
-    .recent-control {
-        display: inline-flex;
-        align-items: center;
-
-        gap: 5px;
-
-        min-height: 27px;
-
-        padding: 0 8px;
-
-        color: var(--text-dim);
-
-        background: var(--bg-panel);
-
-        border: 1px solid var(--border);
-        border-radius: 6px;
-
-        font-size: 9px;
-    }
-
-    .recent-control:hover:not(:disabled) {
-        color: var(--text);
-
-        border-color: var(--accent);
-    }
-
-    .recent-control.clear:hover:not(:disabled) {
-        color: var(--danger);
-
-        border-color: var(--danger);
-    }
-
-    .recent-list {
-        display: grid;
-
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-
-        gap: 7px;
-    }
-
-    .recent-item {
-        display: flex;
-        align-items: center;
+        justify-content: space-between;
 
         gap: 10px;
 
-        min-width: 0;
-
-        padding: 10px;
-
-        background: var(--bg-panel);
-
-        border: 1px solid var(--border-soft);
-        border-radius: 8px;
-
-        text-align: left;
+        margin-bottom: 17px;
     }
 
-    .recent-item:hover:not(:disabled) {
-        background: var(--bg-elevated);
+    .panel-heading h2 {
+        margin: 5px 0 0;
 
-        border-color: var(--border);
+        color: var(--text-primary);
+
+        font-size: 14px;
+        font-weight: 750;
     }
 
-    .recent-item:disabled {
-        opacity: 0.5;
-        cursor: not-allowed;
-    }
+    .health-indicator {
+        width: 9px;
+        height: 9px;
 
-    .recent-icon {
-        display: grid;
-        place-items: center;
-
-        flex: 0 0 32px;
-
-        width: 32px;
-        height: 32px;
-
-        color: var(--accent);
-
-        background: var(--accent-soft);
-
-        border-radius: 7px;
-    }
-
-    .recent-info {
-        display: flex;
-        flex-direction: column;
-
-        flex: 1;
-
-        min-width: 0;
-
-        gap: 4px;
-    }
-
-    .recent-info strong {
-        overflow: hidden;
-
-        color: var(--text);
-
-        font-size: 10.5px;
-        font-weight: 650;
-
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-
-    .recent-path {
-        overflow: hidden;
-
-        color: var(--text-muted);
-
-        font-family: var(--font-mono);
-        font-size: 8px;
-
-        text-overflow: ellipsis;
-        white-space: nowrap;
-    }
-
-    .recent-date {
-        display: inline-flex;
-        align-items: center;
-
-        gap: 5px;
-
-        color: var(--text-muted);
-
-        font-size: 9px;
-    }
-
-    :global(.recent-chevron) {
         flex-shrink: 0;
 
-        color: var(--text-muted);
+        background: var(--text-muted);
+
+        border-radius: 50%;
     }
 
-    /* =========================================================================
-       RECOVERY
-       ========================================================================= */
+    .health-indicator.healthy {
+        background: #42bd83;
 
-    .recovery-panel {
-        display: flex;
-        align-items: flex-start;
-
-        gap: 12px;
-
-        padding: 14px;
-
-        background: rgba(229, 72, 77, 0.07);
-
-        border: 1px solid rgba(229, 72, 77, 0.25);
-        border-radius: 9px;
+        box-shadow: 0 0 10px rgba(66, 189, 131, 0.45);
     }
 
-    .recovery-icon {
-        display: grid;
-        place-items: center;
-
-        flex: 0 0 32px;
-
-        width: 32px;
-        height: 32px;
-
-        color: #ffaaa7;
-
-        background: rgba(229, 72, 77, 0.12);
-
-        border-radius: 7px;
-    }
-
-    .recovery-content {
-        display: flex;
-        flex-direction: column;
-
-        min-width: 0;
-
-        gap: 7px;
-    }
-
-    .recovery-content strong {
-        color: #ffaaa7;
-
-        font-size: 11px;
-    }
-
-    .recovery-content code {
-        overflow-wrap: anywhere;
-
-        color: var(--text);
-
-        font-size: 9px;
-    }
-
-    .recovery-content p {
-        color: var(--text-muted);
-
-        font-size: 10px;
-    }
-
-    .recovery-actions {
-        display: flex;
-        flex-wrap: wrap;
-
-        gap: 7px;
-
-        margin-top: 3px;
-    }
-
-    .recovery-actions button {
-        min-height: 27px;
-
-        padding: 0 9px;
-
-        color: #fff;
-
-        background: rgba(229, 72, 77, 0.65);
-
-        border-radius: 5px;
-
-        font-size: 9px;
-        font-weight: 650;
-    }
-
-    .recovery-actions .recovery-forget {
-        color: var(--text-dim);
-
-        background: var(--bg-panel);
-
-        border: 1px solid var(--border);
-    }
-
-    /* =========================================================================
-       ERRORS / FOOTER
-       ========================================================================= */
-
-    .home-error {
-        padding: 10px 12px;
-
-        color: #ffaaa7;
-
-        background: rgba(229, 72, 77, 0.08);
-
-        border: 1px solid rgba(229, 72, 77, 0.22);
-        border-radius: 7px;
-
-        font-size: 10px;
-
-        overflow-wrap: anywhere;
-    }
-
-    .home-footer {
+    .health-row {
         display: flex;
         align-items: center;
         justify-content: space-between;
 
         gap: 12px;
 
+        min-width: 0;
+
+        padding: 4px 0;
+    }
+
+    .health-row-copy {
+        display: flex;
+        flex-direction: column;
+
+        min-width: 0;
+
+        gap: 4px;
+    }
+
+    .health-row-copy strong {
+        color: var(--text-primary);
+
+        font-size: 10px;
+        font-weight: 700;
+    }
+
+    .health-row-copy small {
+        color: var(--text-muted);
+
+        font-size: 8px;
+        line-height: 1.4;
+    }
+
+    .health-state {
+        max-width: 115px;
+
+        flex-shrink: 0;
+
+        overflow: hidden;
+
+        color: var(--text-muted);
+
+        font-size: 8px;
+        font-weight: 800;
+
+        text-align: right;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .health-state.success {
+        color: #55c98c;
+    }
+
+    .health-state.warning {
+        color: #e2b45e;
+    }
+
+    .health-state.danger {
+        color: #e67878;
+    }
+
+    .health-value {
+        color: var(--text-primary);
+
+        font-size: 12px;
+        font-weight: 800;
+
+        font-variant-numeric: tabular-nums;
+    }
+
+    .health-save {
+        max-width: 110px;
+
+        overflow: hidden;
+
+        color: var(--text-secondary);
+
+        font-size: 8px;
+
+        text-align: right;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .health-divider {
+        height: 1px;
+
+        margin: 10px 0;
+
+        background: var(--border-color);
+    }
+
+    .health-empty {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+
+        padding: 9px 0 2px;
+
+        gap: 10px;
+    }
+
+    .empty-indicator {
+        width: 28px;
+        height: 3px;
+
+        border-radius: 3px;
+
+        background: var(--border-strong);
+    }
+
+    .health-empty strong {
+        color: var(--text-primary);
+
+        font-size: 11px;
+        font-weight: 750;
+    }
+
+    .health-empty p {
+        margin: 0;
+
+        color: var(--text-muted);
+
+        font-size: 9px;
+        line-height: 1.6;
+    }
+
+    .health-empty button {
+        display: flex;
+        align-items: center;
+
+        gap: 6px;
+
+        margin-top: 3px;
+        padding: 7px 9px;
+
+        color: var(--accent-primary);
+
+        background: var(--accent-soft);
+
+        border: 1px solid color-mix(in srgb, var(--accent-primary) 17%, transparent);
+        border-radius: 6px;
+
+        font-size: 9px;
+        font-weight: 750;
+    }
+
+    .health-empty button:hover {
+        background: color-mix(in srgb, var(--accent-primary) 16%, var(--bg-elevated));
+    }
+
+    /* =========================================================================
+       WORKSPACE NOTE
+       ========================================================================= */
+
+    .workspace-note {
+        position: relative;
+
+        display: flex;
+        flex-direction: column;
+
+        min-height: 176px;
+
+        padding: 17px;
+
+        overflow: hidden;
+
+        background:
+            linear-gradient(
+                145deg,
+                color-mix(in srgb, var(--accent-primary) 9%, var(--bg-secondary)),
+                var(--bg-secondary) 66%
+            );
+
+        border: 1px solid color-mix(in srgb, var(--accent-primary) 18%, var(--border-color));
+        border-radius: 10px;
+    }
+
+    .workspace-note::after {
+        position: absolute;
+
+        right: -32px;
+        bottom: -72px;
+
+        width: 160px;
+        height: 160px;
+
+        content: '';
+
+        border: 1px solid color-mix(in srgb, var(--accent-primary) 13%, transparent);
+        border-radius: 50%;
+
+        pointer-events: none;
+    }
+
+    .note-topline {
+        display: flex;
+        align-items: center;
+
+        gap: 7px;
+
+        color: var(--text-muted);
+
+        font-size: 8px;
+        font-weight: 850;
+
+        letter-spacing: 0.75px;
+    }
+
+    .note-mark {
+        width: 6px;
+        height: 6px;
+
+        background: var(--accent-primary);
+
+        border-radius: 2px;
+
+        box-shadow: 0 0 9px var(--accent-glow);
+    }
+
+    .workspace-note h3 {
+        margin: 17px 0 7px;
+
+        color: var(--text-primary);
+
+        font-size: 14px;
+        font-weight: 750;
+    }
+
+    .workspace-note p {
+        max-width: 340px;
+
+        margin: 0;
+
+        color: var(--text-secondary);
+
+        font-size: 9px;
+        line-height: 1.65;
+    }
+
+    .note-footer {
+        position: relative;
+        z-index: 1;
+
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+
+        gap: 10px;
+
+        margin-top: auto;
+        padding-top: 18px;
+
+        color: var(--text-muted);
+
+        font-size: 7px;
+        font-weight: 850;
+
+        letter-spacing: 0.75px;
+    }
+
+    .note-version {
+        color: var(--accent-primary);
+    }
+
+    /* =========================================================================
+       FOOTER
+       ========================================================================= */
+
+    .dashboard-footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+
+        gap: 12px;
+
+        margin-top: auto;
         padding-top: 13px;
 
         color: var(--text-muted);
 
-        border-top: 1px solid var(--border-soft);
+        border-top: 1px solid var(--border-color);
 
-        font-size: 9px;
+        font-size: 8px;
+        font-weight: 750;
+
+        letter-spacing: 0.55px;
+    }
+
+    .dashboard-footer > span:first-child {
+        display: flex;
+        align-items: center;
+
+        gap: 7px;
+    }
+
+    .dashboard-footer > span:last-child {
+        max-width: 45%;
+
+        overflow: hidden;
+
+        font-weight: 550;
+
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
 
     /* =========================================================================
        RESPONSIVE
        ========================================================================= */
 
-    @media (max-width: 1050px) {
-        .module-grid {
+    @media (max-width: 1120px) {
+        .dashboard-content {
+            padding: 25px 22px 18px;
+        }
+
+        .dashboard-columns {
+            grid-template-columns: minmax(0, 1.3fr) minmax(245px, 0.8fr);
+            gap: 14px;
+        }
+
+        .tool-grid {
+            grid-template-columns: 1fr;
+        }
+
+        .metrics-grid {
             grid-template-columns: repeat(2, minmax(0, 1fr));
         }
     }
 
-    @media (max-width: 760px) {
-        .home-content {
-            gap: 22px;
-            padding: 25px 18px;
+    @media (max-width: 780px) {
+        .dashboard-content {
+            gap: 17px;
+            padding: 20px 15px 15px;
         }
 
-        .project-action-grid {
-            grid-template-columns: 1fr;
-        }
-
-        .project-overview {
+        .dashboard-header {
             align-items: flex-start;
             flex-direction: column;
         }
 
-        .project-overview-action {
+        .header-actions {
             width: 100%;
+
+            align-items: center;
+            justify-content: space-between;
         }
 
-        .continue-button {
-            width: 100%;
-        }
-
-        .recent-list {
+        .dashboard-columns {
             grid-template-columns: 1fr;
+        }
+
+        .tool-grid {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+
+        .dashboard-sidebar {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            align-items: stretch;
         }
     }
 
-    @media (max-width: 520px) {
-        .module-grid {
+    @media (max-width: 540px) {
+        .project-overview {
+            align-items: flex-start;
+            flex-direction: column;
+
+            gap: 17px;
+
+            padding: 17px;
+        }
+
+        .overview-main {
+            max-width: 100%;
+        }
+
+        .overview-side {
+            width: 100%;
+
+            align-items: flex-start;
+            flex-direction: row;
+            justify-content: space-between;
+        }
+
+        .tool-grid,
+        .metrics-grid,
+        .dashboard-sidebar {
             grid-template-columns: 1fr;
         }
 
-        .welcome-title h1 {
-            font-size: 22px;
+        .workspace-state {
+            display: none;
         }
 
-        .welcome-title p {
-            font-size: 10px;
+        .header-actions {
+            justify-content: flex-end;
         }
 
-        .home-footer {
-            flex-wrap: wrap;
+        .main-script code {
+            max-width: 55vw;
         }
 
-        .section-heading {
+        .dashboard-footer {
             align-items: flex-start;
             flex-direction: column;
+        }
+
+        .dashboard-footer > span:last-child {
+            max-width: 100%;
+        }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .primary-action,
+        .metric-card,
+        .tool-card,
+        .tool-icon,
+        .tool-chevron,
+        .text-action {
+            transition-duration: 0.01ms;
+        }
+
+        .primary-action:hover,
+        .metric-card:hover,
+        .tool-card:hover {
+            transform: none;
         }
     }
 </style>
