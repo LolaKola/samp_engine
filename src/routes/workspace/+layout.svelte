@@ -40,9 +40,19 @@
         findWorkspaceModule(active)
     );
 
+    let isHomeScreen = $derived(
+        workspaceLayoutState.openTabs.length === 0
+    );
+
+    let workspaceTitle = $derived(
+        isHomeScreen
+            ? 'Главная'
+            : activeDefinition.label
+    );
+
     // Название текущего режима редактора.
     let modeLabel = $derived(
-        active === 'editor'
+        !isHomeScreen && active === 'editor'
             ? mode === 'visual'
                 ? 'VISUAL GRAPH'
                 : mode === 'pawn'
@@ -281,7 +291,7 @@
             <span class="status-divider"></span>
 
             <span class="module-name">
-                {activeDefinition.label}
+                {workspaceTitle}
             </span>
 
             {#if modeLabel}

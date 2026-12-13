@@ -1,10 +1,8 @@
 
 <script lang="ts">
     import '../app.css';
-    import { get } from 'svelte/store';
 
     import {
-        workspaceLayoutState,
         initializeWorkspaceLayout
     } from '$lib/stores/workspace-layout.svelte';
 
@@ -18,8 +16,7 @@
 
     import {
         flushProjectForApplicationExit,
-        restoreActiveProject,
-        projectRecovery
+        restoreActiveProject
     } from '$lib/stores/project';
 
     import TitleBar from '$lib/components/TitleBar.svelte';
@@ -102,25 +99,13 @@
         // Восстанавливаем последний активный проект.
         startupRestorePromise = restoreActiveProject()
             .then(async (info) => {
-                // =============================================================
-                // RESTORE LAST WORKSPACE SESSION
-                // =============================================================
+                // После восстановления проекта или отсутствия проекта
+                // открываем Workspace.
+                //
+                // Если сохранённых вкладок нет, Workspace покажет HomeScreen.
+                // Если вкладки есть, восстановится последняя рабочая сессия.
 
-                // В Workspace возвращаемся только тогда, когда пользователь
-                // действительно оставил открытые вкладки в предыдущем сеансе.
-                const hasSavedTabs =
-                    workspaceLayoutState.openTabs.length > 0;
-
-                // Если предыдущий проект недоступен, StartScreen должен
-                // показать пользователю возможность восстановления.
-                const hasProjectRecoveryError =
-                    get(projectRecovery) !== null;
-
-                if (
-                    hasSavedTabs &&
-                    !hasProjectRecoveryError &&
-                    !disposed
-                ) {
+                if (!disposed) {
                     await goto('/workspace');
                 }
 
@@ -131,6 +116,12 @@
                     'Не удалось выполнить восстановление проекта:',
                     error
                 );
+
+                // Даже при ошибке восстановления проекта
+                // открываем HomeScreen с сообщением о проблеме.
+                if (!disposed) {
+                    await goto('/workspace');
+                }
 
                 return null;
             });

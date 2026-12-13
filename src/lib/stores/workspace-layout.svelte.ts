@@ -486,8 +486,12 @@ export function initializeWorkspaceLayout(): void {
     // RESTORE ACTIVE WORKSPACE
     // =====================================================================
 
-    // Если открытые вкладки существуют, восстанавливаем последнюю активную.
-    // Если список пуст, оставляем приложение в состоянии главного меню.
+    // Восстанавливаем активный модуль только тогда,
+    // когда сохранён хотя бы один открытый документ.
+    //
+    // Пустой список означает HomeScreen.
+    // Не устанавливаем activeModule в этом состоянии,
+    // чтобы не провоцировать автоматическое открытие Editor.
     if (workspaceLayoutState.openTabs.length > 0) {
         const restoredActiveTab =
             workspaceLayoutState.openTabs.includes(
@@ -501,11 +505,8 @@ export function initializeWorkspaceLayout(): void {
         activeModule.set(restoredActiveTab);
     }
 
-    // Режим редактора сохраняется независимо от наличия вкладок.
+    // Режим редактора сохраняем даже при отображении HomeScreen.
     editorModeStore.set(workspaceLayoutState.editorMode);
-
-    // Синхронизируем существующие Application Stores.
-    activeModule.set(workspaceLayoutState.activeTab);
 
     workspaceLayoutState.initialized = true;
 
@@ -587,10 +588,10 @@ export function syncWorkspaceActiveModule(id: ModuleId): void {
  * - при закрытии обычной вкладки активируется соседняя;
  * - порядок оставшихся вкладок сохраняется;
  * - последняя вкладка также может быть закрыта;
- * - пустой список означает переход в главное меню.
+ * - пустой список переводит центральную область на HomeScreen.
  *
- * При закрытии последней вкладки activeModule не меняем:
- * Workspace будет размонтирован переходом на маршрут '/'.
+ * При закрытии последней вкладки activeModule не изменяем:
+ * сохранённый activeTab остаётся последним использованным модулем.
  */
 export function closeWorkspaceTab(id: ModuleId): void {
     const currentTabs = workspaceLayoutState.openTabs;
@@ -607,7 +608,6 @@ export function closeWorkspaceTab(id: ModuleId): void {
 
     workspaceLayoutState.openTabs = nextTabs;
 
-    // Если активная вкладка закрыта — выбираем соседнюю.
     if (workspaceLayoutState.activeTab === id) {
         if (nextTabs.length > 0) {
             // Предпочитаем предыдущую вкладку.
@@ -624,10 +624,10 @@ export function closeWorkspaceTab(id: ModuleId): void {
             activeModule.set(nextActiveTab);
         }
 
-        // Если список пуст — оставляем последнее значение activeTab.
+        // При пустом списке сохраняем последнее значение activeTab.
     }
 
-    // Сохраняем даже пустой список вкладок.
+    // Обязательно сохраняем пустой список.
     persistWorkspaceLayout();
 }
 

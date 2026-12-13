@@ -40,6 +40,7 @@
     // Workspace UI.
     import IconButton from '$lib/components/ui/IconButton.svelte';
     import WorkspaceTabBar from '$lib/components/workspace/WorkspaceTabBar.svelte';
+    import HomeScreen from '$lib/components/workspace/HomeScreen.svelte';
 
     // Существующие панели приложения.
     import ProjectPanel from '$lib/components/panels/ProjectPanel.svelte';
@@ -75,6 +76,7 @@
 
     let mode = $derived($editorMode);
 
+    // Сначала определяем активный модуль.
     let activeDefinition = $derived(
         findWorkspaceModule(active)
     );
@@ -82,6 +84,18 @@
     let ModuleIcon = $derived(activeDefinition.icon);
 
     let ActivePanel = $derived(activeDefinition.panel);
+
+    // Главный экран отображается, когда пользователь закрыл все вкладки.
+    let isHomeScreen = $derived(
+        workspaceLayoutState.openTabs.length === 0
+    );
+
+    // Заголовок Workspace учитывает состояние главного экрана.
+    let workspaceTitle = $derived(
+        isHomeScreen
+            ? 'Главная'
+            : activeDefinition.label
+    );
 
     // =========================================================================
     // REACTIVE WORKSPACE LAYOUT
@@ -111,13 +125,17 @@
         workspaceLayoutState.layoutPreset
     );
 
-    // Не показываем один и тот же компонент одновременно в центре и Dock.
+    // На HomeScreen дополнительные панели редактора не отображаются.
     let showProjectDock = $derived(
-        projectDockVisible && active !== 'project'
+        !isHomeScreen &&
+        projectDockVisible &&
+        active !== 'project'
     );
 
     let showCompilerDock = $derived(
-        compilerDockVisible && active !== 'compiler'
+        !isHomeScreen &&
+        compilerDockVisible &&
+        active !== 'compiler'
     );
 
     // =========================================================================
@@ -381,13 +399,17 @@
     // =========================================================================
 
     /**
-     * Active Module может изменяться не только через вкладки,
-     * но и через TitleBar, Compiler Diagnostics и другие компоненты.
+     * Синхронизирует активный модуль с Workspace Tabs.
      *
-     * Сохраняем единый список открытых вкладок.
+     * При пустом списке вкладок ничего не добавляем:
+     * иначе старое значение activeModule автоматически
+     * откроет Editor после перехода на HomeScreen.
      */
     $effect(() => {
-        if (!workspaceLayoutState.initialized) {
+        if (
+            !workspaceLayoutState.initialized ||
+            workspaceLayoutState.openTabs.length === 0
+        ) {
             return;
         }
 
@@ -439,7 +461,7 @@
 </script>
 
 <svelte:head>
-    <title>{activeDefinition.label} — Samp Engine</title>
+    <title>{workspaceTitle} — Samp Engine</title>
 </svelte:head>
 
 <svelte:window
@@ -645,9 +667,13 @@
 
                 <main
                     class="workspace-panel"
-                    aria-label={activeDefinition.label}
+                    aria-label={workspaceTitle}
                 >
+                {#if isHomeScreen}
+                    <HomeScreen />
+                {:else}
                     <ActivePanel />
+                {/if}
                 </main>
             </section>
         </div>
@@ -1004,6 +1030,11 @@
         justify-content: center;
 
         flex-shrink: 0;
+
+        padding: 0;
+        border: 0;
+        appearance: none;
+        font: inherit;
 
         background: transparent;
 

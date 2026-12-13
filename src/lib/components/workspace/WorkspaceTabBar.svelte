@@ -1,7 +1,7 @@
 
 <script lang="ts">
     import { activeModule } from '$lib/stores/app';
-    import { goto } from '$app/navigation';
+    import House from '@lucide/svelte/icons/house';
 
     import {
         workspaceLayoutState,
@@ -35,25 +35,15 @@
     /**
      * Закрывает вкладку.
      *
-     * Если закрыта последняя вкладка, возвращаемся
-     * на главное меню приложения — существующий маршрут '/'.
+     * Если закрыта последняя вкладка, openTabs становится пустым.
+     * Workspace автоматически показывает HomeScreen.
+     *
+     * Переходов на StartScreen или другие маршруты нет.
      */
     function closeTab(event: MouseEvent, id: ModuleId): void {
         event.stopPropagation();
 
-        const isLastTab =
-            workspaceLayoutState.openTabs.length === 1 &&
-            workspaceLayoutState.openTabs[0] === id;
-
         closeWorkspaceTab(id);
-
-        // Последняя вкладка закрыта — открываем главное меню.
-        if (
-            isLastTab &&
-            workspaceLayoutState.openTabs.length === 0
-        ) {
-            void goto('/');
-        }
     }
 
     // =========================================================================
@@ -124,6 +114,14 @@
     aria-label="Открытые вкладки Workspace"
 >
     <div class="tabs-scroll">
+        {#if workspaceLayoutState.openTabs.length === 0}
+            <div class="home-indicator">
+                <House size={14} strokeWidth={1.8} />
+
+                <span>Главная</span>
+            </div>
+        {/if}
+
         {#each workspaceLayoutState.openTabs as tabId (tabId)}
             {@const module = findWorkspaceModule(tabId)}
             {@const ModuleIcon = module.icon}
@@ -178,7 +176,9 @@
             {workspaceLayoutState.openTabs.length}
         </span>
 
-        <span>OPEN</span>
+        <span>
+            {workspaceLayoutState.openTabs.length === 0 ? 'HOME' : 'OPEN'}
+        </span>
     </div>
 </div>
 
@@ -445,4 +445,56 @@
             transition-duration: 0.01ms;
         }
     }
+
+    /* =========================================================================
+    HOME INDICATOR
+    ========================================================================= */
+
+    .home-indicator {
+        position: relative;
+
+        display: flex;
+        align-items: center;
+
+        gap: 8px;
+
+        flex: 0 0 auto;
+
+        min-width: 115px;
+        height: 100%;
+
+        padding: 0 13px;
+
+        color: var(--text-primary);
+
+        background: var(--bg-primary);
+
+        border-right: 1px solid var(--border-soft);
+
+        font-size: 11px;
+        font-weight: 600;
+    }
+
+    .home-indicator::before {
+        position: absolute;
+
+        top: 0;
+        left: 0;
+        right: 0;
+
+        height: 2px;
+
+        content: '';
+
+        background: var(--gradient-accent);
+
+        box-shadow: 0 1px 9px var(--accent-glow);
+    }
+
+    .home-indicator :global(svg) {
+        flex-shrink: 0;
+
+        color: var(--accent-primary);
+    }
+
 </style>

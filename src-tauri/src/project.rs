@@ -763,11 +763,9 @@ pub fn open_project(root: &Path) -> Result<ProjectInfo, String> {
     // MANIFEST DISCOVERY
     // ========================================================================
 
-    let internal_manifest =
-        existing_project_file(&canonical_root, ".samp_engine/project.json")?;
+    let internal_manifest = existing_project_file(&canonical_root, ".samp_engine/project.json")?;
 
-    let compatibility_manifest =
-        existing_project_file(&canonical_root, PROJECT_FILE)?;
+    let compatibility_manifest = existing_project_file(&canonical_root, PROJECT_FILE)?;
 
     // ========================================================================
     // MANIFEST LOADING AND RECOVERY
@@ -814,22 +812,16 @@ pub fn open_project(root: &Path) -> Result<ProjectInfo, String> {
         }
 
         // Присутствует только Internal Manifest.
-        (Some(internal), None) => {
-            read_project_manifest_file(internal)?
-        }
+        (Some(internal), None) => read_project_manifest_file(internal)?,
 
         // Присутствует только Compatibility Manifest.
         //
         // Это обычная ситуация при миграции старого проекта.
-        (None, Some(compatibility)) => {
-            read_project_manifest_file(compatibility)?
-        }
+        (None, Some(compatibility)) => read_project_manifest_file(compatibility)?,
 
         // Обе копии отсутствуют — проверяем старый формат проекта.
         (None, None) => {
-            if let Some(manifest) =
-                migrate_legacy_project_without_manifest(&canonical_root)?
-            {
+            if let Some(manifest) = migrate_legacy_project_without_manifest(&canonical_root)? {
                 return Ok(ProjectInfo {
                     root: canonical_root.display().to_string(),
                     manifest,
@@ -858,11 +850,8 @@ pub fn open_project(root: &Path) -> Result<ProjectInfo, String> {
     }
 
     if manifest.settings.include_paths.is_empty() {
-        manifest.settings.include_paths = vec![
-            "pawno/include".into(),
-            "include".into(),
-            "includes".into(),
-        ];
+        manifest.settings.include_paths =
+            vec!["pawno/include".into(), "include".into(), "includes".into()];
     }
 
     // ========================================================================
@@ -887,9 +876,8 @@ pub fn open_project(root: &Path) -> Result<ProjectInfo, String> {
     // Оно используется для сравнения обеих копий перед записью.
     //
 
-    let expected_content = serde_json::to_vec_pretty(&manifest).map_err(|error| {
-        format!("Не удалось сериализовать Project Manifest: {error}")
-    })?;
+    let expected_content = serde_json::to_vec_pretty(&manifest)
+        .map_err(|error| format!("Не удалось сериализовать Project Manifest: {error}"))?;
 
     // ========================================================================
     // MANIFEST SYNCHRONIZATION
@@ -904,41 +892,28 @@ pub fn open_project(root: &Path) -> Result<ProjectInfo, String> {
     // обе копии восстанавливаются через существующую транзакционную запись.
     //
 
-    let matches_expected_content =
-        |path: Option<&PathBuf>, label: &str| -> Result<bool, String> {
-            let Some(path) = path else {
-                return Ok(false);
-            };
-
-            match fs::read(path) {
-                Ok(content) => {
-                    Ok(content.as_slice() == expected_content.as_slice())
-                }
-
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::NotFound =>
-                {
-                    Ok(false)
-                }
-
-                Err(error) => {
-                    Err(format!(
-                        "Не удалось проверить {label} {}: {error}",
-                        path.display()
-                    ))
-                }
-            }
+    let matches_expected_content = |path: Option<&PathBuf>, label: &str| -> Result<bool, String> {
+        let Some(path) = path else {
+            return Ok(false);
         };
 
-    let internal_is_valid = matches_expected_content(
-        internal_manifest.as_ref(),
-        "Internal Manifest",
-    )?;
+        match fs::read(path) {
+            Ok(content) => Ok(content.as_slice() == expected_content.as_slice()),
 
-    let compatibility_is_valid = matches_expected_content(
-        compatibility_manifest.as_ref(),
-        "Compatibility Manifest",
-    )?;
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+
+            Err(error) => Err(format!(
+                "Не удалось проверить {label} {}: {error}",
+                path.display()
+            )),
+        }
+    };
+
+    let internal_is_valid =
+        matches_expected_content(internal_manifest.as_ref(), "Internal Manifest")?;
+
+    let compatibility_is_valid =
+        matches_expected_content(compatibility_manifest.as_ref(), "Compatibility Manifest")?;
 
     if !internal_is_valid || !compatibility_is_valid {
         // save_manifest:

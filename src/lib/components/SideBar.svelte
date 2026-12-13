@@ -24,6 +24,11 @@
         workspaceLayoutState.sidebarWidth <= SIDEBAR_COMPACT_THRESHOLD
     );
 
+    // На HomeScreen ни один рабочий модуль не выделяется.
+    let hasActiveWorkspaceTab = $derived(
+        workspaceLayoutState.openTabs.length > 0
+    );
+
     const SettingsIcon = WORKSPACE_SETTINGS_MODULE.icon;
 </script>
 
@@ -51,10 +56,14 @@
                     <button
                         type="button"
                         class="nav-item"
-                        class:active={active === item.id}
+                        class:active={hasActiveWorkspaceTab && active === item.id}
                         aria-label={item.label}
                         title={item.label}
-                        aria-current={active === item.id ? 'page' : undefined}
+                        aria-current={
+                            hasActiveWorkspaceTab && active === item.id
+                                ? 'page'
+                                : undefined
+                        }
                         onclick={() => openWorkspaceTab(item.id)}
                     >
                         <span class="icon-wrap">
@@ -91,10 +100,18 @@
         <button
             type="button"
             class="nav-item settings-item"
-            class:active={active === WORKSPACE_SETTINGS_MODULE.id}
+            class:active={
+                workspaceLayoutState.openTabs.length > 0 &&
+                active === WORKSPACE_SETTINGS_MODULE.id
+            }
             aria-label={WORKSPACE_SETTINGS_MODULE.label}
             title={WORKSPACE_SETTINGS_MODULE.label}
-            aria-current={active === WORKSPACE_SETTINGS_MODULE.id ? 'page' : undefined}
+            aria-current={
+                workspaceLayoutState.openTabs.length > 0 &&
+                active === WORKSPACE_SETTINGS_MODULE.id
+                    ? 'page'
+                    : undefined
+            }
             onclick={() => openWorkspaceTab(WORKSPACE_SETTINGS_MODULE.id)}
         >
             <span class="icon-wrap">
