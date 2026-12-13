@@ -67,6 +67,24 @@ let applyingVisualHistory = false;
 let visualTransactionDepth = 0;
 let visualTransactionStart: VisualProject | null = null;
 
+// ============================================================================
+// BLUEPRINT NODE CLIPBOARD
+// ============================================================================
+
+/**
+ * Внутренний буфер узлов.
+ *
+ * Сохраняет принадлежность исходному графу, чтобы случайно
+ * не вставлять ссылки на локальные переменные другого Function Graph.
+ */
+type VisualNodeClipboard = {
+  view: GraphView;
+  nodes: GraphNode[];
+  connections: Connection[];
+};
+
+let visualNodeClipboard: VisualNodeClipboard | null = null;
+
 function publishVisualHistory() {
   canUndoVisual.set(visualUndoStack.length > 0);
   canRedoVisual.set(visualRedoStack.length > 0);
@@ -189,6 +207,8 @@ export function redoVisual(): boolean {
 }
 
 function resetVisualEditorState() {
+  // Буфер старого проекта не должен переноситься в новый Blueprint.
+  visualNodeClipboard = null;
   currentView.set('event');
   selectedNodeIds.set(new Set());
   selectedVarId.set(null);
@@ -964,6 +984,192 @@ export function deleteSelected() {
   selectedNodeIds.set(new Set());
 }
 
+// ============================================================================
+// BLUEPRINT NODE CLIPBOARD OPERATIONS
+// ============================================================================
+
+/**
+ * Копирует выделенные узлы активного графа.
+ *
+ * Сохраняются:
+ * - параметры и координаты узлов;
+ * - типы и направления пинов;
+ * - значения входных пинов;
+ * - соединения между скопированными узлами.
+ *
+ * Entry и Event Nodes не копируются:
+ * они являются структурными точками входа графов, и их
+ * дублирование может создать повторные определения Pawn callbacks.
+ */
+export function copySelectedVisualNodes(): number {
+  const view = get(currentView);
+  const selectedIds = get(selectedNodeIds);
+
+  if (selectedIds.size === 0) {
+    return 0;
+  }
+
+  const graph = getActiveGraph(get(project), view);
+
+  const nodes = graph.nodes
+    .filter(
+      (node) =>
+        selectedIds.has(node.id) &&
+        node.kind !== 'entry' &&
+        !node.kind.startsWith('event_')
+    )
+    .map((node) => ({
+      ...node,
+      pins: node.pins.map((pin) => ({ ...pin })),
+      pinValues: { ...(node.pinValues ?? {}) }
+    }));
+
+  if (nodes.length === 0) {
+    visualNodeClipboard = null;
+    return 0;
+  }
+
+  const copiedNodeIds = new Set(
+    nodes.map((node) => node.id)
+  );
+
+  // Копируем только внутренние соединения выбранной группы.
+  // Внешние соединения не должны оставлять ссылки на оригинальные узлы.
+  const connections = graph.connections
+    .filter(
+      (connection) =>
+        copiedNodeIds.has(connection.fromNode) &&
+        copiedNodeIds.has(connection.toNode)
+    )
+    .map((connection) => ({ ...connection }));
+
+  visualNodeClipboard = {
+    view,
+    nodes,
+    connections
+  };
+
+  return nodes.length;
+}
+
+/**
+ * Вставляет ранее скопированные узлы в исходный граф.
+ *
+ * Все Node ID, Pin ID и Connection ID генерируются заново.
+ * Ссылки на существующие Blueprint Variables и Functions сохраняются.
+ */
+export function pasteVisualNodes(offset = 36): number {
+  const clipboard = visualNodeClipboard;
+
+  if (!clipboard) {
+    return 0;
+  }
+
+  const view = get(currentView);
+
+  // Запрещаем перенос локальных ссылок между разными Function Graph.
+  if (clipboard.view !== view) {
+    return 0;
+  }
+
+  const nodeIdMap = new Map<string, string>();
+
+  for (const node of clipboard.nodes) {
+    nodeIdMap.set(node.id, uid('node'));
+  }
+
+  const pinIdMap = new Map<string, string>();
+
+  for (const node of clipboard.nodes) {
+    for (const pin of node.pins) {
+      pinIdMap.set(pin.id, uid('pin'));
+    }
+  }
+
+  const pastedNodes: GraphNode[] = clipboard.nodes.map((node) => {
+    const nextPins = node.pins.map((pin) => ({
+      ...pin,
+      id: pinIdMap.get(pin.id)!
+    }));
+
+    // Значения входов привязываются к новым Pin ID.
+    const nextPinValues = Object.fromEntries(
+      Object.entries(node.pinValues ?? {}).map(
+        ([pinId, value]) => [
+          pinIdMap.get(pinId) ?? pinId,
+          value
+        ]
+      )
+    );
+
+    return {
+      ...node,
+      id: nodeIdMap.get(node.id)!,
+      x: node.x + offset,
+      y: node.y + offset,
+      pins: nextPins,
+      pinValues: nextPinValues
+    };
+  });
+
+  // Восстанавливаем соединения только между скопированными узлами.
+  const pastedConnections: Connection[] =
+    clipboard.connections.flatMap((connection) => {
+      const fromNode = nodeIdMap.get(connection.fromNode);
+      const toNode = nodeIdMap.get(connection.toNode);
+      const fromPin = pinIdMap.get(connection.fromPin);
+      const toPin = pinIdMap.get(connection.toPin);
+
+      if (!fromNode || !toNode || !fromPin || !toPin) {
+        return [];
+      }
+
+      return [{
+        id: uid('conn'),
+        fromNode,
+        fromPin,
+        toNode,
+        toPin
+      }];
+    });
+
+  updateActiveGraph((nodes, connections) => ({
+    nodes: [
+      ...nodes,
+      ...pastedNodes
+    ],
+    connections: [
+      ...connections,
+      ...pastedConnections
+    ]
+  }));
+
+  // После вставки выделяем только новые узлы.
+  selectNodes(
+    new Set(pastedNodes.map((node) => node.id))
+  );
+
+  return pastedNodes.length;
+}
+
+/**
+ * Дублирует текущее выделение.
+ *
+ * Работает как Copy + Paste, но выполняется одной операцией
+ * изменения VisualProject, поэтому Undo удаляет всю копию сразу.
+ */
+export function duplicateSelectedVisualNodes(
+  offset = 36
+): number {
+  const copiedCount = copySelectedVisualNodes();
+
+  if (copiedCount === 0) {
+    return 0;
+  }
+
+  return pasteVisualNodes(offset);
+}
+
 /** Remove connection attached to a pin (Alt+LMB on pin) */
 export function disconnectPin(nodeId: string, pinId: string) {
   updateActiveGraph((nodes, connections) => ({
@@ -1300,6 +1506,220 @@ export function removeFunction(id: string) {
     selectedVarId.set(null);
     detailsFocus.set(null);
   }
+}
+
+// ============================================================================
+// BLUEPRINT FUNCTION GRAPH DUPLICATION
+// ============================================================================
+
+/**
+ * Создаёт независимую копию Function Graph.
+ *
+ * Копируются:
+ * - Function Inputs / Outputs;
+ * - Entry / Return Nodes;
+ * - все обычные Nodes;
+ * - Local Variables;
+ * - внутренние Connections.
+ *
+ * Сохраняются ссылки на Global Variables и другие Functions.
+ * Рекурсивные Function Calls переключаются на новую функцию.
+ */
+export function duplicateFunction(id: string): string | null {
+  const currentProject = get(project);
+
+  const source = currentProject.functions.find(
+    (fn) => fn.id === id
+  );
+
+  if (!source) {
+    return null;
+  }
+
+  const newFunctionId = uid('fn');
+
+  // Создаём уникальное имя с учётом правил Pawn.
+  // Сравнение регистронезависимое, как у Pawn identifiers.
+  const existingNames = new Set(
+    currentProject.functions.map(
+      (fn) => fn.name.toLowerCase()
+    )
+  );
+
+  const baseName = `${source.name}_Copy`;
+
+  let newName = baseName;
+  let suffix = 2;
+
+  while (existingNames.has(newName.toLowerCase())) {
+    newName = `${baseName}_${suffix}`;
+    suffix++;
+  }
+
+  // --------------------------------------------------------------------------
+  // LOCAL VARIABLE ID REMAPPING
+  // --------------------------------------------------------------------------
+
+  const variableIdMap = new Map<string, string>();
+
+  for (const variable of source.localVariables) {
+    variableIdMap.set(
+      variable.id,
+      uid('var')
+    );
+  }
+
+  // --------------------------------------------------------------------------
+  // NODE ID REMAPPING
+  // --------------------------------------------------------------------------
+
+  const nodeIdMap = new Map<string, string>();
+
+  for (const node of source.nodes) {
+    nodeIdMap.set(
+      node.id,
+      uid('node')
+    );
+  }
+
+  // --------------------------------------------------------------------------
+  // PIN ID REMAPPING
+  // --------------------------------------------------------------------------
+
+  const pinIdMap = new Map<string, string>();
+
+  for (const node of source.nodes) {
+    for (const pin of node.pins) {
+      pinIdMap.set(
+        pin.id,
+        uid('pin')
+      );
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // FUNCTION INPUTS / OUTPUTS
+  // --------------------------------------------------------------------------
+
+  const inputs = source.inputs.map((pin) => ({
+    ...pin,
+    id: uid('pin')
+  }));
+
+  const outputs = source.outputs.map((pin) => ({
+    ...pin,
+    id: uid('pin')
+  }));
+
+  // --------------------------------------------------------------------------
+  // LOCAL VARIABLES
+  // --------------------------------------------------------------------------
+
+  const localVariables = source.localVariables.map((variable) => ({
+    ...variable,
+    id: variableIdMap.get(variable.id)!,
+    functionId: newFunctionId
+  }));
+
+  // --------------------------------------------------------------------------
+  // GRAPH NODES
+  // --------------------------------------------------------------------------
+
+  const nodes: GraphNode[] = source.nodes.map((node) => {
+    const isRecursiveCall =
+      node.kind === 'call' &&
+      node.functionId === source.id;
+
+    const pins = node.pins.map((pin) => ({
+      ...pin,
+      id: pinIdMap.get(pin.id)!
+    }));
+
+    const pinValues = Object.fromEntries(
+      Object.entries(node.pinValues ?? {}).map(
+        ([pinId, value]) => [
+          pinIdMap.get(pinId) ?? pinId,
+          value
+        ]
+      )
+    );
+
+    return {
+      ...node,
+
+      id: nodeIdMap.get(node.id)!,
+
+      // Локальные переменные копии получают новые ID.
+      // Глобальные переменные продолжают ссылаться на исходные ID.
+      varId: node.varId
+        ? variableIdMap.get(node.varId) ?? node.varId
+        : undefined,
+
+      // Рекурсивный вызов должен обращаться к новой функции.
+      functionId: node.functionId === source.id
+        ? newFunctionId
+        : node.functionId,
+
+      // Entry должен отображать новое имя функции.
+      title: node.kind === 'entry' || isRecursiveCall
+        ? newName
+        : node.title,
+
+      // Return Node должен отображать имя новой функции.
+      subtitle: node.kind === 'return'
+        ? newName
+        : node.subtitle,
+
+      pins,
+      pinValues
+    };
+  });
+
+  // --------------------------------------------------------------------------
+  // GRAPH CONNECTIONS
+  // --------------------------------------------------------------------------
+
+  const connections: Connection[] = source.connections.map(
+    (connection) => ({
+      id: uid('conn'),
+
+      fromNode: nodeIdMap.get(connection.fromNode)!,
+      fromPin: pinIdMap.get(connection.fromPin)!,
+
+      toNode: nodeIdMap.get(connection.toNode)!,
+      toPin: pinIdMap.get(connection.toPin)!
+    })
+  );
+
+  // --------------------------------------------------------------------------
+  // CREATE FUNCTION
+  // --------------------------------------------------------------------------
+
+  const duplicatedFunction: GraphFunction = {
+    id: newFunctionId,
+    name: newName,
+
+    inputs,
+    outputs,
+
+    nodes,
+    connections,
+
+    localVariables
+  };
+
+  project.update((current) => ({
+    ...current,
+    functions: [
+      ...current.functions,
+      duplicatedFunction
+    ]
+  }));
+
+  // Сразу открываем созданный Function Graph.
+  focusFunction(newFunctionId);
+
+  return newFunctionId;
 }
 
 export function updateFunctionMeta(

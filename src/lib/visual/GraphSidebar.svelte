@@ -7,6 +7,7 @@
     addGlobalVariable,
     addLocalVariable,
     addFunction,
+    duplicateFunction,
     removeVariable,
     removeFunction,
     focusVariable,
@@ -16,6 +17,7 @@
   import { PIN_COLORS, CATEGORY_COLORS, type PinType } from './types';
   import Plus from '@lucide/svelte/icons/plus';
   import Trash2 from '@lucide/svelte/icons/trash-2';
+  import Copy from '@lucide/svelte/icons/copy';
   import FunctionSquare from '@lucide/svelte/icons/function-square';
   import Variable from '@lucide/svelte/icons/variable';
   import GitBranch from '@lucide/svelte/icons/git-branch';
@@ -79,6 +81,14 @@
         >
           <span class="swatch" style="background: {CATEGORY_COLORS.Functions}"></span>
           {f.name}
+        </button>
+        <button
+          class="icon-btn"
+          title="Дублировать Function Graph"
+          aria-label={`Дублировать функцию ${f.name}`}
+          onclick={() => duplicateFunction(f.id)}
+        >
+          <Copy size={13} />
         </button>
         <button class="icon-btn danger" title="Удалить" onclick={() => removeFunction(f.id)}>
           <Trash2 size={13} />

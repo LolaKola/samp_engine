@@ -19,6 +19,9 @@
     getActiveGraph,
     moveNodes,
     deleteSelected,
+    copySelectedVisualNodes,
+    pasteVisualNodes,
+    duplicateSelectedVisualNodes,
     tryConnect,
     selectNodes,
     disconnectPin,
@@ -297,24 +300,103 @@
 
   onMount(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Delete' || e.key === 'Backspace') {
-        const t = e.target as HTMLElement;
-        if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT') return;
-        deleteSelected();
+      const target = e.target as HTMLElement | null;
+
+      // Не перехватываем команды, пока пользователь редактирует поле.
+      const editingText = Boolean(
+        target?.closest(
+          'input, textarea, select, [contenteditable="true"]'
+        )
+      );
+
+      if (editingText) {
+        return;
       }
+
+      const shortcut = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+
+      // ----------------------------------------------------------------------
+      // COPY: Ctrl+C / Cmd+C
+      // ----------------------------------------------------------------------
+
+      if (shortcut && key === 'c') {
+        const copied = copySelectedVisualNodes();
+
+        if (copied > 0) {
+          e.preventDefault();
+        }
+
+        return;
+      }
+
+      // ----------------------------------------------------------------------
+      // PASTE: Ctrl+V / Cmd+V
+      // ----------------------------------------------------------------------
+
+      if (shortcut && key === 'v') {
+        const pasted = pasteVisualNodes();
+
+        if (pasted > 0) {
+          e.preventDefault();
+        }
+
+        return;
+      }
+
+      // ----------------------------------------------------------------------
+      // DUPLICATE: Ctrl+D / Cmd+D
+      // ----------------------------------------------------------------------
+
+      if (shortcut && key === 'd') {
+        const duplicated = duplicateSelectedVisualNodes();
+
+        if (duplicated > 0) {
+          e.preventDefault();
+        }
+
+        return;
+      }
+
+      // ----------------------------------------------------------------------
+      // DELETE SELECTED NODES
+      // ----------------------------------------------------------------------
+
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        deleteSelected();
+        return;
+      }
+
+      // ----------------------------------------------------------------------
+      // CANCEL CURRENT ACTION
+      // ----------------------------------------------------------------------
+
       if (e.key === 'Escape') {
         ctx = null;
         linking.set(null);
         selectNodes(new Set());
+        return;
       }
-      // Ctrl+A select all
-      if ((e.ctrlKey || e.metaKey) && e.key === 'a') {
+
+      // ----------------------------------------------------------------------
+      // SELECT ALL
+      // ----------------------------------------------------------------------
+
+      if (shortcut && key === 'a') {
         e.preventDefault();
-        selectNodes(new Set(graph.nodes.map((n) => n.id)));
+
+        selectNodes(
+          new Set(graph.nodes.map((node) => node.id))
+        );
       }
     };
+
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+
+    return () => {
+      window.removeEventListener('keydown', onKey);
+    };
   });
 
   const linkPreview = $derived.by(() => {
@@ -391,7 +473,7 @@
   </div>
 
   <div class="hint">
-    Shift+клик — мультивыбор · Ctrl+A — все · Alt+ЛКМ на пин — отсоединить · Delete · ПКМ · СКМ/Alt — pan
+      Shift+клик — мультивыбор · Ctrl+A — все · Ctrl+C/V — копировать/вставить · Ctrl+D — дублировать · Delete — удалить · Alt+ЛКМ на пин — отсоединить · ПКМ — меню · СКМ/Alt — перемещение
   </div>
 </div>
 
