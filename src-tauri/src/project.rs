@@ -439,7 +439,9 @@ pub fn create_project(
 ) -> Result<ProjectInfo, String> {
     validate_project_name(name)?;
 
-    let root = parent_dir.join(name);
+    let canonical_parent = canonical_project_root(parent_dir)?;
+
+    let root = canonical_parent.join(name);
     if root.exists() {
         return Err(format!("Папка уже существует: {}", root.display()));
     }
@@ -453,7 +455,7 @@ pub fn create_project(
     }
 
     // Ensure required folders
-    for d in [
+    for directory in [
         "gamemodes",
         "filterscripts",
         "includes",
@@ -463,7 +465,12 @@ pub fn create_project(
         "pawno/include",
         ".samp_engine",
     ] {
-        fs::create_dir_all(root.join(d)).ok();
+        fs::create_dir_all(root.join(directory)).map_err(|error| {
+            format!(
+                "Не удалось создать каталог проекта '{}': {error}",
+                directory
+            )
+        })?;
     }
 
     let mut settings = ProjectSettings::default();
@@ -544,10 +551,14 @@ pub fn create_project(
         root.join(".samp_engine/README.txt"),
         "Samp Engine project metadata.\nproject.json — settings\n",
     )
-    .ok();
+    .map_err(|error| {
+        format!("Не удалось создать .samp_engine/README.txt: {error}")
+    })?;
+
+    let canonical_root = canonical_project_root(&root)?;
 
     Ok(ProjectInfo {
-        root: root.display().to_string(),
+        root: canonical_root.display().to_string(),
         manifest,
     })
 }
@@ -576,6 +587,179 @@ fn existing_project_file(root: &Path, relative_path: &str) -> Result<Option<Path
     }
 }
 
+// ============================================================================
+// LEGACY PROJECT METADATA RECOVERY
+// ============================================================================
+
+/// Восстанавливает метаданные старого проекта Samp Engine.
+///
+/// Миграция разрешена только при наличии двух признаков:
+/// - .samp_engine/README.txt — служебный маркер Samp Engine;
+/// - gamemodes/main.pwn — существующий пользовательский Pawn Source.
+///
+/// Существующие Pawn-файлы не изменяются.
+/// Существующий Visual Graph также не перезаписывается.
+///
+/// Если обе копии Manifest отсутствуют, создаются:
+/// - .samp_engine/project.json;
+/// - samp_engine.project.json;
+/// - gamemodes/main.graph.json, только если его нет.
+fn migrate_legacy_project_without_manifest(
+    root: &Path,
+) -> Result<Option<ProjectManifest>, String> {
+    let canonical_root = canonical_project_root(root)?;
+
+    // ------------------------------------------------------------------------
+    // LEGACY PROJECT DETECTION
+    // ------------------------------------------------------------------------
+
+    let has_engine_marker = existing_project_file(
+        &canonical_root,
+        ".samp_engine/README.txt",
+    )?
+    .is_some();
+
+    let main_script_exists = existing_project_file(
+        &canonical_root,
+        "gamemodes/main.pwn",
+    )?
+    .is_some();
+
+    // Не превращаем произвольную папку в проект Samp Engine.
+    if !has_engine_marker || !main_script_exists {
+        return Ok(None);
+    }
+
+    // ------------------------------------------------------------------------
+    // RESTORE PROJECT SETTINGS
+    // ------------------------------------------------------------------------
+
+    let name = canonical_root
+        .file_name()
+        .and_then(|value| value.to_str())
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("Samp Project")
+        .to_string();
+
+    let mut settings = ProjectSettings::default();
+
+    settings.include_paths = vec![
+        "pawno/include".into(),
+        "include".into(),
+        "includes".into(),
+    ];
+
+    // ------------------------------------------------------------------------
+    // RESTORE MANIFEST
+    // ------------------------------------------------------------------------
+
+    let generated_script =
+        default_generated_script_path("gamemodes/main.pwn");
+
+    let mut manifest = ProjectManifest {
+        version: 1,
+        name,
+        created_at: now_iso(),
+
+        main_script: "gamemodes/main.pwn".into(),
+
+        generated_script: generated_script.clone(),
+
+        generated_source_map:
+            default_generated_source_map_path(&generated_script),
+
+        generated_artifacts: None,
+
+        visual_graph: "gamemodes/main.graph.json".into(),
+
+        settings,
+    };
+
+    normalize_manifest_generated_script(&mut manifest)?;
+
+    // ------------------------------------------------------------------------
+    // BUILD RECOVERY TRANSACTION
+    // ------------------------------------------------------------------------
+
+    let mut writes: Vec<(String, Vec<u8>)> = Vec::with_capacity(3);
+
+    // Создаём стандартный Graph только при его отсутствии.
+    //
+    // Если существующий Graph найден, он остаётся нетронутым.
+
+    let graph_exists = existing_project_file(
+        &canonical_root,
+        &manifest.visual_graph,
+    )?
+    .is_some();
+
+    if !graph_exists {
+        writes.push((
+            manifest.visual_graph.clone(),
+            include_str!("default_graph.json")
+                .as_bytes()
+                .to_vec(),
+        ));
+    }
+
+    let manifest_content = serde_json::to_vec_pretty(&manifest)
+        .map_err(|error| {
+            format!(
+                "Не удалось сериализовать восстановленный Manifest: {error}"
+            )
+        })?;
+
+    writes.push((
+        ".samp_engine/project.json".into(),
+        manifest_content.clone(),
+    ));
+
+    writes.push((
+        PROJECT_FILE.into(),
+        manifest_content,
+    ));
+
+    // ------------------------------------------------------------------------
+    // ATOMIC INSTALL + POST-WRITE VALIDATION
+    // ------------------------------------------------------------------------
+    //
+    // Если установка одной из копий Manifest завершится ошибкой,
+    // транзакция восстановит исходное состояние.
+    //
+    // main.pwn никогда не входит в эту транзакцию.
+
+    let graph_relative = manifest.visual_graph.clone();
+
+    write_project_files_transactionally(
+        &canonical_root,
+        writes,
+        || {
+            for relative_path in [
+                ".samp_engine/project.json",
+                PROJECT_FILE,
+                graph_relative.as_str(),
+            ] {
+                let path = resolve_project_file_path(
+                    &canonical_root,
+                    relative_path,
+                    false,
+                )?;
+
+                if !path.is_file() {
+                    return Err(format!(
+                        "После миграции отсутствует обязательный файл: {}",
+                        path.display()
+                    ));
+                }
+            }
+
+            Ok(())
+        },
+    )?;
+
+    Ok(Some(manifest))
+}
+
 /// Читает и десериализует одну копию Project Manifest.
 fn read_project_manifest_file(path: &Path) -> Result<ProjectManifest, String> {
     let data = fs::read_to_string(path)
@@ -598,64 +782,79 @@ fn read_project_manifest_file(path: &Path) -> Result<ProjectManifest, String> {
 pub fn open_project(root: &Path) -> Result<ProjectInfo, String> {
     let canonical_root = canonical_project_root(root)?;
 
-    // Сначала восстанавливаем незавершённую транзакцию.
-    // Это защищает Manifest от чтения в промежуточном состоянии.
-    recover_generated_artifact_transaction(&canonical_root)?;
+    // ------------------------------------------------------------------------
+    // MANIFEST DISCOVERY
+    // ------------------------------------------------------------------------
 
-    let internal_manifest_path =
-        existing_project_file(&canonical_root, ".samp_engine/project.json")?;
+    let internal_manifest = existing_project_file(
+        &canonical_root,
+        ".samp_engine/project.json",
+    )?;
 
-    let compatibility_manifest_path =
+    let compatibility_manifest =
         existing_project_file(&canonical_root, PROJECT_FILE)?;
 
-    if internal_manifest_path.is_none() && compatibility_manifest_path.is_none() {
+    let file = match (internal_manifest, compatibility_manifest) {
+        (Some(internal), _) => Some(internal),
+
+        (None, Some(compatibility)) => Some(compatibility),
+
+        (None, None) => None,
+    };
+
+    // ------------------------------------------------------------------------
+    // LEGACY PROJECT MIGRATION
+    // ------------------------------------------------------------------------
+
+    let Some(file) = file else {
+        if let Some(manifest) =
+            migrate_legacy_project_without_manifest(&canonical_root)?
+        {
+            return Ok(ProjectInfo {
+                root: canonical_root.display().to_string(),
+                manifest,
+            });
+        }
+
         return Err(format!(
-            "Не найден project.json / {PROJECT_FILE} в {}",
+            "Не найден project.json / {} в {}. \
+             Папка не содержит Manifest и не распознана как старый \
+             проект Samp Engine.",
+            PROJECT_FILE,
             canonical_root.display()
         ));
-    }
+    };
 
     // ------------------------------------------------------------------------
     // LOAD MANIFEST
     // ------------------------------------------------------------------------
-    //
-    // Internal Manifest является главным источником.
-    //
-    // Если он повреждён, но существует корректная compatibility-копия,
-    // используем её и восстанавливаем обе копии.
-    //
 
-    let mut manifest = if let Some(internal_path) = internal_manifest_path.as_ref() {
-        match read_project_manifest_file(internal_path) {
-            Ok(manifest) => manifest,
+    let data = fs::read_to_string(&file)
+        .map_err(|error| {
+            format!(
+                "Не удалось прочитать Manifest {}: {error}",
+                file.display()
+            )
+        })?;
 
-            Err(internal_error) => {
-                let Some(compatibility_path) = compatibility_manifest_path.as_ref() else {
-                    return Err(internal_error);
-                };
-
-                read_project_manifest_file(compatibility_path).map_err(|compatibility_error| {
-                    format!(
-                        "Не удалось прочитать обе копии Project Manifest. \
-                         Internal: {internal_error}. \
-                         Compatibility: {compatibility_error}"
-                    )
-                })?
-            }
-        }
-    } else {
-        let compatibility_path = compatibility_manifest_path
-            .as_ref()
-            .expect("Наличие compatibility Manifest проверено выше");
-
-        read_project_manifest_file(compatibility_path)?
-    };
+    let mut manifest: ProjectManifest =
+        serde_json::from_str(&data).map_err(|error| {
+            format!(
+                "Manifest {} повреждён или имеет неподдерживаемый формат: {error}",
+                file.display()
+            )
+        })?;
 
     // ------------------------------------------------------------------------
-    // LEGACY SETTINGS MIGRATION
+    // LEGACY SETTINGS NORMALIZATION
     // ------------------------------------------------------------------------
 
-    if existing_project_file(&canonical_root, "pawno/pawncc.exe")?.is_some() {
+    if existing_project_file(
+        &canonical_root,
+        "pawno/pawncc.exe",
+    )?
+    .is_some()
+    {
         manifest.settings.pawncc_path = "pawno/pawncc.exe".into();
     }
 
@@ -668,54 +867,10 @@ pub fn open_project(root: &Path) -> Result<ProjectInfo, String> {
     }
 
     // ------------------------------------------------------------------------
-    // GENERATED SOURCE MANIFEST MIGRATION
+    // GENERATED ARTIFACT PATH MIGRATION
     // ------------------------------------------------------------------------
-    //
-    // Старые проекты могут не содержать:
-    // - generated_script;
-    // - generated_source_map.
-    //
-    // Восстанавливаем пути, не перезаписывая main_script.
-    //
 
     normalize_manifest_generated_script(&mut manifest)?;
-
-    // ------------------------------------------------------------------------
-    // MANIFEST CONSISTENCY
-    // ------------------------------------------------------------------------
-    //
-    // Внутренний Manifest — authoritative copy.
-    //
-    // После миграции:
-    // - создаём отсутствующую internal-копию;
-    // - восстанавливаем повреждённую compatibility-копию;
-    // - синхронизируем устаревшую compatibility-копию;
-    // - сохраняем мигрированные настройки.
-    //
-    // Запись выполняется только при реальном несовпадении содержимого.
-    //
-
-    let serialized_manifest = serde_json::to_vec_pretty(&manifest)
-        .map_err(|error| {
-            format!("Не удалось сериализовать Project Manifest: {error}")
-        })?;
-
-    let internal_is_current = internal_manifest_path.as_ref().is_some_and(|path| {
-        fs::read(path)
-            .map(|content| content.as_slice() == serialized_manifest.as_slice())
-            .unwrap_or(false)
-    });
-
-    let compatibility_is_current =
-        compatibility_manifest_path.as_ref().is_some_and(|path| {
-            fs::read(path)
-                .map(|content| content.as_slice() == serialized_manifest.as_slice())
-                .unwrap_or(false)
-        });
-
-    if !internal_is_current || !compatibility_is_current {
-        save_manifest(&canonical_root, &manifest)?;
-    }
 
     Ok(ProjectInfo {
         root: canonical_root.display().to_string(),
@@ -3444,6 +3599,143 @@ mod manifest_path_tests {
             previous_compatibility,
             "Compatibility Manifest должен восстановиться"
         );
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn migrates_legacy_project_without_manifests() {
+        let root = temp_project_root();
+
+        fs::create_dir_all(root.join(".samp_engine")).unwrap();
+        fs::create_dir_all(root.join("gamemodes")).unwrap();
+        fs::create_dir_all(root.join("pawno/include")).unwrap();
+
+        let original_source =
+            "// User-owned Pawn Source\nmain() {}\n";
+
+        fs::write(
+            root.join(".samp_engine/README.txt"),
+            "Samp Engine project metadata.\n",
+        )
+        .unwrap();
+
+        fs::write(
+            root.join("gamemodes/main.pwn"),
+            original_source,
+        )
+        .unwrap();
+
+        assert!(
+            !root.join(".samp_engine/project.json").exists()
+        );
+
+        assert!(!root.join(PROJECT_FILE).exists());
+
+        // Открытие должно распознать и мигрировать старый проект.
+        let opened = open_project(&root)
+            .expect("Старый проект должен автоматически мигрировать");
+
+        assert_eq!(
+            opened.manifest.main_script,
+            "gamemodes/main.pwn"
+        );
+
+        assert_eq!(
+            opened.manifest.generated_script,
+            "gamemodes/main.rust-generated.pwn"
+        );
+
+        assert_eq!(
+            opened.manifest.generated_source_map,
+            "gamemodes/main.rust-generated.source-map.json"
+        );
+
+        assert!(
+            opened.manifest.settings.auto_save,
+            "Должны применяться стандартные настройки Autosave"
+        );
+
+        assert_eq!(
+            opened.manifest.settings.include_paths,
+            vec![
+                "pawno/include",
+                "include",
+                "includes",
+            ]
+        );
+
+        // Пользовательский Pawn Source не должен измениться.
+        assert_eq!(
+            fs::read_to_string(root.join("gamemodes/main.pwn")).unwrap(),
+            original_source
+        );
+
+        // Обе копии Manifest должны появиться.
+        assert!(
+            root.join(".samp_engine/project.json").is_file()
+        );
+
+        assert!(
+            root.join(PROJECT_FILE).is_file()
+        );
+
+        // Если Graph отсутствовал, должен появиться стандартный.
+        let graph_path = root.join("gamemodes/main.graph.json");
+
+        assert!(
+            graph_path.is_file(),
+            "После миграции должен существовать Visual Graph"
+        );
+
+        let graph: serde_json::Value =
+            serde_json::from_slice(&fs::read(&graph_path).unwrap()).unwrap();
+
+        assert!(
+            graph["eventGraph"]["nodes"].is_array(),
+            "Default Graph должен содержать eventGraph.nodes"
+        );
+
+        // Копии Manifest идентичны.
+        let internal = fs::read(
+            root.join(".samp_engine/project.json")
+        )
+        .unwrap();
+
+        let compatibility = fs::read(
+            root.join(PROJECT_FILE)
+        )
+        .unwrap();
+
+        assert_eq!(internal, compatibility);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn does_not_migrate_unmarked_pawn_directory() {
+        let root = temp_project_root();
+
+        fs::create_dir_all(root.join("gamemodes")).unwrap();
+
+        fs::write(
+            root.join("gamemodes/main.pwn"),
+            "main() {}\n",
+        )
+        .unwrap();
+
+        // Обычная папка с Pawn-файлом не должна автоматически
+        // превращаться в проект Samp Engine.
+        assert!(
+            open_project(&root).is_err(),
+            "Без служебного маркера миграция запрещена"
+        );
+
+        assert!(
+            !root.join(".samp_engine/project.json").exists()
+        );
+
+        assert!(!root.join(PROJECT_FILE).exists());
 
         fs::remove_dir_all(root).unwrap();
     }
