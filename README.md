@@ -4,7 +4,8 @@
   <p>Pawn IDE · Rust Visual Compiler · GTA SA Asset Browser · Vulkan 3D Editor · SA-MP Server Manager</p>
   <p>
     <a href="https://github.com/LolaKola/samp_engine"><img src="https://img.shields.io/badge/Project-Samp%20Engine-6f42c1?style=for-the-badge" alt="Samp Engine"></a>
-    <img src="https://img.shields.io/badge/Version-0.1.1-blue?style=for-the-badge" alt="Version 0.1.1">
+    <img src="https://img.shields.io/badge/Version-0.1.2-blue?style=for-the-badge" alt="Version 0.1.2">
+    <img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="MIT License">
     <img src="https://img.shields.io/badge/Status-Alpha-orange?style=for-the-badge" alt="Alpha">
     <img src="https://img.shields.io/badge/Rust-2021-orange?style=for-the-badge&logo=rust&logoColor=white" alt="Rust 2021">
     <img src="https://img.shields.io/badge/Tauri-2-24C8DB?style=for-the-badge&logo=tauri&logoColor=white" alt="Tauri 2">
@@ -26,9 +27,77 @@
 
 
 <div align="center">
-  <img src="https://s6.iimage.su/s/06/u4fe4pox8w3M7D2KDRTlU0rjcBfFzXlyWu6pe9kLQ.png" alt="Samp Engine — Main Interface" width="100%">
-  <sub>Главное окно Samp Engine</sub>
+  <img src="screenshots/samp_engine_home.png" alt="Samp Engine — Home Workspace" width="100%">
+  <sub>Home Workspace — отдельный экран рабочего пространства</sub>
 </div>
+
+## 📸 Скриншоты
+
+Скриншоты интерфейса хранятся непосредственно в репозитории в каталоге `screenshots/`.
+После загрузки PNG-файлов изображения автоматически появятся в README.
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="screenshots/samp_engine_startscreen.png" alt="Start Screen" width="100%">
+      <strong>Start Screen</strong>
+    </td>
+    <td width="50%" align="center">
+      <img src="screenshots/samp_engine_home.png" alt="Home Workspace" width="100%">
+      <strong>Home Workspace</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="screenshots/samp_engine_graph.png" alt="Blueprint Graph Editor" width="100%">
+      <strong>Blueprint / Visual Graph</strong>
+    </td>
+    <td align="center">
+      <img src="screenshots/samp_engine_compiler.png" alt="Pawn Compiler" width="100%">
+      <strong>Pawn Compiler</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="screenshots/samp_engine_includes.png" alt="Pawn Includes" width="100%">
+      <strong>Pawn Includes</strong>
+    </td>
+    <td align="center">
+      <img src="screenshots/samp_engine_server.png" alt="SA-MP Server Manager" width="100%">
+      <strong>SA-MP Server Manager</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="screenshots/samp_engine_cfg.png" alt="Server Configuration" width="100%">
+      <strong>Server Configuration</strong>
+    </td>
+    <td align="center">
+      <img src="screenshots/samp_engine_mapeditor.png" alt="Vulkan Map Editor" width="100%">
+      <strong>Vulkan Map Editor</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="screenshots/samp_engine_dialogs.png" alt="Dialog Builder" width="100%">
+      <strong>Dialog Builder</strong>
+    </td>
+    <td align="center">
+      <img src="screenshots/samp_engine_ui_hud.png" alt="TextDraw and HUD Builder" width="100%">
+      <strong>TextDraw / HUD Builder</strong>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="screenshots/samp_engine_themes.png" alt="Application Themes" width="100%">
+      <strong>Application Themes</strong>
+    </td>
+    <td align="center">
+      <img src="screenshots/samp_engine_resources.png" alt="Asset Browser" width="100%">
+      <strong>GTA SA Asset Browser</strong>
+    </td>
+  </tr>
+</table>
 
 ## 🤖 Разработка с помощью ИИ
 
@@ -36,17 +105,17 @@
 
 ## 📊 Roadmap Progress
 
-**15 из 22 основных этапов завершены — 68%.** Процент показывает долю закрытых пунктов текущего Roadmap, а не процент готовности всего продукта.
+**17 из 22 основных этапов завершены — 77%.** Процент показывает долю закрытых этапов Roadmap, а не процент готовности всего продукта.
 
 | Направление | Статус |
 |---|---|
-| 🧠 Pawn Backend и Language Services | ✅ Реализовано |
-| 🧩 Visual IR и Rust Pawn Codegen | ✅ Основные подсистемы реализованы |
-| 🔗 SourceMap и `pawncc` Diagnostics | ✅ Интегрировано |
-| 🔄 Rust Codegen в Editor | 🧪 Финальная проверка Frontend |
-| 📦 Source Ownership / Manifest Migration | ⚙️ Текущий этап |
-| 🎨 Blueprint Editor и Debugger | 🗓️ В планах |
-| 🏁 Production Quality | 🗓️ В планах |
+| 🧠 Pawn Backend, Language Services и Workspace | ✅ Завершено |
+| 🧩 Typed Visual IR, Control Flow и Rust Pawn Codegen | ✅ Завершено |
+| 🔗 SourceMap, `pawncc` Diagnostics и ABI Parity | ✅ Завершено |
+| 📦 Project Validation и Source Ownership / Manifest Migration | ✅ Завершено |
+| 🎨 Blueprint Editor / Frontend Workspace | ⚙️ Активная разработка |
+| 🐞 Pawn Debugger | 🗓️ Запланировано |
+| 🏁 Production Quality | 🗓️ Запланировано |
 
 Подробный список этапов находится в разделе [Roadmap](#-roadmap).
 
@@ -66,10 +135,14 @@
 
 ### 🧩 Visual Scripting и Rust Visual Compiler
 
-- Event Graph и отдельные Function Graphs.
-- SA-MP Event Callback nodes, Native Calls и User Function Calls.
-- Variables, Branch, Sequence, арифметические операции и Vector/Vector2D.
-- Exec/Data pins, редактирование значений и соединений.
+- Event Graph и отдельные Function Graphs с переключением между графами.
+- SA-MP Event Callback nodes, Native Calls, User Function Calls и вызовы функций из подключённых `.inc`.
+- Pure / Impure пользовательские функции с Data Pins и Exec Pins.
+- Variables, Branch, Sequence, арифметические операции, математические узлы и Vector/Vector2D.
+- Exec/Data pins, редактирование значений, контекстные действия для pins и соединений.
+- Вставка узлов в существующее соединение, переподключение его концов и автоматическая маршрутизация wires.
+- Копирование/вставка узлов, дублирование Function Graphs, автоматическое форматирование и настраиваемая сетка.
+- Настраиваемый внешний вид узлов и контекстное меню с поиском по библиотеке функций.
 - Проверка целостности графа, направлений и типов пинов, Pawn identifiers, Function/Event ABI и циклов.
 - Lowering `VisualProject` в типизированный Visual IR: expressions, operations, control-flow blocks и terminators.
 - Генерация Pawn functions, callbacks и полного Pawn Source на Rust.
@@ -78,7 +151,7 @@
 **Основной production-генератор — Rust Visual Compiler.** Frontend вызывает Tauri-команду `generate_pawn_with_source_map_from_json`. TypeScript `src/lib/visual/codegen.ts` остаётся для parity/regression tests и миграционной совместимости.
 
 <div align="center">
-  <img src="https://s6.iimage.su/s/06/uzzLVbOxuljbXHrXCNHEz82481o2rws9AtrI9q0E8.png" alt="Samp Engine — Visual Scripting" width="100%">
+  <img src="screenshots/samp_engine_graph.png" alt="Samp Engine — Visual Scripting" width="100%">
   <sub>Visual Scripting Graph</sub>
 </div>
 
@@ -100,7 +173,9 @@
 - Создание и открытие Samp Engine project.
 - Project Manifest в `.samp_engine/project.json` и совместимая копия `samp_engine.project.json`.
 - Project Explorer, дерево файлов и чтение/запись файлов внутри корня проекта.
-- Автосохранение Visual Graph и обновление generated Pawn.
+- Автосохранение Visual Graph и Pawn-документов перед переключением проекта и штатным завершением приложения.
+- Восстановление последнего активного проекта и состояния рабочей сессии.
+- Транзакционная запись Generated Pawn / SourceMap / Manifest с recovery-механизмом для прерванных операций.
 - Нормализация путей и проверки на traversal; обход символических ссылок ограничен.
 
 **Файлы имеют разное назначение:**
@@ -123,9 +198,10 @@
 - CPU и memory metrics через `sysinfo`.
 - Перехват stdout/stderr и просмотр серверного лога с ограничением читаемого объёма.
 - Редактирование `server.cfg` через форму и raw-режим.
+- Безопасный шаблон конфигурации не должен содержать общий рабочий RCON-пароль: задай собственный пароль перед публикацией сервера.
 
 <div align="center">
-  <img src="https://s6.iimage.su/s/06/u7asNUGxKkBygJKQtUAOroJ0c0lKnoXZpnTeZwebO.png" alt="Samp Engine — Server Manager" width="100%">
+  <img src="screenshots/samp_engine_server.png" alt="Samp Engine — Server Manager" width="100%">
   <sub>Server Manager и конфигурация сервера</sub>
 </div>
 
@@ -170,7 +246,7 @@ Asset Browser индексирует ресурсы из loose-файлов и I
 Native viewport использует Win32 API, поэтому текущая реализация 3D Map Editor ориентирована на Windows.
 
 <div align="center">
-  <img src="https://s6.iimage.su/s/06/u4xgtI8xDn9FY3CcAGJzB8mlTHpRPae0ZRMbOAqmK.png" alt="Samp Engine — 3D Map Editor" width="100%">
+  <img src="screenshots/samp_engine_mapeditor.png" alt="Samp Engine — 3D Map Editor" width="100%">
   <sub>Map Editor и 3D viewport</sub>
 </div>
 
@@ -181,6 +257,14 @@ Native viewport использует Win32 API, поэтому текущая р
 - **Accessories Builder** — настройка `SetPlayerAttachedObject`: model ID, bone, offset, rotation и scale. Полноценный нативный preview персонажа и аксессуаров ещё WIP.
 
 Эти инструменты являются специализированными builders/snippet generators, а не полноценным игровым GUI/runtime designer.
+
+### 🧭 Workspace, Docking и Themes
+
+- Отдельные Start Screen и Home Workspace с разными задачами и интерфейсами.
+- Восстановление последнего проекта и открытых документов после перезапуска.
+- Вкладки документов с закреплением и контекстным меню.
+- Перестраиваемая workspace-сетка с док-панелями и изменяемыми размерами боковой панели.
+- 20 переключаемых тем оформления и централизованные UI-токены.
 
 ## 🧱 Технологии
 
@@ -364,20 +448,22 @@ cargo check --manifest-path src-tauri/Cargo.toml
 
 ## Текущие ограничения и статус
 
-- Приложение находится в Alpha и продолжает активно меняться.
-- Для основного Visual Codegen используется Rust. TypeScript Codegen остаётся в проекте для parity/regression tests.
-- `Delay` и любые узлы без Rust lowering должны отклоняться Backend; асинхронное выполнение через таймеры пока не реализовано.
-- Asset Browser уже индексирует поддерживаемые loose/IMG-ресурсы, но отдельные модули `catalog.rs`, `img_index.rs` и `thumbnail_cache.rs` пока являются заготовками; не следует считать отдельный thumbnail cache реализованным.
-- Accessories Builder формирует `SetPlayerAttachedObject` code snippet, но полноценный предпросмотр модели персонажа и аксессуара пока WIP.
-- Dialog и TextDraw инструменты — специализированные builders/snippet generators; это не полный runtime GUI designer.
+- Приложение находится в Alpha; интерфейсы и внутренние API продолжают меняться.
+- Основной Visual Codegen выполняется на Rust. TypeScript Codegen сохранён для parity/regression tests и миграционной совместимости.
+- `Delay` и другие узлы без Rust lowering не поддерживаются компилятором; асинхронная модель исполнения через таймеры пока не реализована.
+- Blueprint Editor развивается: текущие функции графов и узлов не означают наличие полноценного runtime debugger.
+- Pawn Debugger, breakpoints и пошаговое исполнение ещё не реализованы.
+- Asset Browser индексирует поддерживаемые loose/IMG-ресурсы и показывает сведения о форматах, но отдельные `catalog.rs`, `img_index.rs` и `thumbnail_cache.rs` пока не реализуют законченный persistent cache/thumbnail pipeline.
+- COL/IPL и другие world-данные не следует считать полностью загруженными в редактируемый игровой мир только на основании их обнаружения в Asset Browser.
+- Accessories Builder формирует `SetPlayerAttachedObject` snippet, но полноценный preview персонажа, skeleton mapping и skeletal animation пока WIP.
+- Dialog и TextDraw/HUD инструменты — специализированные builders/snippet generators, а не полный runtime GUI designer.
 - Полная skeletal animation/skinning pipeline и ray tracing не входят в реализованный набор возможностей текущей версии.
-- Для Vulkan viewport требуется Windows/Win32 и Vulkan 1.2-capable graphics stack.
-- В package metadata указана лицензия MIT, однако файл `LICENSE` в текущем дереве репозитория отсутствует. Перед публичным распространением следует добавить фактический license file.
+- Native Vulkan viewport использует Win32 API и ориентирован на Windows с Vulkan 1.2-capable graphics stack.
+- В `src-tauri/resources` присутствуют сторонние runtime-файлы и плагины. Их лицензии и права распространения не заменяются лицензией Samp Engine; подробности и известные исключения описаны в [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## 🗺️ Roadmap
 
-### Базовые системы и Visual Compiler
-#### ✅ Завершено — 15 этапов
+### ✅ Завершено — 17 этапов
 
 1. ✅ Architecture Audit
 2. ✅ Pawn Backend / Language Services
@@ -394,17 +480,17 @@ cargo check --manifest-path src-tauri/Cargo.toml
 13. ✅ Function / Event ABI Parity
 14. ✅ Native / User Function Calls
 15. ✅ Expression / Control Flow Parity
+16. ✅ Rust Codegen as Primary
+17. ✅ Source Ownership / Manifest Migration
 
-### ⚙️ Активные этапы
+### ⚙️ Активный этап
 
-16. 🧪 **Rust Codegen as Primary** — основной Rust pipeline подключён; завершается проверка Frontend-интеграции.
-17. ⚙️ **Source Ownership / Manifest Migration** — закрепить владение generated Pawn/SourceMap, связь Graph snapshot → Generated Source → SourceMap и проверку актуальности артефактов.
+18. ⚙️ **Blueprint Editor / Frontend Workspace** — UX больших графов, навигация, редактирование связей, поиск узлов, улучшение Function Graphs и диагностики.
 
 ### 🗓️ Запланировано
 
-18. 🎨 **Blueprint Editor** — UX больших графов, навигация, редактирование связей и диагностики.
 19. 🐞 **Pawn Debugger** — debug pipeline, breakpoints и сопоставление исполнения с Pawn/Visual Source.
-20. 🗂️ **Asset Browser cache / thumbnails** — закончить catalog/index/cache layers, persistent thumbnails и работу с крупными IMG.
+20. 🗂️ **Asset Browser Cache / Thumbnails** — закончить catalog/index/cache layers, persistent thumbnails и работу с крупными IMG.
 21. 🧍 **Character Accessories / Animation** — нативный preview персонажа, skeleton mapping, attached objects, skeletal animation и skinning.
 22. 🏁 **Production Quality** — UX polish, error/crash handling, интеграционные сценарии, документация и release packaging.
 
@@ -420,11 +506,15 @@ cargo check --manifest-path src-tauri/Cargo.toml
 
 ## 📄 Лицензия
 
-В `package.json` указано `MIT`. На текущем дереве репозитория отдельный файл `LICENSE` отсутствует; перед публичным распространением лицензионный файл необходимо добавить и проверить.
+Оригинальный исходный код Samp Engine распространяется по лицензии [MIT](LICENSE).
+
+Лицензия MIT не распространяется автоматически на сторонние файлы, включённые в `src-tauri/resources/`, а также на сторонние npm/Cargo-зависимости. Они сохраняют собственные лицензии и авторские права. Известные сведения и компоненты, для которых условия распространения ещё требуют отдельной проверки, перечислены в [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+Перед распространением сборки с bundled SA-MP/Pawn runtime и сторонними плагинами необходимо убедиться, что условия их правообладателей разрешают такое распространение.
 
 ---
 
-**Статус:** Alpha · **Версия приложения:** 0.1.1 · **Основной Visual Codegen:** Rust Visual Compiler.
+**Статус:** Alpha · **Версия приложения:** 0.1.2 · **Roadmap:** 17/22 (77%) · **Основной Visual Codegen:** Rust Visual Compiler.
 
 
 <div align="center">
