@@ -60,9 +60,9 @@ fn compile_visual_project_uncached(json: &str) -> Result<PawnGeneratedSource, St
     let mut generated = PawnSourceGenerator::generate(&optimized_ir, &lowered.source_map)
         .map_err(format_backend_diagnostics)?;
 
-    // Недостижимые блоки — предупреждения, а не ошибки генерации:
-    // код сохраняется без изменения семантики, а пользователь получает
-    // навигацию прямо к соответствующим Blueprint Nodes.
+    // DCE удаляет недостижимые CFG-блоки из генерации, но предупреждения
+    // строятся по исходному IR, чтобы пользователь сохранил навигацию
+    // к исходным Blueprint Nodes, которые оптимизатор исключил.
     for graph_report in &pass_report.graphs {
         let Some(ir_graph) = optimized_ir
             .graphs
