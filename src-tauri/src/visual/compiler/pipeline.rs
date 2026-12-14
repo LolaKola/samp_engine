@@ -39,8 +39,10 @@ fn compile_visual_project_uncached(json: &str) -> Result<PawnGeneratedSource, St
     let mut optimized_ir = lowered.ir.clone();
     let optimization_report = run_optimization_passes(&mut optimized_ir);
 
-    // CFG анализ выполняется после оптимизаций выражений.
-    let mut pass_report = run_compiler_passes(&optimized_ir);
+    // Диагностики достижимости собираем по исходному IR до DCE:
+    // удалённые блоки должны оставаться доступными для предупреждений
+    // и навигации по исходным Blueprint Nodes.
+    let mut pass_report = run_compiler_passes(&lowered.ir);
     pass_report.pass_executions.insert(
         0,
         CompilerPassExecution {
