@@ -1,4 +1,16 @@
-//! Vulkan viewport: главный цикл рендера.
+//! Vulkan viewport: единственный владелец GPU handles и главный render loop.
+
+mod lifecycle;
+mod queue;
+
+pub use lifecycle::{RendererRuntimeSnapshot, RendererStatus};
+pub use queue::{AssetPreviewRequest, RendererCommandQueueSnapshot};
+
+use lifecycle::RendererLifecycle;
+use queue::{
+    bounded_command_queue, RendererCommand, RendererCommandReceiver, RendererCommandSender,
+    DEFAULT_RENDER_COMMAND_CAPACITY,
+};
 use anyhow::{Context, Result};
 use ash::vk;
 use cgmath::{EuclideanSpace, Matrix4, Point3, SquareMatrix, Vector3};
@@ -21,16 +33,7 @@ use crate::{dff_parser, txd_parser};
 
 const FRAMES: usize = 2;
 const MAX_DESCRIPTOR_SETS: u32 = 4096;
-
-/// Команды управления изолированной сценой AssetPreview.
-pub enum AssetPreviewRequest {
-    Load {
-        gta_root: String,
-        model: String,
-        txd_name: Option<String>,
-    },
-    Clear,
-}
+const MAX_COMMANDS_PER_FRAME: usize = 8;
 
 struct DescriptorPoolGuard<'device> {
     device: &'device ash::Device,
@@ -93,21 +96,21 @@ impl Drop for DeviceIdleGuard<'_> {
 }
 
 pub struct VkHandle {
-    camera: SharedCam,
-    pub pending_scene_replace: Arc<Mutex<Option<Vec<SceneObjectSpec>>>>,
+    commands: RendererCommandSender,
+    lifecycle: Arc<RendererLifecycle>,
     pub hwnd: isize,
     pub scene: SceneId,
     stop: Arc<AtomicBool>,
     resized: Arc<AtomicBool>,
     hidden: Arc<AtomicBool>,
-    pub pending_tex: Arc<Mutex<Option<(String, String)>>>,
-    pub pending_asset_preview: Arc<Mutex<Option<AssetPreviewRequest>>>,
-    pub pending_models: Arc<Mutex<Vec<(String, String, [f32; 3])>>>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl VkHandle {
     fn request_stop(&self) {
+        // Сначала закрываем producer boundary, затем останавливаем render loop.
+        self.commands.close();
+        self.lifecycle.request_stop();
         self.stop.store(true, Ordering::Release);
 
         unsafe {
@@ -139,52 +142,54 @@ impl Drop for VkHandle {
 pub fn start_on_hwnd(hwnd_val: isize, cam: SharedCam, scene_id: SceneId) -> Result<VkHandle> {
     let stop = Arc::new(AtomicBool::new(false));
     let resized = Arc::new(AtomicBool::new(true));
-    let pending = Arc::new(Mutex::new(None::<(String, String)>));
-    let models = Arc::new(Mutex::new(Vec::<(String, String, [f32; 3])>::new()));
-    let preview_requests = Arc::new(Mutex::new(None::<AssetPreviewRequest>));
-    let scene_replace = Arc::new(Mutex::new(None::<Vec<SceneObjectSpec>>));
     let hidden = Arc::new(AtomicBool::new(false));
-    let stop_c = stop.clone();
-    let resized_c = resized.clone();
-    let pending_c = pending.clone();
-    let models_c = models.clone();
+    let (commands, command_receiver) =
+        bounded_command_queue(DEFAULT_RENDER_COMMAND_CAPACITY);
+    let lifecycle = Arc::new(RendererLifecycle::new());
 
-    let preview_requests_c = preview_requests.clone();
-    let scene_replace_c = scene_replace.clone();
-    let cam_c = cam.clone();
-    let scene_c = scene_id;
+    let stop_thread = Arc::clone(&stop);
+    let resized_thread = Arc::clone(&resized);
+    let lifecycle_thread = Arc::clone(&lifecycle);
+    let cam_thread = cam.clone();
 
     let thread = std::thread::Builder::new()
         .name("vk-render".into())
         .spawn(move || {
             let hwnd = HWND(hwnd_val as *mut _);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run_render(
+                    hwnd,
+                    &stop_thread,
+                    &resized_thread,
+                    &cam_thread,
+                    command_receiver,
+                    &lifecycle_thread,
+                    scene_id,
+                )
+            }));
 
-            if let Err(e) = run_render(
-                hwnd,
-                &stop_c,
-                &resized_c,
-                &cam_c,
-                &pending_c,
-                &models_c,
-                &preview_requests_c,
-                &scene_replace_c,
-                scene_c,
-            ) {
-                eprintln!("[vulkan] render loop ended: {e:#}");
+            match result {
+                Ok(Ok(())) => lifecycle_thread.mark_stopped(),
+                Ok(Err(error)) => {
+                    lifecycle_thread.mark_failed(format!("{error:#}"));
+                    eprintln!("[vulkan] render loop ended: {error:#}");
+                }
+                Err(_) => {
+                    lifecycle_thread.mark_failed("Vulkan render thread panicked");
+                    eprintln!("[vulkan] render thread panicked");
+                }
             }
         })
         .context("spawn vk-render thread")?;
+
     Ok(VkHandle {
         hwnd: hwnd_val,
         scene: scene_id,
         stop,
         resized,
-        pending_tex: pending,
-        pending_models: models,
-        pending_asset_preview: preview_requests,
-        camera: cam,
-        pending_scene_replace: scene_replace,
         hidden,
+        commands,
+        lifecycle,
         thread: Some(thread),
     })
 }
@@ -224,31 +229,78 @@ pub fn set_visible(h: &VkHandle, visible: bool) {
     }
 }
 
+/// Ставит замену Editor Scene в последовательную GPU command queue.
 pub fn replace_scene(handle: &VkHandle, objects: Vec<SceneObjectSpec>) -> Result<(), String> {
     if handle.scene != SceneId::Editor {
         return Err("Замена объектов доступна только в Editor Scene".into());
     }
 
-    let mut pending = handle
-        .pending_scene_replace
-        .lock()
-        .map_err(|error| error.to_string())?;
-
-    *pending = Some(objects);
-
-    Ok(())
+    handle
+        .commands
+        .submit(RendererCommand::ReplaceScene(objects))
+        .map(|_| ())
 }
 
+/// Ставит reset камеры в render thread, сохраняя единого владельца scene state.
 pub fn reset_camera(handle: &VkHandle) -> Result<(), String> {
-    let mut camera = handle.camera.lock().map_err(|error| error.to_string())?;
+    handle
+        .commands
+        .submit(RendererCommand::ResetCamera)
+        .map(|_| ())
+}
 
-    if handle.scene == SceneId::AssetPreview {
-        camera.fit_preview();
-    } else {
-        camera.reset();
+pub fn spawn_object(
+    handle: &VkHandle,
+    gta_root: String,
+    model: String,
+    position: [f32; 3],
+) -> Result<(), String> {
+    if handle.scene != SceneId::Editor {
+        return Err("Создание объектов доступно только в Editor Scene".into());
     }
 
-    Ok(())
+    handle
+        .commands
+        .submit(RendererCommand::SpawnModel {
+            gta_root,
+            model,
+            position,
+        })
+        .map(|_| ())
+}
+
+pub fn load_texture(
+    handle: &VkHandle,
+    gta_root: String,
+    txd: String,
+) -> Result<(), String> {
+    if handle.scene != SceneId::Editor {
+        return Err("Загрузка TXD доступна только в Editor Scene".into());
+    }
+
+    handle
+        .commands
+        .submit(RendererCommand::LoadTexture { gta_root, txd })
+        .map(|_| ())
+}
+
+pub fn preview_asset(
+    handle: &VkHandle,
+    request: AssetPreviewRequest,
+) -> Result<(), String> {
+    if handle.scene != SceneId::AssetPreview {
+        return Err("Команда доступна только в AssetPreview Scene".into());
+    }
+
+    handle
+        .commands
+        .submit(RendererCommand::AssetPreview(request))
+        .map(|_| ())
+}
+
+/// Возвращает lifecycle и статистику command queue для Diagnostics.
+pub fn runtime_snapshot(handle: &VkHandle) -> RendererRuntimeSnapshot {
+    handle.lifecycle.snapshot(&handle.commands)
 }
 
 fn write_tex_set(gpu: &Gpu, set: vk::DescriptorSet, tex: &Texture<'_>) {
@@ -310,15 +362,242 @@ fn clear_asset_preview_scene<'gpu>(
         return Ok(());
     }
 
+    // GPU завершает чтение descriptor/buffer/texture до Drop старых объектов.
     unsafe {
         gpu.device
             .device_wait_idle()
             .context("wait for GPU before clearing AssetPreview")?;
     }
 
-    // SceneObject самостоятельно освобождает DescriptorSet,
-    // Vertex/Index Buffer и GPU-текстуры.
     scenes.objects_mut(SceneId::AssetPreview).clear();
+
+    Ok(())
+}
+
+/// Исполняет одну команду строго на render thread.
+/// Вызовов Vulkan из Tauri/UI producer threads здесь нет.
+fn process_renderer_command<'gpu>(
+    command: RendererCommand,
+    gpu: &'gpu Gpu,
+    scene_id: SceneId,
+    cam: &Mutex<camera::Camera>,
+    scenes: &mut SceneStore<SceneObject<'gpu>>,
+    current_texture: &mut Texture<'gpu>,
+    fallback_set: vk::DescriptorSet,
+    descriptor_pool: vk::DescriptorPool,
+    descriptor_set_layout: vk::DescriptorSetLayout,
+) -> Result<()> {
+    match command {
+        RendererCommand::ReplaceScene(specs) => {
+            if scene_id != SceneId::Editor {
+                anyhow::bail!("ReplaceScene получена не для Editor Scene");
+            }
+
+            let mut replacement = Vec::with_capacity(specs.len());
+
+            for spec in specs {
+                let model = spec.model.clone();
+                let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    scene::load_dff_to_scene(
+                        gpu,
+                        &spec.gta_root,
+                        &spec.model,
+                        spec.position,
+                        fallback_set,
+                        descriptor_pool,
+                        descriptor_set_layout,
+                        &|g, set, texture| write_tex_set(g, set, texture),
+                    )
+                }));
+
+                let mut object = match loaded {
+                    Ok(Ok(object)) => object,
+                    Ok(Err(error)) => {
+                        anyhow::bail!("Не удалось восстановить объект {model}: {error:#}");
+                    }
+                    Err(_) => {
+                        anyhow::bail!("Загрузчик модели {model} завершился panic");
+                    }
+                };
+
+                object.id = spec.id;
+                object.pos = spec.position;
+                object.rot = spec.rotation_deg.map(f32::to_radians);
+                object.scale = spec.scale;
+                replacement.push(object);
+            }
+
+            // Сначала полностью загружаем replacement, затем дожидаемся GPU
+            // и атомарно заменяем текущую сцену. При ошибке старая сцена цела.
+            unsafe {
+                gpu.device
+                    .device_wait_idle()
+                    .context("wait for GPU before replacing Editor Scene")?;
+            }
+
+            let previous = std::mem::replace(
+                scenes.objects_mut(SceneId::Editor),
+                replacement,
+            );
+            drop(previous);
+
+            eprintln!(
+                "[vulkan] Editor Scene восстановлена: {} объектов",
+                scenes.objects(SceneId::Editor).len()
+            );
+        }
+
+        RendererCommand::SpawnModel {
+            gta_root,
+            model,
+            position,
+        } => {
+            if scene_id != SceneId::Editor {
+                anyhow::bail!("SpawnModel получена не для Editor Scene");
+            }
+
+            dff_parser::validate_dff_name(&model).map_err(anyhow::Error::msg)?;
+
+            if !position.iter().all(|value| value.is_finite()) {
+                anyhow::bail!("Некорректные координаты DFF: {model}");
+            }
+
+            let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                scene::load_dff_to_scene(
+                    gpu,
+                    &gta_root,
+                    &model,
+                    position,
+                    fallback_set,
+                    descriptor_pool,
+                    descriptor_set_layout,
+                    &|g, set, texture| write_tex_set(g, set, texture),
+                )
+            }));
+
+            match loaded {
+                Ok(Ok(object)) => {
+                    scenes.objects_mut(SceneId::Editor).push(object);
+                    eprintln!("[vulkan] DFF {model} spawned");
+                }
+                Ok(Err(error)) => {
+                    anyhow::bail!("load DFF {model} failed: {error:#}");
+                }
+                Err(_) => {
+                    anyhow::bail!("DFF loader panicked: {model}");
+                }
+            }
+        }
+
+        RendererCommand::LoadTexture { gta_root, txd } => {
+            let (txd_name, raster_filter) = if let Some(index) = txd.find(':') {
+                (&txd[..index], Some(&txd[index + 1..]))
+            } else {
+                (txd.as_str(), None)
+            };
+
+            let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                txd_parser::validate_txd_name(txd_name).map_err(anyhow::Error::msg)?;
+                txd_parser::load_txd_rasters(&gta_root, txd_name)
+            }));
+
+            let rasters = match loaded {
+                Ok(Ok(rasters)) => rasters,
+                Ok(Err(error)) => anyhow::bail!("load TXD {txd_name} failed: {error}"),
+                Err(_) => anyhow::bail!("TXD parser panicked: {txd_name}"),
+            };
+
+            let selected = if let Some(filter) = raster_filter {
+                rasters
+                    .iter()
+                    .find(|raster| raster.name.eq_ignore_ascii_case(filter))
+                    .or_else(|| rasters.first())
+            } else {
+                rasters
+                    .iter()
+                    .find(|raster| raster.width >= 64 && raster.height >= 64)
+                    .or_else(|| rasters.first())
+            }
+            .ok_or_else(|| anyhow::anyhow!("TXD {txd_name} не содержит растров"))?;
+
+            let new_texture = texture::create_texture_rgba(
+                gpu,
+                selected.width,
+                selected.height,
+                &selected.rgba,
+            )
+            .context("create GPU texture from TXD raster")?;
+
+            // DescriptorSet не должен ссылаться на старый ImageView после Drop.
+            unsafe {
+                gpu.device
+                    .device_wait_idle()
+                    .context("wait for GPU before replacing texture")?;
+            }
+
+            let previous = std::mem::replace(current_texture, new_texture);
+            write_tex_set(gpu, fallback_set, current_texture);
+            drop(previous);
+
+            eprintln!(
+                "[vulkan] текстура применена: {} {}x{}",
+                selected.name, selected.width, selected.height
+            );
+        }
+
+        RendererCommand::AssetPreview(request) => {
+            if scene_id != SceneId::AssetPreview {
+                anyhow::bail!("AssetPreview command получена не для AssetPreview Scene");
+            }
+
+            match request {
+                AssetPreviewRequest::Clear => {
+                    clear_asset_preview_scene(gpu, descriptor_pool, scenes)?;
+                    eprintln!("[vulkan] AssetPreview cleared");
+                }
+
+                AssetPreviewRequest::Load {
+                    gta_root,
+                    model,
+                    txd_name,
+                } => {
+                    // Сначала создаём новую модель. Если загрузка упадёт,
+                    // текущий Preview остаётся видимым.
+                    let object = load_asset_preview_object(
+                        gpu,
+                        &gta_root,
+                        &model,
+                        txd_name.as_deref(),
+                        fallback_set,
+                        descriptor_pool,
+                        descriptor_set_layout,
+                    )?;
+
+                    clear_asset_preview_scene(gpu, descriptor_pool, scenes)?;
+                    scenes.objects_mut(SceneId::AssetPreview).push(object);
+
+                    let mut camera = cam
+                        .lock()
+                        .map_err(|error| anyhow::anyhow!("Camera mutex poisoned: {error}"))?;
+                    camera.fit_preview();
+
+                    eprintln!("[vulkan] AssetPreview loaded: {model}");
+                }
+            }
+        }
+
+        RendererCommand::ResetCamera => {
+            let mut camera = cam
+                .lock()
+                .map_err(|error| anyhow::anyhow!("Camera mutex poisoned: {error}"))?;
+
+            if scene_id == SceneId::AssetPreview {
+                camera.fit_preview();
+            } else {
+                camera.reset();
+            }
+        }
+    }
 
     Ok(())
 }
@@ -328,10 +607,8 @@ fn run_render(
     stop: &AtomicBool,
     resized: &AtomicBool,
     cam: &Mutex<camera::Camera>,
-    pending: &Mutex<Option<(String, String)>>,
-    pending_models: &Mutex<Vec<(String, String, [f32; 3])>>,
-    pending_asset_preview: &Mutex<Option<AssetPreviewRequest>>,
-    pending_scene_replace: &Mutex<Option<Vec<SceneObjectSpec>>>,
+    mut command_receiver: RendererCommandReceiver,
+    lifecycle: &RendererLifecycle,
     scene_id: SceneId,
 ) -> Result<()> {
     let gpu = init_gpu().context("init_gpu")?;
@@ -459,6 +736,8 @@ fn run_render(
         device: &gpu.device,
     };
 
+    lifecycle.mark_running();
+
     while !stop.load(Ordering::Acquire) {
         while unsafe { PeekMessageW(&mut msg, hwnd, 0, 0, PM_REMOVE) }.as_bool() {
             unsafe {
@@ -466,6 +745,59 @@ fn run_render(
                 DispatchMessageW(&msg);
             }
         }
+
+        // Команды исполняются до чтения сцены и записи GPU command buffer.
+        // Tauri producer threads не получают доступ к Vulkan handles.
+        // Ограничиваем CPU/GPU work-per-frame: длинная очередь не должна
+        // замораживать окно во время массовой загрузки ресурсов.
+        for _ in 0..MAX_COMMANDS_PER_FRAME {
+            // После stop request новые GPU-операции не начинаем:
+            // очередь ниже будет учтена как discarded при shutdown.
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
+
+            let Some(envelope) = command_receiver.try_recv() else {
+                break;
+            };
+
+            let command_id = envelope.id;
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                process_renderer_command(
+                    envelope.command,
+                    &gpu,
+                    scene_id,
+                    cam,
+                    &mut scenes,
+                    &mut cur_tex,
+                    all_sets[0],
+                    desc_pool.handle,
+                    tex_set_layout,
+                )
+            }));
+
+            match result {
+                Ok(command_result) => {
+                    command_receiver.complete(command_result.is_err());
+
+                    if let Err(error) = command_result {
+                        eprintln!("[vulkan] command #{command_id} failed: {error:#}");
+                    }
+                }
+                Err(_) => {
+                    // Panic одной команды не должен убивать Renderer и оставлять
+                    // pending counter незавершённым.
+                    command_receiver.complete(true);
+                    eprintln!("[vulkan] command #{command_id} panicked");
+                }
+            }
+        }
+
+        // Не начинаем новый frame после команды остановки.
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+
         let (cw, ch) = camera::client_size(hwnd);
         if cw < 2 || ch < 2 {
             std::thread::sleep(std::time::Duration::from_millis(16));
@@ -532,244 +864,11 @@ fn run_render(
         sc.images_in_flight[idx as usize] = frame_sync.fences[frame];
         unsafe { gpu.device.reset_fences(&[frame_sync.fences[frame]])? };
 
-        // === Атомарное восстановление Editor Scene ===
-        if scene_id == SceneId::Editor {
-            let replacement_request = pending_scene_replace
-                .lock()
-                .map_err(|error| anyhow::anyhow!("Scene replacement queue poisoned: {error}"))?
-                .take();
-
-            if let Some(specs) = replacement_request {
-                let mut replacement = Vec::with_capacity(specs.len());
-                let mut load_error: Option<String> = None;
-
-                for spec in specs {
-                    let model = spec.model.clone();
-
-                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        scene::load_dff_to_scene(
-                            &gpu,
-                            &spec.gta_root,
-                            &spec.model,
-                            spec.position,
-                            all_sets[0],
-                            desc_pool.handle,
-                            tex_set_layout,
-                            &|g, s, t| write_tex_set(g, s, t),
-                        )
-                    }));
-
-                    match result {
-                        Ok(Ok(mut object)) => {
-                            object.id = spec.id;
-                            object.pos = spec.position;
-                            object.rot = spec.rotation_deg.map(f32::to_radians);
-                            object.scale = spec.scale;
-
-                            replacement.push(object);
-                        }
-
-                        Ok(Err(error)) => {
-                            load_error =
-                                Some(format!("Не удалось восстановить объект {model}: {error:#}"));
-                            break;
-                        }
-
-                        Err(_) => {
-                            load_error = Some(format!("Загрузчик модели {model} завершился panic"));
-                            break;
-                        }
-                    }
-                }
-
-                if let Some(error) = load_error {
-                    // Старую сцену сохраняем. Частично загруженная новая
-                    // сцена освободится через RAII.
-                    eprintln!("[vulkan] Scene replacement отклонён: {error}");
-                } else {
-                    unsafe {
-                        gpu.device
-                            .device_wait_idle()
-                            .context("wait for GPU before replacing Editor Scene")?;
-                    }
-
-                    let old = std::mem::replace(scenes.objects_mut(SceneId::Editor), replacement);
-
-                    drop(old);
-
-                    eprintln!(
-                        "[vulkan] Editor Scene восстановлена: {} объектов",
-                        scenes.objects(SceneId::Editor).len()
-                    );
-                }
-            }
-        }
-
-        // === Загрузка DFF-моделей ===
-        let reqs: Vec<(String, String, [f32; 3])> = if scene_id == SceneId::Editor {
-            pending_models
-                .lock()
-                .map(|mut g| std::mem::take(&mut *g))
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        for (root, model, pos) in reqs {
-            if let Err(error) = dff_parser::validate_dff_name(&model) {
-                eprintln!("[vulkan] отклонён DFF-запрос: {error}");
-                continue;
-            }
-
-            if !pos.iter().all(|value| value.is_finite()) {
-                eprintln!("[vulkan] отклонены некорректные координаты DFF: {model}");
-                continue;
-            }
-
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                scene::load_dff_to_scene(
-                    &gpu,
-                    &root,
-                    &model,
-                    pos,
-                    all_sets[0],
-                    desc_pool.handle,
-                    tex_set_layout,
-                    &|g, s, t| write_tex_set(g, s, t),
-                )
-            }));
-
-            match result {
-                Ok(Ok(object)) => {
-                    eprintln!("[vulkan] DFF {} spawned", model);
-
-                    scenes.objects_mut(SceneId::Editor).push(object);
-                }
-
-                Ok(Err(error)) => {
-                    eprintln!("[vulkan] load DFF {} failed: {error:#}", model);
-                }
-
-                Err(_) => {
-                    eprintln!("[vulkan] DFF {}: загрузчик завершился panic", model);
-                }
-            }
-        }
-
-        // === Изолированная загрузка AssetPreview ===
-        if scene_id == SceneId::AssetPreview {
-            let preview_request = pending_asset_preview
-                .lock()
-                .map_err(|error| anyhow::anyhow!("AssetPreview request queue poisoned: {error}"))?
-                .take();
-
-            if let Some(request) = preview_request {
-                match request {
-                    AssetPreviewRequest::Clear => {
-                        clear_asset_preview_scene(&gpu, desc_pool.handle, &mut scenes)?;
-
-                        eprintln!("[vulkan] AssetPreview cleared");
-                    }
-
-                    AssetPreviewRequest::Load {
-                        gta_root,
-                        model,
-                        txd_name,
-                    } => {
-                        match load_asset_preview_object(
-                            &gpu,
-                            &gta_root,
-                            &model,
-                            txd_name.as_deref(),
-                            all_sets[0],
-                            desc_pool.handle,
-                            tex_set_layout,
-                        ) {
-                            Ok(object) => {
-                                // Новая модель уже загружена.
-                                // Теперь безопасно заменяем предыдущую.
-                                clear_asset_preview_scene(&gpu, desc_pool.handle, &mut scenes)?;
-
-                                scenes.objects_mut(SceneId::AssetPreview).push(object);
-
-                                if let Ok(mut camera) = cam.lock() {
-                                    camera.fit_preview();
-                                }
-
-                                eprintln!("[vulkan] AssetPreview loaded: {}", model);
-                            }
-
-                            Err(error) => {
-                                eprintln!(
-                                    "[vulkan] AssetPreview DFF load failed ({}): {error:#}",
-                                    model
-                                );
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // === Загрузка текстуры ===
-        if let Some(req) = pending.lock().ok().and_then(|mut g| g.take()) {
-            let (txd_name, raster_filter) = if let Some(idx) = req.1.find(':') {
-                (&req.1[..idx], Some(&req.1[idx + 1..]))
-            } else {
-                (req.1.as_str(), None)
-            };
-
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                txd_parser::validate_txd_name(txd_name).map_err(|error| anyhow::anyhow!(error))?;
-
-                txd_parser::load_txd_rasters(&req.0, txd_name)
-            }));
-
-            match result {
-                Ok(Ok(rasters)) => {
-                    eprintln!("[vulkan] TXD {}: растров {}", txd_name, rasters.len());
-                    let pick = if let Some(filter) = raster_filter {
-                        rasters
-                            .iter()
-                            .find(|r| r.name.to_lowercase() == filter.to_lowercase())
-                            .or_else(|| rasters.first())
-                    } else {
-                        rasters
-                            .iter()
-                            .find(|r| r.width >= 64 && r.height >= 64)
-                            .or_else(|| rasters.first())
-                    };
-                    if let Some(p) = pick {
-                        if let Ok(nt) =
-                            texture::create_texture_rgba(&gpu, p.width, p.height, &p.rgba)
-                        {
-                            unsafe {
-                                gpu.device
-                                    .device_wait_idle()
-                                    .context("wait for GPU before replacing texture")?;
-                            }
-
-                            let old = std::mem::replace(&mut cur_tex, nt);
-
-                            write_tex_set(&gpu, all_sets[0], &cur_tex);
-
-                            // Все DescriptorSet больше не ссылаются на старую fallback-текстуру.
-                            drop(old);
-
-                            eprintln!(
-                                "[vulkan] текстура применена: {} {}x{}",
-                                p.name, p.width, p.height
-                            );
-                        }
-                    }
-                }
-                Ok(Err(e)) => eprintln!("[vulkan] load TXD: {e}"),
-                Err(_) => eprintln!("[vulkan] TXD {}: парсер упал", txd_name),
-            }
-        }
-
         let cmd = cmds[frame];
         let (view_proj, eye) = {
-            let c = cam.lock().unwrap();
+            let c = cam
+                .lock()
+                .map_err(|error| anyhow::anyhow!("Camera mutex poisoned: {error}"))?;
             let eye = c.eye();
             let view = Matrix4::look_at_rh(
                 Point3::from_vec(eye),
@@ -1010,12 +1109,17 @@ fn run_render(
         gpu.device.device_wait_idle()?;
     }
 
-    // DescriptorSet больше не нужны. Освобождаем Pool до завершения функции.
-    drop(desc_pool);
+    // Оставшиеся команды больше не исполняются после shutdown.
+    command_receiver.discard_pending();
 
-    // Остальные ресурсы освобождаются через Drop:
+    // Не уничтожаем DescriptorPool вручную раньше SceneObject:
+    // их DescriptorSetCollection освобождает sets в своём Drop.
+    // Rust reverse declaration order гарантирует:
     // frame_sync → command pool → Mesh → Framebuffers → Depth → Swapchain
-    // → SceneObject / Texture → Pipeline → RenderPass → Surface → Gpu.
+    // → SceneObject (free DescriptorSet) → Texture → DescriptorPool
+    // → Pipeline → RenderPass → Surface → Gpu.
+    //
+    // Поэтому DescriptorPoolGuard намеренно остаётся до конца scope.
 
     Ok(())
 }

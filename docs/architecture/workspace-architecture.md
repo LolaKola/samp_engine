@@ -39,6 +39,10 @@ Existing imports from `$lib/stores/project` and `$lib/stores/app` remain support
 are compatibility/application facades; new Workspace code should import from
 `$lib/features/workspace` or a specific feature subpath.
 
+The serialized Project Lifecycle coordinator remains in `src/lib/stores/project.ts` as a
+compatibility/application boundary. Project Session identity and validation are backend-owned;
+future extraction of the coordinator must preserve its save barriers and existing import surface.
+
 ## Rust ownership
 
 Rust remains authoritative for:

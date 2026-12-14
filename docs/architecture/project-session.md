@@ -83,4 +83,4 @@ Frontend Job Center показывает project-scoped задания толь�
 
 ## Следующий этап
 
-Следующий архитектурный этап — Vulkan Render Architecture: единый renderer lifecycle/actor, безопасная доставка задач на render thread, GPU resource ownership и синхронизация завершения renderer jobs.
+Project Session является основой для project-scoped background jobs. Vulkan renderer теперь документируется отдельно в [Vulkan Render Architecture](./vulkan-render-architecture.md), где описаны render-thread ownership и bounded command queue.

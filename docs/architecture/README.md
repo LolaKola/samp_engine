@@ -29,3 +29,7 @@ This directory documents the ownership boundaries of Samp Engine.
 ### Project Session Architecture
 
 - [Сессии проектов](./project-session.md) — backend-owned Project Session, fencing tokens, generation и согласование async-результатов с lifecycle проекта.
+
+### Vulkan Render Architecture
+
+- [Vulkan Renderer](./vulkan-render-architecture.md) — render-thread ownership, bounded GPU command queue, lifecycle, shutdown и resource safety.

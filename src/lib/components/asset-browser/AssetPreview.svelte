@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { AssetEntry } from './types';
   import { onMount } from 'svelte';
-  import { invoke } from '@tauri-apps/api/core';
+  import { rendererClient } from '$lib/features/vulkan';
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
 
   let {
@@ -36,7 +36,7 @@
   }
 
   function resetPreviewCamera() {
-    invoke('vk_reset_camera').catch((reason: unknown) => {
+    rendererClient.resetCamera().catch((reason: unknown) => {
       vkError = String(reason);
     });
   }
@@ -160,10 +160,10 @@
         initializing = true;
 
         try {
-          await invoke<string>('init_asset_preview', bounds);
+          await rendererClient.initAssetPreviewViewport(bounds);
 
           if (!alive) {
-            await invoke('stop_asset_preview');
+            await rendererClient.stopAssetPreviewViewport();
             return;
           }
 
@@ -187,7 +187,7 @@
       if (boundsKey === lastBoundsKey) return;
 
       try {
-        await invoke('resize_asset_preview', bounds);
+        await rendererClient.resizeAssetPreviewViewport(bounds);
 
         lastBoundsKey = boundsKey;
       } catch (reason) {
@@ -259,7 +259,7 @@
       document.removeEventListener('scroll', scheduleSync, true);
 
       if (initialized) {
-        void invoke('stop_asset_preview').catch(() => {});
+        void rendererClient.stopAssetPreviewViewport().catch(() => {});
       }
     };
   });
@@ -283,17 +283,17 @@
       .then(async () => {
         if (selected?.kind === 'model') {
           if (!gtaRoot) {
-            await invoke('vk_clear_asset_preview');
+            await rendererClient.clearAssetPreview();
             throw new Error('Не указан путь к источнику GTA SA.');
           }
 
-          await invoke('vk_preview_object', {
+          await rendererClient.previewAsset({
             gtaRoot,
             model: selected.name,
             txdName: selected.txd_name?.trim() || null
           });
         } else {
-          await invoke('vk_clear_asset_preview');
+          await rendererClient.clearAssetPreview();
         }
       })
       .catch((reason: unknown) => {

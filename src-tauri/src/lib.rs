@@ -169,6 +169,7 @@ pub fn run() {
             commands::app::cancel_application_close,
             commands::vulkan::init_vulkan,
             commands::vulkan::init_asset_preview,
+            commands::vulkan::get_vulkan_renderer_status,
             commands::vulkan::resize_vulkan,
             commands::vulkan::resize_asset_preview,
             commands::vulkan::stop_vulkan,

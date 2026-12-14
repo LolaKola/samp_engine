@@ -1,6 +1,6 @@
 use crate::vulkan::camera::create_child;
 use crate::vulkan::camera::SharedCam;
-use crate::vulkan::renderer::{self};
+use crate::vulkan::renderer::{self, AssetPreviewRequest, RendererRuntimeSnapshot, RendererStatus};
 use crate::vulkan::scene::{SceneId, SceneObjectSpec};
 use crate::AppState;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -12,6 +12,23 @@ use tauri::{Manager, Window};
 
 use crate::dff_parser;
 use crate::txd_parser;
+
+/// Разрешает только существующий каталог GTA San Andreas.
+fn resolve_gta_root(raw_path: &str) -> Result<String, String> {
+    if raw_path.trim().is_empty() {
+        return Err("Не указан путь к GTA San Andreas".to_string());
+    }
+
+    let canonical = Path::new(raw_path)
+        .canonicalize()
+        .map_err(|error| format!("Некорректный путь GTA San Andreas: {error}"))?;
+
+    if !canonical.is_dir() {
+        return Err("Путь GTA San Andreas не является директорией".to_string());
+    }
+
+    Ok(canonical.to_string_lossy().into_owned())
+}
 
 #[tauri::command]
 pub fn vk_replace_scene(window: Window, mut objects: Vec<SceneObjectSpec>) -> Result<(), String> {
@@ -43,15 +60,7 @@ pub fn vk_replace_scene(window: Window, mut objects: Vec<SceneObjectSpec>) -> Re
             return Err("Не указан путь GTA SA для объекта".into());
         }
 
-        let root = Path::new(&object.gta_root)
-            .canonicalize()
-            .map_err(|error| format!("Некорректный путь GTA SA: {error}"))?;
-
-        if !root.is_dir() {
-            return Err("Путь GTA SA не является директорией".into());
-        }
-
-        object.gta_root = root.to_string_lossy().into_owned();
+        object.gta_root = resolve_gta_root(&object.gta_root)?;
 
         if !object.position.iter().all(|value| value.is_finite())
             || !object.rotation_deg.iter().all(|value| value.is_finite())
@@ -92,6 +101,7 @@ pub fn vk_list_txd_rasters(
     txd: String,
 ) -> Result<Vec<serde_json::Value>, String> {
     txd_parser::validate_txd_name(&txd)?;
+    let gta_root = resolve_gta_root(&gta_root)?;
 
     match txd_parser::load_txd_rasters(&gta_root, &txd) {
         Ok(rasters) => Ok(rasters
@@ -125,18 +135,33 @@ pub fn vk_apply_texture(
         return Err("Недопустимое имя растра".into());
     }
 
+    let gta_root = resolve_gta_root(&gta_root)?;
     let state = window.state::<AppState>();
     let guard = state.renderer.lock().map_err(|e| e.to_string())?;
-    if let Some(vk) = guard.as_ref() {
-        if vk.scene != SceneId::Editor {
-            return Err("Эта команда доступна только в режиме Editor".into());
-        }
 
-        // Сохраняем имя растра для применения
-        *vk.pending_tex.lock().map_err(|e| e.to_string())? =
-            Some((gta_root, format!("{}:{}", txd, raster_name)));
+    let vk = guard
+        .as_ref()
+        .ok_or_else(|| "Vulkan Editor не запущен".to_string())?;
+
+    if vk.scene != SceneId::Editor {
+        return Err("Эта команда доступна только в режиме Editor".into());
     }
-    Ok(())
+
+    renderer::load_texture(vk, gta_root, format!("{txd}:{raster_name}"))
+}
+
+/// Возвращает состояние Renderer и метрики bounded command queue.
+#[tauri::command]
+pub fn get_vulkan_renderer_status(
+    window: Window,
+) -> Result<Option<RendererRuntimeSnapshot>, String> {
+    let state = window.state::<AppState>();
+    let guard = state
+        .renderer
+        .lock()
+        .map_err(|error| error.to_string())?;
+
+    Ok(guard.as_ref().map(renderer::runtime_snapshot))
 }
 
 /// Create HWND on the UI thread, start Vulkan render thread.
@@ -154,7 +179,11 @@ fn init_vulkan_for_scene(
     let mut renderer_guard = state.renderer.lock().map_err(|e| e.to_string())?;
 
     if let Some(active) = renderer_guard.as_ref() {
-        if active.scene == scene_id {
+        let status = renderer::runtime_snapshot(active).status;
+
+        if active.scene == scene_id
+            && matches!(status, RendererStatus::Starting | RendererStatus::Running)
+        {
             renderer::resize(active, x, y, w.max(1), h.max(1));
             renderer::set_visible(active, true);
 
@@ -222,16 +251,15 @@ pub fn init_asset_preview(
 pub fn vk_load_texture(window: Window, gta_root: String, txd: String) -> Result<(), String> {
     txd_parser::validate_txd_name(&txd)?;
 
+    let gta_root = resolve_gta_root(&gta_root)?;
     let state = window.state::<AppState>();
     let guard = state.renderer.lock().map_err(|e| e.to_string())?;
-    if let Some(vk) = guard.as_ref() {
-        if vk.scene != SceneId::Editor {
-            return Err("Эта команда доступна только в режиме Editor".into());
-        }
 
-        *vk.pending_tex.lock().map_err(|e| e.to_string())? = Some((gta_root, txd));
-    }
-    Ok(())
+    let vk = guard
+        .as_ref()
+        .ok_or_else(|| "Vulkan Editor не запущен".to_string())?;
+
+    renderer::load_texture(vk, gta_root, txd)
 }
 
 /// Спавн DFF-модели в Vulkan-сцену
@@ -245,19 +273,21 @@ pub fn vk_spawn_object(
     z: f32,
 ) -> Result<(), String> {
     dff_parser::validate_dff_name(&model)?;
+    let gta_root = resolve_gta_root(&gta_root)?;
+    let position = [x, y, z];
+
+    if !position.iter().all(|value| value.is_finite()) {
+        return Err("Координаты DFF должны быть конечными числами".into());
+    }
+
     let state = window.state::<AppState>();
     let guard = state.renderer.lock().map_err(|e| e.to_string())?;
-    if let Some(vk) = guard.as_ref() {
-        if vk.scene != SceneId::Editor {
-            return Err("Эта команда доступна только в режиме Editor".into());
-        }
 
-        vk.pending_models
-            .lock()
-            .map_err(|e| e.to_string())?
-            .push((gta_root, model, [x, y, z]));
-    }
-    Ok(())
+    let vk = guard
+        .as_ref()
+        .ok_or_else(|| "Vulkan Editor не запущен".to_string())?;
+
+    renderer::spawn_object(vk, gta_root, model, position)
 }
 
 /// Загрузить DFF в изолированную сцену AssetPreview.
@@ -273,6 +303,7 @@ pub fn vk_preview_object(
     }
 
     dff_parser::validate_dff_name(&model)?;
+    let gta_root = resolve_gta_root(&gta_root)?;
 
     let txd_name = txd_name.filter(|name| !name.trim().is_empty());
 
@@ -291,14 +322,14 @@ pub fn vk_preview_object(
         return Err("Renderer работает не в режиме AssetPreview".into());
     }
 
-    *vk.pending_asset_preview.lock().map_err(|e| e.to_string())? =
-        Some(renderer::AssetPreviewRequest::Load {
+    renderer::preview_asset(
+        vk,
+        AssetPreviewRequest::Load {
             gta_root,
             model,
             txd_name,
-        });
-
-    Ok(())
+        },
+    )
 }
 
 /// Очистить изолированную сцену AssetPreview.
@@ -315,10 +346,7 @@ pub fn vk_clear_asset_preview(window: Window) -> Result<(), String> {
         return Err("Renderer работает не в режиме AssetPreview".into());
     }
 
-    *vk.pending_asset_preview.lock().map_err(|e| e.to_string())? =
-        Some(renderer::AssetPreviewRequest::Clear);
-
-    Ok(())
+    renderer::preview_asset(vk, AssetPreviewRequest::Clear)
 }
 
 /// Скрыть/показать нативный Vulkan-вьюпорт (пока открыта модалка выбора текстуры)
@@ -397,4 +425,45 @@ pub fn stop_vulkan(window: Window) -> Result<(), String> {
 #[tauri::command]
 pub fn stop_asset_preview(window: Window) -> Result<(), String> {
     stop_vulkan_scene(window, SceneId::AssetPreview)
+}
+
+
+#[cfg(test)]
+mod renderer_path_tests {
+    use super::resolve_gta_root;
+
+    #[test]
+    fn resolves_existing_directory_to_canonical_path() {
+        let path = std::env::current_dir()
+            .expect("Текущая рабочая директория должна существовать");
+        let expected = path
+            .canonicalize()
+            .expect("Текущая директория должна канонизироваться")
+            .to_string_lossy()
+            .into_owned();
+
+        let actual = resolve_gta_root(&path.to_string_lossy())
+            .expect("Существующая директория должна приниматься");
+
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn rejects_empty_gta_root() {
+        let error = resolve_gta_root(" ")
+            .expect_err("Пустой путь GTA должен отклоняться");
+
+        assert!(error.contains("Не указан путь"));
+    }
+
+    #[test]
+    fn rejects_file_as_gta_root() {
+        let file = std::env::current_exe()
+            .expect("Исполняемый файл тестов должен существовать");
+
+        let error = resolve_gta_root(&file.to_string_lossy())
+            .expect_err("Файл не может использоваться как каталог GTA");
+
+        assert!(error.contains("не является директорией"));
+    }
 }

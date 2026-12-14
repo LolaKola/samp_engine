@@ -240,7 +240,7 @@ pub fn get_project_session(
 pub fn close_active_project(
     app: AppHandle,
     state: State<'_, AppState>,
-) -> Result<(), String> {
+) -> Result<ProjectSessionSnapshot, String> {
     // Отмена до lock позволяет остановить активный pawncc child process.
     state.inner().jobs.cancel_scope(&app, BackgroundJobScope::Project)?;
 

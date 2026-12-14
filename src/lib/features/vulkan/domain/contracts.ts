@@ -1,0 +1,54 @@
+/** Состояния lifecycle нативного Vulkan Renderer. */
+export type RendererStatus =
+  | 'starting'
+  | 'running'
+  | 'stopping'
+  | 'stopped'
+  | 'failed';
+
+/** Метрики ограниченной очереди команд render thread. */
+export type RendererCommandQueueSnapshot = {
+  accepting: boolean;
+  pending: number;
+  submitted: number;
+  processed: number;
+  failed: number;
+  rejected: number;
+  discarded: number;
+  superseded: number;
+};
+
+/** Диагностический snapshot активного Renderer. */
+export type RendererRuntimeSnapshot = {
+  status: RendererStatus;
+  startedAtMs: number | null;
+  stoppedAtMs: number | null;
+  uptimeMs: number | null;
+  lastError: string | null;
+  commandQueue: RendererCommandQueueSnapshot;
+};
+
+/** DTO сцены в точности соответствует Rust SceneObjectSpec (snake_case). */
+export type RendererSceneObjectSpec = {
+  id: string;
+  gta_root: string;
+  model: string;
+  position: [number, number, number];
+  rotation_deg: [number, number, number];
+  scale: number;
+};
+
+/** Геометрия нативного child viewport в координатах окна. */
+export type NativeViewportBounds = {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+};
+
+/** CPU-owned запрос на загрузку модели в изолированную AssetPreview Scene. */
+export type AssetPreviewLoadRequest = {
+  gtaRoot: string;
+  model: string;
+  txdName: string | null;
+};
