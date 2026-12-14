@@ -1519,8 +1519,6 @@
       style={`background-size: ${$appSettings.blueprintCanvas.gridSize}px ${$appSettings.blueprintCanvas.gridSize}px;`}
     ></div>
 
-    </svg>
-
     <GraphWireLayer
       connections={graph.connections}
       nodes={graph.nodes}

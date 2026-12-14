@@ -59,3 +59,11 @@ The Canvas UI is composed from focused Svelte components:
 
 The Wire Layer receives resolved geometry and presentation settings through props. It does
 not read stores or mutate VisualProject state.
+
+## Pawn Editor Feature
+
+Pawn Editor now consumes a dedicated feature boundary:
+`domain/contracts.ts`, `domain/text-position.ts`,
+`state/documents.ts` and `application/language-client.ts`.
+Rust remains responsible for Pawn parsing, semantic analysis, include resolution,
+workspace indexing, completion, hover, definition and references.

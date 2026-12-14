@@ -2,7 +2,6 @@
   import { onMount, tick } from 'svelte';
   import { get } from 'svelte/store';
 
-  import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
   import { open as openNativeFileDialog } from '@tauri-apps/plugin-dialog';
 
@@ -15,7 +14,35 @@
     cancelPawnDocumentAutosave,
     removePawnDocumentTab,
     type PawnEditorDocument
-  } from '$lib/stores/pawnEditor';
+  } from '$lib/features/pawn-editor';
+
+  import type {
+    PawnCompletionItem,
+    PawnDiagnostic,
+    PawnHover,
+    PawnReference,
+    PawnSyntaxSegment,
+    PawnSyntaxToken,
+    PawnWorkspaceSymbol,
+    SourcePosition
+  } from '$lib/features/pawn-editor/domain/contracts';
+
+  import {
+    getPawnPosition as getPosition,
+    getPawnOffset as getOffset,
+    getPawnPrefix as getPrefix
+  } from '$lib/features/pawn-editor/domain/text-position';
+
+  import {
+    analyzePawnDocument,
+    completePawnDocument,
+    hoverPawnDocument,
+    findPawnDefinition,
+    findPawnReferences,
+    searchPawnWorkspaceSymbols,
+    indexPawnWorkspace,
+    closePawnDocumentSession
+  } from '$lib/features/pawn-editor/application/language-client';
 
   import {
     isWindowsAbsoluteProjectPath,
@@ -37,101 +64,6 @@
   import List from '@lucide/svelte/icons/list';
   import AlertCircle from '@lucide/svelte/icons/alert-circle';
   import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
-
-  type PawnCompletionItem = {
-    label: string;
-    kind: string;
-    detail?: string | null;
-    insert_text: string;
-    is_external: boolean;
-  };
-
-  type SourcePosition = {
-    line: number;
-    character: number;
-  };
-
-  type SourceRange = {
-    start: SourcePosition;
-    end: SourcePosition;
-  };
-
-  type PawnDiagnosticSeverity =
-    | 'error'
-    | 'warning'
-    | 'information'
-    | 'hint';
-
-  type PawnDiagnosticLocation = {
-    uri: string;
-    range: SourceRange;
-  };
-
-  type PawnDiagnostic = {
-    severity: PawnDiagnosticSeverity;
-    source: string;
-    code: string;
-    message: string;
-    location?: PawnDiagnosticLocation | null;
-  };
-
-  type PawnSyntaxToken = {
-    range: SourceRange;
-    kind: string;
-  };
-
-  type PawnDocumentAnalysis = {
-    diagnostics: PawnDiagnostic[];
-    syntax_tokens: PawnSyntaxToken[];
-  };
-
-  type PawnSyntaxSegment = {
-    text: string;
-    kind: string;
-  };
-
-  type PawnDefinition = {
-    name: string;
-    uri: string;
-    range: SourceRange;
-    is_external: boolean;
-  };
-
-  type PawnHover = {
-    name: string;
-    contents: string;
-    range: SourceRange;
-    definition?: PawnDefinition | null;
-  };
-
-  type PawnReference = {
-    uri: string;
-    range: SourceRange;
-    is_declaration: boolean;
-    is_external: boolean;
-  };
-
-  type PawnWorkspaceSymbol = {
-    name: string;
-    uri: string;
-    kind: string;
-    detail?: string | null;
-    range: SourceRange;
-    selection_range: SourceRange;
-    is_external: boolean;
-  };
-
-  type PawnProjectIndexReport = {
-    scanned_files: number;
-    indexed_files: number;
-    unchanged_files: number;
-    added_files: number;
-    changed_files: number;
-    removed_files: number;
-    failed_files: number;
-    elapsed_ms: number;
-    issues: string[];
-  };
 
   let editor = $state<HTMLTextAreaElement>(null!);
   let gutter = $state<HTMLDivElement>(null!);
@@ -293,64 +225,6 @@
   // POSITION HELPERS
   // --------------------------------------------------------------------------
 
-  function getPosition(
-    source: string,
-    offset: number
-  ): SourcePosition {
-    const safeOffset = Math.max(
-      0,
-      Math.min(offset, source.length)
-    );
-
-    const before = source.slice(0, safeOffset);
-
-    const line = before.split('\n').length - 1;
-    const lastNewline = before.lastIndexOf('\n');
-
-    return {
-      line,
-      character: safeOffset - lastNewline - 1
-    };
-  }
-
-  function getOffset(
-    source: string,
-    position: SourcePosition
-  ): number {
-    const lines = source.split('\n');
-
-    const targetLine = Math.max(
-      0,
-      Math.min(position.line, lines.length - 1)
-    );
-
-    let offset = 0;
-
-    for (let index = 0; index < targetLine; index += 1) {
-      offset += lines[index].length + 1;
-    }
-
-    return offset + Math.min(
-      position.character,
-      lines[targetLine]?.length ?? 0
-    );
-  }
-
-  function getPrefix(
-    source: string,
-    offset: number
-  ): string {
-    const safeOffset = Math.max(
-      0,
-      Math.min(offset, source.length)
-    );
-
-    const lineStart = source.lastIndexOf('\n', safeOffset - 1) + 1;
-    const beforeCursor = source.slice(lineStart, safeOffset);
-
-    return beforeCursor.match(/[A-Za-z_][A-Za-z0-9_]*$/)?.[0] ?? '';
-  }
-
   function syncGutterScroll() {
     if (editor && gutter) {
       gutter.scrollTop = editor.scrollTop;
@@ -388,14 +262,7 @@
     revision: string
   ) {
     try {
-      const result = await invoke<PawnDocumentAnalysis>(
-        'pawn_document_analysis',
-        {
-          path: document.path,
-          source: document.source,
-          version: document.version
-        }
-      );
+      const result = await analyzePawnDocument(document);
 
       // Не позволяем старому запросу заменить результат
       // нового текста или другого активного документа.
@@ -515,17 +382,7 @@
     const prefix = getPrefix(document.source, offset);
 
     try {
-      const result = await invoke<PawnCompletionItem[]>(
-        'pawn_document_completion',
-        {
-          path: document.path,
-          source: document.source,
-          version: document.version,
-          line: position.line,
-          character: position.character,
-          prefix: prefix || null
-        }
-      );
+      const result = await completePawnDocument(document, position, prefix || null);
 
       // Старый ответ не должен заменять подсказки нового текста.
       const currentDocument = activeDocument;
@@ -718,9 +575,7 @@
       }
 
       // Обновляем индекс после ручного сохранения.
-      const report = await invoke<PawnProjectIndexReport>(
-        'index_pawn_workspace'
-      );
+      const report = await indexPawnWorkspace();
 
       await refreshTree();
 
@@ -751,16 +606,7 @@
     );
 
     try {
-      const result = await invoke<PawnHover | null>(
-        'pawn_document_hover',
-        {
-          path: document.path,
-          source: document.source,
-          version: document.version,
-          line: position.line,
-          character: position.character
-        }
-      );
+      const result = await hoverPawnDocument(document, position);
 
       const currentDocument = activeDocument;
 
@@ -890,16 +736,7 @@
     );
 
     try {
-      const definition = await invoke<PawnDefinition | null>(
-        'pawn_document_definition',
-        {
-          path: document.path,
-          source: document.source,
-          version: document.version,
-          line: position.line,
-          character: position.character
-        }
-      );
+      const definition = await findPawnDefinition(document, position);
 
       if (!definition) {
         statusMessage = 'Определение не найдено';
@@ -932,17 +769,7 @@
     );
 
     try {
-      const result = await invoke<PawnReference[]>(
-        'pawn_document_references',
-        {
-          path: document.path,
-          source: document.source,
-          version: document.version,
-          line: position.line,
-          character: position.character,
-          includeDeclaration: true
-        }
-      );
+      const result = await findPawnReferences(document, position, true);
 
       references = result;
       referencesVisible = true;
@@ -972,13 +799,7 @@
     searching = true;
 
     try {
-      const result = await invoke<PawnWorkspaceSymbol[]>(
-        'pawn_workspace_search_symbols',
-        {
-          query,
-          limit: 100
-        }
-      );
+      const result = await searchPawnWorkspaceSymbols(query, 100);
 
       workspaceSymbols = result;
       searchVisible = true;
@@ -1012,9 +833,7 @@
     try {
       await cancelPawnDocumentAutosave(document.path);
 
-      await invoke<void>('pawn_document_close', {
-        path: document.path
-      });
+      await closePawnDocumentSession(document.path);
 
       removePawnDocumentTab(document.path);
 

@@ -532,7 +532,7 @@
               </section>
 
               <!-- Ручка изменения ширины Details Panel. -->
-              <button
+              <div
                   type="button"
                   class="visual-resizer"
                   role="separator"
@@ -546,7 +546,7 @@
                       startVisualDockResize(event, 'details')}
                   onkeydown={(event) =>
                       handleVisualDockResizeKeydown(event, 'details')}
-              ></button>
+              ></div>
           {:else}
               <!-- Кнопка возвращения Details Panel. -->
               <button
@@ -574,7 +574,7 @@
 
           {#if visualGraphSidebarVisible}
               <!-- Ручка изменения ширины Graph Sidebar. -->
-              <button
+              <div
                   type="button"
                   class="visual-resizer"
                   role="separator"
@@ -588,7 +588,7 @@
                       startVisualDockResize(event, 'graph-sidebar')}
                   onkeydown={(event) =>
                       handleVisualDockResizeKeydown(event, 'graph-sidebar')}
-              ></button>
+              ></div>
 
               <section
                   class="visual-dock graph-sidebar-dock"
