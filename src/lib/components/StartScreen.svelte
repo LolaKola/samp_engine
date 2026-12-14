@@ -224,7 +224,7 @@
           <h1>Samp Engine</h1>
           <p class="tagline">IDE нового поколения для SA-MP</p>
         </div>
-        <span class="ver">v0.1.2 · alpha</span>
+        <span class="ver">v0.1.3 · alpha</span>
       </header>
 
       <label class="name-field">

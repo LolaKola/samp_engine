@@ -4,21 +4,33 @@
     type EditorMode
   } from '$lib/stores/app';
 
+  // Visual Feature — Application API.
   import {
     readExternalVisualProject,
     writeExternalVisualProject,
     generatePawnWithSourceMap
-  } from '$lib/visual/api';
+  } from '$lib/features/visual';
+
+  // Visual Feature — Domain Contracts.
+  import type {
+    VisualProject,
+    PawnGeneratedSource
+  } from '$lib/features/visual';
 
   import PawnEditorPanel from '$lib/components/panels/PawnEditorPanel.svelte';
+
   import {
     project,
     loadProject
   } from '$lib/visual/store';
-  import { projectInfo, saveProjectFiles, saveStatus } from '$lib/stores/project';
+
+  import {
+    projectInfo,
+    saveProjectFiles,
+    saveStatus
+  } from '$lib/stores/project';
+
   import { onMount } from 'svelte';
-  import type { VisualProject } from '$lib/visual/types';
-  import type { PawnGeneratedSource } from '$lib/visual/contracts';
   import NodeGraph from '$lib/visual/NodeGraph.svelte';
   import GraphSidebar from '$lib/visual/GraphSidebar.svelte';
   import DetailsPanel from '$lib/visual/DetailsPanel.svelte';

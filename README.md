@@ -33,8 +33,7 @@
 
 ## 📸 Скриншоты
 
-Скриншоты интерфейса хранятся непосредственно в репозитории в каталоге `screenshots/`.
-После загрузки PNG-файлов изображения автоматически появятся в README.
+Скриншоты интерфейса приложения:
 
 <table>
   <tr>
@@ -110,9 +109,9 @@
 | Направление | Статус |
 |---|---|
 | 🧠 Pawn Backend, Language Services и Workspace | ✅ Завершено |
-| 🧩 Typed Visual IR, Control Flow и Rust Pawn Codegen | ✅ Завершено |
-| 🔗 SourceMap, `pawncc` Diagnostics и ABI Parity | ✅ Завершено |
-| 📦 Project Validation и Source Ownership / Manifest Migration | ✅ Завершено |
+| 🧩 Typed Visual IR, Control Flow и Rust Pawn Codegen | ⚙️ Активная разработка |
+| 🔗 SourceMap, `pawncc` Diagnostics и ABI Parity | ⚙️ Активная разработка |
+| 📦 Project Validation и Source Ownership / Manifest Migration | ⚙️ Активная разработка |
 | 🎨 Blueprint Editor / Frontend Workspace | ⚙️ Активная разработка |
 | 🐞 Pawn Debugger | 🗓️ Запланировано |
 | 🏁 Production Quality | 🗓️ Запланировано |

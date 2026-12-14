@@ -16,14 +16,18 @@ import {
   NODE_LIBRARY,
   defaultValueFor,
   PIN_COLORS
-} from './types';
+} from '$lib/features/visual/domain/types';
 import { generatePawnCode as genPawn } from './codegen';
 
+// Visual Application API.
+// Основная генерация Pawn выполняется Rust Visual Compiler.
 import {
   generatePawnWithSourceMap as generateRustPawnSource
-} from './api';
+} from '$lib/features/visual';
 
-import type { PawnGeneratedSource } from './contracts';
+import type {
+  PawnGeneratedSource
+} from '$lib/features/visual';
 
 import {
   currentView,
