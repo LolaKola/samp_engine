@@ -12,7 +12,9 @@ pub use events::PawnEventCallbackEmitter;
 pub use expressions::{PawnExpression, PawnExpressionEmitter, PawnExpressionStatement};
 
 pub use functions::PawnFunctionModuleEmitter;
-pub use source::PawnSourceGenerator;
+pub use source::{
+    PawnBackendCompilationUnit, PawnBackendCompilationUnitKind, PawnSourceGenerator,
+};
 
 pub use types::{
     emit_function_signature, emit_variable_declaration, format_pawn_literal,

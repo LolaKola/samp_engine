@@ -64,8 +64,8 @@ impl PawnFunctionModuleEmitter {
         Ok(())
     }
 
-    /// Генерирует одну пользовательскую Pawn-функцию.
-    fn emit_function(
+    /// Генерирует одну пользовательскую Pawn-функцию как независимый backend unit.
+    pub(super) fn emit_function(
         ir: &VisualIr,
         function: &IrFunction,
         source_map: &SourceMap,

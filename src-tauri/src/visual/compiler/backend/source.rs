@@ -13,6 +13,29 @@ use crate::diagnostics::Diagnostic;
 /// Сохраняет поведение существующего TypeScript Codegen.
 const DEFAULT_GAME_MODE_TEXT: &str = "Samp Engine";
 
+/// Тип независимой единицы генерации Rust Pawn Backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PawnBackendCompilationUnitKind {
+    /// Общий заголовок и глобальные объявления проекта.
+    Shared,
+    /// Отдельная пользовательская Function Graph.
+    Function,
+    /// Event Graph и его SA-MP callbacks.
+    Event,
+    /// Общий Pawn entry point.
+    EntryPoint,
+}
+
+/// Результат генерации одного независимого backend unit.
+///
+/// SourceMap внутри generated использует локальные строки unit до сборки.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PawnBackendCompilationUnit {
+    pub id: String,
+    pub kind: PawnBackendCompilationUnitKind,
+    pub generated: PawnGeneratedSource,
+}
+
 /// Генерирует полный Pawn Source из Visual IR.
 ///
 /// Отвечает за:
@@ -132,6 +155,141 @@ impl PawnSourceGenerator {
         writer.append(generated);
 
         Ok(())
+    }
+
+    /// Генерирует независимые backend units без сборки общего Pawn-файла.
+    ///
+    /// Каждая Function Graph получает собственный Pawn source и локальный SourceMap.
+    /// Event Graph, общие объявления и entry point остаются отдельными единицами.
+    /// Production preflight выполняется до генерации любого unit.
+    pub fn generate_units(
+        ir: &VisualIr,
+        source_map: &SourceMap,
+    ) -> Result<Vec<PawnBackendCompilationUnit>, Vec<Diagnostic>> {
+        super::validate_backend_input(ir, source_map)?;
+
+        let mut units = Vec::with_capacity(ir.functions.len() + 3);
+
+        // Общий модуль содержит header и globals; его порядок фиксирован.
+        let mut shared_writer = PawnWriter::new();
+        Self::emit_header(&mut shared_writer)?;
+        Self::emit_global_variables(ir, &mut shared_writer)?;
+        units.push(PawnBackendCompilationUnit {
+            id: "project:shared".to_string(),
+            kind: PawnBackendCompilationUnitKind::Shared,
+            generated: shared_writer.finish(),
+        });
+
+        // Каждая функция генерируется независимо, но использует полный IR
+        // для проверки сигнатур и вызовов других функций.
+        for (index, function) in ir.functions.iter().enumerate() {
+            let graph_id = format!("function:{}", function.id);
+            let graph = ir.graphs.iter().find(|graph| graph.id == graph_id);
+            let mut function_writer = PawnWriter::new();
+
+            if index > 0 {
+                function_writer.push_blank_line();
+            }
+
+            let graph_source_map = Self::source_map_for_graph(source_map, graph);
+            PawnFunctionModuleEmitter::emit_function(
+                ir,
+                function,
+                &graph_source_map,
+                &mut function_writer,
+            )?;
+
+            units.push(PawnBackendCompilationUnit {
+                id: graph_id,
+                kind: PawnBackendCompilationUnitKind::Function,
+                generated: function_writer.finish(),
+            });
+        }
+
+        // Event callbacks образуют самостоятельный unit.
+        let event_graph = ir
+            .graphs
+            .iter()
+            .find(|graph| matches!(&graph.kind, IrGraphKind::Event))
+            .ok_or_else(|| {
+                vec![super::backend_diagnostic(
+                    "VISUAL_BACKEND_EVENT_GRAPH_NOT_FOUND",
+                    "Visual IR не содержит Event Graph",
+                )
+                .with_graph_context("VisualProject".to_string(), None)]
+            })?;
+        let mut event_writer = PawnWriter::new();
+        if !ir.functions.is_empty() {
+            // Эквивалент пустой строки, которую добавляет старый Function Module.
+            event_writer.push_blank_line();
+        }
+
+        let event_source_map = Self::source_map_for_graph(source_map, Some(event_graph));
+        let has_event_callbacks = event_graph
+            .operations
+            .iter()
+            .any(|operation| matches!(&operation.opcode, IrOpcode::Event { .. }));
+        let has_game_mode_init = event_graph.operations.iter().any(|operation| {
+            matches!(
+                &operation.opcode,
+                IrOpcode::Event { kind } if kind == "event_init"
+            )
+        });
+
+        PawnEventCallbackEmitter::emit(ir, &event_source_map, &mut event_writer)?;
+        if !has_game_mode_init {
+            if has_event_callbacks {
+                event_writer.push_blank_line();
+            }
+            Self::emit_default_game_mode_init(&mut event_writer);
+        }
+
+        units.push(PawnBackendCompilationUnit {
+            id: "eventGraph".to_string(),
+            kind: PawnBackendCompilationUnitKind::Event,
+            generated: event_writer.finish(),
+        });
+
+        // Pawn main() всегда остаётся последней независимой единицей.
+        let mut entry_writer = PawnWriter::new();
+        Self::emit_entry_point(&mut entry_writer);
+        units.push(PawnBackendCompilationUnit {
+            id: "project:entry-point".to_string(),
+            kind: PawnBackendCompilationUnitKind::EntryPoint,
+            generated: entry_writer.finish(),
+        });
+
+        Ok(units)
+    }
+
+    /// Собирает единицы в единый Pawn source с глобальными SourceMap координатами.
+    pub fn assemble_units(
+        units: &[PawnBackendCompilationUnit],
+    ) -> PawnGeneratedSource {
+        let mut writer = PawnWriter::new();
+        for unit in units {
+            writer.append_generated(unit.generated.clone());
+        }
+        writer.finish()
+    }
+
+    /// Создаёт локальную SourceMap только для операций выбранного графа.
+    fn source_map_for_graph(
+        source_map: &SourceMap,
+        graph: Option<&super::super::ir::IrGraph>,
+    ) -> SourceMap {
+        let mut graph_source_map = source_map.clone();
+        let operation_ids = graph
+            .map(|graph| {
+                graph
+                    .operations
+                    .iter()
+                    .map(|operation| operation.id.clone())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        graph_source_map.retain_operations(&operation_ids);
+        graph_source_map
     }
 
     // ------------------------------------------------------------------------
@@ -288,6 +446,30 @@ mod tests {
     // ------------------------------------------------------------------------
     // COMPLETE PAWN SOURCE
     // ------------------------------------------------------------------------
+
+    #[test]
+    fn independent_backend_units_assemble_to_the_full_source() {
+        let lowered = lower_visual_project_json(FIXTURE)
+            .expect("Fixture должен успешно преобразовываться в IR");
+
+        let full = PawnSourceGenerator::generate(&lowered.ir, &lowered.source_map)
+            .expect("Полная генерация должна завершиться успешно");
+        let units = PawnSourceGenerator::generate_units(&lowered.ir, &lowered.source_map)
+            .expect("Независимые units должны генерироваться");
+        let assembled = PawnSourceGenerator::assemble_units(&units);
+
+        assert_eq!(
+            assembled.code, full.code,
+            "Сборка независимых units должна быть byte-for-byte эквивалентна full generation"
+        );
+        assert_eq!(
+            assembled.source_map, full.source_map,
+            "SourceMap независимых units должен совпадать с full generation"
+        );
+        assert_eq!(units.len(), lowered.ir.functions.len() + 3);
+        assert_eq!(units.first().map(|unit| unit.id.as_str()), Some("project:shared"));
+        assert_eq!(units.last().map(|unit| unit.id.as_str()), Some("project:entry-point"));
+    }
 
     #[test]
     fn generates_complete_pawn_source() {

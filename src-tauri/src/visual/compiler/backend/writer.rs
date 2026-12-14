@@ -228,6 +228,46 @@ impl PawnWriter {
         }
     }
 
+    /// Добавляет ранее сгенерированный backend unit с корректным смещением SourceMap.
+    ///
+    /// Unit хранит локальные номера строк; при сборке проекта они переводятся
+    /// в глобальные координаты итогового Pawn-файла.
+    pub fn append_generated(&mut self, generated: PawnGeneratedSource) {
+        let line_offset = self.lines.len();
+        let code_without_final_newline = generated
+            .code
+            .strip_suffix('\n')
+            .unwrap_or(&generated.code);
+
+        if !code_without_final_newline.is_empty() {
+            self.lines.extend(
+                code_without_final_newline
+                    .split('\n')
+                    .map(str::to_string),
+            );
+        }
+
+        for mut mapping in generated.source_map {
+            mapping.generated_line_start += line_offset;
+            mapping.generated_line_end += line_offset;
+
+            if let Some(previous) = self.source_map.last_mut() {
+                let is_same_operation = previous.operation_id == mapping.operation_id
+                    && previous.source_graph_id == mapping.source_graph_id
+                    && previous.source_node_id == mapping.source_node_id;
+                let is_contiguous = previous.generated_line_end + 1 == mapping.generated_line_start;
+
+                if is_same_operation && is_contiguous {
+                    previous.generated_line_end = mapping.generated_line_end;
+                    previous.generated_column_end = mapping.generated_column_end;
+                    continue;
+                }
+            }
+
+            self.source_map.push(mapping);
+        }
+    }
+
     /// Текущий номер следующей генерируемой строки.
     ///
     /// Строки нумеруются с единицы.
