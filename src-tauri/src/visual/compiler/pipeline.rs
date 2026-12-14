@@ -50,6 +50,8 @@ fn compile_visual_project_uncached(json: &str) -> Result<PawnGeneratedSource, St
             unreachable_blocks: 0,
             optimized_expressions: optimization_report.folded_expressions,
             simplified_branches: optimization_report.simplified_branches,
+            eliminated_blocks: optimization_report.eliminated_blocks,
+            removed_execution_edges: optimization_report.removed_execution_edges,
         },
     );
 
@@ -151,10 +153,10 @@ mod tests {
 
         assert_eq!(
             report.pass_executions.iter().map(|pass| pass.name.as_str()).collect::<Vec<_>>(),
-            vec!["control-flow-analysis", "ir-metrics"]
+            vec!["constant-folding", "control-flow-analysis", "ir-metrics"]
         );
         assert_eq!(
-            report.pass_executions[0].graphs_processed,
+            report.pass_executions[1].graphs_processed,
             lowered.ir.graphs.len()
         );
         assert_eq!(
