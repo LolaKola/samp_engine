@@ -272,6 +272,13 @@ fn cfg_successors(terminator: &IrTerminator) -> Vec<&IrBlockId> {
 fn eliminate_unreachable_control_flow(
     graph: &mut super::ir::IrGraph,
 ) -> (usize, usize, usize) {
+    // Pure Function Graph может не содержать CFG вообще:
+    // его операции и выражения являются вычислительным графом данных.
+    // Без исполнительных блоков нельзя считать их недостижимыми.
+    if graph.control_flow.blocks.is_empty() {
+        return (0, 0, 0);
+    }
+
     let blocks_by_id = graph
         .control_flow
         .blocks
