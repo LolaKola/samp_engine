@@ -7,3 +7,4 @@ pub mod pipeline;
 pub mod source_map;
 pub mod validation;
 pub mod optimization;
+mod expression_optimization;
