@@ -85,6 +85,9 @@ pub fn analyze_incremental_changes(
 
     let mut invalidated = changed.clone();
     invalidated.extend(added.iter().cloned());
+    // Удалённая функция больше не имеет собственного compilation unit,
+    // но её прежние callers обязаны пересобраться из-за изменившейся зависимости.
+    invalidated.extend(removed.iter().cloned());
 
     if full_rebuild_reason.is_some() {
         invalidated.extend(current.graphs.keys().cloned());
@@ -329,10 +332,11 @@ mod tests {
     fn semantic_function_change_invalidates_callers_but_not_unrelated_graphs() {
         let previous = project();
         let mut current = project();
-        current["functions"][0]["pure"] = serde_json::json!(true);
+        current["functions"][0]["nodes"][2]["pinValues"]["return_true_result"] =
+            Value::String("11".to_string());
 
         let plan = analyze_incremental_changes(&json(&previous), &json(&current))
-            .expect("Изменение function semantics должно инвалидировать вызывающие графы");
+            .expect("Изменение значения Return должно инвалидировать вызывающие графы");
 
         assert!(plan.recompiled_graphs.contains(&"function:fn_calculate_score".to_string()));
         assert!(plan.dependency_invalidated_graphs.contains(&"eventGraph".to_string()));
