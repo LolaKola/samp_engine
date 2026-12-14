@@ -65,6 +65,15 @@
 
   import LayoutGrid from '@lucide/svelte/icons/layout-grid';
 
+  import {
+    buildWirePath as routeWirePath,
+    findPinElement,
+    indexDiagnosticsByNode,
+    screenToWorld as transformScreenToWorld,
+    zoomCameraAtPoint,
+    type WirePoint
+  } from '$lib/features/visual/graph';
+
   import { appSettings } from '$lib/stores/app';
   import { onMount } from 'svelte';
 
@@ -72,10 +81,7 @@
   // BLUEPRINT WIRES
   // ============================================================================
 
-  type WirePoint = {
-    x: number;
-    y: number;
-  };
+  // Геометрические типы Canvas и функции находятся в Visual Graph layer.
 
   // Положение последнего курсора внутри Canvas.
   // Используется для привязки Ctrl+V к рабочей области.
@@ -462,32 +468,19 @@
         ? 'eventGraph'
         : `function:${$currentView}`;
 
-    const result = new Map<string, VisualNodeDiagnostic[]>();
-
-    for (const diagnostic of $visualNodeDiagnostics) {
-      if (
-        diagnostic.graph_id !== activeGraphId ||
-        !diagnostic.node_id
-      ) {
-        continue;
-      }
-
-      const current = result.get(diagnostic.node_id) ?? [];
-
-      current.push(diagnostic);
-
-      result.set(diagnostic.node_id, current);
-    }
-
-    return result;
+    return indexDiagnosticsByNode(
+      $visualNodeDiagnostics,
+      activeGraphId
+    );
   });
 
-  function screenToWorld(sx: number, sy: number) {
-    const rect = viewport!.getBoundingClientRect();
-    return {
-      x: (sx - rect.left - cam.x) / cam.zoom,
-      y: (sy - rect.top - cam.y) / cam.zoom
-    };
+  function screenToWorld(sx: number, sy: number): WirePoint {
+    return transformScreenToWorld(
+      sx,
+      sy,
+      viewport!.getBoundingClientRect(),
+      cam
+    );
   }
 
   /**
@@ -622,14 +615,19 @@
     };
 
     e.preventDefault();
+
     const rect = viewport!.getBoundingClientRect();
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
     const delta = e.deltaY > 0 ? 0.9 : 1.1;
-    const next = Math.min(2.5, Math.max(0.25, cam.zoom * delta));
-    const wx = (mx - cam.x) / cam.zoom;
-    const wy = (my - cam.y) / cam.zoom;
-    camera.set({ zoom: next, x: mx - wx * next, y: my - wy * next });
+
+    camera.set(
+      zoomCameraAtPoint(
+        cam,
+        { x: mx, y: my },
+        delta
+      )
+    );
   }
 
   function onPointerDown(e: PointerEvent) {
@@ -1094,150 +1092,24 @@
       return null;
     }
 
-    const elements = viewport.querySelectorAll<HTMLElement>(
-      '[data-pin]'
-    );
+    const element = findPinElement(viewport, nodeId, pinId);
 
-    for (const element of elements) {
-      if (element.dataset.pin !== pinId) {
-        continue;
-      }
-
-      const owner = element.closest<HTMLElement>(
-        '[data-node-id]'
-      );
-
-      if (owner?.dataset.nodeId !== nodeId) {
-        continue;
-      }
-
-      const rect = element.getBoundingClientRect();
-
-      const screenCenterX =
-        rect.left + rect.width / 2;
-
-      const screenCenterY =
-        rect.top + rect.height / 2;
-
-      return screenToWorld(
-        screenCenterX,
-        screenCenterY
-      );
+    if (!element) {
+      return null;
     }
 
-    return null;
+    const rect = element.getBoundingClientRect();
+
+    return screenToWorld(
+      rect.left + rect.width / 2,
+      rect.top + rect.height / 2
+    );
   }
 
   /**
    * Создаёт SVG Path для последовательности точек
    * с настройкой скругления углов.
    */
-  function roundedPolyline(
-    points: WirePoint[],
-    radius: number
-  ): string {
-    if (points.length < 2) {
-      return '';
-    }
-
-    // Убираем повторяющиеся точки, чтобы не создавать
-    // нулевые сегменты и некорректные SVG-команды.
-    const compact = points.filter(
-      (point, index) => {
-        if (index === 0) {
-          return true;
-        }
-
-        const previous = points[index - 1];
-
-        return (
-          Math.hypot(
-            point.x - previous.x,
-            point.y - previous.y
-          ) > 0.001
-        );
-      }
-    );
-
-    if (compact.length < 2) {
-      return `M ${compact[0].x} ${compact[0].y}`;
-    }
-
-    let path = `M ${compact[0].x} ${compact[0].y}`;
-
-    for (
-      let index = 1;
-      index < compact.length - 1;
-      index++
-    ) {
-      const previous = compact[index - 1];
-      const current = compact[index];
-      const next = compact[index + 1];
-
-      const incomingLength = Math.hypot(
-        current.x - previous.x,
-        current.y - previous.y
-      );
-
-      const outgoingLength = Math.hypot(
-        next.x - current.x,
-        next.y - current.y
-      );
-
-      if (
-        incomingLength < 0.001 ||
-        outgoingLength < 0.001
-      ) {
-        path += ` L ${current.x} ${current.y}`;
-        continue;
-      }
-
-      const corner = Math.min(
-        radius,
-        incomingLength / 2,
-        outgoingLength / 2
-      );
-
-      if (corner <= 0.001) {
-        path += ` L ${current.x} ${current.y}`;
-        continue;
-      }
-
-      const incomingX =
-        (current.x - previous.x) / incomingLength;
-
-      const incomingY =
-        (current.y - previous.y) / incomingLength;
-
-      const outgoingX =
-        (next.x - current.x) / outgoingLength;
-
-      const outgoingY =
-        (next.y - current.y) / outgoingLength;
-
-      const before = {
-        x: current.x - incomingX * corner,
-        y: current.y - incomingY * corner
-      };
-
-      const after = {
-        x: current.x + outgoingX * corner,
-        y: current.y + outgoingY * corner
-      };
-
-      path +=
-        ` L ${before.x} ${before.y}` +
-        ` Q ${current.x} ${current.y}` +
-        ` ${after.x} ${after.y}`;
-    }
-
-    const last = compact[compact.length - 1];
-
-    path += ` L ${last.x} ${last.y}`;
-
-    return path;
-  }
-
   /**
    * Строит маршрут соединения согласно настройкам Blueprint.
    *
@@ -1254,148 +1126,11 @@
     start: WirePoint,
     end: WirePoint
   ): string {
-    const settings = $appSettings.blueprintWires;
-
-    const zoom = Math.max(cam.zoom, 0.25);
-
-    // Переводим экранные настройки в координаты World.
-    // Это сохраняет визуальный размер параметров при Zoom.
-    const lead = settings.leadLength / zoom;
-
-    const deltaX = end.x - start.x;
-    const deltaY = end.y - start.y;
-
-    const directionX = deltaX >= 0 ? 1 : -1;
-
-    // ------------------------------------------------------------------------
-    // BEZIER
-    // ------------------------------------------------------------------------
-
-    if (settings.style === 'bezier') {
-      const control = Math.max(
-        lead,
-        Math.abs(deltaX) * 0.45
-      );
-
-      const controlStartX =
-        start.x + directionX * control;
-
-      const controlEndX =
-        end.x - directionX * control;
-
-      return [
-        `M ${start.x} ${start.y}`,
-
-        `C ${controlStartX} ${start.y}`,
-
-        `${controlEndX} ${end.y}`,
-
-        `${end.x} ${end.y}`
-      ].join(' ');
-    }
-
-    // ------------------------------------------------------------------------
-    // MANHATTAN — 90°
-    // ------------------------------------------------------------------------
-
-    if (settings.style === 'manhattan') {
-      const leadDistance = Math.min(
-        lead,
-        Math.abs(deltaX) * 0.45
-      );
-
-      const sourceLeadX =
-        start.x + directionX * leadDistance;
-
-      const targetLeadX =
-        end.x - directionX * leadDistance;
-
-      const middleX =
-        (sourceLeadX + targetLeadX) / 2;
-
-      const points: WirePoint[] = [
-        start,
-
-        {
-          x: sourceLeadX,
-          y: start.y
-        },
-
-        {
-          x: middleX,
-          y: start.y
-        },
-
-        {
-          x: middleX,
-          y: end.y
-        },
-
-        {
-          x: targetLeadX,
-          y: end.y
-        },
-
-        end
-      ];
-
-      return roundedPolyline(
-        points,
-        settings.cornerRadius / zoom
-      );
-    }
-
-    // ------------------------------------------------------------------------
-    // SUBWAY — 45°
-    // ------------------------------------------------------------------------
-
-    const directionY = deltaY >= 0 ? 1 : -1;
-
-    // Диагональ строго 45°:
-    // горизонтальная и вертикальная составляющие равны.
-    const diagonal = Math.min(
-      lead,
-      Math.abs(deltaX) / 3,
-      Math.abs(deltaY) / 2
-    );
-
-    const sourceDiagonal: WirePoint = {
-      x: start.x + directionX * diagonal,
-      y: start.y + directionY * diagonal
-    };
-
-    const targetDiagonal: WirePoint = {
-      x: end.x - directionX * diagonal,
-      y: end.y - directionY * diagonal
-    };
-
-    const middleX = (
-      sourceDiagonal.x + targetDiagonal.x
-    ) / 2;
-
-    const points: WirePoint[] = [
+    return routeWirePath(
       start,
-
-      sourceDiagonal,
-
-      {
-        x: middleX,
-        y: sourceDiagonal.y
-      },
-
-      {
-        x: middleX,
-        y: targetDiagonal.y
-      },
-
-      targetDiagonal,
-
-      end
-    ];
-
-    return roundedPolyline(
-      points,
-      settings.cornerRadius / zoom
+      end,
+      $appSettings.blueprintWires,
+      cam.zoom
     );
   }
 

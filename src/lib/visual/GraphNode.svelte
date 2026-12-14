@@ -22,6 +22,8 @@
     getActiveGraph
   } from './store';
 
+  import { getNodePresentation } from '$lib/features/visual/graph';
+
   import { appSettings } from '$lib/stores/app';
 
   let {
@@ -142,148 +144,22 @@
       node.kind === 'call'
   );
 
-  // ==========================================================================
-  // NODE CATEGORY
-  // ==========================================================================
-
-  /**
-   * Определяет категорию ноды для визуального заголовка.
-   *
-   * Эта информация только для UI.
-   * В VisualProject и Rust Compiler ничего не записывается.
-   */
-  function nodeCategory(kind: string): string {
-    if (kind.startsWith('event_')) {
-      return 'EVENT';
-    }
-
-    if (kind === 'entry') {
-      return 'FUNCTION ENTRY';
-    }
-
-    if (kind === 'return') {
-      return 'FUNCTION RETURN';
-    }
-
-    if (kind === 'call') {
-      return 'FUNCTION';
-    }
-
-    if (
-      kind === 'var_get' ||
-      kind === 'var_set'
-    ) {
-      return 'VARIABLE';
-    }
-
-    if (
-      kind === 'branch' ||
-      kind === 'sequence' ||
-      kind === 'delay'
-    ) {
-      return 'FLOW CONTROL';
-    }
-
-    if (
-      /add_|sub_|mul_|div_|eq_|neq_|lt_|lte_|gt_|gte_|make_|break_|and_|or_|not_|to_float|to_integer/.test(
-        kind
-      )
-    ) {
-      return 'MATH';
-    }
-
-    if (
-      kind === 'native_call' ||
-      kind.startsWith('native_')
-    ) {
-      return 'NATIVE';
-    }
-
-    if (
-      kind === 'print' ||
-      kind === 'send_message' ||
-      kind.startsWith('set_') ||
-      kind.startsWith('get_')
-    ) {
-      return 'SA-MP API';
-    }
-
-    return 'SAMP ENGINE';
-  }
-
-  // ==========================================================================
-  // NODE ACCENT COLOR
-  // ==========================================================================
-
-  /**
-   * Возвращает цвет категории Node.
-   *
-   * В Modern режиме он используется как акцент,
-   * а в Classic режиме — как фон заголовка.
-   */
-  function headerColor(kind: string): string {
-    // Struct Make/Break используют синий цвет, как в UE Blueprint.
-    if (
-      kind.startsWith('make_') ||
-      kind.startsWith('break_')
-    ) {
-      return '#317fc1';
-    }
-
-    // Boolean Logic имеет отдельный фиолетовый акцент.
-    if (
-      kind === 'and_bool' ||
-      kind === 'or_bool' ||
-      kind === 'not_bool'
-    ) {
-      return '#8874b8';
-    }
-
-    if (kind.startsWith('event')) {
-      return '#a33a3a';
-    }
-
-    if (kind === 'entry') {
-      return '#3d7a4a';
-    }
-
-    if (kind === 'return') {
-      return '#7a3d3d';
-    }
-
-    if (
-      kind === 'var_get' ||
-      kind === 'var_set'
-    ) {
-      return '#6b4a8a';
-    }
-
-    if (
-      kind === 'branch' ||
-      kind === 'sequence' ||
-      kind === 'delay'
-    ) {
-      return '#5a5a6e';
-    }
-
-    if (kind === 'call') {
-      return '#3d5a8a';
-    }
-
-    if (/add|sub|mul|div|eq|neq|lt|gt|break|make/.test(kind)) {
-      return '#2a7b70';
-    }
-
-    return '#3d5f8a';
-  }
-
-  const accentColor = $derived(
-    headerColor(node.kind)
+  // UI-семантика узла вычисляется независимым Graph presentation модулем.
+  const presentation = $derived(
+    getNodePresentation(node.kind)
   );
 
-  const category = $derived(
-    nodeCategory(node.kind)
-  );
+  const isGet = $derived(presentation.isGet);
+  const isSet = $derived(presentation.isSet);
+  const isPure = $derived(presentation.isPure);
+  const isStructNode = $derived(presentation.isStructNode);
+  const canAddMathInput = $derived(presentation.canAddMathInput);
+  const isEvent = $derived(presentation.isEvent);
+  const isFunctionNode = $derived(presentation.isFunctionNode);
+
+  const accentColor = $derived(presentation.accentColor);
+  const category = $derived(presentation.category);
+
 
   // ==========================================================================
   // DIAGNOSTICS

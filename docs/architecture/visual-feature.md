@@ -86,3 +86,9 @@ production-командами генерации.
 - При изменении Function/Variable signature синхронизируются связанные узлы.
 - Сохраняются стабильные Node/Pin/Connection IDs там, где это требуется текущими операциями.
 - Pawn source и SourceMap production-build создаёт только Rust.
+
+## Graph layer
+
+Canvas geometry, wire routing, DOM pin lookup, diagnostics indexing and Node presentation
+are separated into `src/lib/features/visual/graph`. Svelte components orchestrate pointer
+events and rendering while consuming the pure helpers through this feature boundary.

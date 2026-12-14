@@ -81,3 +81,10 @@ export {
   collectPinDefaults,
   generatePawnPreviewCode
 } from './application/legacy-preview';
+
+// ----------------------------------------------------------------------------
+// GRAPH LAYER
+// ----------------------------------------------------------------------------
+
+// Геометрия Canvas, маршрутизация Wire и UI-семантика Node.
+export * from './graph';
