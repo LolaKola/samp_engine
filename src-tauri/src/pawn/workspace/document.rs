@@ -183,7 +183,16 @@ pub(crate) fn path_to_uri(path: &Path) -> String {
         .or_else(|| raw_path.strip_prefix(r"\\?\").map(str::to_owned))
         .unwrap_or_else(|| raw_path.into_owned());
 
-    let raw = normalized_path.replace('\\', "/");
+    let mut raw = normalized_path.replace('\\', "/");
+
+    // Некоторые Windows APIs возвращают \\?\ пути в формате,
+    // который не совпадает с исходным prefix после преобразования разделителей.
+    // Удаляем extended prefix уже в нормализованном представлении.
+    if let Some(unc_path) = raw.strip_prefix("//?/UNC/") {
+        raw = format!("//{unc_path}");
+    } else if let Some(drive_path) = raw.strip_prefix("//?/") {
+        raw = drive_path.to_owned();
+    }
 
     if raw.starts_with("//") {
         return format!("file:{raw}");
@@ -237,6 +246,20 @@ mod tests {
         let uri = normalize_uri("/project/main.pwn");
 
         assert_eq!(uri, "file:///project/main.pwn");
+    }
+
+    #[test]
+    fn strips_windows_extended_length_drive_prefix() {
+        let uri = path_to_uri(Path::new(r"\\?\C:\Projects\main.pwn"));
+
+        assert_eq!(uri, "file:///C:/Projects/main.pwn");
+    }
+
+    #[test]
+    fn preserves_unc_path_after_stripping_extended_prefix() {
+        let uri = path_to_uri(Path::new(r"\\?\UNC\server\share\main.pwn"));
+
+        assert_eq!(uri, "file://server/share/main.pwn");
     }
 
     #[test]
