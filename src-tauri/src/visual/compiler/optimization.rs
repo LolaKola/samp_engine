@@ -1,9 +1,9 @@
 //! Безопасные оптимизации типизированного Visual Expression IR.
 //!
-//! Оптимизатор сворачивает только безопасные чистые выражения и удаляет
-//! недостижимую исполнительную структуру CFG. Operations, Data Edges,
-//! OperationId, ValueId и исходный SourceMap сохраняются. Операции с
-//! неопределённым результатом (деление на ноль, MIN / -1) не сворачиваются.
+//! Оптимизатор сворачивает безопасные чистые выражения и удаляет
+//! недостижимые CFG-операции. Data Dependencies сохраняются рекурсивно,
+//! а исходные ID оставшихся операций и SourceMap не переиндексируются.
+//! Деление на ноль и MIN / -1 не сворачиваются.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -265,10 +265,10 @@ fn cfg_successors(terminator: &IrTerminator) -> Vec<&IrBlockId> {
 
 /// Удаляет только недостижимую исполнительную структуру.
 ///
-/// Все Entry Points участвуют в обходе. Operations, Expressions и Data Edges
-/// намеренно сохраняются: среди них могут находиться чистые Data Nodes,
-/// используемые достижимыми операциями. Это также сохраняет OperationId,
-/// ValueId и исходные SourceMap mappings.
+/// Все Entry Points участвуют в обходе. От достижимых операций рекурсивно
+/// вычисляется Data Liveness, поэтому используемые чистые Data Nodes остаются
+/// в IR даже при отсутствии исполнительного пути к ним. Operations, Blocks,
+/// Expressions и Edges удаляются согласованно, без переиндексации оставшихся ID.
 fn eliminate_unreachable_control_flow(
     graph: &mut super::ir::IrGraph,
 ) -> (usize, usize, usize) {
@@ -695,8 +695,9 @@ mod tests {
     #[test]
     fn eliminates_unreachable_blocks_from_every_entry_and_preserves_data_edges() {
         use crate::visual::compiler::ir::{
-            IrBasicBlock, IrBlockId, IrBlockTarget, IrControlFlowGraph, IrEdge, IrEdgeKind,
-            IrExpressionGraph, IrGraph, IrGraphKind, IrTerminator, OperationId, VisualIr,
+            IrBasicBlock, IrBlockId, IrBlockTarget, IrControlFlowGraph, IrDataInput,
+            IrDataInputSource, IrEdge, IrEdgeKind, IrExpressionGraph, IrGraph, IrGraphKind,
+            IrOpcode, IrOperation, IrTerminator, IrType, OperationId, VisualIr,
         };
 
         let id = |node: &str| IrBlockId {
@@ -716,6 +717,32 @@ mod tests {
             },
             terminator,
         };
+        let operation = |node: &str| IrOperation {
+            id: OperationId {
+                graph_id: "eventGraph".to_string(),
+                node_id: node.to_string(),
+                ordinal: 0,
+            },
+            source_node_id: node.to_string(),
+            opcode: IrOpcode::Entry,
+            title: node.to_string(),
+            pins: Vec::new(),
+            data_inputs: if node == "live" {
+                vec![IrDataInput {
+                    target_pin_id: "input".to_string(),
+                    data_type: IrType::Integer,
+                    source: IrDataInputSource::Connection {
+                        source_node_id: "pure_value".to_string(),
+                        source_pin_id: "value".to_string(),
+                    },
+                }]
+            } else {
+                Vec::new()
+            },
+            pin_values: Default::default(),
+            variable_id: None,
+            function_id: None,
+        };
 
         let mut ir = VisualIr {
             source_version: 1,
@@ -726,7 +753,12 @@ mod tests {
             graphs: vec![IrGraph {
                 id: "eventGraph".to_string(),
                 kind: IrGraphKind::Event,
-                operations: Vec::new(),
+                operations: [
+                    "entry_a", "live", "entry_b", "orphan", "dead", "pure_value",
+                ]
+                .into_iter()
+                .map(operation)
+                .collect(),
                 edges: vec![
                     IrEdge {
                         id: "live_exec".to_string(),
@@ -761,6 +793,7 @@ mod tests {
                         block("entry_a", IrTerminator::Jump { target: target("live") }),
                         block("live", IrTerminator::Exit),
                         block("entry_b", IrTerminator::Exit),
+                        block("pure_value", IrTerminator::Exit),
                         block("orphan", IrTerminator::Jump { target: target("dead") }),
                         block("dead", IrTerminator::Exit),
                     ],
@@ -776,8 +809,10 @@ mod tests {
         assert_eq!(report.preserved_data_edges, 1);
         assert_eq!(
             graph.control_flow.blocks.iter().map(|block| block.id.node_id.as_str()).collect::<Vec<_>>(),
-            vec!["entry_a", "live", "entry_b"]
+            vec!["entry_a", "live", "entry_b", "pure_value"]
         );
+        assert_eq!(graph.operations.len(), graph.control_flow.blocks.len());
+        assert!(graph.operations.iter().any(|operation| operation.source_node_id == "pure_value"));
         assert!(graph.edges.iter().any(|edge| edge.id == "data_dependency"));
         assert!(!graph.edges.iter().any(|edge| edge.id == "dead_exec"));
     }
