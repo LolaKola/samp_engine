@@ -155,10 +155,10 @@ mod tests {
 
         assert_eq!(
             report.pass_executions.iter().map(|pass| pass.name.as_str()).collect::<Vec<_>>(),
-            vec!["constant-folding", "control-flow-analysis", "ir-metrics"]
+            vec!["control-flow-analysis", "ir-metrics"]
         );
         assert_eq!(
-            report.pass_executions[1].graphs_processed,
+            report.pass_executions[0].graphs_processed,
             lowered.ir.graphs.len()
         );
         assert_eq!(
