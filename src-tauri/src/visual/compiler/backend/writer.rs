@@ -1,4 +1,5 @@
 use super::super::ir::{IrOperation, OperationId};
+use super::super::optimization::OptimizationReport;
 
 use crate::diagnostics::{Diagnostic, SourcePosition};
 
@@ -35,6 +36,10 @@ pub struct PawnGeneratedSource {
     /// Статические диагностики анализа Visual IR до Pawn Backend.
     #[serde(default)]
     pub diagnostics: Vec<Diagnostic>,
+
+    /// Метрики оптимизации исходного Visual IR.
+    #[serde(default)]
+    pub optimization_report: OptimizationReport,
 }
 
 // ============================================================================
@@ -294,6 +299,7 @@ impl PawnWriter {
             code,
             source_map: self.source_map,
             diagnostics: Vec::new(),
+            optimization_report: OptimizationReport::default(),
         }
     }
 }

@@ -7,12 +7,15 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use serde::{Deserialize, Serialize};
+
 use super::ir::{
     ArithmeticOperation, ComparisonOperation, IrBlockId, IrExpression, IrExpressionKind,
     IrExpressionOperand, IrOpcode, IrTerminator, IrType, IrValueId, LogicOperation, VisualIr,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct OptimizationReport {
     pub folded_expressions: usize,
     pub graphs_processed: usize,

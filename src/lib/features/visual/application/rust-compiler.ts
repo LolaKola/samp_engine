@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type {
   PawnCompilerDiagnostic,
   PawnGeneratedSource,
+  PawnOptimizationReport,
   PawnSourceMapping,
   VisualProject
 } from '../domain/contracts';
@@ -102,6 +103,40 @@ export function parsePawnGeneratedSource(value: unknown): PawnGeneratedSource {
     }
   );
 
+  if (!isRecord(value.optimizationReport)) {
+    throw new Error('Rust Codegen: optimizationReport имеет неправильный формат.');
+  }
+
+  const optimizationKeys: (keyof PawnOptimizationReport)[] = [
+    'foldedExpressions',
+    'graphsProcessed',
+    'iterations',
+    'simplifiedBranches',
+    'eliminatedBlocks',
+    'removedExecutionEdges',
+    'preservedDataEdges',
+    'liveExpressions',
+    'eliminatedExpressions',
+    'preservedSideEffectExpressions',
+    'eliminatedCommonSubexpressions'
+  ];
+
+  const optimizationReport = {} as PawnOptimizationReport;
+
+  for (const key of optimizationKeys) {
+    const count = value.optimizationReport[key];
+
+    if (
+      typeof count !== 'number' ||
+      !Number.isSafeInteger(count) ||
+      count < 0
+    ) {
+      throw new Error(`Rust Codegen: optimizationReport.${key} имеет неправильное значение.`);
+    }
+
+    optimizationReport[key] = count;
+  }
+
   if (value.diagnostics !== undefined && !Array.isArray(value.diagnostics)) {
     throw new Error('Rust Codegen: diagnostics имеют неправильный формат.');
   }
@@ -133,7 +168,7 @@ export function parsePawnGeneratedSource(value: unknown): PawnGeneratedSource {
       })
     : [];
 
-  return { code: value.code, sourceMap, diagnostics };
+  return { code: value.code, sourceMap, diagnostics, optimizationReport };
 }
 
 /**

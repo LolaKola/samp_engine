@@ -70,6 +70,7 @@ fn compile_visual_project_uncached(json: &str) -> Result<PawnGeneratedSource, St
 
     let mut generated = PawnSourceGenerator::generate(&optimized_ir, &optimized_source_map)
         .map_err(format_backend_diagnostics)?;
+    generated.optimization_report = optimization_report;
 
     // DCE удаляет недостижимые CFG-блоки из генерации, но предупреждения
     // строятся по исходному IR, чтобы пользователь сохранил навигацию
