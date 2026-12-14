@@ -107,7 +107,7 @@ export function parsePawnGeneratedSource(value: unknown): PawnGeneratedSource {
     throw new Error('Rust Codegen: optimizationReport имеет неправильный формат.');
   }
 
-  const optimizationKeys: (keyof PawnOptimizationReport)[] = [
+  const optimizationKeys = [
     'foldedExpressions',
     'graphsProcessed',
     'iterations',
@@ -119,7 +119,7 @@ export function parsePawnGeneratedSource(value: unknown): PawnGeneratedSource {
     'eliminatedExpressions',
     'preservedSideEffectExpressions',
     'eliminatedCommonSubexpressions'
-  ];
+  ] as const satisfies readonly (keyof PawnOptimizationReport)[];
 
   const optimizationReport = {} as PawnOptimizationReport;
 

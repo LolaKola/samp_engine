@@ -163,9 +163,24 @@ export interface PawnCompilerDiagnostic {
   node_id: string;
 }
 
+export interface PawnOptimizationReport {
+  foldedExpressions: number;
+  graphsProcessed: number;
+  iterations: number;
+  simplifiedBranches: number;
+  eliminatedBlocks: number;
+  removedExecutionEdges: number;
+  preservedDataEdges: number;
+  liveExpressions: number;
+  eliminatedExpressions: number;
+  preservedSideEffectExpressions: number;
+  eliminatedCommonSubexpressions: number;
+}
+
 /** Полный результат Rust Pawn Source Generator и его IR Analysis. */
 export interface PawnGeneratedSource {
   code: string;
   sourceMap: PawnSourceMapping[];
   diagnostics: PawnCompilerDiagnostic[];
+  optimizationReport: PawnOptimizationReport;
 }
