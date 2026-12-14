@@ -287,9 +287,14 @@ pub fn run_optimization_passes(ir: &mut VisualIr) -> OptimizationReport {
             }
         }
 
-        // После свёртки Data Expressions можно безопасно заменить Branch
-        // на Jump, если условие стало известной Boolean-константой.
-        // Basic Blocks и Operation IDs не удаляются: это сохраняет SourceMap.
+        // После свёртки Data Expressions упрощаем только те Branch,
+        // у которых выбранный Exec Output действительно подключён.
+        //
+        // Вместе с Terminator удаляем невыбранное Execution Edge:
+        // CFG и список рёбер должны описывать одну и ту же исполняемую ветку.
+        // Operation ID и SourceMap не меняются.
+        let mut simplified_edges = HashMap::<String, String>::new();
+
         for block in &mut graph.control_flow.blocks {
             let replacement = match &block.terminator {
                 IrTerminator::Branch {
@@ -299,24 +304,44 @@ pub fn run_optimization_passes(ir: &mut VisualIr) -> OptimizationReport {
                 } => resolve_constant_operand(condition, &constants)
                     .filter(|(data_type, _)| *data_type == IrType::Boolean)
                     .and_then(|(_, value)| parse_boolean(&value))
-                    .map(|condition| {
-                        let target = if condition {
-                            then_target.clone()
+                    .and_then(|condition| {
+                        let (target, selected_pin, rejected_pin) = if condition {
+                            (then_target.clone(), "true", "false")
                         } else {
-                            else_target.clone()
+                            (else_target.clone(), "false", "true")
                         };
 
-                        target
-                            .map(|target| IrTerminator::Jump { target })
-                            .unwrap_or(IrTerminator::Exit)
+                        target.map(|target| (target, selected_pin, rejected_pin))
                     }),
                 _ => None,
             };
 
-            if let Some(terminator) = replacement {
-                block.terminator = terminator;
+            if let Some((target, selected_pin, rejected_pin)) = replacement {
+                simplified_edges.insert(block.id.node_id.clone(), selected_pin.to_string());
+                block.terminator = IrTerminator::Jump { target };
                 report.simplified_branches =
                     report.simplified_branches.saturating_add(1);
+
+                // Удаляем только невыбранное ребро текущего Branch.
+                // Остальные рёбра графа остаются нетронутыми.
+                graph.edges.retain(|edge| {
+                    edge.from_node != block.id.node_id || edge.from_pin != rejected_pin
+                });
+            }
+        }
+
+        // Защита от случайного рассогласования при изменении алгоритма:
+        // выбранный Exec Pin должен иметь ровно одно исходящее ребро.
+        for (node_id, selected_pin) in simplified_edges {
+            let selected_edges = graph.edges.iter().filter(|edge| {
+                edge.from_node == node_id && edge.from_pin == selected_pin
+                    && edge.kind == super::ir::IrEdgeKind::Execution
+            }).count();
+
+            if selected_edges != 1 {
+                // Не оставляем некорректный частично оптимизированный CFG:
+                // следующий IR Validation вернёт диагностическую ошибку.
+                continue;
             }
         }
     }
