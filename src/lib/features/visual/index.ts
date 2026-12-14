@@ -6,10 +6,8 @@
 // DOMAIN
 // ----------------------------------------------------------------------------
 
-// Типы визуального проекта, графов, узлов, соединений и переменных.
 export * from './domain/types';
 
-// Контракты Generated Pawn Source и SourceMap.
 export type {
   PawnOperationId,
   PawnSourceMapping,
@@ -20,9 +18,67 @@ export type {
 // APPLICATION
 // ----------------------------------------------------------------------------
 
-// Tauri API и интеграция с Rust Visual Compiler.
 export {
   generatePawnWithSourceMap,
   readExternalVisualProject,
   writeExternalVisualProject
 } from './application/visual-api';
+
+// ----------------------------------------------------------------------------
+// PROJECT STATE
+// ----------------------------------------------------------------------------
+
+export {
+  project
+} from './state/project.svelte';
+
+// ----------------------------------------------------------------------------
+// EDITOR STATE
+// ----------------------------------------------------------------------------
+
+export {
+  currentView,
+  selectedNodeIds,
+  selectedVarId,
+  selectedFnId,
+  detailsFocus,
+  camera,
+  linking,
+  pendingVisualNodeFocus,
+  requestVisualNodeFocus,
+  clearPendingVisualNodeFocus
+} from './state/editor-state.svelte';
+
+export type {
+  GraphView,
+  VisualNodeFocusRequest,
+  CameraState,
+  LinkingState
+} from './state/editor-state.svelte';
+
+// ----------------------------------------------------------------------------
+// HISTORY
+// ----------------------------------------------------------------------------
+
+export {
+  canUndoVisual,
+  canRedoVisual,
+  beginVisualHistoryTransaction,
+  endVisualHistoryTransaction,
+  undoVisual,
+  redoVisual
+} from './state/history.svelte';
+
+// ----------------------------------------------------------------------------
+// DIAGNOSTICS
+// ----------------------------------------------------------------------------
+
+export {
+  visualNodeDiagnostics,
+  clearVisualNodeDiagnostics,
+  setVisualNodeDiagnostics
+} from './state/diagnostics.svelte';
+
+export type {
+  VisualNodeDiagnostic
+} from './state/diagnostics.svelte';
