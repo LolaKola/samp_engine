@@ -258,6 +258,8 @@ mod tests {
 
     const FIXTURE: &str =
         include_str!("../../../../tests/fixtures/visual-codegen-integration.json");
+    const GOLDEN_CONTRACT: &str =
+        include_str!("../../../../tests/fixtures/visual-codegen-golden-contract.json");
 
     #[test]
     fn production_pipeline_uses_registered_compiler_passes_in_stable_order() {
@@ -306,6 +308,63 @@ mod tests {
             assert!(!mapping.source_graph_id.is_empty());
             assert!(!mapping.source_node_id.is_empty());
         }
+    }
+
+    #[test]
+    fn golden_contract_protects_pawn_output_and_source_map_v2() {
+        let contract: serde_json::Value = serde_json::from_str(GOLDEN_CONTRACT)
+            .expect("Golden contract должен быть корректным JSON");
+        let generated = compile_visual_project_uncached(FIXTURE)
+            .expect("Golden fixture должен собираться production Rust pipeline");
+
+        let expected_version = contract["sourceMapVersion"]
+            .as_u64()
+            .expect("Golden contract должен задавать SourceMap version");
+        assert_eq!(u64::from(generated.source_map_version), expected_version);
+
+        let expected_fragments = contract["requiredCodeFragments"]
+            .as_array()
+            .expect("Golden contract должен содержать обязательные Pawn-фрагменты");
+        for fragment in expected_fragments {
+            let fragment = fragment.as_str().expect("Pawn fragment должен быть строкой");
+            assert!(
+                generated.code.contains(fragment),
+                "Generated Pawn не содержит golden fragment: {fragment}"
+            );
+        }
+
+        let minimum_mappings = contract["minimumSourceMappings"]
+            .as_u64()
+            .expect("Golden contract должен задавать минимальное число SourceMap ranges");
+        assert!(generated.source_map.len() >= minimum_mappings as usize);
+
+        // Проверяем UTF-16 LSP columns на реальном тексте, включая диапазоны
+        // из нескольких строк: конец mapping должен совпадать с длиной последней строки.
+        let generated_lines = generated.code.split('\n').collect::<Vec<_>>();
+        for mapping in &generated.source_map {
+            assert_eq!(mapping.generated_column_start, 0);
+            let end_line = generated_lines
+                .get(mapping.generated_line_end.saturating_sub(1))
+                .expect("SourceMap end line должен находиться внутри Pawn source");
+            assert_eq!(
+                mapping.generated_column_end,
+                end_line.encode_utf16().count(),
+                "UTF-16 end column не совпадает с generated Pawn line {}",
+                mapping.generated_line_end
+            );
+        }
+
+        // Трасса оптимизации должна быть детерминированно отсортирована.
+        let decisions = &generated.optimization_report.decisions;
+        let mut sorted = decisions.clone();
+        sorted.sort_by(|left, right| {
+            left.graph_id.cmp(&right.graph_id)
+                .then_with(|| left.node_id.cmp(&right.node_id))
+                .then_with(|| left.pass.cmp(&right.pass))
+                .then_with(|| left.action.cmp(&right.action))
+                .then_with(|| left.pin_id.cmp(&right.pin_id))
+        });
+        assert_eq!(*decisions, sorted, "Optimization trace должен иметь стабильный порядок");
     }
 
     #[test]

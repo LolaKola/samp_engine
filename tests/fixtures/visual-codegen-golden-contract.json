@@ -1,0 +1,8 @@
+{
+  "sourceMapVersion": 2,
+  "minimumSourceMappings": 1,
+  "requiredCodeFragments": [
+    "stock CalculateScore",
+    "public OnGameModeInit"
+  ]
+}

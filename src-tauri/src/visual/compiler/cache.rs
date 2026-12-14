@@ -111,7 +111,7 @@ pub(super) fn cache_insert(input: &str, output: PawnGeneratedSource) {
 mod tests {
     use std::sync::{Mutex, OnceLock};
 
-    use super::{cache_get, cache_insert, cache_state, CacheState};
+    use super::{cache_get, cache_insert, cache_state, entry_weight, CacheState};
     use crate::visual::compiler::backend::PawnGeneratedSource;
 
     static TEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -122,7 +122,7 @@ mod tests {
             code: code.to_string(),
             source_map: Vec::new(),
             diagnostics: Vec::new(),
-            optimization_report: OptimizationReport::default(),
+            optimization_report: super::OptimizationReport::default(),
         }
     }
 
@@ -181,6 +181,28 @@ mod tests {
         cache_insert("golden-project", output.clone());
 
         assert_eq!(cache_get("golden-project"), Some(output));
+    }
+
+    #[test]
+    fn cache_memory_accounting_includes_optimization_trace() {
+        let baseline = generated("main() {}");
+        let mut traced = generated("main() {}");
+        traced.optimization_report.decisions.push(
+            super::super::optimization::OptimizationDecision {
+                pass: "constant-folding".to_string(),
+                action: "folded".to_string(),
+                graph_id: "eventGraph".to_string(),
+                node_id: "large_trace_node".to_string(),
+                pin_id: Some("result".to_string()),
+                reason: "Подробное объяснение решения оптимизатора должно учитываться в размере кэша."
+                    .to_string(),
+            },
+        );
+
+        assert!(
+            entry_weight("same-input", &traced) > entry_weight("same-input", &baseline),
+            "Optimization Report должен учитываться в cache memory budget"
+        );
     }
 
     #[test]
