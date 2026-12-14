@@ -117,7 +117,7 @@ pub fn analyze_incremental_changes(
             }
         }
 
-        let mut recompiled = invalidated
+        let recompiled = invalidated
             .iter()
             .filter(|graph_id| current.graphs.contains_key(*graph_id))
             .cloned()
@@ -214,7 +214,20 @@ fn build_snapshot(json: &str) -> Result<ProjectSnapshot, String> {
 }
 
 fn graph_record(graph: &Value) -> Result<GraphRecord, String> {
-    let fingerprint = fingerprint(graph)?;
+    // Координаты и подписи интерфейса не влияют на Pawn semantics:
+    // перемещение ноды не должно запускать повторную компиляцию.
+    let mut compilation_graph = graph.clone();
+    if let Some(nodes) = compilation_graph.get_mut("nodes").and_then(Value::as_array_mut) {
+        for node in nodes {
+            if let Some(node) = node.as_object_mut() {
+                node.remove("x");
+                node.remove("y");
+                node.remove("title");
+                node.remove("subtitle");
+            }
+        }
+    }
+    let fingerprint = fingerprint(&compilation_graph)?;
     let nodes = graph
         .get("nodes")
         .and_then(Value::as_array)
@@ -245,6 +258,7 @@ fn fingerprint(value: &Value) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::analyze_incremental_changes;
+    use serde_json::Value;
 
     const FIXTURE: &str =
         include_str!("../../../../tests/fixtures/visual-codegen-integration.json");
@@ -273,7 +287,7 @@ mod tests {
     fn changed_function_invalidates_its_callers_transitively() {
         let previous = project();
         let mut current = project();
-        current["functions"][0]["nodes"][0]["title"] = Value::String("Changed Entry".to_string());
+        current["functions"][0]["name"] = Value::String("CalculateScoreV2".to_string());
 
         let plan = analyze_incremental_changes(&json(&previous), &json(&current))
             .expect("Изменённая функция должна дать incremental plan");
@@ -298,13 +312,27 @@ mod tests {
     }
 
     #[test]
-    fn graph_layout_or_node_content_change_invalidates_only_that_graph_and_callers() {
+    fn visual_layout_changes_do_not_invalidate_compilation_units() {
         let previous = project();
         let mut current = project();
         current["functions"][0]["nodes"][0]["x"] = serde_json::json!(777.0);
+        current["functions"][0]["nodes"][0]["y"] = serde_json::json!(222.0);
 
         let plan = analyze_incremental_changes(&json(&previous), &json(&current))
-            .expect("Изменение координат графа должно обновлять его fingerprint");
+            .expect("Изменение координат не должно влиять на compilation fingerprint");
+
+        assert!(plan.recompiled_graphs.is_empty());
+        assert_eq!(plan.reused_graphs.len(), 2);
+    }
+
+    #[test]
+    fn semantic_function_change_invalidates_callers_but_not_unrelated_graphs() {
+        let previous = project();
+        let mut current = project();
+        current["functions"][0]["pure"] = serde_json::json!(true);
+
+        let plan = analyze_incremental_changes(&json(&previous), &json(&current))
+            .expect("Изменение function semantics должно инвалидировать вызывающие графы");
 
         assert!(plan.recompiled_graphs.contains(&"function:fn_calculate_score".to_string()));
         assert!(plan.dependency_invalidated_graphs.contains(&"eventGraph".to_string()));
