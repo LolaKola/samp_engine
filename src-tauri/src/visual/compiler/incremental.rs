@@ -290,7 +290,17 @@ mod tests {
     fn changed_function_invalidates_its_callers_transitively() {
         let previous = project();
         let mut current = project();
+        // Меняем имя функции вместе со всеми денормализованными ссылками в графе.
+        // Fixture обязан оставаться валидным: planner всегда запускает production validation.
         current["functions"][0]["name"] = Value::String("CalculateScoreV2".to_string());
+        current["eventGraph"]["nodes"][5]["title"] =
+            Value::String("CalculateScoreV2".to_string());
+        current["functions"][0]["nodes"][0]["title"] =
+            Value::String("CalculateScoreV2".to_string());
+        current["functions"][0]["nodes"][2]["subtitle"] =
+            Value::String("CalculateScoreV2".to_string());
+        current["functions"][0]["nodes"][3]["subtitle"] =
+            Value::String("CalculateScoreV2".to_string());
 
         let plan = analyze_incremental_changes(&json(&previous), &json(&current))
             .expect("Изменённая функция должна дать incremental plan");
@@ -305,7 +315,8 @@ mod tests {
     fn global_change_forces_full_rebuild() {
         let previous = project();
         let mut current = project();
-        current["globals"][0]["name"] = Value::String("renamed_global".to_string());
+        // Меняем значение по умолчанию, не нарушая ссылки на идентификатор переменной.
+        current["globals"][0]["defaultValue"] = Value::String("6".to_string());
 
         let plan = analyze_incremental_changes(&json(&previous), &json(&current))
             .expect("Изменение global должно дать безопасный full rebuild");
