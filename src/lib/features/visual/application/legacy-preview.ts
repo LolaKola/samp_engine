@@ -24,11 +24,6 @@ export function collectPinDefaults(): Record<string, string> {
   return out;
 }
 
-/**
- * Генерирует Pawn Source через основной Rust Visual Compiler.
- *
- * Возвращает полный Generated Source вместе с SourceMap.
- */
 
 /**
  * Только preview/parity для миграционных проверок.

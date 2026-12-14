@@ -72,16 +72,3 @@ export function loadVisualProject(data: VisualProject) {
 }
 
 
-/**
- * Создаёт Blueprint-ноду для Pawn Native или Function из Include.
- *
- * Native:
- * - сначала идут ref/out выходы;
- * - последним идёт ReturnValue или Success.
- *
- * Function:
- * - первым идёт возвращаемое значение;
- * - затем идут ref/out выходы.
- *
- * Это соответствует существующему Rust Pawn Codegen ABI.
- */
