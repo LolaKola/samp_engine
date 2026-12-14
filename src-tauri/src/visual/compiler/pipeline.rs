@@ -75,7 +75,8 @@ fn compile_visual_project_uncached(json: &str) -> Result<PawnGeneratedSource, St
     // строятся по исходному IR, чтобы пользователь сохранил навигацию
     // к исходным Blueprint Nodes, которые оптимизатор исключил.
     for graph_report in &pass_report.graphs {
-        let Some(ir_graph) = optimized_ir
+        let Some(ir_graph) = lowered
+            .ir
             .graphs
             .iter()
             .find(|graph| graph.id == graph_report.graph_id)
