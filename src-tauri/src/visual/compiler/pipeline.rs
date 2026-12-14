@@ -322,6 +322,7 @@ fn format_backend_diagnostics(diagnostics: Vec<Diagnostic>) -> String {
 #[cfg(test)]
 mod tests {
     use super::{compile_visual_project_json, compile_visual_project_uncached, run_compiler_passes};
+    use crate::visual::compiler::backend::PawnSourceGenerator;
     use crate::diagnostics::{DiagnosticSeverity, DiagnosticSource};
 
     const FIXTURE: &str =
