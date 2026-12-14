@@ -190,7 +190,7 @@ pub(super) fn cache_insert(
 mod tests {
     use std::sync::{Mutex, OnceLock};
 
-    use super::{cache_get, cache_get_semantic, cache_insert, cache_state, entry_weight, CacheState};
+    use super::{cache_get, cache_get_semantic, cache_get_unit, cache_insert, cache_insert_unit, cache_state, entry_weight, CacheState};
     use crate::visual::compiler::backend::PawnGeneratedSource;
 
     static TEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
