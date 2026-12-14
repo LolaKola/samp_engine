@@ -266,13 +266,32 @@ impl PawnSourceGenerator {
     ///
     /// Полный IR остаётся доступен emitter-у для проверки сигнатур и вызовов,
     /// но код и SourceMap создаются исключительно для запрошенной единицы.
+    /// Выполняет единый Backend Preflight без генерации кода.
+    pub(crate) fn validate_input(
+        ir: &VisualIr,
+        source_map: &SourceMap,
+    ) -> Result<(), Vec<Diagnostic>> {
+        super::validate_backend_input(ir, source_map)
+    }
+
+    /// Публичный безопасный API: сначала проверяет полный IR, затем генерирует unit.
     pub fn generate_unit(
         ir: &VisualIr,
         source_map: &SourceMap,
         unit_id: &str,
     ) -> Result<PawnBackendCompilationUnit, Vec<Diagnostic>> {
-        super::validate_backend_input(ir, source_map)?;
+        Self::validate_input(ir, source_map)?;
+        Self::generate_unit_validated(ir, source_map, unit_id)
+    }
 
+    /// Генерация после единого preflight вызывающей стороны.
+    ///
+    /// Вызывать только после успешного validate_input для тех же IR и SourceMap.
+    pub(crate) fn generate_unit_validated(
+        ir: &VisualIr,
+        source_map: &SourceMap,
+        unit_id: &str,
+    ) -> Result<PawnBackendCompilationUnit, Vec<Diagnostic>> {
         match unit_id {
             "project:shared" => {
                 let mut writer = PawnWriter::new();

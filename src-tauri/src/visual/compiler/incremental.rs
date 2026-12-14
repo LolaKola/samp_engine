@@ -1,9 +1,8 @@
 //! Анализ инкрементальной компиляции Visual Graph.
 //!
-//! Модуль строит стабильные fingerprints графов и транзитивно инвалидирует
-//! вызывающие графы при изменении Function Graph. Он пока не пропускает
-//! Backend units: production pipeline использует план как безопасную основу,
-//! а полная генерация остаётся fallback до появления изолированных backend units.
+//! Модуль строит стабильные fingerprints графов и независимых backend units.
+//! Зависимости Function Graph учитываются транзитивно, включая циклические вызовы.
+//! Изменение контракта fingerprint требует инвалидации всех старых unit cache entries.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -13,7 +12,7 @@ use serde_json::Value;
 use super::lowering::lower_visual_project_json;
 
 /// Версия алгоритма fingerprint. Изменение алгоритма должно инвалидировать старые кэши.
-pub const GRAPH_FINGERPRINT_VERSION: u32 = 1;
+pub const GRAPH_FINGERPRINT_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -207,12 +206,18 @@ pub fn compilation_unit_fingerprints(json: &str) -> Result<BTreeMap<String, Stri
     result.insert("project:shared".to_string(), shared_fingerprint.clone());
 
     for (graph_id, record) in &snapshot.graphs {
-        let dependencies = record.dependencies.iter()
-            .map(|dependency| {
-                let dependency_fingerprint = snapshot.graphs.get(dependency)
-                    .map(|record| record.fingerprint.as_str())
+        // Включаем всю достижимую dependency closure, а не только прямых callers.
+        // BTreeSet одновременно обеспечивает детерминированный порядок и завершение
+        // обхода при взаимной рекурсии A -> B -> A.
+        let dependency_closure = transitive_dependency_closure(&snapshot.graphs, graph_id);
+        let dependencies = dependency_closure
+            .iter()
+            .map(|dependency_id| {
+                let dependency_fingerprint = snapshot.graphs
+                    .get(dependency_id)
+                    .map(|dependency| dependency.fingerprint.as_str())
                     .unwrap_or("missing-dependency");
-                (dependency.clone(), dependency_fingerprint)
+                (dependency_id.clone(), dependency_fingerprint)
             })
             .collect::<BTreeMap<_, _>>();
         let contract = serde_json::json!({
@@ -234,6 +239,31 @@ pub fn compilation_unit_fingerprints(json: &str) -> Result<BTreeMap<String, Stri
     Ok(result)
 }
 
+
+/// Возвращает отсортированное транзитивное замыкание зависимостей графа.
+fn transitive_dependency_closure(
+    graphs: &BTreeMap<String, GraphRecord>,
+    graph_id: &str,
+) -> BTreeSet<String> {
+    let mut visited = BTreeSet::new();
+    let mut queue = VecDeque::new();
+
+    if let Some(record) = graphs.get(graph_id) {
+        queue.extend(record.dependencies.iter().cloned());
+    }
+
+    while let Some(dependency_id) = queue.pop_front() {
+        if !visited.insert(dependency_id.clone()) {
+            continue;
+        }
+
+        if let Some(dependency) = graphs.get(&dependency_id) {
+            queue.extend(dependency.dependencies.iter().cloned());
+        }
+    }
+
+    visited
+}
 
 fn build_snapshot(json: &str) -> Result<ProjectSnapshot, String> {
     // Полная валидация защищает fingerprint от некорректной или неполной модели.
@@ -500,6 +530,51 @@ mod tests {
         );
     }
 
+
+    #[test]
+    fn transitive_unit_dependencies_invalidate_callers_across_a_chain() {
+        use std::collections::{BTreeMap, BTreeSet};
+        use super::GraphRecord;
+
+        let mut graphs = BTreeMap::new();
+        graphs.insert("function:a".to_string(), GraphRecord {
+            fingerprint: "a".to_string(),
+            dependencies: BTreeSet::from(["function:b".to_string()]),
+        });
+        graphs.insert("function:b".to_string(), GraphRecord {
+            fingerprint: "b".to_string(),
+            dependencies: BTreeSet::from(["function:c".to_string()]),
+        });
+        graphs.insert("function:c".to_string(), GraphRecord {
+            fingerprint: "c".to_string(),
+            dependencies: BTreeSet::new(),
+        });
+
+        let closure = super::transitive_dependency_closure(&graphs, "function:a");
+        assert_eq!(
+            closure,
+            BTreeSet::from(["function:b".to_string(), "function:c".to_string()])
+        );
+    }
+
+    #[test]
+    fn transitive_dependency_closure_terminates_for_mutual_recursion() {
+        use std::collections::{BTreeMap, BTreeSet};
+        use super::GraphRecord;
+
+        let mut graphs = BTreeMap::new();
+        graphs.insert("function:a".to_string(), GraphRecord {
+            fingerprint: "a".to_string(),
+            dependencies: BTreeSet::from(["function:b".to_string()]),
+        });
+        graphs.insert("function:b".to_string(), GraphRecord {
+            fingerprint: "b".to_string(),
+            dependencies: BTreeSet::from(["function:a".to_string()]),
+        });
+
+        let closure = super::transitive_dependency_closure(&graphs, "function:a");
+        assert_eq!(closure, BTreeSet::from(["function:a".to_string(), "function:b".to_string()]));
+    }
 
     #[test]
     fn invalid_project_is_never_fingerprinted() {

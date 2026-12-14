@@ -102,6 +102,11 @@ fn compile_visual_project_uncached(json: &str) -> Result<PawnGeneratedSource, St
     unit_ids.push("eventGraph".to_string());
     unit_ids.push("project:entry-point".to_string());
 
+    // Единый preflight на весь batch: cache miss больше не запускает
+    // повторную полную проверку IR для каждого отдельного backend unit.
+    PawnSourceGenerator::validate_input(&optimized_ir, &optimized_source_map)
+        .map_err(format_backend_diagnostics)?;
+
     let mut units = Vec::with_capacity(unit_ids.len());
     for unit_id in unit_ids {
         let fingerprint = unit_fingerprints.get(&unit_id).ok_or_else(|| {
@@ -120,9 +125,9 @@ fn compile_visual_project_uncached(json: &str) -> Result<PawnGeneratedSource, St
         };
 
         let generated_unit = match cache_get_unit(&unit_id, fingerprint) {
-            Some(cached) if cached.source_map_version == 2 => cached,
+            Some(cached) if is_valid_cached_unit(&cached) => cached,
             _ => {
-                let unit = PawnSourceGenerator::generate_unit(
+                let unit = PawnSourceGenerator::generate_unit_validated(
                     &optimized_ir,
                     &optimized_source_map,
                     &unit_id,
@@ -194,6 +199,37 @@ fn compile_visual_project_uncached(json: &str) -> Result<PawnGeneratedSource, St
     }
 
     Ok(generated)
+}
+
+/// Проверяет целостность unit cache перед повторным использованием.
+fn is_valid_cached_unit(generated: &PawnGeneratedSource) -> bool {
+    if generated.source_map_version != 2 {
+        return false;
+    }
+
+    let lines = generated.code.split('\n').collect::<Vec<_>>();
+    generated.source_map.iter().all(|mapping| {
+        if mapping.generated_line_start == 0
+            || mapping.generated_line_end < mapping.generated_line_start
+            || mapping.generated_line_end > lines.len()
+            || mapping.source_graph_id.is_empty()
+            || mapping.source_node_id.is_empty()
+            || mapping.operation_id.graph_id.is_empty()
+            || mapping.operation_id.node_id.is_empty()
+        {
+            return false;
+        }
+
+        let Some(start_line) = lines.get(mapping.generated_line_start - 1) else {
+            return false;
+        };
+        let Some(end_line) = lines.get(mapping.generated_line_end - 1) else {
+            return false;
+        };
+
+        mapping.generated_column_start <= start_line.encode_utf16().count()
+            && mapping.generated_column_end <= end_line.encode_utf16().count()
+    })
 }
 
 /// Строит трассу решений по исходному и оптимизированному IR.
