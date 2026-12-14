@@ -168,6 +168,8 @@ export type CompileResult = {
 export type PawnSourceMapping = {
   generatedLineStart: number;
   generatedLineEnd: number;
+  generatedColumnStart: number;
+  generatedColumnEnd: number;
 
   operationId: {
     graphId: string;
@@ -188,6 +190,15 @@ export type PawnOptimizationPassReport = {
   preservedItems: number;
 };
 
+export type PawnOptimizationDecision = {
+  pass: string;
+  action: 'folded' | 'branch-simplified' | 'cfg-removed' | 'expression-removed';
+  graphId: string;
+  nodeId: string;
+  pinId?: string;
+  reason: string;
+};
+
 export type PawnOptimizationReport = {
   foldedExpressions: number;
   graphsProcessed: number;
@@ -201,9 +212,11 @@ export type PawnOptimizationReport = {
   preservedSideEffectExpressions: number;
   eliminatedCommonSubexpressions: number;
   passes: PawnOptimizationPassReport[];
+  decisions: PawnOptimizationDecision[];
 };
 
 export type PawnGeneratedSource = {
+  sourceMapVersion: 2;
   code: string;
   sourceMap: PawnSourceMapping[];
   optimizationReport: PawnOptimizationReport;

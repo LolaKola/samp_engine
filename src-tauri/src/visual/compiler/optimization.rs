@@ -25,6 +25,18 @@ pub struct OptimizationPassReport {
     pub preserved_items: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OptimizationDecision {
+    pub pass: String,
+    pub action: String,
+    pub graph_id: String,
+    pub node_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pin_id: Option<String>,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OptimizationReport {
@@ -49,6 +61,9 @@ pub struct OptimizationReport {
     /// Детерминированная статистика отдельных фаз оптимизатора.
     #[serde(default)]
     pub passes: Vec<OptimizationPassReport>,
+    /// Объяснения изменений IR с привязкой к исходным Blueprint Nodes.
+    #[serde(default)]
+    pub decisions: Vec<OptimizationDecision>,
 }
 
 type ConstantMap = HashMap<IrValueId, (IrType, String)>;

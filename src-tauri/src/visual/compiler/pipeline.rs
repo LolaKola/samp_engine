@@ -3,7 +3,9 @@ use super::optimization::run_optimization_passes;
 use super::backend::{PawnGeneratedSource, PawnSourceGenerator};
 use super::cache::{cache_get, cache_insert};
 use super::lowering::lower_visual_project_json;
-use super::ir::IrType;
+use super::ir::{IrExpressionKind, IrTerminator, IrType, VisualIr};
+use super::optimization::OptimizationDecision;
+use std::collections::{HashMap, HashSet};
 
 use crate::diagnostics::{
     Diagnostic, DiagnosticCode, DiagnosticSeverity, DiagnosticSource,
@@ -37,7 +39,9 @@ fn compile_visual_project_uncached(json: &str) -> Result<PawnGeneratedSource, St
     // Оптимизируем отдельную копию IR: исходная модель Lowering и SourceMap
     // остаются нетронутыми, а все Value ID сохраняются без переиндексации.
     let mut optimized_ir = lowered.ir.clone();
-    let optimization_report = run_optimization_passes(&mut optimized_ir);
+    let mut optimization_report = run_optimization_passes(&mut optimized_ir);
+    optimization_report.decisions =
+        collect_optimization_decisions(&lowered.ir, &optimized_ir);
 
     // Диагностики достижимости собираем по исходному IR до DCE:
     // удалённые блоки должны оставаться доступными для предупреждений
@@ -124,6 +128,102 @@ fn compile_visual_project_uncached(json: &str) -> Result<PawnGeneratedSource, St
     Ok(generated)
 }
 
+/// Строит трассу решений по исходному и оптимизированному IR.
+///
+/// Исходный IR остаётся источником навигации, оптимизированный —
+/// фактическим входом Pawn Backend.
+fn collect_optimization_decisions(
+    original: &VisualIr,
+    optimized: &VisualIr,
+) -> Vec<OptimizationDecision> {
+    let mut decisions = Vec::new();
+
+    for original_graph in &original.graphs {
+        let Some(optimized_graph) = optimized.graphs.iter().find(|graph| graph.id == original_graph.id) else {
+            continue;
+        };
+
+        let retained_nodes = optimized_graph.operations.iter()
+            .map(|operation| operation.source_node_id.as_str())
+            .collect::<HashSet<_>>();
+
+        for operation in &original_graph.operations {
+            if !retained_nodes.contains(operation.source_node_id.as_str()) {
+                decisions.push(OptimizationDecision {
+                    pass: "cfg-dead-code-elimination".to_string(),
+                    action: "cfg-removed".to_string(),
+                    graph_id: original_graph.id.clone(),
+                    node_id: operation.source_node_id.clone(),
+                    pin_id: None,
+                    reason: "Операция не достижима из Entry и не требуется как Data Dependency; она исключена из итогового IR.".to_string(),
+                });
+            }
+        }
+
+        let retained_expressions = optimized_graph.expressions.expressions.iter()
+            .map(|expression| (expression.id.clone(), expression))
+            .collect::<HashMap<_, _>>();
+
+        for expression in &original_graph.expressions.expressions {
+            let Some(after) = retained_expressions.get(&expression.id) else {
+                if retained_nodes.contains(expression.id.node_id.as_str()) {
+                    decisions.push(OptimizationDecision {
+                        pass: "expression-liveness-dce-or-cse".to_string(),
+                        action: "expression-removed".to_string(),
+                        graph_id: original_graph.id.clone(),
+                        node_id: expression.id.node_id.clone(),
+                        pin_id: Some(expression.id.pin_id.clone()),
+                        reason: "Expression Value отсутствует в итоговом IR: результат не нужен сохранённым потребителям либо объединён с каноническим значением.".to_string(),
+                    });
+                }
+                continue;
+            };
+
+            if matches!(
+                (&expression.kind, &after.kind),
+                (IrExpressionKind::Operation { .. }, IrExpressionKind::Constant { .. })
+            ) {
+                decisions.push(OptimizationDecision {
+                    pass: "constant-folding".to_string(),
+                    action: "folded".to_string(),
+                    graph_id: expression.id.graph_id.clone(),
+                    node_id: expression.id.node_id.clone(),
+                    pin_id: Some(expression.id.pin_id.clone()),
+                    reason: "Все операнды известны на этапе компиляции; Rust вычислил результат и сохранил исходный Value ID.".to_string(),
+                });
+            }
+        }
+
+        for before in &original_graph.control_flow.blocks {
+            let Some(after) = optimized_graph.control_flow.blocks.iter()
+                .find(|block| block.id == before.id) else {
+                continue;
+            };
+            if before.terminator != after.terminator
+                && matches!(before.terminator, IrTerminator::Branch { .. })
+            {
+                decisions.push(OptimizationDecision {
+                    pass: "branch-simplification".to_string(),
+                    action: "branch-simplified".to_string(),
+                    graph_id: before.id.graph_id.clone(),
+                    node_id: before.id.node_id.clone(),
+                    pin_id: None,
+                    reason: "Условие Branch стало константным; сохранена только выбранная исполнительная ветка.".to_string(),
+                });
+            }
+        }
+    }
+
+    decisions.sort_by(|left, right| {
+        left.graph_id.cmp(&right.graph_id)
+            .then_with(|| left.node_id.cmp(&right.node_id))
+            .then_with(|| left.pass.cmp(&right.pass))
+            .then_with(|| left.action.cmp(&right.action))
+            .then_with(|| left.pin_id.cmp(&right.pin_id))
+    });
+    decisions
+}
+
 /// Сохраняет контекст Graph/Node в IPC-совместимой диагностике.
 fn format_backend_diagnostics(diagnostics: Vec<Diagnostic>) -> String {
     diagnostics
@@ -192,6 +292,13 @@ mod tests {
         assert!(generated.code.contains("stock CalculateScore"));
         assert!(generated.code.contains("public OnGameModeInit"));
         assert!(!generated.source_map.is_empty());
+        assert_eq!(generated.source_map_version, 2);
+        assert!(generated.optimization_report.decisions.iter().all(|decision| {
+            !decision.graph_id.is_empty()
+                && !decision.node_id.is_empty()
+                && !decision.pass.is_empty()
+                && !decision.reason.is_empty()
+        }));
 
         for mapping in &generated.source_map {
             assert!(mapping.generated_line_start >= 1);

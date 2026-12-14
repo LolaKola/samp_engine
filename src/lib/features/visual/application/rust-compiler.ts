@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type {
   PawnCompilerDiagnostic,
   PawnGeneratedSource,
+  PawnOptimizationDecision,
   PawnOptimizationReport,
   PawnSourceMapping,
   VisualProject
@@ -27,6 +28,10 @@ export function parsePawnGeneratedSource(value: unknown): PawnGeneratedSource {
     throw new Error('Rust Codegen вернул некорректный Generated Source.');
   }
 
+  if (value.sourceMapVersion !== 2) {
+    throw new Error('Rust Codegen: поддерживается только SourceMap version 2.');
+  }
+
   if (typeof value.code !== 'string') {
     throw new Error('Rust Codegen: отсутствует Pawn Source.');
   }
@@ -45,6 +50,8 @@ export function parsePawnGeneratedSource(value: unknown): PawnGeneratedSource {
 
       const generatedLineStart = entry.generatedLineStart;
       const generatedLineEnd = entry.generatedLineEnd;
+      const generatedColumnStart = entry.generatedColumnStart;
+      const generatedColumnEnd = entry.generatedColumnEnd;
       const sourceGraphId = entry.sourceGraphId;
       const sourceNodeId = entry.sourceNodeId;
       const graphId = entry.operationId.graphId;
@@ -69,6 +76,17 @@ export function parsePawnGeneratedSource(value: unknown): PawnGeneratedSource {
         throw new Error(
           `Rust Codegen: SourceMap[${index}] имеет неправильный generatedLineEnd.`
         );
+      }
+
+      if (
+        typeof generatedColumnStart !== 'number' ||
+        !Number.isSafeInteger(generatedColumnStart) ||
+        generatedColumnStart < 0 ||
+        typeof generatedColumnEnd !== 'number' ||
+        !Number.isSafeInteger(generatedColumnEnd) ||
+        generatedColumnEnd < generatedColumnStart
+      ) {
+        throw new Error(`Rust Codegen: SourceMap[${index}] содержит неправильные UTF-16 columns.`);
       }
 
       if (!isNonEmptyString(sourceGraphId) || !isNonEmptyString(sourceNodeId)) {
@@ -96,6 +114,8 @@ export function parsePawnGeneratedSource(value: unknown): PawnGeneratedSource {
       return {
         generatedLineStart,
         generatedLineEnd,
+        generatedColumnStart,
+        generatedColumnEnd,
         operationId: { graphId, nodeId, ordinal },
         sourceGraphId,
         sourceNodeId
@@ -107,7 +127,7 @@ export function parsePawnGeneratedSource(value: unknown): PawnGeneratedSource {
     throw new Error('Rust Codegen: optimizationReport имеет неправильный формат.');
   }
 
-  const optimizationKeys: (keyof PawnOptimizationReport)[] = [
+  const optimizationKeys = [
     'foldedExpressions',
     'graphsProcessed',
     'iterations',
@@ -119,7 +139,7 @@ export function parsePawnGeneratedSource(value: unknown): PawnGeneratedSource {
     'eliminatedExpressions',
     'preservedSideEffectExpressions',
     'eliminatedCommonSubexpressions'
-  ];
+  ] as const satisfies readonly (keyof PawnOptimizationReport)[];
 
   const optimizationReport = {} as PawnOptimizationReport;
 
@@ -185,6 +205,37 @@ export function parsePawnGeneratedSource(value: unknown): PawnGeneratedSource {
 
   optimizationReport.passes = passes;
 
+  if (!Array.isArray(value.optimizationReport.decisions)) {
+    throw new Error('Rust Codegen: optimizationReport.decisions имеет неправильный формат.');
+  }
+
+  const decisions: PawnOptimizationDecision[] = value.optimizationReport.decisions.map(
+    (entry: unknown, index: number): PawnOptimizationDecision => {
+      if (
+        !isRecord(entry) ||
+        !isNonEmptyString(entry.pass) ||
+        !isNonEmptyString(entry.graphId) ||
+        !isNonEmptyString(entry.nodeId) ||
+        !isNonEmptyString(entry.reason) ||
+        !['folded', 'branch-simplified', 'cfg-removed', 'expression-removed'].includes(String(entry.action)) ||
+        (entry.pinId !== undefined && !isNonEmptyString(entry.pinId))
+      ) {
+        throw new Error(`Rust Codegen: optimizationReport.decisions[${index}] имеет неправильный формат.`);
+      }
+
+      return {
+        pass: entry.pass,
+        action: entry.action as PawnOptimizationDecision['action'],
+        graphId: entry.graphId,
+        nodeId: entry.nodeId,
+        ...(entry.pinId === undefined ? {} : { pinId: entry.pinId }),
+        reason: entry.reason
+      };
+    }
+  );
+
+  optimizationReport.decisions = decisions;
+
   if (value.diagnostics !== undefined && !Array.isArray(value.diagnostics)) {
     throw new Error('Rust Codegen: diagnostics имеют неправильный формат.');
   }
@@ -216,7 +267,13 @@ export function parsePawnGeneratedSource(value: unknown): PawnGeneratedSource {
       })
     : [];
 
-  return { code: value.code, sourceMap, diagnostics, optimizationReport };
+  return {
+    sourceMapVersion: 2,
+    code: value.code,
+    sourceMap,
+    diagnostics,
+    optimizationReport
+  };
 }
 
 /**

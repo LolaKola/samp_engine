@@ -1,4 +1,7 @@
-import type { PawnOptimizationReport } from '../../workspace/domain/contracts';
+import type {
+  PawnOptimizationDecision,
+  PawnOptimizationReport
+} from '../../workspace/domain/contracts';
 
 export type PinType =
   | 'exec'
@@ -143,6 +146,8 @@ export interface PawnOperationId {
 export interface PawnSourceMapping {
   generatedLineStart: number;
   generatedLineEnd: number;
+  generatedColumnStart: number;
+  generatedColumnEnd: number;
 
   operationId: PawnOperationId;
 
@@ -166,9 +171,10 @@ export interface PawnCompilerDiagnostic {
 }
 
 /** Полный результат Rust Pawn Source Generator и его IR Analysis. */
-export type { PawnOptimizationReport };
+export type { PawnOptimizationDecision, PawnOptimizationReport };
 
 export interface PawnGeneratedSource {
+  sourceMapVersion: 2;
   code: string;
   sourceMap: PawnSourceMapping[];
   diagnostics: PawnCompilerDiagnostic[];

@@ -292,6 +292,35 @@
             </div>
           {/each}
         </div>
+        <div class="optimization-decisions">
+          <div class="optimization-passes-head">
+            <b>Optimization Decisions</b>
+            <span>{$lastOptimizationReport.decisions.length} records</span>
+          </div>
+          {#if $lastOptimizationReport.decisions.length === 0}
+            <p class="optimization-empty">Для этого графа нет изменений, требующих объяснения.</p>
+          {:else}
+            {#each $lastOptimizationReport.decisions as decision, index (decision.graphId + decision.nodeId + decision.action + (decision.pinId ?? index))}
+              <button
+                type="button"
+                class="optimization-decision"
+                onclick={() => openVisualDiagnostic({
+                  severity: 'information',
+                  source: 'visual',
+                  code: 'VISUAL_OPTIMIZATION_DECISION',
+                  message: decision.reason,
+                  graph_id: decision.graphId,
+                  node_id: decision.nodeId
+                })}
+                title="Перейти к исходному Blueprint Node"
+              >
+                <span class="decision-action">{decision.action}</span>
+                <span class="decision-description">{decision.reason}</span>
+                <code>{decision.graphId} / {decision.nodeId}{decision.pinId ? ' · ' + decision.pinId : ''}</code>
+              </button>
+            {/each}
+          {/if}
+        </div>
       </section>
     {/if}
 
@@ -498,6 +527,40 @@
   }
   .optimization-pass .pass-positive { color: #8dffb0; }
   .optimization-pass .pass-removed { color: #ffb4b0; }
+  .optimization-decisions {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border-soft);
+  }
+  .optimization-decision {
+    display: grid;
+    grid-template-columns: minmax(110px, auto) minmax(0, 1fr);
+    gap: 5px 10px;
+    width: 100%;
+    padding: 9px 10px;
+    border: 1px solid var(--border-soft);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--text);
+    text-align: left;
+    cursor: pointer;
+  }
+  .optimization-decision:hover { border-color: var(--accent); background: var(--bg-hover); }
+  .decision-action {
+    color: var(--accent);
+    font-size: 10px;
+    font-weight: 800;
+    text-transform: uppercase;
+  }
+  .decision-description { min-width: 0; color: var(--text); font-size: 11px; }
+  .optimization-decision code {
+    grid-column: 1 / -1;
+    color: var(--text-muted);
+    font-size: 9px;
+  }
+  .optimization-empty { margin: 0; color: var(--text-muted); font-size: 11px; }
   @media (max-width: 760px) {
     .optimization-pass {
       grid-template-columns: minmax(130px, 1fr) repeat(2, minmax(65px, auto));

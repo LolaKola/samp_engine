@@ -16,6 +16,10 @@ use super::super::source_map::{SourceMap, SourceOrigin};
 pub struct PawnSourceMapping {
     pub generated_line_start: usize,
     pub generated_line_end: usize,
+    /// Нулевая колонка начала первой строки (UTF-16 code units, LSP).
+    pub generated_column_start: usize,
+    /// Исключающая колонка конца последней строки (UTF-16 code units, LSP).
+    pub generated_column_end: usize,
 
     pub operation_id: OperationId,
 
@@ -27,6 +31,9 @@ pub struct PawnSourceMapping {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PawnGeneratedSource {
+    /// Версия формата SourceMap с точными UTF-16 колонками.
+    pub source_map_version: u8,
+
     /// Полный Pawn Source.
     pub code: String,
 
@@ -79,8 +86,8 @@ impl PawnGeneratedSource {
     /// - подсветки исходного узла;
     /// - будущей синхронизации Debugger и Blueprint Editor.
     ///
-    /// Column пока намеренно не используется:
-    /// текущий SourceMap отслеживает диапазоны строк целиком.
+    /// Колонки SourceMap используют UTF-16 code units, как LSP.
+    /// Они позволяют редактору подсвечивать точный диапазон внутри строки.
     pub fn mapping_at_lsp_position(&self, position: SourcePosition) -> Option<&PawnSourceMapping> {
         self.source_map
             .iter()
@@ -212,6 +219,7 @@ impl PawnWriter {
 
                 if is_same_operation && is_contiguous {
                     previous.generated_line_end = mapping.generated_line_end;
+                    previous.generated_column_end = mapping.generated_column_end;
                     continue;
                 }
             }
@@ -238,8 +246,10 @@ impl PawnWriter {
         origin: &SourceOrigin,
     ) {
         let line_number = self.next_line_number();
+        let line = line.into();
+        let generated_column_end = line.encode_utf16().count();
 
-        self.lines.push(line.into());
+        self.lines.push(line);
 
         if let Some(previous) = self.source_map.last_mut() {
             let is_same_operation = previous.operation_id == *operation_id
@@ -250,6 +260,7 @@ impl PawnWriter {
 
             if is_same_operation && is_contiguous {
                 previous.generated_line_end = line_number;
+                previous.generated_column_end = generated_column_end;
                 return;
             }
         }
@@ -257,6 +268,8 @@ impl PawnWriter {
         self.source_map.push(PawnSourceMapping {
             generated_line_start: line_number,
             generated_line_end: line_number,
+            generated_column_start: 0,
+            generated_column_end,
             operation_id: operation_id.clone(),
             source_graph_id: origin.graph_id.clone(),
             source_node_id: origin.node_id.clone(),
@@ -296,6 +309,7 @@ impl PawnWriter {
         }
 
         PawnGeneratedSource {
+            source_map_version: 2,
             code,
             source_map: self.source_map,
             diagnostics: Vec::new(),
@@ -365,6 +379,11 @@ mod tests {
 
         assert_eq!(mapping.generated_line_start, 1);
         assert_eq!(mapping.generated_line_end, 2);
+        assert_eq!(mapping.generated_column_start, 0);
+        assert_eq!(
+            mapping.generated_column_end,
+            "print(\"Second\");".encode_utf16().count()
+        );
         assert_eq!(mapping.operation_id.node_id, "print_0");
         assert_eq!(mapping.source_node_id, "print_0");
     }
@@ -631,6 +650,8 @@ mod tests {
         let serialized =
             serde_json::to_string(&generated).expect("Generated Source должен сериализоваться");
 
+        assert!(serialized.contains("\"sourceMapVersion\":2"));
+        assert!(serialized.contains("\"generatedColumnStart\""));
         assert!(
             serialized.contains("\"sourceMap\""),
             "JSON должен использовать camelCase"
