@@ -1,5 +1,5 @@
 mod app;
-pub use app::{AppState, ProjectSessionSnapshot};
+pub use app::{AppState, ProjectSessionPhase, ProjectSessionSnapshot};
 
 mod asset_browser;
 mod codegen_rs;
