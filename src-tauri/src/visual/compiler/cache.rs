@@ -281,6 +281,27 @@ mod tests {
 
 
     #[test]
+    fn unit_cache_tracks_hits_misses_insertions_and_memory_usage() {
+        let _guard = TEST_LOCK.get_or_init(|| Mutex::new(())).lock().expect("Test lock");
+        reset_cache();
+
+        assert_eq!(super::cache_get_unit("function:stats", "missing"), None);
+        super::cache_insert_unit("function:stats", "fp-stats", generated("main() {}"));
+        assert_eq!(
+            super::cache_get_unit("function:stats", "fp-stats"),
+            Some(generated("main() {}"))
+        );
+
+        let stats = super::cache_unit_stats();
+        assert_eq!(stats.hits, 1);
+        assert_eq!(stats.misses, 1);
+        assert_eq!(stats.insertions, 1);
+        assert_eq!(stats.evictions, 0);
+        assert_eq!(stats.entries, 1);
+        assert!(stats.bytes > 0);
+    }
+
+    #[test]
     fn cache_returns_only_exact_input_matches() {
         let _guard = TEST_LOCK.get_or_init(|| Mutex::new(())).lock().expect("Test lock");
         reset_cache();
