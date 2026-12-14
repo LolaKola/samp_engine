@@ -192,6 +192,10 @@ pub struct CompilerPassExecution {
     pub unreachable_blocks: usize,
     pub optimized_expressions: usize,
     pub simplified_branches: usize,
+    /// Количество Basic Blocks, удалённых безопасным CFG DCE.
+    pub eliminated_blocks: usize,
+    /// Количество удалённых Execution Edges после упрощения CFG.
+    pub removed_execution_edges: usize,
 }
 
 /// Результат одного прохода над отдельным графом.
