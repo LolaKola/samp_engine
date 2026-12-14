@@ -15,6 +15,7 @@
     includeIndex,
     compileLog,
     lastCompile,
+    lastOptimizationReport,
     compileMain,
     compileVisualMain,
     detectPawncc,
@@ -253,6 +254,31 @@
       </div>
     {/if}
 
+    {#if $lastOptimizationReport}
+      <section class="optimization">
+        <div class="optimization-head">
+          <div>
+            <b>Rust Optimization Pipeline</b>
+            <small>Результаты фактического прохода IR Optimizer</small>
+          </div>
+          <span class="optimization-status">ANALYZED</span>
+        </div>
+        <div class="optimization-grid">
+          <div class="optimization-metric"><span>Folded expressions</span><b>{$lastOptimizationReport.foldedExpressions}</b></div>
+          <div class="optimization-metric"><span>Common subexpressions</span><b>{$lastOptimizationReport.eliminatedCommonSubexpressions}</b></div>
+          <div class="optimization-metric"><span>Eliminated blocks</span><b>{$lastOptimizationReport.eliminatedBlocks}</b></div>
+          <div class="optimization-metric"><span>Eliminated expressions</span><b>{$lastOptimizationReport.eliminatedExpressions}</b></div>
+          <div class="optimization-metric"><span>Live expressions</span><b>{$lastOptimizationReport.liveExpressions}</b></div>
+          <div class="optimization-metric"><span>Simplified branches</span><b>{$lastOptimizationReport.simplifiedBranches}</b></div>
+          <div class="optimization-metric"><span>Removed execution edges</span><b>{$lastOptimizationReport.removedExecutionEdges}</b></div>
+          <div class="optimization-metric"><span>Preserved data edges</span><b>{$lastOptimizationReport.preservedDataEdges}</b></div>
+          <div class="optimization-metric"><span>Side-effect expressions</span><b>{$lastOptimizationReport.preservedSideEffectExpressions}</b></div>
+          <div class="optimization-metric"><span>Graphs processed</span><b>{$lastOptimizationReport.graphsProcessed}</b></div>
+          <div class="optimization-metric"><span>Optimization iterations</span><b>{$lastOptimizationReport.iterations}</b></div>
+        </div>
+      </section>
+    {/if}
+
     <!-- Консоль компиляции -->
     <div class="console">
       <div class="console-head">
@@ -359,6 +385,62 @@
     min-height: 120px; max-height: 220px; margin: 0; padding: 12px 14px;
     font-family: Consolas, 'Courier New', monospace; font-size: 12px;
     color: #b0b6c0; white-space: pre-wrap; overflow: auto; user-select: text;
+  }
+
+  .optimization {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 14px;
+    border: 1px solid var(--border-soft);
+    border-radius: var(--radius-lg);
+    background: var(--bg-panel);
+  }
+  .optimization-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .optimization-head > div { display: flex; flex-direction: column; gap: 3px; }
+  .optimization-head b { font-size: 12px; font-weight: 700; }
+  .optimization-head small { color: var(--text-muted); font-size: 10.5px; }
+  .optimization-status {
+    padding: 4px 7px;
+    border: 1px solid rgba(61, 214, 140, 0.25);
+    border-radius: 5px;
+    color: #8dffb0;
+    font-size: 9px;
+    font-weight: 800;
+    letter-spacing: 0.7px;
+  }
+  .optimization-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+    gap: 8px;
+  }
+  .optimization-metric {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+    padding: 10px 11px;
+    border: 1px solid var(--border-soft);
+    border-radius: var(--radius);
+    background: var(--bg);
+  }
+  .optimization-metric span {
+    overflow: hidden;
+    color: var(--text-muted);
+    font-size: 10px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .optimization-metric b {
+    color: var(--text);
+    font-size: 18px;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.1;
   }
 
   .incs { display: flex; flex-direction: column; gap: 10px; }

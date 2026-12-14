@@ -45,6 +45,7 @@ import type {
   ProjectInfo,
   ProjectSessionSnapshot,
   CompileResult,
+  PawnOptimizationReport,
   TreeNode
 } from '$lib/features/workspace/domain/contracts';
 
@@ -80,12 +81,14 @@ export type {
   CompileResult,
   PawnSourceMapping,
   PawnGeneratedSource,
+  PawnOptimizationReport,
   TreeNode,
   RecentProject,
   ProjectRecoveryState
 } from '$lib/features/workspace/domain/contracts';
 
 export const lastCompile = writable<CompileResult | null>(null);
+export const lastOptimizationReport = writable<PawnOptimizationReport | null>(null);
 export const compileLog = writable<string>('');
 export const saveStatus = writable<string>('');
 
@@ -890,6 +893,7 @@ export async function compileVisualMain(): Promise<CompileResult> {
 
   visualNodeDiagnostics.set([]);
   lastCompile.set(null);
+  lastOptimizationReport.set(null);
 
   // --------------------------------------------------------------------------
   // VISUAL PROJECT SNAPSHOT
@@ -908,6 +912,8 @@ export async function compileVisualMain(): Promise<CompileResult> {
   const generatedSource = await generatePawnWithSourceMap(
     graphSnapshot
   );
+
+  lastOptimizationReport.set(generatedSource.optimizationReport);
 
   if (!isActiveProject(info, sessionId)) {
     throw new Error(
