@@ -1,0 +1,286 @@
+//! Анализ живых Expression Value и безопасное Expression DCE.
+//!
+//! Удаляются только выражения, результат которых не используется сохранёнными
+//! операциями или CFG terminators. Вызовы и неизвестные opcode считаются
+//! потенциально имеющими побочные эффекты и сохраняются консервативно.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use super::ir::{
+    IrExpression, IrExpressionKind, IrExpressionOperand, IrGraph, IrOpcode, IrTerminator,
+    IrValueId,
+};
+
+/// Статистика анализа живых значений и удаления выражений.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExpressionLivenessReport {
+    /// Значения, достижимые от реальных потребителей или побочных эффектов.
+    pub live_expressions: usize,
+    /// Безопасно удалённые неиспользуемые выражения.
+    pub eliminated_expressions: usize,
+    /// Выражения, сохранённые из-за неизвестной/потенциально побочной семантики.
+    pub preserved_side_effect_expressions: usize,
+}
+
+/// Только эти opcode имеют явно доказанную чистую семантику.
+/// Любой новый opcode по умолчанию должен считаться потенциально побочным.
+fn is_proven_pure(opcode: &IrOpcode) -> bool {
+    matches!(
+        opcode,
+        IrOpcode::Arithmetic(_)
+            | IrOpcode::Compare(_)
+            | IrOpcode::Logic(_)
+            | IrOpcode::ToFloat
+            | IrOpcode::ToInteger
+            | IrOpcode::MakeVector3
+            | IrOpcode::BreakVector3
+            | IrOpcode::MakeVector2
+            | IrOpcode::BreakVector2
+    )
+}
+
+fn push_operand(operand: &IrExpressionOperand, pending: &mut VecDeque<IrValueId>) {
+    if let IrExpressionOperand::Value(value_id) = operand {
+        pending.push_back(value_id.clone());
+    }
+}
+
+fn expression_operands(expression: &IrExpression) -> &[IrExpressionOperand] {
+    match &expression.kind {
+        IrExpressionKind::Operation { operands, .. } => operands,
+        // Provenance константы предназначен для аудита, а не для runtime.
+        // Исходные вычисления не становятся live только из-за provenance.
+        IrExpressionKind::Constant { .. }
+        | IrExpressionKind::EventParameter { .. }
+        | IrExpressionKind::EntryParameter { .. }
+        | IrExpressionKind::VariableRead { .. } => &[],
+    }
+}
+
+/// Определяет live expressions и удаляет мёртвые значения из одного графа.
+///
+/// Если граф не содержит Operations, сохраняем выражения: это поддерживает
+/// изолированные Expression IR fixtures и будущие pure graph outputs, пока
+/// их контракт не представлен отдельными output roots в IR.
+pub fn eliminate_dead_expressions(graph: &mut IrGraph) -> ExpressionLivenessReport {
+    if graph.operations.is_empty() || graph.expressions.expressions.is_empty() {
+        return ExpressionLivenessReport {
+            live_expressions: graph.expressions.expressions.len(),
+            ..ExpressionLivenessReport::default()
+        };
+    }
+
+    let expressions_by_id = graph
+        .expressions
+        .expressions
+        .iter()
+        .map(|expression| (expression.id.clone(), expression))
+        .collect::<HashMap<_, _>>();
+
+    let mut pending = VecDeque::<IrValueId>::new();
+
+    // Входы всех сохранённых операций — реальные потребители Data Values.
+    for operation in &graph.operations {
+        for input in &operation.data_inputs {
+            if let super::ir::IrDataInputSource::Connection {
+                source_node_id,
+                source_pin_id,
+            } = &input.source
+            {
+                pending.push_back(IrValueId {
+                    graph_id: graph.id.clone(),
+                    node_id: source_node_id.clone(),
+                    pin_id: source_pin_id.clone(),
+                });
+            }
+        }
+    }
+
+    // Branch condition также является корнем, даже если его нет среди
+    // operation.data_inputs из-за отдельного представления CFG terminator.
+    for block in &graph.control_flow.blocks {
+        if let IrTerminator::Branch { condition, .. } = &block.terminator {
+            push_operand(condition, &mut pending);
+        }
+    }
+
+    // Side-effect expressions — корни независимо от использования результата.
+    // Native/Function calls, variable reads/writes, event access и новые opcode
+    // нельзя удалять без отдельного доказательства чистоты.
+    let mut preserved_side_effect_expressions = 0usize;
+    for expression in &graph.expressions.expressions {
+        if let IrExpressionKind::Operation { opcode, .. } = &expression.kind {
+            if !is_proven_pure(opcode) {
+                pending.push_back(expression.id.clone());
+                preserved_side_effect_expressions =
+                    preserved_side_effect_expressions.saturating_add(1);
+            }
+        }
+    }
+
+    let mut live = HashSet::<IrValueId>::new();
+    while let Some(value_id) = pending.pop_front() {
+        if !live.insert(value_id.clone()) {
+            continue;
+        }
+
+        let Some(expression) = expressions_by_id.get(&value_id) else {
+            // Отсутствующая ссылка будет обработана IR validation/backend.
+            // DCE не маскирует её и не создаёт фиктивное значение.
+            continue;
+        };
+
+        for operand in expression_operands(expression) {
+            push_operand(operand, &mut pending);
+        }
+    }
+
+    let original_count = graph.expressions.expressions.len();
+    graph
+        .expressions
+        .expressions
+        .retain(|expression| live.contains(&expression.id));
+
+    ExpressionLivenessReport {
+        live_expressions: graph.expressions.expressions.len(),
+        eliminated_expressions: original_count.saturating_sub(graph.expressions.expressions.len()),
+        preserved_side_effect_expressions,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::eliminate_dead_expressions;
+    use crate::visual::compiler::ir::{
+        ArithmeticOperation, IrDataInput, IrDataInputSource, IrExpression, IrExpressionGraph,
+        IrExpressionKind, IrExpressionOperand, IrGraph, IrGraphKind, IrOpcode, IrOperation,
+        IrType, IrValueId,
+    };
+
+    fn value(node: &str) -> IrValueId {
+        IrValueId {
+            graph_id: "eventGraph".to_string(),
+            node_id: node.to_string(),
+            pin_id: "result".to_string(),
+        }
+    }
+
+    fn arithmetic(node: &str, left: i32, right: i32) -> IrExpression {
+        IrExpression {
+            id: value(node),
+            data_type: IrType::Integer,
+            kind: IrExpressionKind::Operation {
+                opcode: IrOpcode::Arithmetic(ArithmeticOperation::Add),
+                operands: vec![
+                    IrExpressionOperand::Literal {
+                        data_type: IrType::Integer,
+                        value: left.to_string(),
+                    },
+                    IrExpressionOperand::Literal {
+                        data_type: IrType::Integer,
+                        value: right.to_string(),
+                    },
+                ],
+            },
+        }
+    }
+
+    fn consumer(source: &str) -> IrOperation {
+        IrOperation {
+            id: super::super::ir::OperationId {
+                graph_id: "eventGraph".to_string(),
+                node_id: "print".to_string(),
+                ordinal: 0,
+            },
+            source_node_id: "print".to_string(),
+            opcode: IrOpcode::Print,
+            title: "Print".to_string(),
+            pins: Vec::new(),
+            data_inputs: vec![IrDataInput {
+                target_pin_id: "value".to_string(),
+                data_type: IrType::Integer,
+                source: IrDataInputSource::Connection {
+                    source_node_id: source.to_string(),
+                    source_pin_id: "result".to_string(),
+                },
+            }],
+            pin_values: Default::default(),
+            variable_id: None,
+            function_id: None,
+        }
+    }
+
+    fn graph(expressions: Vec<IrExpression>, operations: Vec<IrOperation>) -> IrGraph {
+        IrGraph {
+            id: "eventGraph".to_string(),
+            kind: IrGraphKind::Event,
+            operations,
+            edges: Vec::new(),
+            expressions: IrExpressionGraph { expressions },
+            control_flow: Default::default(),
+        }
+    }
+
+    #[test]
+    fn removes_unused_pure_expressions_and_keeps_transitive_dependencies() {
+        let mut graph = graph(
+            vec![
+                arithmetic("used", 2, 3),
+                arithmetic("unused", 8, 9),
+            ],
+            vec![consumer("used")],
+        );
+
+        let report = eliminate_dead_expressions(&mut graph);
+
+        assert_eq!(report.live_expressions, 1);
+        assert_eq!(report.eliminated_expressions, 1);
+        assert_eq!(graph.expressions.expressions[0].id, value("used"));
+    }
+
+    #[test]
+    fn preserves_call_expressions_even_when_their_result_is_unused() {
+        let call = IrExpression {
+            id: value("native_call"),
+            data_type: IrType::Integer,
+            kind: IrExpressionKind::Operation {
+                opcode: IrOpcode::NativeCall {
+                    symbol: "UpdateScore".to_string(),
+                },
+                operands: Vec::new(),
+            },
+        };
+        let mut graph = graph(vec![call], vec![consumer("missing_value")]);
+
+        let report = eliminate_dead_expressions(&mut graph);
+
+        assert_eq!(report.eliminated_expressions, 0);
+        assert_eq!(report.preserved_side_effect_expressions, 1);
+        assert_eq!(graph.expressions.expressions.len(), 1);
+    }
+
+    #[test]
+    fn preserves_expression_chain_required_by_consumer() {
+        let root = IrExpression {
+            id: value("root"),
+            data_type: IrType::Integer,
+            kind: IrExpressionKind::Operation {
+                opcode: IrOpcode::Arithmetic(ArithmeticOperation::Add),
+                operands: vec![
+                    IrExpressionOperand::Value(value("dependency")),
+                    IrExpressionOperand::Literal {
+                        data_type: IrType::Integer,
+                        value: "1".to_string(),
+                    },
+                ],
+            },
+        };
+        let dependency = arithmetic("dependency", 3, 4);
+        let mut graph = graph(vec![root, dependency], vec![consumer("root")]);
+
+        let report = eliminate_dead_expressions(&mut graph);
+
+        assert_eq!(report.live_expressions, 2);
+        assert_eq!(report.eliminated_expressions, 0);
+    }
+}
