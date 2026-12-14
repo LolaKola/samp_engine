@@ -884,7 +884,7 @@ fn validate_visual_variadic_node_pin_layout(
 
         if actual_type != expected_input_type {
             return Err(format!(
-                "Неверный тип входа {pin_context}: \
+                "Неверный тип пина {pin_context}: \
                  ожидалось {expected_input_type}, получено {actual_type}"
             ));
         }
@@ -2713,19 +2713,54 @@ fn validate_visual_project_flow_node_layouts(
     Ok(())
 }
 
+/// Публичная точка входа для проверок сохранённого VisualProject.
 pub fn validate_visual_graph_content(content: &str) -> Result<(), String> {
+    parse_and_validate_visual_graph(content).map(|_| ())
+}
+
+/// Ограничивает размер, разбирает JSON ровно один раз и проверяет документ.
+///
+/// Rust Visual Compiler использует возвращённое дерево JSON и для
+/// последующей десериализации модели, чтобы не выполнять повторный parse.
+pub(crate) fn parse_and_validate_visual_graph(
+    content: &str,
+) -> Result<serde_json::Value, String> {
     if content.len() > MAX_VISUAL_GRAPH_BYTES {
         return Err("Размер визуального графа превышает 8 MiB".into());
     }
 
     let value: serde_json::Value =
-        serde_json::from_str(content).map_err(|e| format!("Некорректный JSON: {e}"))?;
+        serde_json::from_str(content).map_err(|error| format!("Некорректный JSON: {error}"))?;
 
-    if !value.is_object() || value.get("version").and_then(serde_json::Value::as_u64) != Some(1) {
-        return Err("Неподдерживаемый формат визуального графа".into());
+    validate_visual_graph_value(&value)?;
+
+    Ok(value)
+}
+
+/// Выполняет структурную и семантическую проверку уже разобранного JSON.
+///
+/// Эта функция не занимается вводом/выводом и может повторно использоваться
+/// compiler pipeline без повторного чтения исходной JSON-строки.
+fn validate_visual_graph_value(value: &serde_json::Value) -> Result<(), String> {
+    if !value.is_object() {
+        return Err("Корень визуального графа должен быть JSON-объектом".into());
     }
 
-    visual_graph_string_field(&value, "name", "project", 256, false)?;
+    let version_value = value
+        .get("version")
+        .ok_or_else(|| "Отсутствует обязательное поле version (версия визуального графа)".to_string())?;
+
+    let version = version_value.as_u64().ok_or_else(|| {
+        "Поле version визуального графа должно быть положительным целым числом".to_string()
+    })?;
+
+    if version != 1 {
+        return Err(format!(
+            "Неподдерживаемая версия визуального графа: {version}. Поддерживается версия 1."
+        ));
+    }
+
+    visual_graph_string_field(value, "name", "project", 256, false)?;
 
     let mut variable_ids = std::collections::HashSet::new();
     let mut function_ids = std::collections::HashSet::new();
@@ -5371,6 +5406,53 @@ mod visual_graph_io_tests {
     // ---------------------------------------------------------
     // Diagnostics adapter tests
     // ---------------------------------------------------------
+
+    #[test]
+    fn reports_unsupported_visual_project_version() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).expect("Fixture должен быть корректным JSON");
+        value["version"] = serde_json::json!(999);
+
+        let error = validate_visual_graph_content(&value.to_string())
+            .expect_err("Неподдерживаемая версия должна быть отклонена");
+
+        assert!(error.contains("версия"), "Диагностика должна назвать проблему версии: {error}");
+        assert!(error.contains("999"), "Диагностика должна показать полученную версию: {error}");
+        assert!(error.contains("1"), "Диагностика должна показать поддерживаемую версию: {error}");
+    }
+
+    #[test]
+    fn reports_missing_visual_project_version() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).expect("Fixture должен быть корректным JSON");
+        value
+            .as_object_mut()
+            .expect("Корень fixture должен быть объектом")
+            .remove("version");
+
+        let error = validate_visual_graph_content(&value.to_string())
+            .expect_err("Проект без версии должен быть отклонён");
+
+        assert!(
+            error.contains("version"),
+            "Диагностика должна указывать на отсутствующее поле version: {error}"
+        );
+    }
+
+    #[test]
+    fn rejects_visual_project_version_with_non_integer_type() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).expect("Fixture должен быть корректным JSON");
+        value["version"] = serde_json::json!("1");
+
+        let error = validate_visual_graph_content(&value.to_string())
+            .expect_err("Строковая версия не должна приниматься");
+
+        assert!(
+            error.contains("version") && error.contains("целым числом"),
+            "Диагностика должна объяснять тип поля version: {error}"
+        );
+    }
 
     #[test]
     fn diagnostic_adapter_accepts_valid_graph() {

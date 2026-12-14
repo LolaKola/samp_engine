@@ -4,7 +4,7 @@ use crate::visual::model::{
     PinType, VariableScope, VisualFunction, VisualPin, VisualProject, VisualVariable,
 };
 
-use crate::visual::validator::validate_visual_graph_content;
+use crate::visual::validator::parse_and_validate_visual_graph;
 
 use super::ir::{
     IrBasicBlock, IrBlockId, IrBlockTarget, IrControlFlowGraph, IrDataInput, IrDataInputSource,
@@ -531,18 +531,12 @@ fn lower_graph(
 ///
 /// IR не зависит от Svelte, TypeScript Codegen и Pawn Backend.
 pub fn lower_visual_project_json(content: &str) -> Result<LoweredVisualProject, String> {
-    // Structural and semantic validation must happen first.
-    validate_visual_graph_content(content)?;
+    // JSON ограниченно разбирается и полностью проверяется один раз.
+    // Десериализуем типизированную модель из того же Value, не повторяя parse строки.
+    let document = parse_and_validate_visual_graph(content)?;
 
-    let project: VisualProject = serde_json::from_str(content)
+    let project: VisualProject = serde_json::from_value(document)
         .map_err(|error| format!("IR Lowering: ошибка модели VisualProject: {error}"))?;
-
-    if project.version != 1 {
-        return Err(format!(
-            "IR Lowering: неподдерживаемая версия VisualProject {}",
-            project.version
-        ));
-    }
 
     let mut source_map = SourceMap::new();
 

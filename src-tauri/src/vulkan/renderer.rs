@@ -4,7 +4,7 @@ mod lifecycle;
 mod queue;
 
 pub use lifecycle::{RendererRuntimeSnapshot, RendererStatus};
-pub use queue::{AssetPreviewRequest, RendererCommandQueueSnapshot};
+pub use queue::AssetPreviewRequest;
 
 use lifecycle::RendererLifecycle;
 use queue::{

@@ -20,7 +20,7 @@ jobs:
   windows-checks:
     name: Frontend, Rust Backend and Visual Codegen
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     env:
       CARGO_TERM_COLOR: always
@@ -39,6 +39,18 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
+
+      # build.rs компилирует GLSL в SPIR-V даже во время cargo test.
+      # Устанавливаем закреплённый Vulkan SDK до любой Rust-сборки.
+      - name: Install Vulkan SDK and glslangValidator
+        uses: humbletim/install-vulkan-sdk@30ba978f977e81b72d091fc8888feb1fb26f9aff
+        with:
+          version: 1.4.309.0
+          cache: true
+
+      - name: Verify shader compiler
+        shell: pwsh
+        run: glslangValidator --version
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2

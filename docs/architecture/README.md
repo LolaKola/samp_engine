@@ -30,6 +30,10 @@ This directory documents the ownership boundaries of Samp Engine.
 
 - [Сессии проектов](./project-session.md) — backend-owned Project Session, fencing tokens, generation и согласование async-результатов с lifecycle проекта.
 
+### Rust Visual Compiler Pipeline
+
+- [Production pipeline](./visual-compiler-pipeline.md) — однократный JSON parse, семантическая проверка, typed Visual IR, SourceMap, Pawn Backend и CI-контракт.
+
 ### Vulkan Render Architecture
 
 - [Vulkan Renderer](./vulkan-render-architecture.md) — render-thread ownership, bounded GPU command queue, lifecycle, shutdown и resource safety.

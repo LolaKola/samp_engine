@@ -11,8 +11,9 @@ Frontend не строит Pawn source и не принимает решений
 Tauri command
   └─ compiler::pipeline::compile_visual_project_json
       ├─ lowering::lower_visual_project_json
-      │   ├─ VisualProject JSON deserialization
-      │   ├─ structural / semantic graph validation
+      │   ├─ bounded JSON parse into serde_json::Value (once)
+      │   ├─ structural / semantic graph validation on the same Value
+      │   ├─ VisualProject typed deserialization from the validated Value
       │   ├─ typed Visual IR construction
       │   ├─ expression and control-flow lowering
       │   └─ IR / SourceMap validation
@@ -41,7 +42,7 @@ Tauri command
 
 ## Invariants
 
-- Validate the persisted project before lowering.
+- Parse persisted JSON once, validate the resulting document, then deserialize the typed model from the same value before lowering.
 - Keep graph and node identity stable; never use array position as identity.
 - Preserve SourceMap Operation IDs through lowering and emission.
 - Run Backend preflight before writing generated output.
