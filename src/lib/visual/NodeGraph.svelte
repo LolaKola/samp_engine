@@ -2,8 +2,7 @@
   import GraphNode from './GraphNode.svelte';
 
   import {
-    visualNodeDiagnostics,
-    type VisualNodeDiagnostic
+    visualNodeDiagnostics
   } from './diagnostics';
 
   import {

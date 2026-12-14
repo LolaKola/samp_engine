@@ -106,44 +106,6 @@
     )
   );
 
-  const isGet = $derived(
-    node.kind === 'var_get'
-  );
-
-  const isSet = $derived(
-    node.kind === 'var_set'
-  );
-
-  const isPure = $derived(
-    isGet ||
-      /add|sub|mul|div|eq|neq|lt|lte|gt|gte|break_|make_|get_name|and_|or_|not_|to_float|to_integer/.test(
-        node.kind
-      )
-  );
-
-  // Make/Break оформляются как отдельные синие Struct Nodes.
-  const isStructNode = $derived(
-    node.kind.startsWith('make_') ||
-    node.kind.startsWith('break_')
-  );
-
-  // Arithmetic, Comparison и AND/OR поддерживают динамические Inputs.
-  const canAddMathInput = $derived(
-    /^(add|sub|mul|div|eq|neq|lt|lte|gt|gte)_(int|float)$/.test(node.kind) ||
-    node.kind === 'and_bool' ||
-    node.kind === 'or_bool'
-  );
-
-  const isEvent = $derived(
-    node.kind.startsWith('event_')
-  );
-
-  const isFunctionNode = $derived(
-    node.kind === 'entry' ||
-      node.kind === 'return' ||
-      node.kind === 'call'
-  );
-
   // UI-семантика узла вычисляется независимым Graph presentation модулем.
   const presentation = $derived(
     getNodePresentation(node.kind)
@@ -159,7 +121,6 @@
 
   const accentColor = $derived(presentation.accentColor);
   const category = $derived(presentation.category);
-
 
   // ==========================================================================
   // DIAGNOSTICS
