@@ -74,6 +74,20 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn production_pipeline_is_deterministic_for_identical_input() {
+        let first = compile_visual_project_json(FIXTURE)
+            .expect("Первый запуск Rust Compiler Pipeline должен завершиться успешно");
+        let second = compile_visual_project_json(FIXTURE)
+            .expect("Повторный запуск Rust Compiler Pipeline должен завершиться успешно");
+
+        assert_eq!(
+            first, second,
+            "Одинаковый VisualProject должен давать идентичный Pawn Source и SourceMap"
+        );
+    }
+
     #[test]
     fn production_pipeline_rejects_invalid_json() {
         let error = compile_visual_project_json("{ invalid json }")

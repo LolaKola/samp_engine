@@ -1,0 +1,19 @@
+/**
+ * Публичные команды Visual Feature.
+ *
+ * Graph Integrity helpers не экспортируются наружу:
+ * команды используют их как внутренний application/domain механизм.
+ */
+export * from './graph-context';
+export * from './selection';
+export * from './nodes';
+export {
+  copySelectedVisualNodes,
+  pasteVisualNodes,
+  duplicateSelectedVisualNodes
+} from './clipboard';
+export * from './connections';
+export * from './variables';
+export * from './functions';
+export * from './native-call';
+export * from './pin-commands';

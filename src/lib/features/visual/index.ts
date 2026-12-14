@@ -26,3 +26,58 @@ export {
   readExternalVisualProject,
   writeExternalVisualProject
 } from './application/visual-api';
+
+// ----------------------------------------------------------------------------
+// STATE
+// ----------------------------------------------------------------------------
+
+export {
+  project,
+  canUndoVisual,
+  canRedoVisual,
+  beginVisualHistoryTransaction,
+  endVisualHistoryTransaction,
+  undoVisual,
+  redoVisual
+} from './state/project';
+
+export {
+  currentView,
+  selectedNodeIds,
+  selectedVarId,
+  selectedFnId,
+  detailsFocus,
+  camera,
+  linking
+} from './state/editor';
+export type { GraphView } from './state/editor';
+
+export {
+  visualNodeDiagnostics,
+  clearVisualNodeDiagnostics,
+  setVisualNodeDiagnostics
+} from './state/diagnostics';
+export type { VisualNodeDiagnostic } from './state/diagnostics';
+
+// ----------------------------------------------------------------------------
+// COMMANDS / PROJECT SESSION
+// ----------------------------------------------------------------------------
+
+export * from './commands';
+export {
+  resetVisualProject,
+  loadProject,
+  toJSON,
+  serializeVisualProject,
+  loadVisualProject
+} from './application/project-session';
+
+export {
+  generatePawnSource,
+  generatePawnCode
+} from './application/pawn-generation';
+
+export {
+  collectPinDefaults,
+  generatePawnPreviewCode
+} from './application/legacy-preview';
