@@ -37,4 +37,13 @@ impl SourceMap {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+
+    /// Оставляет только записи операций, которые пережили оптимизацию IR.
+    ///
+    /// SourceMap исходного Lowering не мутируется: pipeline применяет этот
+    /// метод только к отдельной копии карты для оптимизированного IR.
+    pub fn retain_operations(&mut self, operation_ids: &[OperationId]) {
+        self.entries
+            .retain(|operation_id, _| operation_ids.contains(operation_id));
+    }
 }
