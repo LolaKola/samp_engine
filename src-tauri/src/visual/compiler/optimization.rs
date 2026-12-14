@@ -24,6 +24,12 @@ pub struct OptimizationReport {
     pub removed_execution_edges: usize,
     /// Количество сохранённых Data Edges.
     pub preserved_data_edges: usize,
+    /// Количество живых Expression Values после Expression DCE.
+    pub live_expressions: usize,
+    /// Количество удалённых неиспользуемых Expression Values.
+    pub eliminated_expressions: usize,
+    /// Количество выражений, сохранённых из-за потенциальных побочных эффектов.
+    pub preserved_side_effect_expressions: usize,
 }
 
 type ConstantMap = HashMap<IrValueId, (IrType, String)>;
@@ -521,6 +527,22 @@ pub fn run_optimization_passes(ir: &mut VisualIr) -> OptimizationReport {
         report.preserved_data_edges = report
             .preserved_data_edges
             .saturating_add(data_edges);
+    }
+
+    // Expression DCE выполняется после CFG DCE: мёртвые исполнительные
+    // узлы уже удалены, а все оставшиеся операции и их Data Inputs известны.
+    // Неиспользуемые чистые вычисления удаляются, вызовы сохраняются.
+    for graph in &mut ir.graphs {
+        let expression_report = super::expression_optimization::eliminate_dead_expressions(graph);
+        report.live_expressions = report
+            .live_expressions
+            .saturating_add(expression_report.live_expressions);
+        report.eliminated_expressions = report
+            .eliminated_expressions
+            .saturating_add(expression_report.eliminated_expressions);
+        report.preserved_side_effect_expressions = report
+            .preserved_side_effect_expressions
+            .saturating_add(expression_report.preserved_side_effect_expressions);
     }
 
     report
