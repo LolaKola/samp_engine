@@ -1,4 +1,5 @@
-use super::analysis::run_compiler_passes;
+use super::analysis::{run_compiler_passes, CompilerPassExecution};
+use super::optimization::run_optimization_passes;
 use super::backend::{PawnGeneratedSource, PawnSourceGenerator};
 use super::cache::{cache_get, cache_insert};
 use super::lowering::lower_visual_project_json;
@@ -33,18 +34,32 @@ pub fn compile_visual_project_json(json: &str) -> Result<PawnGeneratedSource, St
 fn compile_visual_project_uncached(json: &str) -> Result<PawnGeneratedSource, String> {
     let lowered = lower_visual_project_json(json)?;
 
-    // Анализируем CFG до backend. Анализ не меняет IR и SourceMap.
-    let pass_report = run_compiler_passes(&lowered.ir);
+    // Оптимизируем отдельную копию IR: исходная модель Lowering и SourceMap
+    // остаются нетронутыми, а все Value ID сохраняются без переиндексации.
+    let mut optimized_ir = lowered.ir.clone();
+    let optimization_report = run_optimization_passes(&mut optimized_ir);
 
-    let mut generated = PawnSourceGenerator::generate(&lowered.ir, &lowered.source_map)
+    // CFG анализ выполняется после оптимизаций выражений.
+    let mut pass_report = run_compiler_passes(&optimized_ir);
+    pass_report.pass_executions.insert(
+        0,
+        CompilerPassExecution {
+            name: "constant-folding".to_string(),
+            graphs_processed: optimized_ir.graphs.len(),
+            diagnostics_count: 0,
+            unreachable_blocks: 0,
+            optimized_expressions: optimization_report.folded_expressions,
+        },
+    );
+
+    let mut generated = PawnSourceGenerator::generate(&optimized_ir, &lowered.source_map)
         .map_err(format_backend_diagnostics)?;
 
     // Недостижимые блоки — предупреждения, а не ошибки генерации:
     // код сохраняется без изменения семантики, а пользователь получает
     // навигацию прямо к соответствующим Blueprint Nodes.
     for graph_report in &pass_report.graphs {
-        let Some(ir_graph) = lowered
-            .ir
+        let Some(ir_graph) = optimized_ir
             .graphs
             .iter()
             .find(|graph| graph.id == graph_report.graph_id)
@@ -143,11 +158,11 @@ mod tests {
         );
         assert_eq!(
             report.total_operations,
-            lowered.ir.graphs.iter().map(|graph| graph.operations.len()).sum()
+            lowered.ir.graphs.iter().map(|graph| graph.operations.len()).sum::<usize>()
         );
         assert_eq!(
             report.total_blocks,
-            lowered.ir.graphs.iter().map(|graph| graph.control_flow.blocks.len()).sum()
+            lowered.ir.graphs.iter().map(|graph| graph.control_flow.blocks.len()).sum::<usize>()
         );
     }
 
