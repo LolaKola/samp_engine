@@ -14,7 +14,18 @@ use super::ir::{
     IrExpressionOperand, IrOpcode, IrTerminator, IrType, IrValueId, LogicOperation, VisualIr,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OptimizationPassReport {
+    pub name: String,
+    pub graphs_processed: usize,
+    pub iterations: usize,
+    pub optimized_items: usize,
+    pub removed_items: usize,
+    pub preserved_items: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OptimizationReport {
     pub folded_expressions: usize,
@@ -35,6 +46,9 @@ pub struct OptimizationReport {
     pub preserved_side_effect_expressions: usize,
     /// Количество объединённых доказанно чистых одинаковых выражений.
     pub eliminated_common_subexpressions: usize,
+    /// Детерминированная статистика отдельных фаз оптимизатора.
+    #[serde(default)]
+    pub passes: Vec<OptimizationPassReport>,
 }
 
 type ConstantMap = HashMap<IrValueId, (IrType, String)>;
@@ -417,16 +431,21 @@ fn eliminate_unreachable_control_flow(
 /// Сохраняет ID выражений, исходные операции и их входы. За счёт этого
 /// downstream SourceMap продолжает указывать на те же Blueprint Nodes.
 pub fn run_optimization_passes(ir: &mut VisualIr) -> OptimizationReport {
+    let graph_count = ir.graphs.len();
     let mut report = OptimizationReport {
-        graphs_processed: ir.graphs.len(),
+        graphs_processed: graph_count,
         ..OptimizationReport::default()
     };
 
+    // PASS 1: Constant Folding + Constant Propagation.
+    // Повторяем проходы, пока цепочки выражений не достигнут неподвижной точки.
+    let mut constant_iterations = 0usize;
     for graph in &mut ir.graphs {
         let mut constants = ConstantMap::new();
         let max_iterations = graph.expressions.expressions.len().max(1);
 
         for _ in 0..max_iterations {
+            constant_iterations = constant_iterations.saturating_add(1);
             report.iterations = report.iterations.saturating_add(1);
             let mut changed = false;
 
@@ -439,20 +458,14 @@ pub fn run_optimization_passes(ir: &mut VisualIr) -> OptimizationReport {
                     continue;
                 }
 
-                if let Some((value, opcode, operands)) =
-                    fold_expression(expression, &constants)
-                {
+                if let Some((value, opcode, operands)) = fold_expression(expression, &constants) {
                     expression.kind = IrExpressionKind::Constant {
                         value: value.clone(),
                         opcode,
                         operands,
                     };
-                    constants.insert(
-                        expression.id.clone(),
-                        (expression.data_type, value),
-                    );
-                    report.folded_expressions =
-                        report.folded_expressions.saturating_add(1);
+                    constants.insert(expression.id.clone(), (expression.data_type, value));
+                    report.folded_expressions = report.folded_expressions.saturating_add(1);
                     changed = true;
                 }
             }
@@ -461,12 +474,32 @@ pub fn run_optimization_passes(ir: &mut VisualIr) -> OptimizationReport {
                 break;
             }
         }
+    }
+    report.passes.push(OptimizationPassReport {
+        name: "constant-folding".to_string(),
+        graphs_processed: graph_count,
+        iterations: constant_iterations,
+        optimized_items: report.folded_expressions,
+        ..OptimizationPassReport::default()
+    });
 
-        // После свёртки Data Expressions оставляем Branch Terminator,
-        // но удаляем невыбранную ветку и её Execution Edge.
-        //
-        // Сопоставляем Source Pin ID с реальными IR Pins: ID не обязан
-        // совпадать с именем "true"/"false".
+    // PASS 2: Branch Simplification.
+    // Константное условие оставляет только выбранную Exec-ветку,
+    // удаляя rejected edge по фактическому Source Pin ID.
+    for graph in &mut ir.graphs {
+        let constants = graph
+            .expressions
+            .expressions
+            .iter()
+            .filter_map(|expression| match &expression.kind {
+                IrExpressionKind::Constant { value, .. } => Some((
+                    expression.id.clone(),
+                    (expression.data_type, value.clone()),
+                )),
+                _ => None,
+            })
+            .collect::<ConstantMap>();
+
         for block in &mut graph.control_flow.blocks {
             let replacement = match &block.terminator {
                 IrTerminator::Branch {
@@ -490,9 +523,6 @@ pub fn run_optimization_passes(ir: &mut VisualIr) -> OptimizationReport {
             };
 
             if let Some((condition, condition_value, selected_target, rejected_pin_id)) = replacement {
-                // Then / Else уже нормализованы Lowering:
-                // then_target соответствует true, else_target — false.
-                // Не выводим семантику ветки из Pin ID или имени пина.
                 block.terminator = IrTerminator::Branch {
                     condition,
                     then_target: if condition_value {
@@ -507,38 +537,49 @@ pub fn run_optimization_passes(ir: &mut VisualIr) -> OptimizationReport {
                     },
                 };
 
-                // Удаляем ребро по его реальному Pin ID, не по имени пина.
                 if let Some(rejected_pin_id) = rejected_pin_id {
                     graph.edges.retain(|edge| {
                         edge.from_node != block.id.node_id || edge.from_pin != rejected_pin_id
                     });
                 }
 
-                report.simplified_branches =
-                    report.simplified_branches.saturating_add(1);
+                report.simplified_branches = report.simplified_branches.saturating_add(1);
             }
         }
     }
+    report.passes.push(OptimizationPassReport {
+        name: "branch-simplification".to_string(),
+        graphs_processed: graph_count,
+        optimized_items: report.simplified_branches,
+        ..OptimizationPassReport::default()
+    });
 
-    // CFG DCE выполняется после упрощения константных ветвей:
-    // обход уже не посещает заведомо исключённые ветки.
+    // PASS 3: CFG Dead Code Elimination.
+    // Сохраняем достижимые Exec-блоки и все необходимые им Data Dependencies.
     for graph in &mut ir.graphs {
-        let (blocks, execution_edges, data_edges) =
-            eliminate_unreachable_control_flow(graph);
+        let (blocks, execution_edges, data_edges) = eliminate_unreachable_control_flow(graph);
         report.eliminated_blocks = report.eliminated_blocks.saturating_add(blocks);
         report.removed_execution_edges = report
             .removed_execution_edges
             .saturating_add(execution_edges);
-        report.preserved_data_edges = report
-            .preserved_data_edges
-            .saturating_add(data_edges);
+        report.preserved_data_edges = report.preserved_data_edges.saturating_add(data_edges);
     }
+    report.passes.push(OptimizationPassReport {
+        name: "cfg-dead-code-elimination".to_string(),
+        graphs_processed: graph_count,
+        removed_items: report
+            .eliminated_blocks
+            .saturating_add(report.removed_execution_edges),
+        preserved_items: report.preserved_data_edges,
+        ..OptimizationPassReport::default()
+    });
 
-    // Expression DCE выполняется после CFG DCE: мёртвые исполнительные
-    // узлы уже удалены, а все оставшиеся операции и их Data Inputs известны.
-    // Неиспользуемые чистые вычисления удаляются, вызовы сохраняются.
+    // PASS 4: Expression Liveness / Expression DCE.
+    // Сначала отмечаем реальные потребители, Entry/Event outputs и side effects,
+    // затем удаляем только доказанно чистые неиспользуемые выражения.
     for graph in &mut ir.graphs {
-        let expression_report = super::expression_optimization::eliminate_dead_expressions(graph);
+        let expression_report =
+            super::expression_optimization::eliminate_dead_expressions(graph);
         report.live_expressions = report
             .live_expressions
             .saturating_add(expression_report.live_expressions);
@@ -549,16 +590,30 @@ pub fn run_optimization_passes(ir: &mut VisualIr) -> OptimizationReport {
             .preserved_side_effect_expressions
             .saturating_add(expression_report.preserved_side_effect_expressions);
     }
+    report.passes.push(OptimizationPassReport {
+        name: "expression-liveness-dce".to_string(),
+        graphs_processed: graph_count,
+        optimized_items: report.live_expressions,
+        removed_items: report.eliminated_expressions,
+        preserved_items: report.preserved_side_effect_expressions,
+        ..OptimizationPassReport::default()
+    });
 
-    // CSE выполняется после Expression DCE: в графе остаются только
-    // значения, которые реально нужны генератору или имеют side effects.
-    // Канонические Value ID переписываются без изменения исходного SourceMap.
+    // PASS 5: Common Subexpression Elimination.
+    // Объединяем только доказанно pure expressions и сохраняем canonical Value IDs.
     for graph in &mut ir.graphs {
-        let eliminated = super::expression_optimization::eliminate_common_subexpressions(graph);
+        let eliminated =
+            super::expression_optimization::eliminate_common_subexpressions(graph);
         report.eliminated_common_subexpressions = report
             .eliminated_common_subexpressions
             .saturating_add(eliminated);
     }
+    report.passes.push(OptimizationPassReport {
+        name: "common-subexpression-elimination".to_string(),
+        graphs_processed: graph_count,
+        removed_items: report.eliminated_common_subexpressions,
+        ..OptimizationPassReport::default()
+    });
 
     report
 }
@@ -642,6 +697,18 @@ mod tests {
 
         let report = super::run_optimization_passes(&mut ir);
         assert_eq!(report.folded_expressions, 2);
+        assert_eq!(
+            report.passes.iter().map(|pass| pass.name.as_str()).collect::<Vec<_>>(),
+            vec![
+                "constant-folding",
+                "branch-simplification",
+                "cfg-dead-code-elimination",
+                "expression-liveness-dce",
+                "common-subexpression-elimination"
+            ]
+        );
+        assert_eq!(report.passes[0].optimized_items, 2);
+        assert_eq!(report.passes.len(), 5);
 
         let expressions = &ir.graphs[0].expressions.expressions;
         assert_eq!(expressions[0].id, consumer_id);

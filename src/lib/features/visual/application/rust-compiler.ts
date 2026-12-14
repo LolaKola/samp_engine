@@ -137,6 +137,54 @@ export function parsePawnGeneratedSource(value: unknown): PawnGeneratedSource {
     optimizationReport[key] = count;
   }
 
+  if (!Array.isArray(value.optimizationReport.passes)) {
+    throw new Error('Rust Codegen: optimizationReport.passes имеет неправильный формат.');
+  }
+
+  const passes = value.optimizationReport.passes.map((entry: unknown, index: number) => {
+    if (!isRecord(entry) || !isNonEmptyString(entry.name)) {
+      throw new Error(`Rust Codegen: optimizationReport.passes[${index}] имеет неправильный формат.`);
+    }
+
+    const numericFields = [
+      'graphsProcessed',
+      'iterations',
+      'optimizedItems',
+      'removedItems',
+      'preservedItems'
+    ] as const;
+
+    const parsed: {
+      name: string;
+      graphsProcessed: number;
+      iterations: number;
+      optimizedItems: number;
+      removedItems: number;
+      preservedItems: number;
+    } = {
+      name: entry.name,
+      graphsProcessed: 0,
+      iterations: 0,
+      optimizedItems: 0,
+      removedItems: 0,
+      preservedItems: 0
+    };
+
+    for (const field of numericFields) {
+      const count = entry[field];
+      if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) {
+        throw new Error(
+          `Rust Codegen: optimizationReport.passes[${index}].${field} имеет неправильное значение.`
+        );
+      }
+      parsed[field] = count;
+    }
+
+    return parsed;
+  });
+
+  optimizationReport.passes = passes;
+
   if (value.diagnostics !== undefined && !Array.isArray(value.diagnostics)) {
     throw new Error('Rust Codegen: diagnostics имеют неправильный формат.');
   }

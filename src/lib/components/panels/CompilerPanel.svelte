@@ -276,6 +276,22 @@
           <div class="optimization-metric"><span>Graphs processed</span><b>{$lastOptimizationReport.graphsProcessed}</b></div>
           <div class="optimization-metric"><span>Optimization iterations</span><b>{$lastOptimizationReport.iterations}</b></div>
         </div>
+        <div class="optimization-passes">
+          <div class="optimization-passes-head">
+            <b>Pass Manager</b>
+            <span>{$lastOptimizationReport.passes.length} phases</span>
+          </div>
+          {#each $lastOptimizationReport.passes as pass (pass.name)}
+            <div class="optimization-pass">
+              <code>{pass.name}</code>
+              <span>{pass.graphsProcessed} graphs</span>
+              <span>{pass.iterations} iterations</span>
+              <span class="pass-positive">+{pass.optimizedItems}</span>
+              <span class="pass-removed">−{pass.removedItems}</span>
+              <span>{pass.preservedItems} preserved</span>
+            </div>
+          {/each}
+        </div>
       </section>
     {/if}
 
@@ -441,6 +457,51 @@
     font-size: 18px;
     font-variant-numeric: tabular-nums;
     line-height: 1.1;
+  }
+  .optimization-passes {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border-soft);
+  }
+  .optimization-passes-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: var(--text-muted);
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.45px;
+  }
+  .optimization-passes-head b { color: var(--text); }
+  .optimization-pass {
+    display: grid;
+    grid-template-columns: minmax(150px, 1.5fr) repeat(5, minmax(64px, auto));
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    padding: 8px 9px;
+    border: 1px solid var(--border-soft);
+    border-radius: 6px;
+    background: var(--bg);
+    color: var(--text-muted);
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+  }
+  .optimization-pass code {
+    overflow: hidden;
+    color: var(--text);
+    font-size: 10px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .optimization-pass .pass-positive { color: #8dffb0; }
+  .optimization-pass .pass-removed { color: #ffb4b0; }
+  @media (max-width: 760px) {
+    .optimization-pass {
+      grid-template-columns: minmax(130px, 1fr) repeat(2, minmax(65px, auto));
+    }
   }
 
   .incs { display: flex; flex-direction: column; gap: 10px; }

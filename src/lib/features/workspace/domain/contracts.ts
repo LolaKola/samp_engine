@@ -179,6 +179,15 @@ export type PawnSourceMapping = {
   sourceNodeId: string;
 };
 
+export type PawnOptimizationPassReport = {
+  name: string;
+  graphsProcessed: number;
+  iterations: number;
+  optimizedItems: number;
+  removedItems: number;
+  preservedItems: number;
+};
+
 export type PawnOptimizationReport = {
   foldedExpressions: number;
   graphsProcessed: number;
@@ -191,6 +200,7 @@ export type PawnOptimizationReport = {
   eliminatedExpressions: number;
   preservedSideEffectExpressions: number;
   eliminatedCommonSubexpressions: number;
+  passes: PawnOptimizationPassReport[];
 };
 
 export type PawnGeneratedSource = {
