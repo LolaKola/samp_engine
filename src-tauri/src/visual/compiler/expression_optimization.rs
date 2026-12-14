@@ -104,6 +104,19 @@ pub fn eliminate_dead_expressions(graph: &mut IrGraph) -> ExpressionLivenessRepo
         }
     }
 
+    // Параметры Entry/Event являются публичными выходами графа:
+    // их потребители находятся за пределами текущего IrGraph (например,
+    // вызывающий FunctionCall или runtime event dispatcher), поэтому обычные
+    // data_inputs не отражают их использование. Всегда сохраняем эти значения.
+    for expression in &graph.expressions.expressions {
+        if matches!(
+            &expression.kind,
+            IrExpressionKind::EntryParameter { .. } | IrExpressionKind::EventParameter { .. }
+        ) {
+            pending.push_back(expression.id.clone());
+        }
+    }
+
     // Side-effect expressions — корни независимо от использования результата.
     // Native/Function calls, variable reads/writes, event access и новые opcode
     // нельзя удалять без отдельного доказательства чистоты.
@@ -218,6 +231,40 @@ mod tests {
             edges: Vec::new(),
             expressions: IrExpressionGraph { expressions },
             control_flow: Default::default(),
+        }
+    }
+
+    #[test]
+    fn preserves_function_entry_parameters_as_graph_outputs() {
+        use crate::visual::compiler::lowering::lower_visual_project_json;
+
+        const FIXTURE: &str = include_str!("../../../../tests/fixtures/visual-codegen-integration.json");
+        let mut lowered = lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
+        let graph = lowered
+            .ir
+            .graphs
+            .iter_mut()
+            .find(|graph| graph.id == "function:fn_calculate_score")
+            .expect("Fixture должен содержать Function Graph");
+
+        let parameter_ids = graph
+            .expressions
+            .expressions
+            .iter()
+            .filter_map(|expression| {
+                matches!(&expression.kind, IrExpressionKind::EntryParameter { .. })
+                    .then_some(expression.id.clone())
+            })
+            .collect::<Vec<_>>();
+        assert!(!parameter_ids.is_empty(), "Fixture должен содержать EntryParameter");
+
+        eliminate_dead_expressions(graph);
+
+        for parameter_id in parameter_ids {
+            assert!(
+                graph.expressions.expressions.iter().any(|expression| expression.id == parameter_id),
+                "EntryParameter должен оставаться доступным как выход Function Graph"
+            );
         }
     }
 
