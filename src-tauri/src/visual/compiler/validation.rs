@@ -1027,36 +1027,6 @@ pub fn validate_ir_graph(graph: &IrGraph) -> Result<(), String> {
                 }
             }
 
-            // Оптимизированный Branch сохраняет исходный Opcode,
-            // но превращается в безусловный переход по выбранному Exec Output.
-            // Второе Execution Edge удалено тем же optimization pass.
-            (IrOpcode::Branch, IrTerminator::Jump { target }) => {
-                let selected_pin = operation
-                    .pins
-                    .iter()
-                    .find(|pin| pin.id == target.source_pin_id)
-                    .map(|pin| pin.name.as_str());
-
-                if !matches!(selected_pin, Some(name) if name.eq_ignore_ascii_case("true") || name.eq_ignore_ascii_case("false")) {
-                    return fail(
-                        graph,
-                        format!("Оптимизированный Branch {} должен переходить через true/false Exec Pin", operation.source_node_id),
-                    );
-                }
-
-                validate_block_target(graph, operation, target, &block_ids, selected_pin)?;
-
-                if outgoing.len() != 1
-                    || outgoing[0].from_pin != target.source_pin_id
-                    || outgoing[0].to_node != target.block_id.node_id
-                {
-                    return fail(
-                        graph,
-                        format!("Оптимизированный Branch {} должен сохранять только выбранный Exec Edge", operation.source_node_id),
-                    );
-                }
-            }
-
             (IrOpcode::Sequence, IrTerminator::Sequence { targets }) => {
                 if targets.len() != outgoing.len() {
                     return fail(
