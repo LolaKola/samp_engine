@@ -46,3 +46,16 @@ diagnostics and does not infer Node identity from array positions.
 Category labels, accent colors and convenience traits are presentation-only. They never
 modify the persisted VisualProject or Rust Visual IR. Pawn generation remains exclusive
 to the Rust Visual Compiler pipeline.
+
+## Component boundaries
+
+The Canvas UI is composed from focused Svelte components:
+
+- `GraphToolbar.svelte` owns Canvas formatting and graph-assistant controls.
+- `GraphWireLayer.svelte` renders persisted connections and the temporary link preview.
+- `GraphNode.svelte` renders each Node and its Pin controls.
+- `NodeGraph.svelte` remains the composition root for pointer lifecycle, Canvas camera,
+  graph mutations, context menus and layout orchestration.
+
+The Wire Layer receives resolved geometry and presentation settings through props. It does
+not read stores or mutate VisualProject state.
