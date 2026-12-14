@@ -8,6 +8,7 @@ use std::mem::size_of;
 use std::sync::{Mutex, OnceLock};
 
 use super::backend::{PawnGeneratedSource, PawnSourceMapping};
+use super::optimization::OptimizationReport;
 
 const MAX_CACHE_ENTRIES: usize = 16;
 const MAX_CACHE_BYTES: usize = 16 * 1024 * 1024;
@@ -38,10 +39,17 @@ fn entry_weight(input: &str, output: &PawnGeneratedSource) -> usize {
         .map(mapping_weight)
         .fold(0usize, usize::saturating_add);
 
+    // Учитываем не только Pawn и SourceMap, но и diagnostics/optimization trace:
+    // иначе крупный отчёт оптимизатора обходил общий memory budget.
+    let metadata_bytes = serde_json::to_vec(&(&output.diagnostics, &output.optimization_report))
+        .map_or(0, |serialized| serialized.len());
+
     input
         .len()
         .saturating_add(output.code.len())
         .saturating_add(source_map_bytes)
+        .saturating_add(metadata_bytes)
+        .saturating_add(size_of::<u8>())
 }
 
 fn mapping_weight(mapping: &PawnSourceMapping) -> usize {
@@ -110,9 +118,11 @@ mod tests {
 
     fn generated(code: &str) -> PawnGeneratedSource {
         PawnGeneratedSource {
+            source_map_version: 2,
             code: code.to_string(),
             source_map: Vec::new(),
             diagnostics: Vec::new(),
+            optimization_report: OptimizationReport::default(),
         }
     }
 
@@ -149,6 +159,28 @@ mod tests {
             state.entries.iter().filter(|entry| entry.input == "project-a").count(),
             1
         );
+    }
+
+    #[test]
+    fn cache_preserves_source_map_version_and_optimization_decisions() {
+        let _guard = TEST_LOCK.get_or_init(|| Mutex::new(())).lock().expect("Test lock");
+        reset_cache();
+
+        let mut output = generated("main() {}");
+        output.optimization_report.decisions.push(
+            super::super::optimization::OptimizationDecision {
+                pass: "constant-folding".to_string(),
+                action: "folded".to_string(),
+                graph_id: "eventGraph".to_string(),
+                node_id: "constant_add".to_string(),
+                pin_id: Some("result".to_string()),
+                reason: "Оба операнда являются константами.".to_string(),
+            },
+        );
+
+        cache_insert("golden-project", output.clone());
+
+        assert_eq!(cache_get("golden-project"), Some(output));
     }
 
     #[test]
