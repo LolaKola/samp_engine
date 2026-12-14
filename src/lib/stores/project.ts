@@ -1002,6 +1002,16 @@ export async function compileVisualMain(): Promise<CompileResult> {
     generatedSource
   });
 
+  // Объединяем анализ Visual IR и диагностики pawncc в одном списке.
+  // Предупреждения IR уже содержат точные Graph / Node ID от Rust.
+  const combinedResult: CompileResult = {
+    ...result,
+    diagnostics: [
+      ...generatedSource.diagnostics,
+      ...result.diagnostics
+    ]
+  };
+
   // --------------------------------------------------------------------------
   // PROJECT / GRAPH CONSISTENCY
   // --------------------------------------------------------------------------
@@ -1027,10 +1037,10 @@ export async function compileVisualMain(): Promise<CompileResult> {
   // STORE COMPILE RESULT
   // --------------------------------------------------------------------------
 
-  lastCompile.set(result);
+  lastCompile.set(combinedResult);
 
   visualNodeDiagnostics.set(
-    result.diagnostics.filter(
+    combinedResult.diagnostics.filter(
       (diagnostic) =>
         Boolean(diagnostic.graph_id && diagnostic.node_id)
     )
@@ -1061,7 +1071,7 @@ export async function compileVisualMain(): Promise<CompileResult> {
   // Файл Rust-generated Source теперь существует в дереве проекта.
   await refreshTree().catch(console.warn);
 
-  return result;
+  return combinedResult;
 }
 
 export async function detectPawncc() {

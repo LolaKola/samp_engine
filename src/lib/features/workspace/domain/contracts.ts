@@ -182,6 +182,14 @@ export type PawnSourceMapping = {
 export type PawnGeneratedSource = {
   code: string;
   sourceMap: PawnSourceMapping[];
+  diagnostics: {
+    severity: 'warning';
+    source: 'visual';
+    code: string;
+    message: string;
+    graph_id: string;
+    node_id: string;
+  }[];
 };
 
 export type TreeNode = {

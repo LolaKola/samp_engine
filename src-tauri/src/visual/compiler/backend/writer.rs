@@ -31,6 +31,10 @@ pub struct PawnGeneratedSource {
 
     /// Привязка сгенерированных строк к Visual Nodes.
     pub source_map: Vec<PawnSourceMapping>,
+
+    /// Статические диагностики анализа Visual IR до Pawn Backend.
+    #[serde(default)]
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 // ============================================================================
@@ -289,6 +293,7 @@ impl PawnWriter {
         PawnGeneratedSource {
             code,
             source_map: self.source_map,
+            diagnostics: Vec::new(),
         }
     }
 }

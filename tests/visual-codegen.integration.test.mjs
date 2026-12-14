@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 
 import {
   after,
@@ -66,6 +67,13 @@ before(async () => {
   vite = await createServer({
     configFile: false,
     root: process.cwd(),
+    resolve: {
+      // В тестовом Vite без svelte.config.ts вручную подключаем
+      // тот же $lib alias, который используется приложением.
+      alias: {
+        '$lib': resolve(process.cwd(), 'src/lib')
+      }
+    },
     server: {
       middlewareMode: true
     },

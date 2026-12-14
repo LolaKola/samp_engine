@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 
 import type {
+  PawnCompilerDiagnostic,
   PawnGeneratedSource,
   PawnSourceMapping,
   VisualProject
@@ -101,7 +102,38 @@ export function parsePawnGeneratedSource(value: unknown): PawnGeneratedSource {
     }
   );
 
-  return { code: value.code, sourceMap };
+  if (value.diagnostics !== undefined && !Array.isArray(value.diagnostics)) {
+    throw new Error('Rust Codegen: diagnostics имеют неправильный формат.');
+  }
+
+  const diagnostics: PawnCompilerDiagnostic[] = Array.isArray(value.diagnostics)
+    ? value.diagnostics.map((entry: unknown, index: number): PawnCompilerDiagnostic => {
+        if (
+          !isRecord(entry) ||
+          entry.severity !== 'warning' ||
+          entry.source !== 'visual' ||
+          !isNonEmptyString(entry.code) ||
+          !isNonEmptyString(entry.message) ||
+          !isNonEmptyString(entry.graph_id) ||
+          !isNonEmptyString(entry.node_id)
+        ) {
+          throw new Error(
+            `Rust Codegen: diagnostics[${index}] имеет неправильный формат.`
+          );
+        }
+
+        return {
+          severity: 'warning',
+          source: 'visual',
+          code: entry.code,
+          message: entry.message,
+          graph_id: entry.graph_id,
+          node_id: entry.node_id
+        };
+      })
+    : [];
+
+  return { code: value.code, sourceMap, diagnostics };
 }
 
 /**

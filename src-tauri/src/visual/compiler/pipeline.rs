@@ -2,8 +2,11 @@ use super::analysis::run_compiler_passes;
 use super::backend::{PawnGeneratedSource, PawnSourceGenerator};
 use super::cache::{cache_get, cache_insert};
 use super::lowering::lower_visual_project_json;
+use super::ir::IrType;
 
-use crate::diagnostics::Diagnostic;
+use crate::diagnostics::{
+    Diagnostic, DiagnosticCode, DiagnosticSeverity, DiagnosticSource,
+};
 
 /// Production pipeline: VisualProject JSON -> типизированный IR -> Pawn.
 ///
@@ -31,10 +34,61 @@ fn compile_visual_project_uncached(json: &str) -> Result<PawnGeneratedSource, St
     let lowered = lower_visual_project_json(json)?;
 
     // Анализируем CFG до backend. Анализ не меняет IR и SourceMap.
-    let _pass_report = run_compiler_passes(&lowered.ir);
+    let pass_report = run_compiler_passes(&lowered.ir);
 
-    PawnSourceGenerator::generate(&lowered.ir, &lowered.source_map)
-        .map_err(format_backend_diagnostics)
+    let mut generated = PawnSourceGenerator::generate(&lowered.ir, &lowered.source_map)
+        .map_err(format_backend_diagnostics)?;
+
+    // Недостижимые блоки — предупреждения, а не ошибки генерации:
+    // код сохраняется без изменения семантики, а пользователь получает
+    // навигацию прямо к соответствующим Blueprint Nodes.
+    for graph_report in &pass_report.graphs {
+        let Some(ir_graph) = lowered
+            .ir
+            .graphs
+            .iter()
+            .find(|graph| graph.id == graph_report.graph_id)
+        else {
+            continue;
+        };
+
+        for block_id in &graph_report.control_flow.unreachable_blocks {
+            // Pure Data Nodes тоже представлены в текущем CFG-моделе,
+            // но не являются исполнительными блоками и не должны получать warning.
+            let has_execution_pins = ir_graph
+                .operations
+                .iter()
+                .find(|operation| operation.source_node_id == block_id.node_id)
+                .is_some_and(|operation| {
+                    operation
+                        .pins
+                        .iter()
+                        .any(|pin| pin.data_type == IrType::Execution)
+                });
+
+            if !has_execution_pins {
+                continue;
+            }
+
+            let code = DiagnosticCode::new("VISUAL_UNREACHABLE_BLOCK")
+                .map_err(|error| error.to_string())?;
+
+            generated.diagnostics.push(
+                Diagnostic::new(
+                    DiagnosticSeverity::Warning,
+                    DiagnosticSource::Visual,
+                    code,
+                    format!(
+                        "Узел '{}' недостижим из Entry этого графа.",
+                        block_id.node_id
+                    ),
+                )
+                .with_graph_context(block_id.graph_id.clone(), Some(block_id.node_id.clone())),
+            );
+        }
+    }
+
+    Ok(generated)
 }
 
 /// Сохраняет контекст Graph/Node в IPC-совместимой диагностике.
@@ -67,6 +121,7 @@ fn format_backend_diagnostics(diagnostics: Vec<Diagnostic>) -> String {
 #[cfg(test)]
 mod tests {
     use super::{compile_visual_project_json, compile_visual_project_uncached};
+    use crate::diagnostics::{DiagnosticSeverity, DiagnosticSource};
 
     const FIXTURE: &str =
         include_str!("../../../../tests/fixtures/visual-codegen-integration.json");
@@ -86,6 +141,69 @@ mod tests {
             assert!(!mapping.source_graph_id.is_empty());
             assert!(!mapping.source_node_id.is_empty());
         }
+    }
+
+    #[test]
+    fn production_pipeline_reports_unreachable_blueprint_nodes() {
+        let mut project: serde_json::Value =
+            serde_json::from_str(FIXTURE).expect("Fixture должен быть корректным JSON");
+
+        let nodes = project
+            .pointer_mut("/eventGraph/nodes")
+            .and_then(serde_json::Value::as_array_mut)
+            .expect("Fixture должен содержать Event Graph Nodes");
+
+        // Добавляем валидный, но не подключённый Exec Node.
+        // Он должен получить предупреждение и не ломать генерацию Pawn.
+        nodes.push(serde_json::json!({
+            "id": "orphan_print",
+            "kind": "print",
+            "title": "print",
+            "x": 1800,
+            "y": 420,
+            "pins": [
+                {
+                    "id": "orphan_print_in",
+                    "name": "In",
+                    "type": "exec",
+                    "direction": "input"
+                },
+                {
+                    "id": "orphan_print_text",
+                    "name": "Text",
+                    "type": "string",
+                    "direction": "input"
+                },
+                {
+                    "id": "orphan_print_out",
+                    "name": "Then",
+                    "type": "exec",
+                    "direction": "output"
+                }
+            ],
+            "pinValues": {
+                "orphan_print_text": "Unreachable"
+            }
+        }));
+
+        let json = serde_json::to_string(&project)
+            .expect("Изменённый VisualProject должен сериализоваться");
+
+        let generated = compile_visual_project_uncached(&json)
+            .expect("Недостижимая нода должна выдавать warning, а не ломать генерацию");
+
+        let warning = generated
+            .diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.code.as_str() == "VISUAL_UNREACHABLE_BLOCK")
+            .expect("Для недостижимой ноды должна быть создана диагностика");
+
+        assert_eq!(warning.severity, DiagnosticSeverity::Warning);
+        assert_eq!(warning.source, DiagnosticSource::Visual);
+        assert_eq!(warning.graph_id.as_deref(), Some("eventGraph"));
+        assert_eq!(warning.node_id.as_deref(), Some("orphan_print"));
+        assert!(warning.message.contains("недостижим"));
+        assert!(generated.code.contains("public OnGameModeInit"));
     }
 
     #[test]

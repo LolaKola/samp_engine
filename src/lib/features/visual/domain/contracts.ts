@@ -154,7 +154,18 @@ export interface PawnSourceMapping {
  * Соответствует Rust:
  * PawnGeneratedSource
  */
+export interface PawnCompilerDiagnostic {
+  severity: 'warning';
+  source: 'visual';
+  code: string;
+  message: string;
+  graph_id: string;
+  node_id: string;
+}
+
+/** Полный результат Rust Pawn Source Generator и его IR Analysis. */
 export interface PawnGeneratedSource {
   code: string;
   sourceMap: PawnSourceMapping[];
+  diagnostics: PawnCompilerDiagnostic[];
 }
