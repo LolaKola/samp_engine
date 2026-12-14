@@ -322,17 +322,10 @@ mod tests {
     fn changed_function_invalidates_its_callers_transitively() {
         let previous = project();
         let mut current = project();
-        // Меняем имя функции вместе со всеми денормализованными ссылками в графе.
-        // Fixture обязан оставаться валидным: planner всегда запускает production validation.
-        current["functions"][0]["name"] = Value::String("CalculateScoreV2".to_string());
-        current["eventGraph"]["nodes"][5]["title"] =
-            Value::String("CalculateScoreV2".to_string());
-        current["functions"][0]["nodes"][0]["title"] =
-            Value::String("CalculateScoreV2".to_string());
-        current["functions"][0]["nodes"][2]["subtitle"] =
-            Value::String("CalculateScoreV2".to_string());
-        current["functions"][0]["nodes"][3]["subtitle"] =
-            Value::String("CalculateScoreV2".to_string());
+        // Меняем только семантику тела функции, оставляя caller неизменным.
+        // Так тест изолированно проверяет именно dependency invalidation.
+        current["functions"][0]["nodes"][2]["pinValues"]["return_true_result"] =
+            Value::String("13".to_string());
 
         let plan = analyze_incremental_changes(&json(&previous), &json(&current))
             .expect("Изменённая функция должна дать incremental plan");
