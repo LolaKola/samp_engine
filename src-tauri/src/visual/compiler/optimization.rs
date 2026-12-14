@@ -327,7 +327,7 @@ pub fn run_optimization_passes(ir: &mut VisualIr) -> OptimizationReport {
                 block.terminator = IrTerminator::Branch {
                     condition,
                     then_target: if selected_is_true {
-                        Some(selected_target)
+                        Some(selected_target.clone())
                     } else {
                         None
                     },
