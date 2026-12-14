@@ -342,7 +342,11 @@ fn eliminate_unreachable_control_flow(
         .retain(|block| retained_nodes.contains(&block.id.node_id));
     let eliminated_blocks = original_block_count.saturating_sub(graph.control_flow.blocks.len());
 
-    let original_edge_count = graph.edges.len();
+    let original_execution_edges = graph
+        .edges
+        .iter()
+        .filter(|edge| edge.kind == super::ir::IrEdgeKind::Execution)
+        .count();
     let mut preserved_data_edges = 0usize;
     let graph_id = graph.id.clone();
 
@@ -375,15 +379,13 @@ fn eliminate_unreachable_control_flow(
         .expressions
         .retain(|expression| retained_nodes.contains(&expression.id.node_id));
 
-    let removed_execution_edges = original_edge_count
-        .saturating_sub(graph.edges.len())
-        .saturating_sub(
-            graph
-                .edges
-                .iter()
-                .filter(|edge| edge.kind == super::ir::IrEdgeKind::Data)
-                .count(),
-        );
+    let retained_execution_edges = graph
+        .edges
+        .iter()
+        .filter(|edge| edge.kind == super::ir::IrEdgeKind::Execution)
+        .count();
+    let removed_execution_edges =
+        original_execution_edges.saturating_sub(retained_execution_edges);
 
     (
         eliminated_blocks,
