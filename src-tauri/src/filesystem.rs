@@ -262,7 +262,9 @@ mod tests {
         ));
 
         fs::create_dir_all(&root).unwrap();
-        root
+
+        // Используем тот же canonical path, который проверяет production resolver.
+        fs::canonicalize(&root).expect("Временный filesystem root должен канонизироваться")
     }
 
     #[test]

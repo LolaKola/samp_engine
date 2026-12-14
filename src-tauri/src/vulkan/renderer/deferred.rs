@@ -135,9 +135,6 @@ impl<T> DeferredDropQueue<T> {
         ready
     }
 
-    pub fn pending_batches(&self) -> usize {
-        self.entries.len()
-    }
 }
 
 impl<T> Drop for DeferredDropQueue<T> {
@@ -314,13 +311,13 @@ mod tests {
     fn zero_submission_resources_can_be_collected_immediately() {
         let metrics = Arc::new(DeferredRetirementMetrics::default());
         let dropped = Arc::new(AtomicUsize::new(0));
-        let mut queue = DeferredDropQueue::new(metrics);
+        let mut queue = DeferredDropQueue::new(Arc::clone(&metrics));
 
         queue.retire(0, DropSignal(Arc::clone(&dropped)), 1);
         drop(queue.collect(0));
 
         assert_eq!(dropped.load(Ordering::Acquire), 1);
-        assert_eq!(queue.pending_batches(), 0);
+        assert_eq!(metrics.snapshot().pending_batches, 0);
     }
 
     #[test]

@@ -986,6 +986,11 @@ mod tests {
 
             fs::create_dir_all(root.join("include")).unwrap();
 
+            // В Windows TEMP может использовать 8.3 alias; храним тот же
+            // canonical root, который production индексатор использует для URI.
+            let root = fs::canonicalize(&root)
+                .expect("Временный Pawn Workspace root должен канонизироваться");
+
             Self { root }
         }
 
