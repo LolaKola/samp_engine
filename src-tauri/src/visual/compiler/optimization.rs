@@ -328,7 +328,7 @@ pub fn run_optimization_passes(ir: &mut VisualIr) -> OptimizationReport {
 mod tests {
     use super::{evaluate_arithmetic, evaluate_logic, compare_constants};
     use crate::visual::compiler::ir::{
-        ArithmeticOperation, ComparisonOperation, IrType, LogicOperation,
+        ArithmeticOperation, ComparisonOperation, IrExpressionOperand, IrType, LogicOperation,
     };
 
     #[test]
