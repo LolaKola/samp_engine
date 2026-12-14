@@ -1,9 +1,9 @@
 //! Безопасные оптимизации типизированного Visual Expression IR.
 //!
-//! Оптимизатор работает только с локальными, чистыми арифметическими,
-//! сравнительными и Boolean-операциями. Он не меняет CFG, Operations,
-//! OperationId, ValueId или SourceMap. Операции с потенциально неопределённым
-//! результатом (например, деление на ноль и переполнение MIN / -1) не сворачиваются.
+//! Оптимизатор сворачивает только безопасные чистые выражения и удаляет
+//! недостижимую исполнительную структуру CFG. Operations, Data Edges,
+//! OperationId, ValueId и исходный SourceMap сохраняются. Операции с
+//! неопределённым результатом (деление на ноль, MIN / -1) не сворачиваются.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -308,6 +308,7 @@ fn eliminate_unreachable_control_flow(
     let eliminated_blocks = original_block_count.saturating_sub(graph.control_flow.blocks.len());
 
     let original_edge_count = graph.edges.len();
+    let graph_id = graph.id.clone();
     let mut preserved_data_edges = 0usize;
     graph.edges.retain(|edge| {
         if edge.kind == super::ir::IrEdgeKind::Data {
@@ -316,10 +317,10 @@ fn eliminate_unreachable_control_flow(
         }
 
         reachable.contains(&IrBlockId {
-            graph_id: graph.id.clone(),
+            graph_id: graph_id.clone(),
             node_id: edge.from_node.clone(),
         }) && reachable.contains(&IrBlockId {
-            graph_id: graph.id.clone(),
+            graph_id: graph_id.clone(),
             node_id: edge.to_node.clone(),
         })
     });
