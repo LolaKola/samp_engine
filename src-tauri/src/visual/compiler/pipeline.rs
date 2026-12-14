@@ -1,29 +1,39 @@
 use super::backend::{PawnGeneratedSource, PawnSourceGenerator};
+use super::cache::{cache_get, cache_insert};
 use super::lowering::lower_visual_project_json;
 
 use crate::diagnostics::Diagnostic;
 
-/// Выполняет полный production pipeline Visual Project -> Pawn Source.
+/// Production pipeline: VisualProject JSON -> типизированный IR -> Pawn.
 ///
-/// Этот модуль является application boundary Rust Visual Compiler:
-/// 1. Structural и semantic validation входного VisualProject;
-/// 2. Lowering в типизированный Visual IR;
-/// 3. Проверка целостности IR и SourceMap;
-/// 4. Backend preflight для Pawn ABI и поддерживаемых операций;
-/// 5. Генерация Pawn и SourceMap.
+/// Rust остаётся единственным production-генератором Pawn. Frontend передаёт
+/// VisualProject, но не строит исходный Pawn-код.
 ///
-/// Frontend и Tauri command не должны самостоятельно повторять эти этапы.
+/// Повторная компиляция идентичного JSON обслуживается ограниченным LRU-кэшем.
+/// Ключом является точное содержимое JSON, а не только хеш.
 pub fn compile_visual_project_json(json: &str) -> Result<PawnGeneratedSource, String> {
+    if let Some(cached) = cache_get(json) {
+        return Ok(cached);
+    }
+
+    let generated = compile_visual_project_uncached(json)?;
+    cache_insert(json, generated.clone());
+
+    Ok(generated)
+}
+
+/// Полный путь компиляции без кэша.
+///
+/// Ошибки не сохраняются: исправленный граф всегда проходит повторную
+/// валидацию и не может получить старую неудачную диагностику.
+fn compile_visual_project_uncached(json: &str) -> Result<PawnGeneratedSource, String> {
     let lowered = lower_visual_project_json(json)?;
 
     PawnSourceGenerator::generate(&lowered.ir, &lowered.source_map)
         .map_err(format_backend_diagnostics)
 }
 
-/// Преобразует структурированные Backend diagnostics в IPC-совместимый текст.
-///
-/// Контекст Graph/Node сохраняется, чтобы Frontend мог показать
-/// ошибку рядом с исходным Blueprint узлом.
+/// Сохраняет контекст Graph/Node в IPC-совместимой диагностике.
 fn format_backend_diagnostics(diagnostics: Vec<Diagnostic>) -> String {
     diagnostics
         .into_iter()
@@ -52,7 +62,7 @@ fn format_backend_diagnostics(diagnostics: Vec<Diagnostic>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::compile_visual_project_json;
+    use super::{compile_visual_project_json, compile_visual_project_uncached};
 
     const FIXTURE: &str =
         include_str!("../../../../tests/fixtures/visual-codegen-integration.json");
@@ -81,10 +91,7 @@ mod tests {
         let second = compile_visual_project_json(FIXTURE)
             .expect("Повторный запуск Rust Compiler Pipeline должен завершиться успешно");
 
-        assert_eq!(
-            first, second,
-            "Одинаковый VisualProject должен давать идентичный Pawn Source и SourceMap"
-        );
+        assert_eq!(first, second);
     }
 
     #[test]
@@ -106,5 +113,23 @@ mod tests {
             error.contains("версия") || error.contains("version"),
             "Ошибка должна объяснять проблему версии: {error}"
         );
+    }
+
+    #[test]
+    fn cached_and_uncached_compilation_produce_identical_artifacts() {
+        let cached = compile_visual_project_json(FIXTURE)
+            .expect("Кэшированный путь должен компилировать fixture");
+        let uncached = compile_visual_project_uncached(FIXTURE)
+            .expect("Прямой путь должен компилировать fixture");
+
+        assert_eq!(cached, uncached);
+    }
+
+    #[test]
+    fn failed_compilation_is_not_cached_as_a_successful_artifact() {
+        let invalid = "{ invalid json }";
+
+        assert!(compile_visual_project_json(invalid).is_err());
+        assert!(compile_visual_project_json(invalid).is_err());
     }
 }

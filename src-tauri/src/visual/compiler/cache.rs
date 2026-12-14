@@ -1,0 +1,166 @@
+//! Ограниченный кэш результатов Rust Visual Compiler.
+//!
+//! Ключом служит точный исходный JSON: коллизия хеша не может вернуть
+//! Pawn-код от другого VisualProject. Кэшируются только успешные сборки.
+
+use std::collections::VecDeque;
+use std::mem::size_of;
+use std::sync::{Mutex, OnceLock};
+
+use super::backend::{PawnGeneratedSource, PawnSourceMapping};
+
+const MAX_CACHE_ENTRIES: usize = 16;
+const MAX_CACHE_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+struct CacheEntry {
+    input: String,
+    output: PawnGeneratedSource,
+    weight: usize,
+}
+
+#[derive(Debug, Default)]
+struct CacheState {
+    entries: VecDeque<CacheEntry>,
+    total_bytes: usize,
+}
+
+static COMPILER_CACHE: OnceLock<Mutex<CacheState>> = OnceLock::new();
+
+fn cache_state() -> &'static Mutex<CacheState> {
+    COMPILER_CACHE.get_or_init(|| Mutex::new(CacheState::default()))
+}
+
+fn entry_weight(input: &str, output: &PawnGeneratedSource) -> usize {
+    let source_map_bytes = output
+        .source_map
+        .iter()
+        .map(mapping_weight)
+        .fold(0usize, usize::saturating_add);
+
+    input
+        .len()
+        .saturating_add(output.code.len())
+        .saturating_add(source_map_bytes)
+}
+
+fn mapping_weight(mapping: &PawnSourceMapping) -> usize {
+    size_of::<PawnSourceMapping>()
+        .saturating_add(mapping.operation_id.graph_id.len())
+        .saturating_add(mapping.operation_id.node_id.len())
+        .saturating_add(mapping.source_graph_id.len())
+        .saturating_add(mapping.source_node_id.len())
+}
+
+/// Извлекает результат и перемещает запись в начало LRU-очереди.
+///
+/// При отравленной Mutex компилятор продолжает работать без кэша.
+pub(super) fn cache_get(input: &str) -> Option<PawnGeneratedSource> {
+    let mut state = cache_state().lock().ok()?;
+    let index = state.entries.iter().position(|entry| entry.input == input)?;
+    let entry = state.entries.remove(index)?;
+    let output = entry.output.clone();
+    state.entries.push_front(entry);
+    Some(output)
+}
+
+/// Сохраняет небольшой успешный результат в пределах общего memory budget.
+pub(super) fn cache_insert(input: &str, output: PawnGeneratedSource) {
+    let weight = entry_weight(input, &output);
+
+    // Один крупный проект не должен вытеснять весь полезный кэш.
+    if weight > MAX_CACHE_BYTES {
+        return;
+    }
+
+    let Ok(mut state) = cache_state().lock() else {
+        return;
+    };
+
+    if let Some(index) = state.entries.iter().position(|entry| entry.input == input) {
+        if let Some(previous) = state.entries.remove(index) {
+            state.total_bytes = state.total_bytes.saturating_sub(previous.weight);
+        }
+    }
+
+    state.total_bytes = state.total_bytes.saturating_add(weight);
+    state.entries.push_front(CacheEntry {
+        input: input.to_string(),
+        output,
+        weight,
+    });
+
+    while state.entries.len() > MAX_CACHE_ENTRIES || state.total_bytes > MAX_CACHE_BYTES {
+        let Some(oldest) = state.entries.pop_back() else {
+            break;
+        };
+
+        state.total_bytes = state.total_bytes.saturating_sub(oldest.weight);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Mutex, OnceLock};
+
+    use super::{cache_get, cache_insert, cache_state, CacheState};
+    use crate::visual::compiler::backend::PawnGeneratedSource;
+
+    static TEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+    fn generated(code: &str) -> PawnGeneratedSource {
+        PawnGeneratedSource {
+            code: code.to_string(),
+            source_map: Vec::new(),
+        }
+    }
+
+    fn reset_cache() {
+        if let Ok(mut state) = cache_state().lock() {
+            *state = CacheState::default();
+        }
+    }
+
+    #[test]
+    fn cache_returns_only_exact_input_matches() {
+        let _guard = TEST_LOCK.get_or_init(|| Mutex::new(())).lock().expect("Test lock");
+        reset_cache();
+
+        cache_insert("project-a", generated("main() {}"));
+
+        assert_eq!(cache_get("project-a"), Some(generated("main() {}")));
+        assert_eq!(cache_get("project-b"), None);
+        assert_eq!(cache_get("project-a "), None);
+    }
+
+    #[test]
+    fn cache_replaces_existing_entry_without_duplicate_keys() {
+        let _guard = TEST_LOCK.get_or_init(|| Mutex::new(())).lock().expect("Test lock");
+        reset_cache();
+
+        cache_insert("project-a", generated("old"));
+        cache_insert("project-a", generated("new"));
+
+        assert_eq!(cache_get("project-a"), Some(generated("new")));
+
+        let state = cache_state().lock().expect("Кэш не должен быть poisoned");
+        assert_eq!(
+            state.entries.iter().filter(|entry| entry.input == "project-a").count(),
+            1
+        );
+    }
+
+    #[test]
+    fn cache_hit_refreshes_lru_position() {
+        let _guard = TEST_LOCK.get_or_init(|| Mutex::new(())).lock().expect("Test lock");
+        reset_cache();
+
+        cache_insert("first", generated("1"));
+        cache_insert("second", generated("2"));
+
+        assert_eq!(cache_get("first"), Some(generated("1")));
+
+        let state = cache_state().lock().expect("Кэш не должен быть poisoned");
+        assert_eq!(state.entries.front().map(|entry| entry.input.as_str()), Some("first"));
+    }
+}
