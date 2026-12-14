@@ -282,6 +282,7 @@ fn eliminate_unreachable_control_flow(
     let mut reachable = HashSet::<IrBlockId>::new();
     let mut pending = VecDeque::<IrBlockId>::new();
 
+    // Учитываем каждый Entry Point графа, а не только первый.
     for entry in &graph.control_flow.entry_blocks {
         if blocks_by_id.contains_key(entry) && reachable.insert(entry.clone()) {
             pending.push_back(entry.clone());
@@ -300,22 +301,63 @@ fn eliminate_unreachable_control_flow(
         }
     }
 
+    // Достижимые исполнительные узлы являются корнями Data Liveness.
+    // Рекурсивно сохраняем производителей всех подключённых Data Inputs,
+    // даже если их собственный Exec Block не достижим.
+    let mut retained_nodes = reachable
+        .iter()
+        .map(|block| block.node_id.clone())
+        .collect::<HashSet<_>>();
+    let operations_by_node = graph
+        .operations
+        .iter()
+        .map(|operation| (operation.source_node_id.as_str(), operation))
+        .collect::<HashMap<_, _>>();
+    let mut data_pending = retained_nodes.iter().cloned().collect::<VecDeque<_>>();
+
+    while let Some(node_id) = data_pending.pop_front() {
+        let Some(operation) = operations_by_node.get(node_id.as_str()) else {
+            continue;
+        };
+
+        for input in &operation.data_inputs {
+            if let super::ir::IrDataInputSource::Connection {
+                source_node_id, ..
+            } = &input.source
+            {
+                if retained_nodes.insert(source_node_id.clone()) {
+                    data_pending.push_back(source_node_id.clone());
+                }
+            }
+        }
+    }
+
+    // IR Validation требует строгого соответствия Operations и Basic Blocks.
+    // Поэтому исполнительные узлы и их блоки удаляются синхронно.
+    // Data Dependencies сохраняются вместе с их блоками/выражениями.
     let original_block_count = graph.control_flow.blocks.len();
     graph
         .control_flow
         .blocks
-        .retain(|block| reachable.contains(&block.id));
+        .retain(|block| retained_nodes.contains(&block.id.node_id));
     let eliminated_blocks = original_block_count.saturating_sub(graph.control_flow.blocks.len());
 
     let original_edge_count = graph.edges.len();
-    let graph_id = graph.id.clone();
     let mut preserved_data_edges = 0usize;
+    let graph_id = graph.id.clone();
+
     graph.edges.retain(|edge| {
         if edge.kind == super::ir::IrEdgeKind::Data {
-            preserved_data_edges = preserved_data_edges.saturating_add(1);
-            return true;
+            let keep = retained_nodes.contains(&edge.from_node)
+                && retained_nodes.contains(&edge.to_node);
+            if keep {
+                preserved_data_edges = preserved_data_edges.saturating_add(1);
+            }
+            return keep;
         }
 
+        // Data-only producer может иметь Exec pins, но не становится
+        // исполняемым только из-за того, что его значение используется.
         reachable.contains(&IrBlockId {
             graph_id: graph_id.clone(),
             node_id: edge.from_node.clone(),
@@ -324,9 +366,24 @@ fn eliminate_unreachable_control_flow(
             node_id: edge.to_node.clone(),
         })
     });
+
+    graph
+        .operations
+        .retain(|operation| retained_nodes.contains(&operation.source_node_id));
+    graph
+        .expressions
+        .expressions
+        .retain(|expression| retained_nodes.contains(&expression.id.node_id));
+
     let removed_execution_edges = original_edge_count
         .saturating_sub(graph.edges.len())
-        .saturating_sub(preserved_data_edges);
+        .saturating_sub(
+            graph
+                .edges
+                .iter()
+                .filter(|edge| edge.kind == super::ir::IrEdgeKind::Data)
+                .count(),
+        );
 
     (
         eliminated_blocks,
