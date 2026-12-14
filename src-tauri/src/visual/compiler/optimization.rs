@@ -309,29 +309,23 @@ pub fn run_optimization_passes(ir: &mut VisualIr) -> OptimizationReport {
                         };
                         let selected = selected.cloned()?;
                         let rejected_pin_id = rejected.map(|target| target.source_pin_id.clone());
-                        Some((condition.clone(), selected, rejected_pin_id))
+                        Some((condition.clone(), condition_value, selected, rejected_pin_id))
                     }),
                 _ => None,
             };
 
-            if let Some((condition, selected_target, rejected_pin_id)) = replacement {
-                let selected_is_true = graph
-                    .operations
-                    .iter()
-                    .find(|operation| operation.source_node_id == block.id.node_id)
-                    .and_then(|operation| {
-                        operation.pins.iter().find(|pin| pin.id == selected_target.source_pin_id)
-                    })
-                    .is_some_and(|pin| pin.name.eq_ignore_ascii_case("true"));
-
+            if let Some((condition, condition_value, selected_target, rejected_pin_id)) = replacement {
+                // Then / Else уже нормализованы Lowering:
+                // then_target соответствует true, else_target — false.
+                // Не выводим семантику ветки из Pin ID или имени пина.
                 block.terminator = IrTerminator::Branch {
                     condition,
-                    then_target: if selected_is_true {
+                    then_target: if condition_value {
                         Some(selected_target.clone())
                     } else {
                         None
                     },
-                    else_target: if selected_is_true {
+                    else_target: if condition_value {
                         None
                     } else {
                         Some(selected_target)
@@ -519,7 +513,11 @@ mod tests {
         assert_eq!(report.simplified_branches, 1);
         assert!(matches!(
             &ir.graphs[0].control_flow.blocks[0].terminator,
-            IrTerminator::Jump { target } if target.block_id.node_id == "then"
+            IrTerminator::Branch {
+                then_target: Some(target),
+                else_target: None,
+                ..
+            } if target.block_id.node_id == "then"
         ));
     }
 
