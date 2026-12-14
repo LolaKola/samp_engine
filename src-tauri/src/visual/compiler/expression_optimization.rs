@@ -166,7 +166,7 @@ pub fn eliminate_dead_expressions(graph: &mut IrGraph) -> ExpressionLivenessRepo
 /// входами; VariableRead, Constant provenance и неизвестные opcode не CSE-ятся.
 fn is_expression_pure(
     value_id: &IrValueId,
-    expressions: &HashMap<IrValueId, &IrExpression>,
+    expressions: &HashMap<IrValueId, IrExpression>,
     visiting: &mut HashSet<IrValueId>,
     memo: &mut HashMap<IrValueId, bool>,
 ) -> bool {
@@ -223,7 +223,7 @@ pub fn eliminate_common_subexpressions(graph: &mut IrGraph) -> usize {
     }
 
     let expressions_by_id = graph.expressions.expressions.iter()
-        .map(|expression| (expression.id.clone(), expression))
+        .map(|expression| (expression.id.clone(), expression.clone()))
         .collect::<HashMap<_, _>>();
     let mut purity_memo = HashMap::<IrValueId, bool>::new();
     let mut aliases = HashMap::<IrValueId, IrValueId>::new();
@@ -311,7 +311,7 @@ pub fn eliminate_common_subexpressions(graph: &mut IrGraph) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::eliminate_dead_expressions;
+    use super::{eliminate_common_subexpressions, eliminate_dead_expressions};
     use crate::visual::compiler::ir::{
         ArithmeticOperation, IrDataInput, IrDataInputSource, IrExpression, IrExpressionGraph,
         IrExpressionKind, IrExpressionOperand, IrGraph, IrGraphKind, IrOpcode, IrOperation,
@@ -414,6 +414,56 @@ mod tests {
                 "EntryParameter должен оставаться доступным как выход Function Graph"
             );
         }
+    }
+
+    #[test]
+    fn cse_merges_identical_pure_values_and_rewrites_consumers() {
+        let mut graph = graph(
+            vec![arithmetic("first", 4, 5), arithmetic("second", 4, 5)],
+            vec![consumer("second")],
+        );
+
+        let removed = eliminate_common_subexpressions(&mut graph);
+
+        assert_eq!(removed, 1);
+        assert_eq!(graph.expressions.expressions.len(), 1);
+        assert_eq!(graph.expressions.expressions[0].id, value("first"));
+        let source = &graph.operations[0].data_inputs[0].source;
+        assert!(matches!(
+            source,
+            IrDataInputSource::Connection { source_node_id, .. } if source_node_id == "first"
+        ));
+    }
+
+    #[test]
+    fn cse_does_not_merge_variable_reads_or_side_effect_calls() {
+        let variable_read = |node: &str| IrExpression {
+            id: value(node),
+            data_type: IrType::Integer,
+            kind: IrExpressionKind::VariableRead {
+                variable_id: Some("score".to_string()),
+            },
+        };
+        let call = |node: &str| IrExpression {
+            id: value(node),
+            data_type: IrType::Integer,
+            kind: IrExpressionKind::Operation {
+                opcode: IrOpcode::NativeCall { symbol: "ReadScore".to_string() },
+                operands: Vec::new(),
+            },
+        };
+        let mut graph = graph(
+            vec![
+                variable_read("read_a"),
+                variable_read("read_b"),
+                call("call_a"),
+                call("call_b"),
+            ],
+            vec![consumer("read_a")],
+        );
+
+        assert_eq!(eliminate_common_subexpressions(&mut graph), 0);
+        assert_eq!(graph.expressions.expressions.len(), 4);
     }
 
     #[test]
