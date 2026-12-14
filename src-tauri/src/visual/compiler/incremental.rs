@@ -250,8 +250,15 @@ fn graph_record(graph: &Value) -> Result<GraphRecord, String> {
             if let Some(node) = node.as_object_mut() {
                 node.remove("x");
                 node.remove("y");
-                node.remove("title");
-                node.remove("subtitle");
+
+                // У Call title/subtitle входят в IrOpcode: например, title задаёт
+                // NativeCall symbol, а subtitle различает native/function call.
+                // Их нельзя исключать из fingerprint, иначе cache может вернуть
+                // Pawn-код с устаревшим именем вызываемой функции.
+                if node.get("kind").and_then(Value::as_str) != Some("call") {
+                    node.remove("title");
+                    node.remove("subtitle");
+                }
             }
         }
     }
@@ -390,6 +397,20 @@ mod tests {
             super::compilation_fingerprint(&json(&current))
                 .expect("Fingerprint проекта после UI-изменений должен строиться"),
             "Presentation-only изменения не должны инвалидировать backend cache"
+        );
+    }
+
+    #[test]
+    fn compilation_fingerprint_keeps_native_call_symbols_semantic() {
+        let mut current = project();
+        current["eventGraph"]["nodes"][3]["title"] =
+            Value::String("SetPlayerScoreEx".to_string());
+
+        assert_ne!(
+            super::compilation_fingerprint(FIXTURE).expect("Исходный fingerprint должен строиться"),
+            super::compilation_fingerprint(&json(&current))
+                .expect("Fingerprint с новым Native symbol должен строиться"),
+            "Изменение NativeCall symbol обязано инвалидировать compiler cache"
         );
     }
 
