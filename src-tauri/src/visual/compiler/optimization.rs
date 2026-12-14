@@ -30,6 +30,8 @@ pub struct OptimizationReport {
     pub eliminated_expressions: usize,
     /// Количество выражений, сохранённых из-за потенциальных побочных эффектов.
     pub preserved_side_effect_expressions: usize,
+    /// Количество объединённых доказанно чистых одинаковых выражений.
+    pub eliminated_common_subexpressions: usize,
 }
 
 type ConstantMap = HashMap<IrValueId, (IrType, String)>;
@@ -543,6 +545,16 @@ pub fn run_optimization_passes(ir: &mut VisualIr) -> OptimizationReport {
         report.preserved_side_effect_expressions = report
             .preserved_side_effect_expressions
             .saturating_add(expression_report.preserved_side_effect_expressions);
+    }
+
+    // CSE выполняется после Expression DCE: в графе остаются только
+    // значения, которые реально нужны генератору или имеют side effects.
+    // Канонические Value ID переписываются без изменения исходного SourceMap.
+    for graph in &mut ir.graphs {
+        let eliminated = super::expression_optimization::eliminate_common_subexpressions(graph);
+        report.eliminated_common_subexpressions = report
+            .eliminated_common_subexpressions
+            .saturating_add(eliminated);
     }
 
     report
