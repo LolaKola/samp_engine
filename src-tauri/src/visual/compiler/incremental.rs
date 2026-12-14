@@ -382,7 +382,7 @@ mod tests {
     fn compilation_fingerprint_ignores_layout_and_presentation_changes() {
         let mut current = project();
         current["functions"][0]["nodes"][0]["x"] = serde_json::json!(900.0);
-        current["functions"][0]["nodes"][0]["title"] = Value::String("Custom UI label".to_string());
+        current["functions"][0]["nodes"][1]["title"] = Value::String("Custom UI label".to_string());
         current["eventGraph"]["nodes"][0]["y"] = serde_json::json!(450.0);
 
         assert_eq!(
