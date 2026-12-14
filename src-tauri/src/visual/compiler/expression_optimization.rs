@@ -161,6 +161,154 @@ pub fn eliminate_dead_expressions(graph: &mut IrGraph) -> ExpressionLivenessRepo
     }
 }
 
+
+/// Проверяет чистоту значения рекурсивно. Параметры графа являются стабильными
+/// входами; VariableRead, Constant provenance и неизвестные opcode не CSE-ятся.
+fn is_expression_pure(
+    value_id: &IrValueId,
+    expressions: &HashMap<IrValueId, &IrExpression>,
+    visiting: &mut HashSet<IrValueId>,
+    memo: &mut HashMap<IrValueId, bool>,
+) -> bool {
+    if let Some(result) = memo.get(value_id) {
+        return *result;
+    }
+    if !visiting.insert(value_id.clone()) {
+        return false;
+    }
+
+    let result = expressions.get(value_id).is_some_and(|expression| {
+        match &expression.kind {
+            IrExpressionKind::EntryParameter { .. } | IrExpressionKind::EventParameter { .. } => true,
+            IrExpressionKind::Operation { opcode, operands } if is_proven_pure(opcode) => {
+                operands.iter().all(|operand| match operand {
+                    IrExpressionOperand::Value(dependency) => {
+                        is_expression_pure(dependency, expressions, visiting, memo)
+                    }
+                    IrExpressionOperand::Literal { .. } => true,
+                    IrExpressionOperand::Unbound { .. } => false,
+                })
+            }
+            // Чтение изменяемого состояния и provenance констант не объединяем.
+            IrExpressionKind::VariableRead { .. }
+            | IrExpressionKind::Constant { .. }
+            | IrExpressionKind::Operation { .. } => false,
+        }
+    });
+
+    visiting.remove(value_id);
+    memo.insert(value_id.clone(), result);
+    result
+}
+
+fn rewrite_value(value_id: &mut IrValueId, aliases: &HashMap<IrValueId, IrValueId>) {
+    let mut current = value_id.clone();
+    let mut visited = HashSet::new();
+    while let Some(next) = aliases.get(&current) {
+        if !visited.insert(current.clone()) {
+            break;
+        }
+        current = next.clone();
+    }
+    *value_id = current;
+}
+
+/// Объединяет идентичные доказанно чистые выражения в пределах одного графа.
+///
+/// Сохраняет ID канонического producer, provenance SourceMap и визуальные
+/// Edges. Все IR-потребители переписываются на канонический Value ID.
+pub fn eliminate_common_subexpressions(graph: &mut IrGraph) -> usize {
+    if graph.expressions.expressions.len() < 2 {
+        return 0;
+    }
+
+    let expressions_by_id = graph.expressions.expressions.iter()
+        .map(|expression| (expression.id.clone(), expression))
+        .collect::<HashMap<_, _>>();
+    let mut purity_memo = HashMap::<IrValueId, bool>::new();
+    let mut aliases = HashMap::<IrValueId, IrValueId>::new();
+    let mut canonical = HashMap::<String, IrValueId>::new();
+
+    for expression in &mut graph.expressions.expressions {
+        if let IrExpressionKind::Operation { operands, .. } = &mut expression.kind {
+            for operand in operands {
+                if let IrExpressionOperand::Value(value_id) = operand {
+                    rewrite_value(value_id, &aliases);
+                }
+            }
+        }
+
+        let IrExpressionKind::Operation { opcode, operands } = &expression.kind else {
+            continue;
+        };
+        if !is_proven_pure(&opcode) {
+            continue;
+        }
+
+        let mut visiting = HashSet::new();
+        if !is_expression_pure(&expression.id, &expressions_by_id, &mut visiting, &mut purity_memo) {
+            continue;
+        }
+
+        // Debug-представление включает тип, opcode и уже канонизированные
+        // операнды; это исключает слияние значений разных типов.
+        let key = format!("{:?}|{:?}|{:?}", expression.data_type, opcode, operands);
+        if let Some(canonical_id) = canonical.get(&key) {
+            if canonical_id != &expression.id {
+                aliases.insert(expression.id.clone(), canonical_id.clone());
+            }
+        } else {
+            canonical.insert(key, expression.id.clone());
+        }
+    }
+
+    if aliases.is_empty() {
+        return 0;
+    }
+
+    // Переписываем вложенные Expression dependencies.
+    for expression in &mut graph.expressions.expressions {
+        match &mut expression.kind {
+            IrExpressionKind::Operation { operands, .. }
+            | IrExpressionKind::Constant { operands, .. } => {
+                for operand in operands {
+                    if let IrExpressionOperand::Value(value_id) = operand {
+                        rewrite_value(value_id, &aliases);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Переписываем Data Flow потребителей, не меняя исходные Visual Edges.
+    for operation in &mut graph.operations {
+        for input in &mut operation.data_inputs {
+            if let super::ir::IrDataInputSource::Connection { source_node_id, source_pin_id } = &mut input.source {
+                let mut value_id = IrValueId {
+                    graph_id: graph.id.clone(),
+                    node_id: source_node_id.clone(),
+                    pin_id: source_pin_id.clone(),
+                };
+                rewrite_value(&mut value_id, &aliases);
+                *source_node_id = value_id.node_id;
+                *source_pin_id = value_id.pin_id;
+            }
+        }
+    }
+
+    // Branch condition — отдельный IR consumer.
+    for block in &mut graph.control_flow.blocks {
+        if let IrTerminator::Branch { condition: IrExpressionOperand::Value(value_id), .. } = &mut block.terminator {
+            rewrite_value(value_id, &aliases);
+        }
+    }
+
+    let original_count = graph.expressions.expressions.len();
+    graph.expressions.expressions.retain(|expression| !aliases.contains_key(&expression.id));
+    original_count.saturating_sub(graph.expressions.expressions.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::eliminate_dead_expressions;
