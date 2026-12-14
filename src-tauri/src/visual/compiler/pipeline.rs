@@ -6,6 +6,7 @@ use super::backend::{
 };
 use super::cache::{
     cache_get, cache_get_semantic, cache_get_unit, cache_insert, cache_insert_unit,
+    cache_note_invalid_unit, cache_unit_stats,
 };
 use super::lowering::lower_visual_project_json;
 use super::ir::{IrExpressionKind, IrTerminator, IrType, VisualIr};
@@ -15,6 +16,32 @@ use std::collections::{HashMap, HashSet};
 use crate::diagnostics::{
     Diagnostic, DiagnosticCode, DiagnosticSeverity, DiagnosticSource,
 };
+
+/// Публичный snapshot статистики ограниченного backend unit cache.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CompilerUnitCacheStats {
+    pub hits: u64,
+    pub misses: u64,
+    pub insertions: u64,
+    pub evictions: u64,
+    pub invalid_entries: u64,
+    pub entries: usize,
+    pub bytes: usize,
+}
+
+/// Возвращает статистику LRU unit cache без блокирования компиляции.
+pub fn compiler_unit_cache_stats() -> CompilerUnitCacheStats {
+    let stats = cache_unit_stats();
+    CompilerUnitCacheStats {
+        hits: stats.hits,
+        misses: stats.misses,
+        insertions: stats.insertions,
+        evictions: stats.evictions,
+        invalid_entries: stats.invalid_entries,
+        entries: stats.entries,
+        bytes: stats.bytes,
+    }
+}
 
 /// Production pipeline: VisualProject JSON -> типизированный IR -> Pawn.
 ///
@@ -126,7 +153,19 @@ fn compile_visual_project_uncached(json: &str) -> Result<PawnGeneratedSource, St
 
         let generated_unit = match cache_get_unit(&unit_id, fingerprint) {
             Some(cached) if is_valid_cached_unit(&cached) => cached,
-            _ => {
+            Some(_) => {
+                // Запись с правильным ключом, но повреждённой SourceMap нельзя использовать.
+                cache_note_invalid_unit();
+                let unit = PawnSourceGenerator::generate_unit_validated(
+                    &optimized_ir,
+                    &optimized_source_map,
+                    &unit_id,
+                )
+                .map_err(format_backend_diagnostics)?;
+                cache_insert_unit(&unit_id, fingerprint, unit.generated.clone());
+                unit.generated
+            }
+            None => {
                 let unit = PawnSourceGenerator::generate_unit_validated(
                     &optimized_ir,
                     &optimized_source_map,

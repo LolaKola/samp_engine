@@ -31,12 +31,25 @@ struct UnitCacheEntry {
     weight: usize,
 }
 
+/// Счётчики работы bounded unit cache.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct UnitCacheStats {
+    pub(super) hits: u64,
+    pub(super) misses: u64,
+    pub(super) insertions: u64,
+    pub(super) evictions: u64,
+    pub(super) invalid_entries: u64,
+    pub(super) entries: usize,
+    pub(super) bytes: usize,
+}
+
 #[derive(Debug, Default)]
 struct CacheState {
     entries: VecDeque<CacheEntry>,
     total_bytes: usize,
     unit_entries: VecDeque<UnitCacheEntry>,
     unit_total_bytes: usize,
+    unit_stats: UnitCacheStats,
 }
 
 static COMPILER_CACHE: OnceLock<Mutex<CacheState>> = OnceLock::new();
@@ -102,13 +115,39 @@ pub(super) fn cache_get_semantic(semantic_fingerprint: &str) -> Option<PawnGener
 /// Возвращает unit по составному ключу и обновляет LRU-позицию.
 pub(super) fn cache_get_unit(unit_id: &str, fingerprint: &str) -> Option<PawnGeneratedSource> {
     let mut state = cache_state().lock().ok()?;
-    let index = state.unit_entries.iter().position(|entry| {
+    let Some(index) = state.unit_entries.iter().position(|entry| {
         entry.unit_id == unit_id && entry.fingerprint == fingerprint
-    })?;
-    let entry = state.unit_entries.remove(index)?;
+    }) else {
+        state.unit_stats.misses = state.unit_stats.misses.saturating_add(1);
+        return None;
+    };
+    let Some(entry) = state.unit_entries.remove(index) else {
+        state.unit_stats.misses = state.unit_stats.misses.saturating_add(1);
+        return None;
+    };
     let generated = entry.generated.clone();
     state.unit_entries.push_front(entry);
+    state.unit_stats.hits = state.unit_stats.hits.saturating_add(1);
     Some(generated)
+}
+
+/// Учитывает запись, которая нашлась, но не прошла integrity validation.
+pub(super) fn cache_note_invalid_unit() {
+    if let Ok(mut state) = cache_state().lock() {
+        state.unit_stats.invalid_entries = state.unit_stats.invalid_entries.saturating_add(1);
+    }
+}
+
+/// Возвращает согласованный snapshot статистики unit cache.
+pub(super) fn cache_unit_stats() -> UnitCacheStats {
+    let Ok(state) = cache_state().lock() else {
+        return UnitCacheStats::default();
+    };
+    UnitCacheStats {
+        entries: state.unit_entries.len(),
+        bytes: state.unit_total_bytes,
+        ..state.unit_stats
+    }
 }
 
 /// Сохраняет unit в отдельном LRU с ограничением памяти и числа записей.
@@ -131,6 +170,7 @@ pub(super) fn cache_insert_unit(
         }
     }
     state.unit_total_bytes = state.unit_total_bytes.saturating_add(weight);
+    state.unit_stats.insertions = state.unit_stats.insertions.saturating_add(1);
     state.unit_entries.push_front(UnitCacheEntry {
         unit_id: unit_id.to_string(),
         fingerprint: fingerprint.to_string(),
@@ -142,6 +182,7 @@ pub(super) fn cache_insert_unit(
     {
         let Some(oldest) = state.unit_entries.pop_back() else { break; };
         state.unit_total_bytes = state.unit_total_bytes.saturating_sub(oldest.weight);
+        state.unit_stats.evictions = state.unit_stats.evictions.saturating_add(1);
     }
 }
 
