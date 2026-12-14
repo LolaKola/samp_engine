@@ -320,6 +320,16 @@ pub enum IrExpressionKind {
         opcode: IrOpcode,
         operands: Vec<IrExpressionOperand>,
     },
+
+    /// Константный результат безопасно свёрнутой операции.
+    ///
+    /// Исходный opcode и операнды сохраняются для аудита происхождения
+    /// значения, а IrValueId остаётся неизменным для SourceMap и ссылок.
+    Constant {
+        value: String,
+        opcode: IrOpcode,
+        operands: Vec<IrExpressionOperand>,
+    },
 }
 
 /// Самостоятельное типизированное выражение.

@@ -112,6 +112,7 @@ mod tests {
         PawnGeneratedSource {
             code: code.to_string(),
             source_map: Vec::new(),
+            diagnostics: Vec::new(),
         }
     }
 

@@ -574,6 +574,8 @@ mod source_map_tests {
             )
             .to_string(),
 
+            diagnostics: Vec::new(),
+
             source_map: vec![PawnSourceMapping {
                 generated_line_start: 5,
                 generated_line_end: 5,

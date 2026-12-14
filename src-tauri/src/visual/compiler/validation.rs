@@ -615,6 +615,64 @@ pub fn validate_ir_graph(graph: &IrGraph) -> Result<(), String> {
                 }
             }
 
+            (
+                IrExpressionKind::Constant { opcode, operands, .. },
+                actual_opcode,
+            ) => {
+                if opcode != actual_opcode {
+                    return fail(
+                        graph,
+                        format!(
+                            "Constant provenance opcode не совпадает с Operation {}",
+                            operation.source_node_id
+                        ),
+                    );
+                }
+
+                if operands.len() != operation.data_inputs.len() {
+                    return fail(
+                        graph,
+                        format!(
+                            "Количество Constant provenance operands не совпадает с Data Inputs узла {}",
+                            operation.source_node_id
+                        ),
+                    );
+                }
+
+                for (operand, input) in operands.iter().zip(&operation.data_inputs) {
+                    if operand != &operand_from_input(&graph.id, input) {
+                        return fail(
+                            graph,
+                            format!(
+                                "Constant provenance не соответствует входам узла {}",
+                                operation.source_node_id
+                            ),
+                        );
+                    }
+
+                    let actual_type = validate_operand_type(
+                        graph,
+                        operand,
+                        &value_types,
+                        &format!("Constant provenance {}", expression.id.pin_id),
+                    )?;
+
+                    if actual_type != input.data_type {
+                        return fail(
+                            graph,
+                            format!(
+                                "Несовместимый тип Constant provenance у узла {}",
+                                operation.source_node_id
+                            ),
+                        );
+                    }
+                }
+
+                if expression.data_type == IrType::Execution {
+                    return fail(graph, "Константное Expression не может иметь Execution-тип");
+                }
+            }
+
             (IrExpressionKind::Operation { opcode, operands }, actual_opcode) => {
                 if opcode != actual_opcode {
                     return fail(

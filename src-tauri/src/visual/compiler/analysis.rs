@@ -190,6 +190,7 @@ pub struct CompilerPassExecution {
     pub graphs_processed: usize,
     pub diagnostics_count: usize,
     pub unreachable_blocks: usize,
+    pub optimized_expressions: usize,
 }
 
 /// Результат одного прохода над отдельным графом.

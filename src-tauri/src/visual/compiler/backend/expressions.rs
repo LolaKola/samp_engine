@@ -389,6 +389,21 @@ impl PawnExpressionEmitter {
                 })
             }
 
+            IrExpressionKind::Constant { value, .. } => {
+                let value = format_pawn_literal(expression.data_type, value).map_err(|diagnostic| {
+                    diagnostic.with_graph_context(
+                        self.graph_id.clone(),
+                        Some(expression.id.node_id.clone()),
+                    )
+                })?;
+
+                Ok(PawnExpression {
+                    value,
+                    data_type: expression.data_type,
+                    prelude: Vec::new(),
+                })
+            }
+
             IrExpressionKind::VariableRead { variable_id } => {
                 let variable_id = variable_id.as_ref().ok_or_else(|| {
                     self.diagnostic(
