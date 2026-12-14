@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
+use super::deferred::{DeferredRetirementMetrics, DeferredRetirementSnapshot};
 use super::queue::{RendererCommandQueueSnapshot, RendererCommandSender};
 
 #[repr(u8)]
@@ -44,6 +45,7 @@ pub struct RendererRuntimeSnapshot {
     pub uptime_ms: Option<u64>,
     pub last_error: Option<String>,
     pub command_queue: RendererCommandQueueSnapshot,
+    pub deferred_retirement: DeferredRetirementSnapshot,
 }
 
 pub struct RendererLifecycle {
@@ -129,7 +131,11 @@ impl RendererLifecycle {
             .store(RendererStatus::Failed as u8, Ordering::Release);
     }
 
-    pub fn snapshot(&self, commands: &RendererCommandSender) -> RendererRuntimeSnapshot {
+    pub fn snapshot(
+        &self,
+        commands: &RendererCommandSender,
+        deferred_retirement: &DeferredRetirementMetrics,
+    ) -> RendererRuntimeSnapshot {
         let status = RendererStatus::from_raw(self.status.load(Ordering::Acquire));
         let started_at = self.started_at_ms.load(Ordering::Acquire);
         let stopped_at = self.stopped_at_ms.load(Ordering::Acquire);
@@ -154,6 +160,7 @@ impl RendererLifecycle {
             uptime_ms,
             last_error,
             command_queue: commands.snapshot(),
+            deferred_retirement: deferred_retirement.snapshot(),
         }
     }
 }
@@ -168,14 +175,16 @@ fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::{RendererLifecycle, RendererStatus};
+    use crate::vulkan::renderer::deferred::DeferredRetirementMetrics;
     use crate::vulkan::renderer::queue::bounded_command_queue;
 
     #[test]
     fn lifecycle_starts_in_starting_state() {
         let lifecycle = RendererLifecycle::new();
         let (sender, _receiver) = bounded_command_queue(2);
+        let deferred_retirement = DeferredRetirementMetrics::default();
 
-        let snapshot = lifecycle.snapshot(&sender);
+        let snapshot = lifecycle.snapshot(&sender, &deferred_retirement);
 
         assert_eq!(snapshot.status, RendererStatus::Starting);
         assert!(snapshot.started_at_ms.is_none());
@@ -187,15 +196,16 @@ mod tests {
     fn lifecycle_transitions_to_running_and_stopped() {
         let lifecycle = RendererLifecycle::new();
         let (sender, _receiver) = bounded_command_queue(2);
+        let deferred_retirement = DeferredRetirementMetrics::default();
 
         lifecycle.mark_running();
-        assert_eq!(lifecycle.snapshot(&sender).status, RendererStatus::Running);
+        assert_eq!(lifecycle.snapshot(&sender, &deferred_retirement).status, RendererStatus::Running);
 
         lifecycle.request_stop();
-        assert_eq!(lifecycle.snapshot(&sender).status, RendererStatus::Stopping);
+        assert_eq!(lifecycle.snapshot(&sender, &deferred_retirement).status, RendererStatus::Stopping);
 
         lifecycle.mark_stopped();
-        let snapshot = lifecycle.snapshot(&sender);
+        let snapshot = lifecycle.snapshot(&sender, &deferred_retirement);
 
         assert_eq!(snapshot.status, RendererStatus::Stopped);
         assert!(snapshot.started_at_ms.is_some());
@@ -206,11 +216,12 @@ mod tests {
     fn failed_state_is_not_overwritten_by_stopped() {
         let lifecycle = RendererLifecycle::new();
         let (sender, _receiver) = bounded_command_queue(2);
+        let deferred_retirement = DeferredRetirementMetrics::default();
 
         lifecycle.mark_failed("test render failure");
         lifecycle.mark_stopped();
 
-        let snapshot = lifecycle.snapshot(&sender);
+        let snapshot = lifecycle.snapshot(&sender, &deferred_retirement);
         assert_eq!(snapshot.status, RendererStatus::Failed);
         assert_eq!(snapshot.last_error.as_deref(), Some("test render failure"));
     }

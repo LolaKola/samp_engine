@@ -18,6 +18,16 @@ export type RendererCommandQueueSnapshot = {
   superseded: number;
 };
 
+/** Метрики deferred GPU resource retirement, собранные render thread. */
+export type DeferredRetirementSnapshot = {
+  pendingBatches: number;
+  pendingResources: number;
+  retiredBatches: number;
+  releasedBatches: number;
+  latestRetireAfterSerial: number;
+  completedSubmissionSerial: number;
+};
+
 /** Диагностический snapshot активного Renderer. */
 export type RendererRuntimeSnapshot = {
   status: RendererStatus;
@@ -26,6 +36,7 @@ export type RendererRuntimeSnapshot = {
   uptimeMs: number | null;
   lastError: string | null;
   commandQueue: RendererCommandQueueSnapshot;
+  deferredRetirement: DeferredRetirementSnapshot;
 };
 
 /** DTO сцены в точности соответствует Rust SceneObjectSpec (snake_case). */

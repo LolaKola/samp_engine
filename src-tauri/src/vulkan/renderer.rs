@@ -1,8 +1,10 @@
 //! Vulkan viewport: единственный владелец GPU handles и главный render loop.
 
+mod deferred;
 mod lifecycle;
 mod queue;
 
+pub use deferred::DeferredRetirementSnapshot;
 pub use lifecycle::{RendererRuntimeSnapshot, RendererStatus};
 pub use queue::AssetPreviewRequest;
 
@@ -14,6 +16,7 @@ use queue::{
     bounded_command_queue, RendererCommand, RendererCommandReceiver, RendererCommandSender,
     DEFAULT_RENDER_COMMAND_CAPACITY,
 };
+use deferred::{DeferredDropQueue, DeferredRetirementMetrics, FrameFenceTracker};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -98,6 +101,7 @@ impl Drop for DeviceIdleGuard<'_> {
 pub struct VkHandle {
     commands: RendererCommandSender,
     lifecycle: Arc<RendererLifecycle>,
+    deferred_retirement: Arc<DeferredRetirementMetrics>,
     pub hwnd: isize,
     pub scene: SceneId,
     stop: Arc<AtomicBool>,
@@ -145,10 +149,12 @@ pub fn start_on_hwnd(hwnd_val: isize, cam: SharedCam, scene_id: SceneId) -> Resu
     let hidden = Arc::new(AtomicBool::new(false));
     let (commands, command_receiver) = bounded_command_queue(DEFAULT_RENDER_COMMAND_CAPACITY);
     let lifecycle = Arc::new(RendererLifecycle::new());
+    let deferred_retirement = Arc::new(DeferredRetirementMetrics::default());
 
     let stop_thread = Arc::clone(&stop);
     let resized_thread = Arc::clone(&resized);
     let lifecycle_thread = Arc::clone(&lifecycle);
+    let deferred_retirement_thread = Arc::clone(&deferred_retirement);
     let cam_thread = cam.clone();
 
     let thread = std::thread::Builder::new()
@@ -163,6 +169,7 @@ pub fn start_on_hwnd(hwnd_val: isize, cam: SharedCam, scene_id: SceneId) -> Resu
                     &cam_thread,
                     command_receiver,
                     &lifecycle_thread,
+                    deferred_retirement_thread,
                     scene_id,
                 )
             }));
@@ -189,6 +196,7 @@ pub fn start_on_hwnd(hwnd_val: isize, cam: SharedCam, scene_id: SceneId) -> Resu
         hidden,
         commands,
         lifecycle,
+        deferred_retirement,
         thread: Some(thread),
     })
 }
@@ -292,7 +300,9 @@ pub fn preview_asset(handle: &VkHandle, request: AssetPreviewRequest) -> Result<
 
 /// Возвращает lifecycle и статистику command queue для Diagnostics.
 pub fn runtime_snapshot(handle: &VkHandle) -> RendererRuntimeSnapshot {
-    handle.lifecycle.snapshot(&handle.commands)
+    handle
+        .lifecycle
+        .snapshot(&handle.commands, &handle.deferred_retirement)
 }
 
 fn write_tex_set(gpu: &Gpu, set: vk::DescriptorSet, tex: &Texture<'_>) {
@@ -345,25 +355,18 @@ fn load_asset_preview_object<'gpu>(
     }
 }
 
-fn clear_asset_preview_scene<'gpu>(
-    gpu: &Gpu,
-    _descriptor_pool: vk::DescriptorPool,
+fn retire_asset_preview_scene<'gpu>(
     scenes: &mut SceneStore<SceneObject<'gpu>>,
-) -> Result<()> {
-    if scenes.objects(SceneId::AssetPreview).is_empty() {
-        return Ok(());
+    deferred_scene_objects: &mut DeferredDropQueue<Vec<SceneObject<'gpu>>>,
+    retire_after_serial: u64,
+) {
+    // Старые объекты сохраняют DescriptorSet, Buffer и Texture до fence watermark.
+    let previous = std::mem::take(scenes.objects_mut(SceneId::AssetPreview));
+
+    if !previous.is_empty() {
+        let resource_count = previous.len();
+        deferred_scene_objects.retire(retire_after_serial, previous, resource_count);
     }
-
-    // GPU завершает чтение descriptor/buffer/texture до Drop старых объектов.
-    unsafe {
-        gpu.device
-            .device_wait_idle()
-            .context("wait for GPU before clearing AssetPreview")?;
-    }
-
-    scenes.objects_mut(SceneId::AssetPreview).clear();
-
-    Ok(())
 }
 
 /// Исполняет одну команду строго на render thread.
@@ -375,6 +378,8 @@ fn process_renderer_command<'gpu>(
     cam: &Mutex<camera::Camera>,
     scenes: &mut SceneStore<SceneObject<'gpu>>,
     current_texture: &mut Texture<'gpu>,
+    deferred_scene_objects: &mut DeferredDropQueue<Vec<SceneObject<'gpu>>>,
+    frame_fences: &mut FrameFenceTracker,
     fallback_set: vk::DescriptorSet,
     descriptor_pool: vk::DescriptorPool,
     descriptor_set_layout: vk::DescriptorSetLayout,
@@ -419,16 +424,19 @@ fn process_renderer_command<'gpu>(
                 replacement.push(object);
             }
 
-            // Сначала полностью загружаем replacement, затем дожидаемся GPU
-            // и атомарно заменяем текущую сцену. При ошибке старая сцена цела.
-            unsafe {
-                gpu.device
-                    .device_wait_idle()
-                    .context("wait for GPU before replacing Editor Scene")?;
-            }
-
+            // Сначала полностью загружаем replacement, затем заменяем сцену.
+            // Старые объекты удерживаются до завершения последнего submit,
+            // который мог читать предыдущую версию Editor Scene.
             let previous = std::mem::replace(scenes.objects_mut(SceneId::Editor), replacement);
-            drop(previous);
+
+            if !previous.is_empty() {
+                let resource_count = previous.len();
+                deferred_scene_objects.retire(
+                    frame_fences.latest_submitted_serial(),
+                    previous,
+                    resource_count,
+                );
+            }
 
             eprintln!(
                 "[vulkan] Editor Scene восстановлена: {} объектов",
@@ -513,12 +521,16 @@ fn process_renderer_command<'gpu>(
                 texture::create_texture_rgba(gpu, selected.width, selected.height, &selected.rgba)
                     .context("create GPU texture from TXD raster")?;
 
-            // DescriptorSet не должен ссылаться на старый ImageView после Drop.
+            // Общий fallback DescriptorSet используется несколькими кадрами.
+            // До его обновления ждём GPU: deferred Drop изображения не защищает
+            // сам descriptor от конкурентного чтения предыдущим кадром.
             unsafe {
                 gpu.device
                     .device_wait_idle()
                     .context("wait for GPU before replacing texture")?;
             }
+            let completed_serial = frame_fences.mark_device_idle();
+            drop(deferred_scene_objects.collect(completed_serial));
 
             let previous = std::mem::replace(current_texture, new_texture);
             write_tex_set(gpu, fallback_set, current_texture);
@@ -537,7 +549,11 @@ fn process_renderer_command<'gpu>(
 
             match request {
                 AssetPreviewRequest::Clear => {
-                    clear_asset_preview_scene(gpu, descriptor_pool, scenes)?;
+                    retire_asset_preview_scene(
+                        scenes,
+                        deferred_scene_objects,
+                        frame_fences.latest_submitted_serial(),
+                    );
                     eprintln!("[vulkan] AssetPreview cleared");
                 }
 
@@ -558,7 +574,11 @@ fn process_renderer_command<'gpu>(
                         descriptor_set_layout,
                     )?;
 
-                    clear_asset_preview_scene(gpu, descriptor_pool, scenes)?;
+                    retire_asset_preview_scene(
+                        scenes,
+                        deferred_scene_objects,
+                        frame_fences.latest_submitted_serial(),
+                    );
                     scenes.objects_mut(SceneId::AssetPreview).push(object);
 
                     let mut camera = cam
@@ -594,6 +614,7 @@ fn run_render(
     cam: &Mutex<camera::Camera>,
     mut command_receiver: RendererCommandReceiver,
     lifecycle: &RendererLifecycle,
+    deferred_retirement: Arc<DeferredRetirementMetrics>,
     scene_id: SceneId,
 ) -> Result<()> {
     let gpu = init_gpu().context("init_gpu")?;
@@ -713,10 +734,14 @@ fn run_render(
     }
 
     let mut frame = 0usize;
+    let mut frame_fences = FrameFenceTracker::new(FRAMES).map_err(anyhow::Error::msg)?;
+    let mut deferred_scene_objects = DeferredDropQueue::new(Arc::clone(&deferred_retirement));
     let t0 = std::time::Instant::now();
     let mut msg = MSG::default();
     eprintln!("[vulkan] loop start");
 
+    // Guard объявлен после deferred queue: при unwind он дождётся GPU,
+    // а уже затем RAII-очередь уничтожит отложенные объекты сцены.
     let _device_idle = DeviceIdleGuard {
         device: &gpu.device,
     };
@@ -755,6 +780,8 @@ fn run_render(
                     cam,
                     &mut scenes,
                     &mut cur_tex,
+                    &mut deferred_scene_objects,
+                    &mut frame_fences,
                     all_sets[0],
                     desc_pool.handle,
                     tex_set_layout,
@@ -783,6 +810,9 @@ fn run_render(
             break;
         }
 
+        // Ресурсы, retire serial которых уже завершён, можно освободить сразу.
+        drop(deferred_scene_objects.collect(frame_fences.completed_serial()));
+
         let (cw, ch) = camera::client_size(hwnd);
         if cw < 2 || ch < 2 {
             std::thread::sleep(std::time::Duration::from_millis(16));
@@ -801,6 +831,10 @@ fn run_render(
                 cw,
                 ch,
             )?;
+            // recreate_swapchain ждёт device idle перед уничтожением старых
+            // Framebuffer / Depth / Swapchain resources.
+            let completed_serial = frame_fences.mark_device_idle();
+            drop(deferred_scene_objects.collect(completed_serial));
             continue;
         }
 
@@ -810,7 +844,12 @@ fn run_render(
         };
 
         match frame_wait {
-            Ok(()) => {}
+            Ok(()) => {
+                let completed_serial = frame_fences
+                    .mark_frame_complete(frame)
+                    .map_err(anyhow::Error::msg)?;
+                drop(deferred_scene_objects.collect(completed_serial));
+            }
             Err(vk::Result::TIMEOUT) => continue,
             Err(error) => return Err(error.into()),
         }
@@ -844,6 +883,17 @@ fn run_render(
             unsafe {
                 gpu.device.wait_for_fences(&[image_fence], true, u64::MAX)?;
             }
+
+            // Сопоставляем fence изображения со слотом frame tracker.
+            let image_frame_slot = frame_sync
+                .fences
+                .iter()
+                .position(|fence| *fence == image_fence)
+                .ok_or_else(|| anyhow::anyhow!("Swapchain image references an unknown frame fence"))?;
+            let completed_serial = frame_fences
+                .mark_frame_complete(image_frame_slot)
+                .map_err(anyhow::Error::msg)?;
+            drop(deferred_scene_objects.collect(completed_serial));
         }
 
         sc.images_in_flight[idx as usize] = frame_sync.fences[frame];
@@ -1066,6 +1116,11 @@ fn run_render(
             gpu.device
                 .queue_submit(gpu.queue, &[submit], frame_sync.fences[frame])?
         };
+        // Serial назначается только после успешного queue_submit.
+        frame_fences
+            .record_submission(frame)
+            .map_err(anyhow::Error::msg)?;
+
         let present_sems = [sc.render_sems[idx as usize]];
         let present_swapchains = [sc.swapchain];
         let present_indices = [idx];
@@ -1093,6 +1148,11 @@ fn run_render(
     unsafe {
         gpu.device.device_wait_idle()?;
     }
+
+    // Финальный device_wait_idle подтверждает каждый оставшийся frame serial.
+    // После этого вся deferred очередь освобождается на render thread.
+    let completed_serial = frame_fences.mark_device_idle();
+    drop(deferred_scene_objects.collect(completed_serial));
 
     // Оставшиеся команды больше не исполняются после shutdown.
     command_receiver.discard_pending();
