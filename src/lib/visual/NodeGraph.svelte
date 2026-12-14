@@ -249,6 +249,21 @@
 
   let dragHistoryActive = false;
 
+  /** Текущий жест перемещения или изменения размера Graph Annotation. */
+  type AnnotationGesture = {
+    id: string;
+    mode: 'move' | 'resize';
+    pointerX: number;
+    pointerY: number;
+    originX: number;
+    originY: number;
+    originWidth: number;
+    originHeight: number;
+    zoom: number;
+  };
+
+  let annotationGesture = $state<AnnotationGesture | null>(null);
+
   const graph = $derived(getActiveGraph($project, $currentView));
   const cam = $derived($camera);
 
@@ -264,6 +279,33 @@
     const centerX = (viewport.clientWidth / 2 - cam.x) / zoom;
     const centerY = (viewport.clientHeight / 2 - cam.y) / zoom;
     createGraphAnnotation(kind, centerX - 120, centerY - 75);
+  }
+
+  /** Начинает перемещение или изменение размера Comment / Region. */
+  function startAnnotationGesture(
+    event: PointerEvent,
+    annotation: NonNullable<typeof graph.annotations>[number],
+    mode: AnnotationGesture['mode']
+  ): void {
+    if (event.button !== 0 || annotationGesture) return;
+    event.preventDefault();
+    event.stopPropagation();
+
+    const target = event.currentTarget;
+    if (target instanceof HTMLElement) target.setPointerCapture(event.pointerId);
+
+    beginVisualHistoryTransaction();
+    annotationGesture = {
+      id: annotation.id,
+      mode,
+      pointerX: event.clientX,
+      pointerY: event.clientY,
+      originX: annotation.x,
+      originY: annotation.y,
+      originWidth: annotation.width,
+      originHeight: annotation.height,
+      zoom: Math.max(cam.zoom, 0.25)
+    };
   }
 
   // ==========================================================================
@@ -667,6 +709,25 @@
       y: e.clientY
     };
 
+    if (annotationGesture) {
+      const gesture = annotationGesture;
+      const deltaX = (e.clientX - gesture.pointerX) / gesture.zoom;
+      const deltaY = (e.clientY - gesture.pointerY) / gesture.zoom;
+
+      if (gesture.mode === 'move') {
+        updateGraphAnnotation(gesture.id, {
+          x: gesture.originX + deltaX,
+          y: gesture.originY + deltaY
+        });
+      } else {
+        updateGraphAnnotation(gesture.id, {
+          width: gesture.originWidth + deltaX,
+          height: gesture.originHeight + deltaY
+        });
+      }
+      return;
+    }
+
     if (panning) {
       camera.set({
         ...cam,
@@ -754,6 +815,11 @@
   function onPointerUp(): void {
     panning = false;
     dragging = false;
+
+    if (annotationGesture) {
+      annotationGesture = null;
+      endVisualHistoryTransaction();
+    }
 
     draggedNodeIds = new Set<string>();
 
@@ -1546,13 +1612,22 @@
         style={'left:' + annotation.x + 'px;top:' + annotation.y + 'px;width:' + annotation.width + 'px;height:' + annotation.height + 'px;--annotation-color:' + getAnnotationColor(annotation.color) + ';'}
         aria-label={annotation.kind + ': ' + annotation.title}
       >
-        <div class="annotation-header">
+        <div
+          class="annotation-header"
+          onpointerdown={(event) => startAnnotationGesture(event, annotation, 'move')}
+        >
           <input class="annotation-title-input" aria-label="Annotation title" value={annotation.title} onpointerdown={(event) => event.stopPropagation()} oninput={(event) => updateGraphAnnotation(annotation.id, { title: event.currentTarget.value })} />
           <button type="button" class="annotation-delete" aria-label="Delete annotation" onpointerdown={(event) => event.stopPropagation()} onclick={() => deleteGraphAnnotation(annotation.id)}>×</button>
         </div>
         {#if annotation.text}
           <textarea class="annotation-text" aria-label="Annotation text" value={annotation.text} onpointerdown={(event) => event.stopPropagation()} oninput={(event) => updateGraphAnnotation(annotation.id, { text: event.currentTarget.value })}></textarea>
         {/if}
+        <div
+          class="annotation-resize-handle"
+          role="presentation"
+          aria-label="Resize annotation"
+          onpointerdown={(event) => startAnnotationGesture(event, annotation, 'resize')}
+        ></div>
       </div>
     {/each}
 
@@ -1963,8 +2038,18 @@
     border-radius: 9px; background: color-mix(in srgb, var(--annotation-color) 10%, rgba(19,25,35,0.94));
     box-shadow: inset 3px 0 0 var(--annotation-color); pointer-events: auto;
   }
-  .graph-annotation.region { border-style: dashed; background: color-mix(in srgb, var(--annotation-color) 5%, transparent); box-shadow: none; pointer-events: none; }
-  .annotation-header { display: flex; align-items: center; gap: 6px; }
+  .graph-annotation.region { border-style: dashed; background: color-mix(in srgb, var(--annotation-color) 5%, transparent); box-shadow: none; }
+  .annotation-header {
+    display: flex; align-items: center; gap: 6px;
+    min-height: 22px; cursor: grab; touch-action: none;
+  }
+  .annotation-header:active { cursor: grabbing; }
+  .annotation-resize-handle {
+    position: absolute; right: 2px; bottom: 2px; z-index: 2;
+    width: 14px; height: 14px; border-right: 2px solid var(--annotation-color);
+    border-bottom: 2px solid var(--annotation-color); border-radius: 0 0 3px 0;
+    cursor: nwse-resize; touch-action: none;
+  }
   .annotation-title-input {
     width: 100%; min-width: 0; padding: 2px 0; border: 0; outline: 0;
     background: transparent; color: var(--annotation-color); font: inherit;

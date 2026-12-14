@@ -207,7 +207,10 @@ test('stores Blueprint comments and regions per graph and validates annotation u
   assert.equal(updateGraphAnnotation(commentId, {
     title: 'Connection flow',
     text: 'Explains the player connection sequence.',
+    x: 180,
+    y: 300,
     width: 10,
+    height: 12,
     color: 'invalid'
   }), true);
 
@@ -215,7 +218,10 @@ test('stores Blueprint comments and regions per graph and validates annotation u
   comment = updatedProject.eventGraph.annotations.find((annotation) => annotation.id === commentId);
   assert.equal(comment.title, 'Connection flow');
   assert.equal(comment.text, 'Explains the player connection sequence.');
+  assert.equal(comment.x, 180);
+  assert.equal(comment.y, 300);
   assert.equal(comment.width, 120, 'Минимальная ширина должна быть ограничена');
+  assert.equal(comment.height, 80, 'Минимальная высота должна быть ограничена');
   assert.equal(comment.color, '#64748b', 'Некорректный цвет должен быть нормализован');
 
   if (sourceProject.functions[0]) {
