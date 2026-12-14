@@ -57,7 +57,18 @@ fn compile_visual_project_uncached(json: &str) -> Result<PawnGeneratedSource, St
         },
     );
 
-    let mut generated = PawnSourceGenerator::generate(&optimized_ir, &lowered.source_map)
+    // SourceMap исходного Lowering содержит и узлы, исключённые CFG DCE.
+    // Для Backend создаём согласованную карту только оставшихся Operations,
+    // сохраняя исходную карту Lowering неизменной для diagnostics/navigation.
+    let retained_operation_ids = optimized_ir
+        .graphs
+        .iter()
+        .flat_map(|graph| graph.operations.iter().map(|operation| operation.id.clone()))
+        .collect::<Vec<_>>();
+    let mut optimized_source_map = lowered.source_map.clone();
+    optimized_source_map.retain_operations(&retained_operation_ids);
+
+    let mut generated = PawnSourceGenerator::generate(&optimized_ir, &optimized_source_map)
         .map_err(format_backend_diagnostics)?;
 
     // DCE удаляет недостижимые CFG-блоки из генерации, но предупреждения
