@@ -12,6 +12,8 @@ use super::optimization::OptimizationReport;
 
 const MAX_CACHE_ENTRIES: usize = 16;
 const MAX_CACHE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_UNIT_CACHE_ENTRIES: usize = 256;
+const MAX_UNIT_CACHE_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 struct CacheEntry {
@@ -21,10 +23,20 @@ struct CacheEntry {
     weight: usize,
 }
 
+#[derive(Debug, Clone)]
+struct UnitCacheEntry {
+    unit_id: String,
+    fingerprint: String,
+    generated: PawnGeneratedSource,
+    weight: usize,
+}
+
 #[derive(Debug, Default)]
 struct CacheState {
     entries: VecDeque<CacheEntry>,
     total_bytes: usize,
+    unit_entries: VecDeque<UnitCacheEntry>,
+    unit_total_bytes: usize,
 }
 
 static COMPILER_CACHE: OnceLock<Mutex<CacheState>> = OnceLock::new();
@@ -85,6 +97,54 @@ pub(super) fn cache_get_semantic(semantic_fingerprint: &str) -> Option<PawnGener
     state.entries.push_front(entry);
     Some(output)
 }
+
+
+/// Возвращает unit по составному ключу и обновляет LRU-позицию.
+pub(super) fn cache_get_unit(unit_id: &str, fingerprint: &str) -> Option<PawnGeneratedSource> {
+    let mut state = cache_state().lock().ok()?;
+    let index = state.unit_entries.iter().position(|entry| {
+        entry.unit_id == unit_id && entry.fingerprint == fingerprint
+    })?;
+    let entry = state.unit_entries.remove(index)?;
+    let generated = entry.generated.clone();
+    state.unit_entries.push_front(entry);
+    Some(generated)
+}
+
+/// Сохраняет unit в отдельном LRU с ограничением памяти и числа записей.
+pub(super) fn cache_insert_unit(
+    unit_id: &str,
+    fingerprint: &str,
+    generated: PawnGeneratedSource,
+) {
+    let weight = serde_json::to_vec(&generated)
+        .map_or(usize::MAX, |serialized| serialized.len());
+    if weight > MAX_UNIT_CACHE_BYTES {
+        return;
+    }
+    let Ok(mut state) = cache_state().lock() else { return; };
+    if let Some(index) = state.unit_entries.iter().position(|entry| {
+        entry.unit_id == unit_id && entry.fingerprint == fingerprint
+    }) {
+        if let Some(previous) = state.unit_entries.remove(index) {
+            state.unit_total_bytes = state.unit_total_bytes.saturating_sub(previous.weight);
+        }
+    }
+    state.unit_total_bytes = state.unit_total_bytes.saturating_add(weight);
+    state.unit_entries.push_front(UnitCacheEntry {
+        unit_id: unit_id.to_string(),
+        fingerprint: fingerprint.to_string(),
+        generated,
+        weight,
+    });
+    while state.unit_entries.len() > MAX_UNIT_CACHE_ENTRIES
+        || state.unit_total_bytes > MAX_UNIT_CACHE_BYTES
+    {
+        let Some(oldest) = state.unit_entries.pop_back() else { break; };
+        state.unit_total_bytes = state.unit_total_bytes.saturating_sub(oldest.weight);
+    }
+}
+
 
 /// Сохраняет небольшой успешный результат в пределах общего memory budget.
 pub(super) fn cache_insert(
@@ -150,6 +210,34 @@ mod tests {
             *state = CacheState::default();
         }
     }
+
+
+    #[test]
+    fn unit_cache_uses_unit_id_and_fingerprint_as_composite_key() {
+        let _guard = TEST_LOCK.get_or_init(|| Mutex::new(())).lock().expect("Test lock");
+        reset_cache();
+        let output = generated("stock CalculateScore() {}");
+        cache_insert_unit("function:a", "fp-1", output.clone());
+        assert_eq!(cache_get_unit("function:a", "fp-1"), Some(output));
+        assert_eq!(cache_get_unit("function:b", "fp-1"), None);
+        assert_eq!(cache_get_unit("function:a", "fp-2"), None);
+    }
+
+    #[test]
+    fn unit_cache_replaces_matching_key_without_removing_other_units() {
+        let _guard = TEST_LOCK.get_or_init(|| Mutex::new(())).lock().expect("Test lock");
+        reset_cache();
+        cache_insert_unit("function:a", "fp-a", generated("old"));
+        cache_insert_unit("function:a", "fp-a", generated("new"));
+        cache_insert_unit("function:b", "fp-b", generated("other"));
+        assert_eq!(cache_get_unit("function:a", "fp-a"), Some(generated("new")));
+        assert_eq!(cache_get_unit("function:b", "fp-b"), Some(generated("other")));
+        let state = cache_state().lock().expect("Cache lock");
+        assert_eq!(state.unit_entries.iter().filter(|entry|
+            entry.unit_id == "function:a" && entry.fingerprint == "fp-a"
+        ).count(), 1);
+    }
+
 
     #[test]
     fn cache_returns_only_exact_input_matches() {
