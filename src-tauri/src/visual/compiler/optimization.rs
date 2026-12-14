@@ -287,14 +287,11 @@ pub fn run_optimization_passes(ir: &mut VisualIr) -> OptimizationReport {
             }
         }
 
-        // После свёртки Data Expressions упрощаем только те Branch,
-        // у которых выбранный Exec Output действительно подключён.
+        // После свёртки Data Expressions оставляем Branch Terminator,
+        // но удаляем невыбранную ветку и её Execution Edge.
         //
-        // Вместе с Terminator удаляем невыбранное Execution Edge:
-        // CFG и список рёбер должны описывать одну и ту же исполняемую ветку.
-        // Operation ID и SourceMap не меняются.
-        let mut simplified_edges = HashMap::<String, String>::new();
-
+        // Это сохраняет Condition для IR Validation и SourceMap, а CFG
+        // больше не содержит путь, который не может быть выполнен.
         for block in &mut graph.control_flow.blocks {
             let replacement = match &block.terminator {
                 IrTerminator::Branch {
@@ -304,44 +301,39 @@ pub fn run_optimization_passes(ir: &mut VisualIr) -> OptimizationReport {
                 } => resolve_constant_operand(condition, &constants)
                     .filter(|(data_type, _)| *data_type == IrType::Boolean)
                     .and_then(|(_, value)| parse_boolean(&value))
-                    .and_then(|condition| {
-                        let (target, selected_pin, rejected_pin) = if condition {
-                            (then_target.clone(), "true", "false")
+                    .and_then(|condition_value| {
+                        let (selected, rejected_pin) = if condition_value {
+                            (then_target.clone(), "false")
                         } else {
-                            (else_target.clone(), "false", "true")
+                            (else_target.clone(), "true")
                         };
-
-                        target.map(|target| (target, selected_pin, rejected_pin))
+                        selected.map(|target| (condition.clone(), target, rejected_pin))
                     }),
                 _ => None,
             };
 
-            if let Some((target, selected_pin, rejected_pin)) = replacement {
-                simplified_edges.insert(block.id.node_id.clone(), selected_pin.to_string());
-                block.terminator = IrTerminator::Jump { target };
-                report.simplified_branches =
-                    report.simplified_branches.saturating_add(1);
+            if let Some((condition, selected_target, rejected_pin)) = replacement {
+                let selected_is_true = selected_target.source_pin_id.eq_ignore_ascii_case("true");
+                block.terminator = IrTerminator::Branch {
+                    condition,
+                    then_target: if selected_is_true {
+                        Some(selected_target)
+                    } else {
+                        None
+                    },
+                    else_target: if selected_is_true {
+                        None
+                    } else {
+                        Some(selected_target)
+                    },
+                };
 
-                // Удаляем только невыбранное ребро текущего Branch.
-                // Остальные рёбра графа остаются нетронутыми.
+                // Удаляем только невыбранное Execution Edge.
                 graph.edges.retain(|edge| {
                     edge.from_node != block.id.node_id || edge.from_pin != rejected_pin
                 });
-            }
-        }
-
-        // Защита от случайного рассогласования при изменении алгоритма:
-        // выбранный Exec Pin должен иметь ровно одно исходящее ребро.
-        for (node_id, selected_pin) in simplified_edges {
-            let selected_edges = graph.edges.iter().filter(|edge| {
-                edge.from_node == node_id && edge.from_pin == selected_pin
-                    && edge.kind == super::ir::IrEdgeKind::Execution
-            }).count();
-
-            if selected_edges != 1 {
-                // Не оставляем некорректный частично оптимизированный CFG:
-                // следующий IR Validation вернёт диагностическую ошибку.
-                continue;
+                report.simplified_branches =
+                    report.simplified_branches.saturating_add(1);
             }
         }
     }
