@@ -262,6 +262,98 @@ impl PawnSourceGenerator {
         Ok(units)
     }
 
+    /// Генерирует только одну backend unit, не вызывая emitter-ы остальных графов.
+    ///
+    /// Полный IR остаётся доступен emitter-у для проверки сигнатур и вызовов,
+    /// но код и SourceMap создаются исключительно для запрошенной единицы.
+    pub fn generate_unit(
+        ir: &VisualIr,
+        source_map: &SourceMap,
+        unit_id: &str,
+    ) -> Result<PawnBackendCompilationUnit, Vec<Diagnostic>> {
+        super::validate_backend_input(ir, source_map)?;
+
+        match unit_id {
+            "project:shared" => {
+                let mut writer = PawnWriter::new();
+                Self::emit_header(&mut writer)?;
+                Self::emit_global_variables(ir, &mut writer)?;
+                Ok(PawnBackendCompilationUnit {
+                    id: unit_id.to_string(),
+                    kind: PawnBackendCompilationUnitKind::Shared,
+                    generated: writer.finish(),
+                })
+            }
+            "eventGraph" => {
+                let event_graph = ir.graphs.iter()
+                    .find(|graph| matches!(&graph.kind, IrGraphKind::Event))
+                    .ok_or_else(|| vec![super::backend_diagnostic(
+                        "VISUAL_BACKEND_EVENT_GRAPH_NOT_FOUND",
+                        "Visual IR не содержит Event Graph",
+                    ).with_graph_context("VisualProject".to_string(), None)])?;
+                let mut writer = PawnWriter::new();
+                if !ir.functions.is_empty() {
+                    writer.push_blank_line();
+                }
+                let graph_source_map = Self::source_map_for_graph(source_map, Some(event_graph));
+                let has_callbacks = event_graph.operations.iter()
+                    .any(|operation| matches!(&operation.opcode, IrOpcode::Event { .. }));
+                let has_init = event_graph.operations.iter().any(|operation| {
+                    matches!(&operation.opcode, IrOpcode::Event { kind } if kind == "event_init")
+                });
+                PawnEventCallbackEmitter::emit(ir, &graph_source_map, &mut writer)?;
+                if !has_init {
+                    if has_callbacks {
+                        writer.push_blank_line();
+                    }
+                    Self::emit_default_game_mode_init(&mut writer);
+                }
+                Ok(PawnBackendCompilationUnit {
+                    id: unit_id.to_string(),
+                    kind: PawnBackendCompilationUnitKind::Event,
+                    generated: writer.finish(),
+                })
+            }
+            "project:entry-point" => {
+                let mut writer = PawnWriter::new();
+                Self::emit_entry_point(&mut writer);
+                Ok(PawnBackendCompilationUnit {
+                    id: unit_id.to_string(),
+                    kind: PawnBackendCompilationUnitKind::EntryPoint,
+                    generated: writer.finish(),
+                })
+            }
+            _ if unit_id.starts_with("function:") => {
+                let function_id = unit_id.strip_prefix("function:").unwrap_or_default();
+                let Some((index, function)) = ir.functions.iter().enumerate()
+                    .find(|(_, function)| function.id == function_id) else {
+                    return Err(vec![super::backend_diagnostic(
+                        "VISUAL_BACKEND_FUNCTION_UNIT_NOT_FOUND",
+                        format!("Function Graph '{}' отсутствует в Visual IR", unit_id),
+                    ).with_graph_context(unit_id.to_string(), None)]);
+                };
+                let graph = ir.graphs.iter().find(|graph| graph.id == unit_id);
+                let graph_source_map = Self::source_map_for_graph(source_map, graph);
+                let mut writer = PawnWriter::new();
+                if index > 0 {
+                    writer.push_blank_line();
+                }
+                PawnFunctionModuleEmitter::emit_function(
+                    ir, function, &graph_source_map, &mut writer,
+                )?;
+                Ok(PawnBackendCompilationUnit {
+                    id: unit_id.to_string(),
+                    kind: PawnBackendCompilationUnitKind::Function,
+                    generated: writer.finish(),
+                })
+            }
+            _ => Err(vec![super::backend_diagnostic(
+                "VISUAL_BACKEND_UNKNOWN_COMPILATION_UNIT",
+                format!("Неизвестная backend compilation unit '{}'", unit_id),
+            ).with_graph_context("VisualProject".to_string(), None)]),
+        }
+    }
+
     /// Собирает единицы в единый Pawn source с глобальными SourceMap координатами.
     pub fn assemble_units(
         units: &[PawnBackendCompilationUnit],
@@ -469,6 +561,24 @@ mod tests {
         assert_eq!(units.len(), lowered.ir.functions.len() + 3);
         assert_eq!(units.first().map(|unit| unit.id.as_str()), Some("project:shared"));
         assert_eq!(units.last().map(|unit| unit.id.as_str()), Some("project:entry-point"));
+    }
+
+    #[test]
+    fn generating_each_backend_unit_independently_matches_bulk_generation() {
+        let lowered = lower_visual_project_json(FIXTURE)
+            .expect("Fixture должен успешно преобразовываться в IR");
+        let bulk = PawnSourceGenerator::generate_units(&lowered.ir, &lowered.source_map)
+            .expect("Bulk units должны генерироваться");
+        let individual = bulk.iter().map(|unit| {
+            PawnSourceGenerator::generate_unit(&lowered.ir, &lowered.source_map, &unit.id)
+                .expect("Каждая unit должна генерироваться отдельно")
+        }).collect::<Vec<_>>();
+        assert_eq!(individual, bulk);
+        assert_eq!(
+            PawnSourceGenerator::assemble_units(&individual),
+            PawnSourceGenerator::generate(&lowered.ir, &lowered.source_map)
+                .expect("Full source должен генерироваться")
+        );
     }
 
     #[test]
