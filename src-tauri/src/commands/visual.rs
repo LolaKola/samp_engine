@@ -5,11 +5,7 @@ use tauri::AppHandle;
 use tauri_plugin_dialog::DialogExt;
 
 use crate::codegen_rs;
-
-use crate::visual::compiler::backend::{PawnGeneratedSource, PawnSourceGenerator};
-
-use crate::visual::compiler::lowering::lower_visual_project_json;
-
+use crate::visual::compiler::pipeline::compile_visual_project_json;
 use crate::visual::validator::{
     validate_visual_graph_content, validate_visual_graph_target, MAX_VISUAL_GRAPH_BYTES,
 };
@@ -119,64 +115,26 @@ pub async fn write_external_graph(
     Ok(true)
 }
 
-/// Генерирует Pawn-код из JSON визуального проекта.
+/// Совместимая команда старого Codegen.
+///
+/// Production Frontend использует generate_pawn_with_source_map_from_json.
 #[tauri::command]
 pub fn generate_pawn_from_json(json: String) -> Result<String, String> {
     codegen_rs::generate_from_json(&json)
 }
 
-/// Генерирует Pawn Source через новый Rust Visual Compiler.
+/// Production-команда Rust Visual Compiler.
 ///
-/// Возвращает:
-/// - code: полный Pawn Source;
-/// - sourceMap: диапазоны Generated Pawn -> Visual Nodes.
-///
-/// Старая generate_pawn_from_json остаётся без изменений.
-/// Это отдельная команда для постепенной миграции фронтенда.
+/// Вся последовательность компиляции находится в compiler::pipeline,
+/// поэтому Tauri adapter не дублирует lowering и Backend diagnostics.
 #[tauri::command]
 pub fn generate_pawn_with_source_map_from_json(
     json: String,
 ) -> Result<PawnGeneratedSource, String> {
-    // ------------------------------------------------------------------------
-    // LOWERING
-    // ------------------------------------------------------------------------
-
-    let lowered = lower_visual_project_json(&json)?;
-
-    // ------------------------------------------------------------------------
-    // PAWN SOURCE GENERATION
-    // ------------------------------------------------------------------------
-
-    PawnSourceGenerator::generate(&lowered.ir, &lowered.source_map).map_err(|diagnostics| {
-        diagnostics
-            .into_iter()
-            .map(|diagnostic| {
-                let context = match (
-                    diagnostic.graph_id.as_deref(),
-                    diagnostic.node_id.as_deref(),
-                ) {
-                    (Some(graph_id), Some(node_id)) => {
-                        format!(" [graph={}, node={}]", graph_id, node_id)
-                    }
-
-                    (Some(graph_id), None) => {
-                        format!(" [graph={}]", graph_id)
-                    }
-
-                    _ => String::new(),
-                };
-
-                format!(
-                    "[{}]{}: {}",
-                    diagnostic.code.as_str(),
-                    context,
-                    diagnostic.message
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    })
+    compile_visual_project_json(&json)
 }
+
+use crate::visual::compiler::backend::PawnGeneratedSource;
 
 // ============================================================================
 // RUST VISUAL CODEGEN COMMAND TESTS
