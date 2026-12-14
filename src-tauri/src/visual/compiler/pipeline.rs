@@ -127,6 +127,31 @@ mod tests {
         include_str!("../../../../tests/fixtures/visual-codegen-integration.json");
 
     #[test]
+    fn production_pipeline_uses_registered_compiler_passes_in_stable_order() {
+        let lowered = super::super::lowering::lower_visual_project_json(FIXTURE)
+            .expect("Fixture должен успешно преобразовываться в IR");
+
+        let report = run_compiler_passes(&lowered.ir);
+
+        assert_eq!(
+            report.pass_executions.iter().map(|pass| pass.name.as_str()).collect::<Vec<_>>(),
+            vec!["control-flow-analysis", "ir-metrics"]
+        );
+        assert_eq!(
+            report.pass_executions[0].graphs_processed,
+            lowered.ir.graphs.len()
+        );
+        assert_eq!(
+            report.total_operations,
+            lowered.ir.graphs.iter().map(|graph| graph.operations.len()).sum()
+        );
+        assert_eq!(
+            report.total_blocks,
+            lowered.ir.graphs.iter().map(|graph| graph.control_flow.blocks.len()).sum()
+        );
+    }
+
+    #[test]
     fn production_pipeline_generates_pawn_and_source_map() {
         let generated = compile_visual_project_json(FIXTURE)
             .expect("Корректный VisualProject должен пройти Rust Compiler Pipeline");

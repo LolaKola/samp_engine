@@ -41,6 +41,7 @@ pub struct GraphPassReport {
 pub struct CompilerPassReport {
     pub graphs: Vec<GraphPassReport>,
     pub diagnostics: Vec<IrAnalysisDiagnostic>,
+    pub pass_executions: Vec<CompilerPassExecution>,
     pub total_operations: usize,
     pub total_expressions: usize,
     pub total_blocks: usize,
@@ -182,54 +183,187 @@ pub fn analyze_control_flow(cfg: &IrControlFlowGraph) -> ControlFlowAnalysis {
     }
 }
 
-/// Выполняет зарегистрированный набор read-only анализов для всего Visual IR.
-pub fn run_compiler_passes(ir: &VisualIr) -> CompilerPassReport {
-    let mut report = CompilerPassReport::default();
-
-    for graph in &ir.graphs {
-        let graph_report = analyze_graph(graph);
-
-        report.total_operations = report
-            .total_operations
-            .saturating_add(graph_report.operation_count);
-        report.total_expressions = report
-            .total_expressions
-            .saturating_add(graph_report.expression_count);
-        report.total_blocks = report
-            .total_blocks
-            .saturating_add(graph_report.block_count);
-        report.total_unreachable_blocks = report
-            .total_unreachable_blocks
-            .saturating_add(graph_report.control_flow.unreachable_blocks.len());
-        report
-            .diagnostics
-            .extend(graph_report.control_flow.diagnostics.iter().cloned());
-        report.graphs.push(graph_report);
-    }
-
-    report
+/// Сводка выполнения одного зарегистрированного Compiler Pass.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CompilerPassExecution {
+    pub name: String,
+    pub graphs_processed: usize,
+    pub diagnostics_count: usize,
+    pub unreachable_blocks: usize,
 }
 
-fn analyze_graph(graph: &IrGraph) -> GraphPassReport {
-    let control_flow = analyze_control_flow(&graph.control_flow);
+/// Результат одного прохода над отдельным графом.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct GraphPassContribution {
+    operation_count: usize,
+    expression_count: usize,
+    block_count: usize,
+    execution_edge_count: usize,
+    data_edge_count: usize,
+    control_flow: ControlFlowAnalysis,
+}
 
-    GraphPassReport {
-        graph_id: graph.id.clone(),
-        operation_count: graph.operations.len(),
-        expression_count: graph.expressions.expressions.len(),
-        block_count: graph.control_flow.blocks.len(),
-        execution_edge_count: graph
-            .edges
-            .iter()
-            .filter(|edge| edge.kind == IrEdgeKind::Execution)
-            .count(),
-        data_edge_count: graph
-            .edges
-            .iter()
-            .filter(|edge| edge.kind == IrEdgeKind::Data)
-            .count(),
-        control_flow,
+/// Контракт зарегистрированного прохода компилятора.
+/// Pass получает неизменяемый IR и не может менять SourceMap.
+trait CompilerPass: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn run(&self, graph: &IrGraph) -> GraphPassContribution;
+}
+
+/// CFG Pass: достижимость, отсутствующие ссылки и повторные Entry/Blocks.
+struct ControlFlowPass;
+
+impl CompilerPass for ControlFlowPass {
+    fn name(&self) -> &'static str {
+        "control-flow-analysis"
     }
+
+    fn run(&self, graph: &IrGraph) -> GraphPassContribution {
+        GraphPassContribution {
+            control_flow: analyze_control_flow(&graph.control_flow),
+            ..GraphPassContribution::default()
+        }
+    }
+}
+
+/// Metrics Pass: собирает размеры IR и разделяет Exec/Data рёбра.
+struct IrMetricsPass;
+
+impl CompilerPass for IrMetricsPass {
+    fn name(&self) -> &'static str {
+        "ir-metrics"
+    }
+
+    fn run(&self, graph: &IrGraph) -> GraphPassContribution {
+        GraphPassContribution {
+            operation_count: graph.operations.len(),
+            expression_count: graph.expressions.expressions.len(),
+            block_count: graph.control_flow.blocks.len(),
+            execution_edge_count: graph
+                .edges
+                .iter()
+                .filter(|edge| edge.kind == IrEdgeKind::Execution)
+                .count(),
+            data_edge_count: graph
+                .edges
+                .iter()
+                .filter(|edge| edge.kind == IrEdgeKind::Data)
+                .count(),
+            ..GraphPassContribution::default()
+        }
+    }
+}
+
+/// Реестр проходов Visual Compiler.
+/// Порядок регистрации является детерминированным контрактом компилятора.
+pub struct CompilerPassManager {
+    passes: Vec<Box<dyn CompilerPass>>,
+}
+
+impl Default for CompilerPassManager {
+    fn default() -> Self {
+        Self {
+            passes: vec![Box::new(ControlFlowPass), Box::new(IrMetricsPass)],
+        }
+    }
+}
+
+impl CompilerPassManager {
+    /// Выполняет зарегистрированные проходы и объединяет их отчёты.
+    pub fn run(&self, ir: &VisualIr) -> CompilerPassReport {
+        let mut report = CompilerPassReport::default();
+
+        for pass in &self.passes {
+            let mut execution = CompilerPassExecution {
+                name: pass.name().to_string(),
+                ..CompilerPassExecution::default()
+            };
+
+            for graph in &ir.graphs {
+                let contribution = pass.run(graph);
+                execution.graphs_processed =
+                    execution.graphs_processed.saturating_add(1);
+                execution.diagnostics_count = execution
+                    .diagnostics_count
+                    .saturating_add(contribution.control_flow.diagnostics.len());
+                execution.unreachable_blocks = execution
+                    .unreachable_blocks
+                    .saturating_add(contribution.control_flow.unreachable_blocks.len());
+
+                let graph_report = if let Some(existing) =
+                    report.graphs.iter_mut().find(|item| item.graph_id == graph.id)
+                {
+                    existing
+                } else {
+                    report.graphs.push(GraphPassReport {
+                        graph_id: graph.id.clone(),
+                        ..GraphPassReport::default()
+                    });
+                    let Some(existing) = report.graphs.last_mut() else {
+                        continue;
+                    };
+                    existing
+                };
+
+                graph_report.operation_count = graph_report
+                    .operation_count
+                    .saturating_add(contribution.operation_count);
+                graph_report.expression_count = graph_report
+                    .expression_count
+                    .saturating_add(contribution.expression_count);
+                graph_report.block_count = graph_report
+                    .block_count
+                    .saturating_add(contribution.block_count);
+                graph_report.execution_edge_count = graph_report
+                    .execution_edge_count
+                    .saturating_add(contribution.execution_edge_count);
+                graph_report.data_edge_count = graph_report
+                    .data_edge_count
+                    .saturating_add(contribution.data_edge_count);
+                graph_report.control_flow.reachable_blocks = graph_report
+                    .control_flow
+                    .reachable_blocks
+                    .max(contribution.control_flow.reachable_blocks);
+                graph_report
+                    .control_flow
+                    .unreachable_blocks
+                    .extend(contribution.control_flow.unreachable_blocks);
+                graph_report
+                    .control_flow
+                    .diagnostics
+                    .extend(contribution.control_flow.diagnostics);
+            }
+
+            report.pass_executions.push(execution);
+        }
+
+        for graph_report in &mut report.graphs {
+            graph_report.control_flow.unreachable_blocks.sort();
+            graph_report.control_flow.unreachable_blocks.dedup();
+            report.total_operations = report
+                .total_operations
+                .saturating_add(graph_report.operation_count);
+            report.total_expressions = report
+                .total_expressions
+                .saturating_add(graph_report.expression_count);
+            report.total_blocks = report
+                .total_blocks
+                .saturating_add(graph_report.block_count);
+            report.total_unreachable_blocks = report
+                .total_unreachable_blocks
+                .saturating_add(graph_report.control_flow.unreachable_blocks.len());
+            report
+                .diagnostics
+                .extend(graph_report.control_flow.diagnostics.iter().cloned());
+        }
+
+        report
+    }
+}
+
+/// Совместимая точка входа для production pipeline и существующих клиентов.
+pub fn run_compiler_passes(ir: &VisualIr) -> CompilerPassReport {
+    CompilerPassManager::default().run(ir)
 }
 
 #[cfg(test)]
