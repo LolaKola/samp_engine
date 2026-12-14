@@ -191,6 +191,50 @@ pub fn compilation_fingerprint(json: &str) -> Result<String, String> {
     fingerprint(&cache_contract)
 }
 
+
+/// Строит fingerprints независимых backend units с учётом общего контракта проекта.
+pub fn compilation_unit_fingerprints(json: &str) -> Result<BTreeMap<String, String>, String> {
+    let snapshot = build_snapshot(json)?;
+    let shared_contract = serde_json::json!({
+        "generatorVersion": 1,
+        "sourceMapVersion": 2,
+        "fingerprintVersion": GRAPH_FINGERPRINT_VERSION,
+        "metadata": snapshot.metadata_fingerprint,
+        "globals": snapshot.globals_fingerprint,
+    });
+    let shared_fingerprint = fingerprint(&shared_contract)?;
+    let mut result = BTreeMap::new();
+    result.insert("project:shared".to_string(), shared_fingerprint.clone());
+
+    for (graph_id, record) in &snapshot.graphs {
+        let dependencies = record.dependencies.iter()
+            .map(|dependency| {
+                let dependency_fingerprint = snapshot.graphs.get(dependency)
+                    .map(|record| record.fingerprint.as_str())
+                    .unwrap_or("missing-dependency");
+                (dependency.clone(), dependency_fingerprint)
+            })
+            .collect::<BTreeMap<_, _>>();
+        let contract = serde_json::json!({
+            "shared": shared_fingerprint,
+            "graphId": graph_id,
+            "graph": record.fingerprint,
+            "dependencies": dependencies,
+        });
+        result.insert(graph_id.clone(), fingerprint(&contract)?);
+    }
+
+    result.insert("project:entry-point".to_string(), fingerprint(&serde_json::json!({
+        "generatorVersion": 1,
+        "sourceMapVersion": 2,
+        "fingerprintVersion": GRAPH_FINGERPRINT_VERSION,
+        "unit": "pawn-entry-point",
+        "shared": shared_fingerprint,
+    }))?);
+    Ok(result)
+}
+
+
 fn build_snapshot(json: &str) -> Result<ProjectSnapshot, String> {
     // Полная валидация защищает fingerprint от некорректной или неполной модели.
     lower_visual_project_json(json)?;
@@ -420,6 +464,42 @@ mod tests {
             "Изменение Pawn semantics должно инвалидировать backend cache"
         );
     }
+
+
+    #[test]
+    fn compilation_unit_fingerprints_cover_units_and_are_deterministic() {
+        let first = super::compilation_unit_fingerprints(FIXTURE).expect("Fingerprints");
+        assert!(first.contains_key("project:shared"));
+        assert!(first.contains_key("eventGraph"));
+        assert!(first.contains_key("function:fn_calculate_score"));
+        assert!(first.contains_key("project:entry-point"));
+        assert_eq!(first, super::compilation_unit_fingerprints(FIXTURE).expect("Repeat"));
+    }
+
+    #[test]
+    fn compilation_unit_fingerprints_invalidate_changed_graph_and_callers() {
+        let mut current = project();
+        current["functions"][0]["nodes"][2]["pinValues"]["return_true_result"] =
+            Value::String("101".to_string());
+        let before = super::compilation_unit_fingerprints(FIXTURE).expect("Before");
+        let after = super::compilation_unit_fingerprints(&json(&current)).expect("After");
+        assert_ne!(before["function:fn_calculate_score"], after["function:fn_calculate_score"]);
+        assert_ne!(before["eventGraph"], after["eventGraph"]);
+        assert_eq!(before["project:shared"], after["project:shared"]);
+        assert_eq!(before["project:entry-point"], after["project:entry-point"]);
+    }
+
+    #[test]
+    fn compilation_unit_fingerprints_ignore_layout_changes() {
+        let mut current = project();
+        current["functions"][0]["nodes"][0]["x"] = serde_json::json!(1234.0);
+        current["functions"][0]["nodes"][0]["y"] = serde_json::json!(567.0);
+        assert_eq!(
+            super::compilation_unit_fingerprints(FIXTURE).expect("Before"),
+            super::compilation_unit_fingerprints(&json(&current)).expect("After")
+        );
+    }
+
 
     #[test]
     fn invalid_project_is_never_fingerprinted() {
