@@ -42,12 +42,12 @@
 </script>
 
     <svg class="wires">
-      {#each graph.connections as connection (connection.id)}
-        {@const from = graph.nodes.find(
+      {#each connections as connection (connection.id)}
+        {@const from = nodes.find(
           (node) => node.id === connection.fromNode
         )}
 
-        {@const to = graph.nodes.find(
+        {@const to = nodes.find(
           (node) => node.id === connection.toNode
         )}
 
@@ -67,31 +67,31 @@
           <path
             data-connection-id={connection.id}
             d={path}
-            stroke={PIN_COLORS[fromPin.type]}
+            stroke={pinColors[fromPin.type]}
             stroke-width={
               (
-                $appSettings.blueprintWires.thickness +
+                thickness +
                 (fromPin.type === 'exec' ? 0.5 : 0)
-              ) / Math.max(cam.zoom, 0.25)
+              ) / Math.max(zoom, 0.25)
             }
             stroke-linecap="round"
             stroke-linejoin="round"
             fill="none"
-            opacity={$appSettings.blueprintWires.opacity}
+            opacity={opacity}
           />
         {/if}
       {/each}
 
       {#if linkPreview}
         <path
-          d={buildWirePath(
+          d={buildPath(
             linkPreview.a,
             linkPreview.b
           )}
           stroke={linkPreview.color}
           stroke-width={
-            $appSettings.blueprintWires.thickness /
-            Math.max(cam.zoom, 0.25)
+            thickness /
+            Math.max(zoom, 0.25)
           }
           stroke-linecap="round"
           stroke-linejoin="round"
@@ -101,6 +101,7 @@
         />
       {/if}
 
+    </svg>
 
 <style>
   .wires {

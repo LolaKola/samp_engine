@@ -35,7 +35,7 @@
       class="layout-action"
       onpointerdown={(event) => event.stopPropagation()}
       onclick={onAutoArrange}
-      disabled={graph.nodes.length < 2}
+      disabled={nodeCount < 2}
       title="Автоматически упорядочить узлы — Ctrl+Shift+L"
     >
       <LayoutGrid
@@ -65,7 +65,7 @@
       class="assistant-action"
       onpointerdown={(event) => event.stopPropagation()}
       onclick={onDuplicateConnections}
-      disabled={$selectedNodeIds.size < 2}
+      disabled={selectedNodeCount < 2}
       title="Копировать входящие связи первого выделенного узла на остальные однотипные узлы"
     >
       Копировать связи
