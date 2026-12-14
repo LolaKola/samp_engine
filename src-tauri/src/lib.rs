@@ -148,6 +148,7 @@ pub fn run() {
             commands::server::get_server_status,
             commands::server::get_server_metrics,
             commands::server::get_server_log,
+            commands::visual::analyze_visual_incremental_changes,
             commands::visual::generate_pawn_from_json,
             commands::visual::generate_pawn_with_source_map_from_json,
             commands::app::open_path_native,

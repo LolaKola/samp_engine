@@ -1,0 +1,319 @@
+//! Анализ инкрементальной компиляции Visual Graph.
+//!
+//! Модуль строит стабильные fingerprints графов и транзитивно инвалидирует
+//! вызывающие графы при изменении Function Graph. Он пока не пропускает
+//! Backend units: production pipeline использует план как безопасную основу,
+//! а полная генерация остаётся fallback до появления изолированных backend units.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::lowering::lower_visual_project_json;
+
+/// Версия алгоритма fingerprint. Изменение алгоритма должно инвалидировать старые кэши.
+pub const GRAPH_FINGERPRINT_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IncrementalCompilationPlan {
+    pub fingerprint_version: u32,
+    pub reused_graphs: Vec<String>,
+    pub recompiled_graphs: Vec<String>,
+    pub added_graphs: Vec<String>,
+    pub removed_graphs: Vec<String>,
+    pub dependency_invalidated_graphs: Vec<String>,
+    pub full_rebuild_reason: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct GraphRecord {
+    fingerprint: String,
+    dependencies: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone)]
+struct ProjectSnapshot {
+    metadata_fingerprint: String,
+    globals_fingerprint: String,
+    graphs: BTreeMap<String, GraphRecord>,
+}
+
+/// Строит план по двум состояниям проекта. Оба документа проходят полный
+/// production lowering/validation до анализа fingerprint.
+pub fn analyze_incremental_changes(
+    previous_json: &str,
+    current_json: &str,
+) -> Result<IncrementalCompilationPlan, String> {
+    let previous = build_snapshot(previous_json)?;
+    let current = build_snapshot(current_json)?;
+
+    let mut added = BTreeSet::new();
+    let mut removed = BTreeSet::new();
+    let mut changed = BTreeSet::new();
+
+    for (graph_id, record) in &current.graphs {
+        match previous.graphs.get(graph_id) {
+            None => {
+                added.insert(graph_id.clone());
+            }
+            Some(old) if old.fingerprint != record.fingerprint => {
+                changed.insert(graph_id.clone());
+            }
+            Some(_) => {}
+        }
+    }
+
+    for graph_id in previous.graphs.keys() {
+        if !current.graphs.contains_key(graph_id) {
+            removed.insert(graph_id.clone());
+        }
+    }
+
+    let metadata_changed =
+        previous.metadata_fingerprint != current.metadata_fingerprint;
+    let globals_changed = previous.globals_fingerprint != current.globals_fingerprint;
+
+    let full_rebuild_reason = if metadata_changed {
+        Some("Изменились версия или идентичность проекта; требуется полная компиляция.".to_string())
+    } else if globals_changed {
+        Some("Изменились глобальные переменные; все графы могут зависеть от них.".to_string())
+    } else {
+        None
+    };
+
+    let mut invalidated = changed.clone();
+    invalidated.extend(added.iter().cloned());
+
+    if full_rebuild_reason.is_some() {
+        invalidated.extend(current.graphs.keys().cloned());
+    } else {
+        // Строим reverse dependency map из обеих ревизий: удалённая функция
+        // тоже должна инвалидировать графы, которые вызывали её до удаления.
+        let mut callers_by_callee: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for (caller_id, record) in previous.graphs.iter().chain(current.graphs.iter()) {
+            for callee_id in &record.dependencies {
+                callers_by_callee
+                    .entry(callee_id.clone())
+                    .or_default()
+                    .insert(caller_id.clone());
+            }
+        }
+
+        let mut queue = VecDeque::from_iter(invalidated.iter().cloned());
+        let mut dependency_invalidated = BTreeSet::new();
+
+        while let Some(changed_graph) = queue.pop_front() {
+            if let Some(callers) = callers_by_callee.get(&changed_graph) {
+                for caller in callers {
+                    if current.graphs.contains_key(caller)
+                        && invalidated.insert(caller.clone())
+                    {
+                        dependency_invalidated.insert(caller.clone());
+                        queue.push_back(caller.clone());
+                    }
+                }
+            }
+        }
+
+        let mut recompiled = invalidated
+            .iter()
+            .filter(|graph_id| current.graphs.contains_key(*graph_id))
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        let reused = current
+            .graphs
+            .keys()
+            .filter(|graph_id| !recompiled.contains(*graph_id))
+            .cloned()
+            .collect::<BTreeSet<_>>();
+
+        return Ok(IncrementalCompilationPlan {
+            fingerprint_version: GRAPH_FINGERPRINT_VERSION,
+            reused_graphs: reused.into_iter().collect(),
+            recompiled_graphs: recompiled.iter().cloned().collect(),
+            added_graphs: added.into_iter().collect(),
+            removed_graphs: removed.into_iter().collect(),
+            dependency_invalidated_graphs: dependency_invalidated.into_iter().collect(),
+            full_rebuild_reason,
+        });
+    }
+
+    let recompiled = invalidated
+        .iter()
+        .filter(|graph_id| current.graphs.contains_key(*graph_id))
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    let reused = current
+        .graphs
+        .keys()
+        .filter(|graph_id| !recompiled.contains(*graph_id))
+        .cloned()
+        .collect::<BTreeSet<_>>();
+
+    Ok(IncrementalCompilationPlan {
+        fingerprint_version: GRAPH_FINGERPRINT_VERSION,
+        reused_graphs: reused.into_iter().collect(),
+        recompiled_graphs: recompiled.into_iter().collect(),
+        added_graphs: added.into_iter().collect(),
+        removed_graphs: removed.into_iter().collect(),
+        dependency_invalidated_graphs: Vec::new(),
+        full_rebuild_reason,
+    })
+}
+
+fn build_snapshot(json: &str) -> Result<ProjectSnapshot, String> {
+    // Полная валидация защищает fingerprint от некорректной или неполной модели.
+    lower_visual_project_json(json)?;
+
+    let document: Value = serde_json::from_str(json)
+        .map_err(|error| format!("Incremental Planner: некорректный JSON: {error}"))?;
+
+    let root = document
+        .as_object()
+        .ok_or_else(|| "Incremental Planner: корень проекта должен быть объектом".to_string())?;
+
+    let metadata = serde_json::json!({
+        "id": root.get("id").cloned().unwrap_or(Value::Null),
+        "version": root.get("version").cloned().unwrap_or(Value::Null),
+        "name": root.get("name").cloned().unwrap_or(Value::Null),
+    });
+    let globals = root.get("globals").cloned().unwrap_or(Value::Null);
+
+    let mut graphs = BTreeMap::new();
+    let event_graph = root
+        .get("eventGraph")
+        .ok_or_else(|| "Incremental Planner: отсутствует eventGraph".to_string())?;
+    graphs.insert(
+        "eventGraph".to_string(),
+        graph_record(event_graph)?,
+    );
+
+    let functions = root
+        .get("functions")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "Incremental Planner: functions должен быть массивом".to_string())?;
+
+    for function in functions {
+        let function_id = function
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "Incremental Planner: у функции отсутствует строковый id".to_string())?;
+        let graph_id = format!("function:{function_id}");
+        if graphs.insert(graph_id.clone(), graph_record(function)?).is_some() {
+            return Err(format!("Incremental Planner: повторный Graph ID '{graph_id}'"));
+        }
+    }
+
+    Ok(ProjectSnapshot {
+        metadata_fingerprint: fingerprint(&metadata)?,
+        globals_fingerprint: fingerprint(&globals)?,
+        graphs,
+    })
+}
+
+fn graph_record(graph: &Value) -> Result<GraphRecord, String> {
+    let fingerprint = fingerprint(graph)?;
+    let nodes = graph
+        .get("nodes")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "Incremental Planner: graph nodes должен быть массивом".to_string())?;
+
+    let dependencies = nodes
+        .iter()
+        .filter_map(|node| node.get("functionId").and_then(Value::as_str))
+        .map(|function_id| format!("function:{function_id}"))
+        .collect();
+
+    Ok(GraphRecord {
+        fingerprint,
+        dependencies,
+    })
+}
+
+/// FNV-1a 64-bit: алгоритм задан явно и не зависит от реализации DefaultHasher.
+fn fingerprint(value: &Value) -> Result<String, String> {
+    let bytes = serde_json::to_vec(value)
+        .map_err(|error| format!("Incremental Planner: сериализация fingerprint: {error}"))?;
+    let hash = bytes.iter().fold(0xcbf29ce484222325u64, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+    });
+    Ok(format!("fnv1a64-v{GRAPH_FINGERPRINT_VERSION}-{hash:016x}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::analyze_incremental_changes;
+
+    const FIXTURE: &str =
+        include_str!("../../../../tests/fixtures/visual-codegen-integration.json");
+
+    fn project() -> serde_json::Value {
+        serde_json::from_str(FIXTURE).expect("Golden VisualProject должен быть корректным")
+    }
+
+    fn json(value: &serde_json::Value) -> String {
+        serde_json::to_string(value).expect("VisualProject должен сериализоваться")
+    }
+
+    #[test]
+    fn unchanged_project_reuses_every_graph() {
+        let plan = analyze_incremental_changes(FIXTURE, FIXTURE)
+            .expect("Одинаковые проекты должны анализироваться");
+        assert!(plan.recompiled_graphs.is_empty());
+        assert_eq!(
+            plan.reused_graphs,
+            vec!["eventGraph".to_string(), "function:fn_calculate_score".to_string()]
+        );
+        assert!(plan.full_rebuild_reason.is_none());
+    }
+
+    #[test]
+    fn changed_function_invalidates_its_callers_transitively() {
+        let previous = project();
+        let mut current = project();
+        current["functions"][0]["nodes"][0]["title"] = Value::String("Changed Entry".to_string());
+
+        let plan = analyze_incremental_changes(&json(&previous), &json(&current))
+            .expect("Изменённая функция должна дать incremental plan");
+
+        assert!(plan.recompiled_graphs.contains(&"function:fn_calculate_score".to_string()));
+        assert!(plan.recompiled_graphs.contains(&"eventGraph".to_string()));
+        assert!(plan.dependency_invalidated_graphs.contains(&"eventGraph".to_string()));
+        assert!(plan.reused_graphs.is_empty());
+    }
+
+    #[test]
+    fn global_change_forces_full_rebuild() {
+        let previous = project();
+        let mut current = project();
+        current["globals"][0]["name"] = Value::String("renamed_global".to_string());
+
+        let plan = analyze_incremental_changes(&json(&previous), &json(&current))
+            .expect("Изменение global должно дать безопасный full rebuild");
+        assert!(plan.full_rebuild_reason.as_deref().is_some_and(|reason| reason.contains("глобаль")));
+        assert_eq!(plan.recompiled_graphs.len(), 2);
+        assert!(plan.reused_graphs.is_empty());
+    }
+
+    #[test]
+    fn graph_layout_or_node_content_change_invalidates_only_that_graph_and_callers() {
+        let previous = project();
+        let mut current = project();
+        current["functions"][0]["nodes"][0]["x"] = serde_json::json!(777.0);
+
+        let plan = analyze_incremental_changes(&json(&previous), &json(&current))
+            .expect("Изменение координат графа должно обновлять его fingerprint");
+
+        assert!(plan.recompiled_graphs.contains(&"function:fn_calculate_score".to_string()));
+        assert!(plan.dependency_invalidated_graphs.contains(&"eventGraph".to_string()));
+    }
+
+    #[test]
+    fn invalid_project_is_never_fingerprinted() {
+        let error = analyze_incremental_changes(FIXTURE, "{ invalid json }")
+            .expect_err("Невалидный проект нельзя включать в incremental cache");
+        assert!(!error.is_empty());
+    }
+}

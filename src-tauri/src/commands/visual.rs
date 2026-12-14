@@ -6,6 +6,9 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::codegen_rs;
 use crate::visual::compiler::pipeline::compile_visual_project_json;
+use crate::visual::compiler::incremental::{
+    analyze_incremental_changes, IncrementalCompilationPlan,
+};
 use crate::visual::validator::{
     validate_visual_graph_content, validate_visual_graph_target, MAX_VISUAL_GRAPH_BYTES,
 };
@@ -113,6 +116,15 @@ pub async fn write_external_graph(
     std::fs::write(&path, content).map_err(|e| format!("Не удалось сохранить JSON-граф: {e}"))?;
 
     Ok(true)
+}
+
+/// Анализирует разницу двух валидных VisualProject без генерации частичного Pawn.
+#[tauri::command]
+pub fn analyze_visual_incremental_changes(
+    previous_json: String,
+    current_json: String,
+) -> Result<IncrementalCompilationPlan, String> {
+    analyze_incremental_changes(&previous_json, &current_json)
 }
 
 /// Совместимая команда старого Codegen.

@@ -1,4 +1,5 @@
 pub mod analysis;
+pub mod incremental;
 pub mod backend;
 mod cache;
 pub mod ir;
