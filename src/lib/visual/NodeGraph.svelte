@@ -1622,12 +1622,12 @@
         {#if annotation.text}
           <textarea class="annotation-text" aria-label="Annotation text" value={annotation.text} onpointerdown={(event) => event.stopPropagation()} oninput={(event) => updateGraphAnnotation(annotation.id, { text: event.currentTarget.value })}></textarea>
         {/if}
-        <div
+        <button
+          type="button"
           class="annotation-resize-handle"
-          role="presentation"
           aria-label="Resize annotation"
           onpointerdown={(event) => startAnnotationGesture(event, annotation, 'resize')}
-        ></div>
+        ></button>
       </div>
     {/each}
 
@@ -2038,17 +2038,25 @@
     border-radius: 9px; background: color-mix(in srgb, var(--annotation-color) 10%, rgba(19,25,35,0.94));
     box-shadow: inset 3px 0 0 var(--annotation-color); pointer-events: auto;
   }
-  .graph-annotation.region { border-style: dashed; background: color-mix(in srgb, var(--annotation-color) 5%, transparent); box-shadow: none; }
+  .graph-annotation.region {
+    border-style: dashed;
+    background: color-mix(in srgb, var(--annotation-color) 5%, transparent);
+    box-shadow: none;
+    pointer-events: none;
+  }
   .annotation-header {
     display: flex; align-items: center; gap: 6px;
     min-height: 22px; cursor: grab; touch-action: none;
   }
   .annotation-header:active { cursor: grabbing; }
+  .annotation-header,
+  .annotation-resize-handle { pointer-events: auto; }
   .annotation-resize-handle {
     position: absolute; right: 2px; bottom: 2px; z-index: 2;
-    width: 14px; height: 14px; border-right: 2px solid var(--annotation-color);
+    width: 14px; height: 14px; padding: 0;
+    border: 0; border-right: 2px solid var(--annotation-color);
     border-bottom: 2px solid var(--annotation-color); border-radius: 0 0 3px 0;
-    cursor: nwse-resize; touch-action: none;
+    background: transparent; cursor: nwse-resize; touch-action: none;
   }
   .annotation-title-input {
     width: 100%; min-width: 0; padding: 2px 0; border: 0; outline: 0;
