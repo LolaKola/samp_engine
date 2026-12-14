@@ -1,4 +1,6 @@
-use tauri::{State, WebviewWindow};
+use std::time::Duration;
+
+use tauri::{AppHandle, State, WebviewWindow};
 
 use crate::server_proc::stop_server;
 use crate::{stop_vulkan_renderer, AppState};
@@ -41,6 +43,7 @@ pub fn is_application_close_requested(state: State<'_, AppState>) -> bool {
 #[tauri::command]
 pub fn confirm_application_close(
     window: WebviewWindow,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     let app_state = state.inner();
@@ -49,7 +52,13 @@ pub fn confirm_application_close(
         return Err("Запрос на завершение приложения уже отменён или отсутствует".into());
     }
 
-    // Сначала корректно останавливаем дочерний SA-MP Server.
+    // Сначала отменяем задания и дожидаемся освобождения их ресурсов.
+    // При timeout закрытие отклоняется, чтобы не уничтожить используемый ресурс.
+    app_state
+        .jobs
+        .cancel_all_and_wait(&app, Duration::from_secs(10))?;
+
+    // После завершения worker-ов корректно останавливаем дочерний SA-MP Server.
     stop_server().map_err(|error| format!("Не удалось остановить SA-MP Server: {error}"))?;
 
     // Освобождаем Vulkan Renderer после остановки сервера.

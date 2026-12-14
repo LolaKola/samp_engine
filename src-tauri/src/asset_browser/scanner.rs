@@ -95,9 +95,22 @@ struct ScanState<'a> {
 
     truncated: bool,
     warnings: Vec<String>,
+    is_cancelled: &'a dyn Fn() -> bool,
+    on_progress: &'a dyn Fn(usize, usize),
+    cancelled: bool,
+    progress_units: usize,
+    last_progress_units: usize,
 }
 
 impl ScanState<'_> {
+    /// Не отправляем событие на каждую запись — только пакетами.
+    fn report_progress(&mut self, force: bool) {
+        if force || self.progress_units.saturating_sub(self.last_progress_units) >= 512 {
+            self.last_progress_units = self.progress_units;
+            (self.on_progress)(self.progress_units, self.assets.len());
+        }
+    }
+
     fn warn(&mut self, message: String) {
         if self.warnings.len() < MAX_WARNINGS {
             self.warnings.push(message);
@@ -220,6 +233,14 @@ fn index_img_archive(
     };
 
     for entry in entries {
+        if (state.is_cancelled)() {
+            state.cancelled = true;
+            break;
+        }
+
+        state.progress_units = state.progress_units.saturating_add(1);
+        state.report_progress(false);
+
         if state.assets.len() >= state.max_assets {
             state.truncated = true;
             break;
@@ -261,6 +282,11 @@ fn scan_directory(
     depth: usize,
     state: &mut ScanState<'_>,
 ) -> Result<(), String> {
+    if (state.is_cancelled)() {
+        state.cancelled = true;
+        return Ok(());
+    }
+
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
         Err(error) if directory != root => {
@@ -277,6 +303,11 @@ fn scan_directory(
     };
 
     for entry in entries {
+        if (state.is_cancelled)() {
+            state.cancelled = true;
+            break;
+        }
+
         if state.visited_entries >= MAX_VISITED_ENTRIES {
             state.truncated = true;
             break;
@@ -287,6 +318,8 @@ fn scan_directory(
         }
 
         state.visited_entries += 1;
+        state.progress_units = state.progress_units.saturating_add(1);
+        state.report_progress(false);
 
         let entry = match entry {
             Ok(entry) => entry,
@@ -334,6 +367,10 @@ fn scan_directory(
 
             scan_directory(root, &canonical, depth + 1, state)?;
 
+            if state.cancelled {
+                break;
+            }
+
             continue;
         }
 
@@ -365,6 +402,10 @@ fn scan_directory(
         if extension == "img" {
             index_img_archive(&path, relative_path, modified_unix_ms(&metadata), state);
 
+            if state.cancelled {
+                break;
+            }
+
             continue;
         }
 
@@ -393,18 +434,31 @@ fn scan_directory(
 }
 
 /// Строит каталог ресурсов выбранной установки GTA SA.
-fn scan_gta_assets_single(
+fn scan_gta_assets_single<F, P>(
     root: &Path,
     label: &str,
     source_id: usize,
     max_assets: usize,
-) -> Result<AssetCatalog, String> {
+    is_cancelled: &F,
+    on_progress: &P,
+) -> Result<AssetCatalog, String>
+where
+    F: Fn() -> bool,
+    P: Fn(usize, usize),
+{
+    if is_cancelled() {
+        return Err("Сканирование Asset Browser отменено".to_string());
+    }
+
     let root = canonical_directory(root)?;
     let root_string = root.to_string_lossy().into_owned();
 
     let mut ide_by_model = HashMap::new();
 
     for object in parse_all_ide(&root) {
+        if is_cancelled() {
+            return Err("Сканирование Asset Browser отменено".to_string());
+        }
         ide_by_model
             .entry(object.model.to_ascii_lowercase())
             .or_insert(object);
@@ -423,9 +477,19 @@ fn scan_gta_assets_single(
 
         truncated: false,
         warnings: Vec::new(),
+        is_cancelled,
+        on_progress,
+        cancelled: false,
+        progress_units: 0,
+        last_progress_units: 0,
     };
 
     scan_directory(&root, &root, 0, &mut state)?;
+    state.report_progress(true);
+
+    if state.cancelled || is_cancelled() {
+        return Err("Сканирование Asset Browser отменено".to_string());
+    }
 
     state.assets.sort_by(|a, b| {
         a.name
@@ -457,6 +521,42 @@ pub fn scan_gta_assets_with_sources(
     root: &Path,
     additional_roots: Vec<(PathBuf, String)>,
 ) -> Result<AssetCatalog, String> {
+    scan_gta_assets_with_sources_and_cancel(root, additional_roots, || false)
+}
+
+/// Индексирует все источники с кооперативной отменой между директориями,
+/// файлами и записями IMG-архивов.
+pub fn scan_gta_assets_with_sources_and_cancel<F>(
+    root: &Path,
+    additional_roots: Vec<(PathBuf, String)>,
+    is_cancelled: F,
+) -> Result<AssetCatalog, String>
+where
+    F: Fn() -> bool,
+{
+    scan_gta_assets_with_callbacks_and_cancel(
+        root,
+        additional_roots,
+        is_cancelled,
+        |_, _| {},
+    )
+}
+
+/// Индексирует все источники с кооперативной отменой и пакетным progress callback.
+pub fn scan_gta_assets_with_callbacks_and_cancel<F, P>(
+    root: &Path,
+    additional_roots: Vec<(PathBuf, String)>,
+    is_cancelled: F,
+    on_progress: P,
+) -> Result<AssetCatalog, String>
+where
+    F: Fn() -> bool,
+    P: Fn(usize, usize),
+{
+    if is_cancelled() {
+        return Err("Сканирование Asset Browser отменено".to_string());
+    }
+
     let primary_root = canonical_directory(root)?;
 
     let mut candidates = vec![(primary_root.clone(), "GTA SA".to_string())];
@@ -467,6 +567,10 @@ pub fn scan_gta_assets_with_sources(
     let mut initial_warnings = Vec::new();
 
     for (path, label) in additional_roots {
+        if is_cancelled() {
+            return Err("Сканирование Asset Browser отменено".to_string());
+        }
+
         match canonical_directory(&path) {
             Ok(canonical) => {
                 let key = canonical.to_string_lossy().to_ascii_lowercase();
@@ -502,6 +606,10 @@ pub fn scan_gta_assets_with_sources(
     };
 
     for (source_id, (source_root, label)) in candidates.into_iter().enumerate() {
+        if is_cancelled() {
+            return Err("Сканирование Asset Browser отменено".to_string());
+        }
+
         let remaining_assets = MAX_ASSETS.saturating_sub(combined.assets.len());
 
         if remaining_assets == 0 {
@@ -510,8 +618,16 @@ pub fn scan_gta_assets_with_sources(
         }
 
         let scanned =
-            match scan_gta_assets_single(&source_root, &label, source_id, remaining_assets) {
+            match scan_gta_assets_single(
+                &source_root,
+                &label,
+                source_id,
+                remaining_assets,
+                &is_cancelled,
+                &on_progress,
+            ) {
                 Ok(catalog) => catalog,
+                Err(error) if is_cancelled() => return Err(error),
                 Err(error) if source_id > 0 => {
                     if combined.warnings.len() < MAX_WARNINGS {
                         combined.warnings.push(format!(
@@ -556,6 +672,26 @@ pub fn scan_gta_assets_with_sources(
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn asset_scan_can_be_cancelled_before_directory_traversal() {
+        let root = temp_root();
+        fs::create_dir_all(&root).expect("Временная директория должна создаваться");
+
+        let result = scan_gta_assets_with_sources_and_cancel(
+            &root,
+            Vec::new(),
+            || true,
+        );
+
+        assert!(
+            result
+                .expect_err("Отменённое сканирование не должно возвращать каталог")
+                .contains("отменено")
+        );
+
+        fs::remove_dir_all(root).expect("Временная директория должна удаляться");
+    }
 
     fn temp_root() -> PathBuf {
         let timestamp = SystemTime::now()

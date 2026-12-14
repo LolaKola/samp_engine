@@ -1,5 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 
+import { backgroundJobClient } from '$lib/features/background-jobs/application/job-client';
+import { backgroundJobs } from '$lib/features/background-jobs/state/jobs.svelte';
+
 import type {
   PawnCompletionItem,
   PawnDefinition,
@@ -68,8 +71,15 @@ export function searchPawnWorkspaceSymbols(query:string,limit=100):Promise<PawnW
  return invoke<PawnWorkspaceSymbol[]>('pawn_workspace_search_symbols',{query,limit});
 }
 
-export function indexPawnWorkspace():Promise<PawnProjectIndexReport>{
- return invoke<PawnProjectIndexReport>('index_pawn_workspace');
+export async function indexPawnWorkspace():Promise<PawnProjectIndexReport>{
+ const jobId = await backgroundJobClient.startPawnWorkspaceIndex();
+ const job = await backgroundJobs.waitFor<PawnProjectIndexReport>(jobId);
+
+ if (!job.result) {
+  throw new Error('Pawn Workspace завершил индексацию без отчёта');
+ }
+
+ return job.result;
 }
 
 export function closePawnDocumentSession(path:string):Promise<void>{

@@ -1,6 +1,7 @@
 pub(crate) mod app;
 pub(crate) mod assets;
 pub(crate) mod compiler;
+pub(crate) mod jobs;
 pub(crate) mod pawn;
 pub(crate) mod project;
 pub(crate) mod server;

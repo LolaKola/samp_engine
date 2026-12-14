@@ -3,6 +3,7 @@
     import { onMount } from 'svelte';
 
     import SideBar from '$lib/components/SideBar.svelte';
+    import BackgroundJobStatus from '$lib/features/background-jobs/BackgroundJobStatus.svelte';
 
     import {
         activeModule,
@@ -308,6 +309,8 @@
             <span class="status-text">
                 Готов
             </span>
+
+            <BackgroundJobStatus />
         </div>
     </footer>
 </div>

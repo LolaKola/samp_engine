@@ -21,3 +21,7 @@ This directory documents the ownership boundaries of Samp Engine.
 - Legacy `src/lib/stores/*` exports remain available while features are migrated incrementally.
 - The Rust Visual Compiler is the only production Pawn Codegen. Frontend preview or editor helpers
   must never replace it.
+
+### Background Job System
+
+- [Фоновые задания](./background-jobs.md) — единый Rust JobManager, progress events, cancellation, bounded retention и frontend Job Center.

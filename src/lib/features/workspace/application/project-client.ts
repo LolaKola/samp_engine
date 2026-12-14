@@ -1,5 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 
+import { backgroundJobClient } from '$lib/features/background-jobs/application/job-client';
+import { backgroundJobs } from '$lib/features/background-jobs/state/jobs.svelte';
+
 import type {
   CompileResult,
   GeneratedArtifactsValidation,
@@ -85,27 +88,28 @@ export const projectClient = {
     return invoke<string[]>('detect_pawncc', { root });
   },
 
-  compileScript(request: CompileScriptRequest): Promise<CompileResult> {
-    return invoke<CompileResult>('compile_script', {
-      root: request.root,
-      sourceRel: request.sourceRel,
-      pawnccPath: request.pawnccPath,
-      includePaths: request.includePaths,
-      extraArgs: request.extraArgs
-    });
+  async compileScript(request: CompileScriptRequest): Promise<CompileResult> {
+    const jobId = await backgroundJobClient.startCompileScript(request);
+    const job = await backgroundJobs.waitFor<CompileResult>(jobId);
+
+    if (!job.result) {
+      throw new Error('Pawn Compiler завершился без результата');
+    }
+
+    return job.result;
   },
 
-  compileScriptWithSourceMap(
+  async compileScriptWithSourceMap(
     request: CompileScriptWithSourceMapRequest
   ): Promise<CompileResult> {
-    return invoke<CompileResult>('compile_script_with_source_map', {
-      root: request.root,
-      sourceRel: request.sourceRel,
-      pawnccPath: request.pawnccPath,
-      includePaths: request.includePaths,
-      extraArgs: request.extraArgs,
-      generatedSource: request.generatedSource
-    });
+    const jobId = await backgroundJobClient.startCompileScriptWithSourceMap(request);
+    const job = await backgroundJobs.waitFor<CompileResult>(jobId);
+
+    if (!job.result) {
+      throw new Error('Pawn Compiler завершился без результата');
+    }
+
+    return job.result;
   },
 
   openNativePath(path: string): Promise<void> {

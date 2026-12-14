@@ -70,11 +70,17 @@ pub fn create_new_project(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ProjectInfo, String> {
+    // Отмена до lock позволяет worker-ам остановиться и освободить lifecycle.
+    state.inner().jobs.cancel_scope(&app, BackgroundJobScope::Project)?;
+
     let _lifecycle = state
         .inner()
         .project_lifecycle
         .lock()
         .map_err(|e| e.to_string())?;
+
+    // Повторная отмена закрывает гонку с задачей, поставленной одновременно.
+    state.inner().jobs.cancel_scope(&app, BackgroundJobScope::Project)?;
 
     ensure_server_stopped()?;
 
@@ -100,11 +106,17 @@ pub fn open_existing_project(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ProjectInfo, String> {
+    // Отмена до lock позволяет worker-ам остановиться и освободить lifecycle.
+    state.inner().jobs.cancel_scope(&app, BackgroundJobScope::Project)?;
+
     let _lifecycle = state
         .inner()
         .project_lifecycle
         .lock()
         .map_err(|e| e.to_string())?;
+
+    // Повторная отмена закрывает гонку с задачей, поставленной одновременно.
+    state.inner().jobs.cancel_scope(&app, BackgroundJobScope::Project)?;
 
     ensure_server_stopped()?;
 
@@ -153,12 +165,20 @@ pub fn get_active_project(state: State<'_, AppState>) -> Result<Option<String>, 
 
 /// Закрывает активный проект.
 #[tauri::command]
-pub fn close_active_project(state: State<'_, AppState>) -> Result<(), String> {
+pub fn close_active_project(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    // Отмена до lock позволяет остановить активный pawncc child process.
+    state.inner().jobs.cancel_scope(&app, BackgroundJobScope::Project)?;
+
     let _lifecycle = state
         .inner()
         .project_lifecycle
         .lock()
         .map_err(|e| e.to_string())?;
+
+    state.inner().jobs.cancel_scope(&app, BackgroundJobScope::Project)?;
 
     ensure_server_stopped()?;
 

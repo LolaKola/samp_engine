@@ -73,3 +73,7 @@ contracts, project-scoped stores, navigation, recent-project history and Tauri p
 The serialized project coordinator remains in place until the dedicated Project Session
 Architecture phase, where its lifecycle queue and save barriers can be moved without changing
 public call sites.
+
+## Background Operations
+
+Workspace использует общий [Background Job System](./background-jobs.md) для длительных операций. Project lifecycle отменяет задания области `project` до переключения корня; после захвата lifecycle lock выполняется повторная отмена для закрытия гонки с постановкой нового задания. IPC-команды и совместимые синхронные API сохраняются.

@@ -202,6 +202,9 @@ pub enum PawnProjectScanError {
 
     /// Невозможно получить канонический путь.
     Canonicalize { path: PathBuf, message: String },
+
+    /// Сканирование остановлено по запросу Job System.
+    Cancelled,
 }
 
 impl fmt::Display for PawnProjectScanError {
@@ -232,6 +235,7 @@ impl fmt::Display for PawnProjectScanError {
                     message
                 )
             }
+            Self::Cancelled => write!(formatter, "Сканирование Pawn Workspace отменено"),
         }
     }
 }
@@ -254,6 +258,18 @@ pub fn scan_pawn_project(
     root: impl AsRef<Path>,
     options: PawnProjectScanOptions,
 ) -> Result<PawnProjectScanResult, PawnProjectScanError> {
+    scan_pawn_project_with_cancel(root, options, || false)
+}
+
+/// Сканирует проект с кооперативной отменой между директориями и файлами.
+pub fn scan_pawn_project_with_cancel<F>(
+    root: impl AsRef<Path>,
+    options: PawnProjectScanOptions,
+    is_cancelled: F,
+) -> Result<PawnProjectScanResult, PawnProjectScanError>
+where
+    F: Fn() -> bool,
+{
     let requested_root = root.as_ref();
 
     let metadata =
@@ -289,11 +305,17 @@ pub fn scan_pawn_project(
         root: canonical_root.clone(),
         options: &options,
         ignored_directories,
+        is_cancelled: &is_cancelled,
+        cancelled: false,
         visited_directories: HashSet::new(),
         result: &mut result,
     };
 
     scanner.visit_directory(&canonical_root, 0);
+
+    if scanner.cancelled {
+        return Err(PawnProjectScanError::Cancelled);
+    }
 
     scanner.result.files.sort_by(|left, right| {
         left.path
@@ -313,6 +335,8 @@ pub fn scan_pawn_project(
 
 struct PawnProjectScanner<'a> {
     root: PathBuf,
+    is_cancelled: &'a dyn Fn() -> bool,
+    cancelled: bool,
     options: &'a PawnProjectScanOptions,
     ignored_directories: HashSet<String>,
     visited_directories: HashSet<PathBuf>,
@@ -321,7 +345,12 @@ struct PawnProjectScanner<'a> {
 
 impl PawnProjectScanner<'_> {
     fn visit_directory(&mut self, directory: &Path, depth: usize) {
-        if self.result.truncated {
+        if (self.is_cancelled)() {
+            self.cancelled = true;
+            return;
+        }
+
+        if self.cancelled || self.result.truncated {
             return;
         }
 
@@ -392,7 +421,12 @@ impl PawnProjectScanner<'_> {
         });
 
         for entry in entries {
-            if self.result.truncated {
+            if (self.is_cancelled)() {
+                self.cancelled = true;
+                break;
+            }
+
+            if self.cancelled || self.result.truncated {
                 break;
             }
 

@@ -5,6 +5,7 @@ use serde::Serialize;
 use tauri::{AppHandle, State};
 
 use crate::diagnostics::{Diagnostic, SourcePosition, SourceRange};
+use crate::jobs::{BackgroundJobKind, BackgroundJobScope};
 use crate::inc_parser::{index_include_dirs, parse_inc_file, IncFileInfo, IncIndex};
 use crate::pawn::language_services::PawnCompletionItem;
 use crate::pawn::lexer::TokenKind;
@@ -308,11 +309,85 @@ fn sync_pawn_document(
 /// Запускает ручную полную проверку и инкрементальное обновление Workspace.
 #[tauri::command]
 pub fn index_pawn_workspace(state: State<'_, AppState>) -> Result<PawnProjectIndexReport, String> {
+    if state.inner().shutdown_request_pending() {
+        return Err("Приложение завершает работу: индексация запрещена".to_string());
+    }
+
     let indexer = state.inner().pawn_workspace_indexer()?;
 
     let mut indexer = indexer.lock().map_err(|error| error.to_string())?;
 
     indexer.index_project()
+}
+
+/// Ставит полную Pawn Workspace индексацию в общий Job System.
+#[tauri::command]
+pub fn start_pawn_workspace_index(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    if state.inner().shutdown_request_pending() {
+        return Err("Приложение завершает работу: индексация запрещена".to_string());
+    }
+
+    // Снимок активного индексатора создаётся под lifecycle lock.
+    let _lifecycle = state
+        .inner()
+        .project_lifecycle
+        .lock()
+        .map_err(|error| error.to_string())?;
+
+    let indexer = state.inner().pawn_workspace_indexer()?;
+    let jobs = state.inner().jobs.clone();
+
+    jobs.spawn(
+        app,
+        BackgroundJobKind::PawnWorkspaceIndex,
+        BackgroundJobScope::Project,
+        move |context| {
+            context.report_progress(
+                "indexing",
+                "Сканирование Pawn-файлов и обновление Symbol/Reference Index",
+                Some(0),
+                None,
+            );
+            context.checkpoint()?;
+
+            let report = {
+                let mut indexer = indexer
+                    .lock()
+                    .map_err(|error| error.to_string())?;
+
+                indexer.index_project_with_progress(
+                    || context.is_cancelled(),
+                    |phase, current, total| {
+                        let message = match phase {
+                            "reading" => "Чтение Pawn-файлов и проверка fingerprint",
+                            _ => "Обновление Semantic, Reference и Dependency Index",
+                        };
+
+                        context.report_progress(
+                            phase,
+                            message,
+                            Some(current as u64),
+                            Some(total as u64),
+                        );
+                    },
+                )?
+            };
+
+            context.checkpoint()?;
+            context.report_progress(
+                "index_complete",
+                "Pawn Workspace индексирован",
+                Some(1),
+                Some(1),
+            );
+
+            serde_json::to_value(report)
+                .map_err(|error| format!("Не удалось сериализовать Pawn Index Report: {error}"))
+        },
+    )
 }
 
 /// Возвращает полный результат анализа Pawn-документа.

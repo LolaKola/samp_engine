@@ -30,7 +30,7 @@ use super::super::language_services::{PawnCompletionItem, PawnCompletionKind, Pa
 
 use super::document::{normalize_uri, path_to_uri, WorkspaceDocumentKind};
 
-use super::project_scanner::{scan_pawn_project, PawnProjectFile, PawnProjectScanOptions};
+use super::project_scanner::{scan_pawn_project_with_cancel, PawnProjectFile, PawnProjectScanOptions};
 
 use super::{PawnWorkspaceIndex, WorkspaceReferenceLocation, WorkspaceSymbolLocation};
 
@@ -217,10 +217,38 @@ impl PawnProjectIndexer {
 
     /// Полное сканирование с инкрементальным обновлением индекса.
     pub fn index_project(&mut self) -> Result<PawnProjectIndexReport, String> {
+        self.index_project_with_cancel(|| false)
+    }
+
+    /// Индексирует Workspace, проверяя отмену между файловыми операциями.
+    pub fn index_project_with_cancel<F>(
+        &mut self,
+        is_cancelled: F,
+    ) -> Result<PawnProjectIndexReport, String>
+    where
+        F: Fn() -> bool,
+    {
+        self.index_project_with_progress(is_cancelled, |_, _, _| {})
+    }
+
+    /// Индексирует Workspace и передаёт прогресс чтения/переиндексации.
+    pub fn index_project_with_progress<F, P>(
+        &mut self,
+        is_cancelled: F,
+        on_progress: P,
+    ) -> Result<PawnProjectIndexReport, String>
+    where
+        F: Fn() -> bool,
+        P: Fn(&str, usize, usize),
+    {
         let started = Instant::now();
 
-        let scan = scan_pawn_project(&self.root, self.scan_options.clone())
-            .map_err(|error| error.to_string())?;
+        let scan = scan_pawn_project_with_cancel(
+            &self.root,
+            self.scan_options.clone(),
+            &is_cancelled,
+        )
+        .map_err(|error| error.to_string())?;
 
         let mut report = PawnProjectIndexReport {
             scanned_files: scan.file_count(),
@@ -251,7 +279,16 @@ impl PawnProjectIndexer {
             self.last_full_hash = Instant::now();
         }
 
-        for file in &scan.files {
+        for (file_index, file) in scan.files.iter().enumerate() {
+            if is_cancelled() {
+                return Err("Индексация Pawn Workspace отменена".to_string());
+            }
+
+            let processed_files = file_index + 1;
+            if processed_files % 128 == 0 || processed_files == scan.files.len() {
+                on_progress("reading", processed_files, scan.files.len());
+            }
+
             seen_uris.insert(file.uri.clone());
 
             let metadata = match fs::metadata(&file.path) {
@@ -454,7 +491,18 @@ impl PawnProjectIndexer {
 
         reindex.sort();
 
-        for uri in reindex {
+        let reindex_total = reindex.len();
+
+        for (reindex_index, uri) in reindex.into_iter().enumerate() {
+            if is_cancelled() {
+                return Err("Индексация Pawn Workspace отменена".to_string());
+            }
+
+            let processed_documents = reindex_index + 1;
+            if processed_documents % 8 == 0 || processed_documents == reindex_total {
+                on_progress("indexing", processed_documents, reindex_total);
+            }
+
             if let Some(item) = prepared.get(&uri) {
                 let open_document = self.workspace.document(&uri);
 

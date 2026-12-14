@@ -361,6 +361,28 @@ pub fn compile_pwn(
     include_dirs: &[PathBuf],
     extra_args: &[String],
 ) -> Result<CompileResult, String> {
+    compile_pwn_with_cancel(pawncc, source, include_dirs, extra_args, || false)
+}
+
+/// Запускает pawncc с возможностью остановить дочерний процесс.
+///
+/// stdout и stderr читаются отдельными потоками, чтобы заполнение pipe
+/// не заблокировало компилятор во время ожидания завершения.
+pub fn compile_pwn_with_cancel<F>(
+    pawncc: &Path,
+    source: &Path,
+    include_dirs: &[PathBuf],
+    extra_args: &[String],
+    mut is_cancelled: F,
+) -> Result<CompileResult, String>
+where
+    F: FnMut() -> bool,
+{
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::thread;
+    use std::time::Duration;
+
     if !pawncc.is_file() {
         return Err(format!(
             "pawncc не найден: {}\nУкажи путь в настройках проекта (pawncc.exe из папки pawno).",
@@ -400,29 +422,83 @@ pub fn compile_pwn(
         "{} {}",
         pawncc.display(),
         args.iter()
-            .map(|a| {
-                if a.contains(' ') {
-                    format!("\"{a}\"")
+            .map(|arg| {
+                if arg.contains(' ') {
+                    format!("\\\"{arg}\\\"")
                 } else {
-                    a.clone()
+                    arg.clone()
                 }
             })
             .collect::<Vec<_>>()
             .join(" ")
     );
 
-    let output = Command::new(pawncc)
+    let mut child = Command::new(pawncc)
         .args(&args)
-        .output()
-        .map_err(|e| format!("Не удалось запустить pawncc: {e}"))?;
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("Не удалось запустить pawncc: {error}"))?;
 
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Не удалось получить stdout процесса pawncc".to_string())?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "Не удалось получить stderr процесса pawncc".to_string())?;
 
+    let stdout_reader = thread::spawn(move || -> std::io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        let mut reader = stdout;
+        reader.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    });
+    let stderr_reader = thread::spawn(move || -> std::io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        let mut reader = stderr;
+        reader.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    });
+
+    let status = loop {
+        if is_cancelled() {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stdout_reader.join();
+            let _ = stderr_reader.join();
+            return Err("Компиляция Pawn отменена".to_string());
+        }
+
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => thread::sleep(Duration::from_millis(40)),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stdout_reader.join();
+                let _ = stderr_reader.join();
+                return Err(format!("Не удалось проверить состояние pawncc: {error}"));
+            }
+        }
+    };
+
+    let stdout_bytes = stdout_reader
+        .join()
+        .map_err(|_| "Поток чтения stdout pawncc завершился аварийно".to_string())?
+        .map_err(|error| format!("Не удалось прочитать stdout pawncc: {error}"))?;
+    let stderr_bytes = stderr_reader
+        .join()
+        .map_err(|_| "Поток чтения stderr pawncc завершился аварийно".to_string())?
+        .map_err(|error| format!("Не удалось прочитать stderr pawncc: {error}"))?;
+
+    let stdout = String::from_utf8_lossy(&stdout_bytes).to_string();
+    let stderr = String::from_utf8_lossy(&stderr_bytes).to_string();
     let diagnostics = parse_compiler_diagnostics(&stdout, &stderr);
 
-    let code = output.status.code().unwrap_or(-1);
-    let success = output.status.success() && amx.exists();
+    let code = status.code().unwrap_or(-1);
+    let success = status.success() && amx.exists();
 
     Ok(CompileResult {
         success,

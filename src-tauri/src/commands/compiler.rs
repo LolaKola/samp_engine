@@ -1,8 +1,9 @@
 use std::path::{Path, PathBuf};
 
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
-use crate::compile::{compile_pwn, file_path_to_uri, CompileResult};
+use crate::compile::{compile_pwn, compile_pwn_with_cancel, file_path_to_uri, CompileResult};
+use crate::jobs::{BackgroundJobKind, BackgroundJobScope, JobContext};
 use crate::project::{
     append_log, find_pawncc_near, resolve_pawncc, resolve_project_directory_path,
     resolve_project_file_path, validate_generated_artifacts,
@@ -120,6 +121,10 @@ pub fn compile_script(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<CompileResult, String> {
+    if state.inner().shutdown_request_pending() {
+        return Err("Приложение завершает работу: компиляция запрещена".to_string());
+    }
+
     compile_script_internal(
         &root,
         &source_rel,
@@ -128,6 +133,7 @@ pub fn compile_script(
         &extra_args,
         &app,
         state.inner(),
+        None,
         None,
     )
 }
@@ -154,6 +160,10 @@ pub fn compile_script_with_source_map(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<CompileResult, String> {
+    if state.inner().shutdown_request_pending() {
+        return Err("Приложение завершает работу: компиляция запрещена".to_string());
+    }
+
     compile_script_internal(
         &root,
         &source_rel,
@@ -163,6 +173,120 @@ pub fn compile_script_with_source_map(
         &app,
         state.inner(),
         Some(&generated_source),
+        None,
+    )
+}
+
+/// Ставит обычную Pawn-компиляцию в общий Job System.
+#[tauri::command]
+pub fn start_compile_script(
+    root: String,
+    source_rel: String,
+    pawncc_path: String,
+    include_paths: Vec<String>,
+    extra_args: Vec<String>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    spawn_compile_job(
+        root,
+        source_rel,
+        pawncc_path,
+        include_paths,
+        extra_args,
+        None,
+        app,
+        state.inner(),
+    )
+}
+
+/// Ставит компиляцию Rust Visual Compiler результата в общий Job System.
+#[tauri::command]
+pub fn start_compile_script_with_source_map(
+    root: String,
+    source_rel: String,
+    pawncc_path: String,
+    include_paths: Vec<String>,
+    extra_args: Vec<String>,
+    generated_source: PawnGeneratedSource,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    spawn_compile_job(
+        root,
+        source_rel,
+        pawncc_path,
+        include_paths,
+        extra_args,
+        Some(generated_source),
+        app,
+        state.inner(),
+    )
+}
+
+fn spawn_compile_job(
+    root: String,
+    source_rel: String,
+    pawncc_path: String,
+    include_paths: Vec<String>,
+    extra_args: Vec<String>,
+    generated_source: Option<PawnGeneratedSource>,
+    app: AppHandle,
+    state: &AppState,
+) -> Result<String, String> {
+    if state.shutdown_request_pending() {
+        return Err("Приложение завершает работу: новая компиляция запрещена".to_string());
+    }
+
+    let jobs = state.jobs.clone();
+    let worker_app = app.clone();
+
+    jobs.spawn(
+        app,
+        BackgroundJobKind::PawnCompile,
+        BackgroundJobScope::Project,
+        move |context: JobContext| {
+            context.report_progress(
+                "validating",
+                "Проверка активного проекта и параметров pawncc",
+                Some(0),
+                Some(3),
+            );
+            context.checkpoint()?;
+
+            let worker_state = worker_app.state::<AppState>();
+            let is_cancelled = || context.is_cancelled();
+
+            context.report_progress(
+                "compiling",
+                "Rust backend запускает Pawn Compiler",
+                Some(1),
+                Some(3),
+            );
+
+            let result = compile_script_internal(
+                &root,
+                &source_rel,
+                &pawncc_path,
+                &include_paths,
+                &extra_args,
+                &worker_app,
+                worker_state.inner(),
+                generated_source.as_ref(),
+                Some(&is_cancelled),
+            )?;
+
+            context.checkpoint()?;
+            context.report_progress(
+                "collecting_diagnostics",
+                "Сбор Compiler Diagnostics и SourceMap",
+                Some(3),
+                Some(3),
+            );
+
+            serde_json::to_value(result)
+                .map_err(|error| format!("Не удалось сериализовать результат компиляции: {error}"))
+        },
     )
 }
 
@@ -192,6 +316,7 @@ fn compile_script_internal(
     app: &AppHandle,
     state: &AppState,
     generated_source: Option<&PawnGeneratedSource>,
+    cancel_check: Option<&dyn Fn() -> bool>,
 ) -> Result<CompileResult, String> {
     let _lifecycle = state
         .project_lifecycle
@@ -322,7 +447,11 @@ fn compile_script_internal(
     // COMPILATION
     // ------------------------------------------------------------------------
 
-    let mut result = compile_pwn(&pawncc, &source, &incs, extra_args)?;
+    let mut result = if let Some(is_cancelled) = cancel_check {
+        compile_pwn_with_cancel(&pawncc, &source, &incs, extra_args, || is_cancelled())?
+    } else {
+        compile_pwn(&pawncc, &source, &incs, extra_args)?
+    };
 
     // ------------------------------------------------------------------------
     // SOURCE MAP RESOLUTION

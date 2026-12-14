@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { get } from 'svelte/store';
-  import { invoke } from '@tauri-apps/api/core';
+  import { backgroundJobClient, backgroundJobs } from '$lib/features/background-jobs';
   import { open } from '@tauri-apps/plugin-dialog';
   import { appSettings } from '$lib/stores/app';
   import { projectInfo } from '$lib/stores/project';
@@ -237,14 +237,20 @@
     try {
       const activeProject = get(projectInfo);
 
-      const result = await invoke<AssetCatalog>('scan_asset_catalog', {
-        gtaRoot: normalizedRoot,
-        projectRoot: activeProject?.root ?? null
-      });
+      const jobId = await backgroundJobClient.startAssetCatalogScan(
+        normalizedRoot,
+        activeProject?.root ?? null
+      );
+
+      const job = await backgroundJobs.waitFor<AssetCatalog>(jobId);
 
       if (request !== scanRequest) return;
 
-      catalog = result;
+      if (!job.result) {
+        throw new Error('Asset Browser завершил сканирование без каталога');
+      }
+
+      catalog = job.result;
 
       currentPage = 0;
 

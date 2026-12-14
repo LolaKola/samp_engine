@@ -5,12 +5,16 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Emitter};
 
+use crate::jobs::JobManager;
 use crate::pawn::workspace::{PawnProjectIndexReport, PawnProjectIndexer, PawnProjectWatcher};
 
 use crate::vulkan::renderer::VkHandle;
 
 /// Глобальное состояние приложения.
 pub struct AppState {
+    /// Общий реестр задач, прогресса и отмены.
+    pub(crate) jobs: JobManager,
+
     pub renderer: Mutex<Option<VkHandle>>,
 
     project_root: Mutex<Option<PathBuf>>,
@@ -31,6 +35,7 @@ pub struct AppState {
 impl AppState {
     pub(crate) fn new() -> Self {
         Self {
+            jobs: JobManager::new(),
             renderer: Mutex::new(None),
             project_root: Mutex::new(None),
             project_lifecycle: Mutex::new(()),

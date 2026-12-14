@@ -5,6 +5,7 @@ mod asset_browser;
 mod codegen_rs;
 mod compile;
 mod filesystem;
+mod jobs;
 mod gta_assets;
 mod project;
 mod server_proc;
@@ -131,6 +132,15 @@ pub fn run() {
             commands::pawn::pawn_document_close,
             commands::compiler::compile_script,
             commands::compiler::compile_script_with_source_map,
+            commands::compiler::start_compile_script,
+            commands::compiler::start_compile_script_with_source_map,
+            commands::jobs::list_background_jobs,
+            commands::jobs::get_background_job,
+            commands::jobs::acknowledge_background_job_result,
+            commands::jobs::cancel_background_job,
+            commands::jobs::clear_finished_background_jobs,
+            commands::assets::start_asset_catalog_scan,
+            commands::pawn::start_pawn_workspace_index,
             commands::compiler::detect_pawncc,
             commands::project::project_file_name,
             commands::server::start_samp_server,
