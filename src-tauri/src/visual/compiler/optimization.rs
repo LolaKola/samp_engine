@@ -5,10 +5,10 @@
 //! OperationId, ValueId или SourceMap. Операции с потенциально неопределённым
 //! результатом (например, деление на ноль и переполнение MIN / -1) не сворачиваются.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::ir::{
-    ArithmeticOperation, ComparisonOperation, IrExpression, IrExpressionKind,
+    ArithmeticOperation, ComparisonOperation, IrBlockId, IrExpression, IrExpressionKind,
     IrExpressionOperand, IrOpcode, IrTerminator, IrType, IrValueId, LogicOperation, VisualIr,
 };
 
@@ -18,6 +18,12 @@ pub struct OptimizationReport {
     pub graphs_processed: usize,
     pub iterations: usize,
     pub simplified_branches: usize,
+    /// Количество удалённых недостижимых CFG-блоков.
+    pub eliminated_blocks: usize,
+    /// Количество удалённых Execution Edges недостижимых блоков.
+    pub removed_execution_edges: usize,
+    /// Количество сохранённых Data Edges.
+    pub preserved_data_edges: usize,
 }
 
 type ConstantMap = HashMap<IrValueId, (IrType, String)>;
@@ -237,6 +243,97 @@ fn fold_expression(
     Some((folded, opcode.clone(), operands.clone()))
 }
 
+/// Возвращает все CFG successor-ы без изменения исходного Terminator.
+fn cfg_successors(terminator: &IrTerminator) -> Vec<&IrBlockId> {
+    match terminator {
+        IrTerminator::Jump { target } => vec![&target.block_id],
+        IrTerminator::Branch {
+            then_target,
+            else_target,
+            ..
+        } => then_target
+            .iter()
+            .chain(else_target.iter())
+            .map(|target| &target.block_id)
+            .collect(),
+        IrTerminator::Sequence { targets } | IrTerminator::Dispatch { targets } => {
+            targets.iter().map(|target| &target.block_id).collect()
+        }
+        IrTerminator::Return | IrTerminator::Exit => Vec::new(),
+    }
+}
+
+/// Удаляет только недостижимую исполнительную структуру.
+///
+/// Все Entry Points участвуют в обходе. Operations, Expressions и Data Edges
+/// намеренно сохраняются: среди них могут находиться чистые Data Nodes,
+/// используемые достижимыми операциями. Это также сохраняет OperationId,
+/// ValueId и исходные SourceMap mappings.
+fn eliminate_unreachable_control_flow(
+    graph: &mut super::ir::IrGraph,
+) -> (usize, usize, usize) {
+    let blocks_by_id = graph
+        .control_flow
+        .blocks
+        .iter()
+        .map(|block| (block.id.clone(), &block.terminator))
+        .collect::<HashMap<_, _>>();
+
+    let mut reachable = HashSet::<IrBlockId>::new();
+    let mut pending = VecDeque::<IrBlockId>::new();
+
+    for entry in &graph.control_flow.entry_blocks {
+        if blocks_by_id.contains_key(entry) && reachable.insert(entry.clone()) {
+            pending.push_back(entry.clone());
+        }
+    }
+
+    while let Some(block_id) = pending.pop_front() {
+        let Some(terminator) = blocks_by_id.get(&block_id) else {
+            continue;
+        };
+
+        for successor in cfg_successors(terminator) {
+            if blocks_by_id.contains_key(successor) && reachable.insert(successor.clone()) {
+                pending.push_back(successor.clone());
+            }
+        }
+    }
+
+    let original_block_count = graph.control_flow.blocks.len();
+    graph
+        .control_flow
+        .blocks
+        .retain(|block| reachable.contains(&block.id));
+    let eliminated_blocks = original_block_count.saturating_sub(graph.control_flow.blocks.len());
+
+    let original_edge_count = graph.edges.len();
+    let mut preserved_data_edges = 0usize;
+    graph.edges.retain(|edge| {
+        if edge.kind == super::ir::IrEdgeKind::Data {
+            preserved_data_edges = preserved_data_edges.saturating_add(1);
+            return true;
+        }
+
+        reachable.contains(&IrBlockId {
+            graph_id: graph.id.clone(),
+            node_id: edge.from_node.clone(),
+        }) && reachable.contains(&IrBlockId {
+            graph_id: graph.id.clone(),
+            node_id: edge.to_node.clone(),
+        })
+    });
+    let removed_execution_edges = original_edge_count
+        .saturating_sub(graph.edges.len())
+        .saturating_sub(preserved_data_edges);
+
+    (
+        eliminated_blocks,
+        removed_execution_edges,
+        preserved_data_edges,
+    )
+}
+
 /// Запускает Constant Folding / Constant Propagation до неподвижной точки.
 ///
 /// Сохраняет ID выражений, исходные операции и их входы. За счёт этого
@@ -343,6 +440,20 @@ pub fn run_optimization_passes(ir: &mut VisualIr) -> OptimizationReport {
                     report.simplified_branches.saturating_add(1);
             }
         }
+    }
+
+    // CFG DCE выполняется после упрощения константных ветвей:
+    // обход уже не посещает заведомо исключённые ветки.
+    for graph in &mut ir.graphs {
+        let (blocks, execution_edges, data_edges) =
+            eliminate_unreachable_control_flow(graph);
+        report.eliminated_blocks = report.eliminated_blocks.saturating_add(blocks);
+        report.removed_execution_edges = report
+            .removed_execution_edges
+            .saturating_add(execution_edges);
+        report.preserved_data_edges = report
+            .preserved_data_edges
+            .saturating_add(data_edges);
     }
 
     report
@@ -519,6 +630,96 @@ mod tests {
                 ..
             } if target.block_id.node_id == "then"
         ));
+    }
+
+    #[test]
+    fn eliminates_unreachable_blocks_from_every_entry_and_preserves_data_edges() {
+        use crate::visual::compiler::ir::{
+            IrBasicBlock, IrBlockId, IrBlockTarget, IrControlFlowGraph, IrEdge, IrEdgeKind,
+            IrExpressionGraph, IrGraph, IrGraphKind, IrTerminator, OperationId, VisualIr,
+        };
+
+        let id = |node: &str| IrBlockId {
+            graph_id: "eventGraph".to_string(),
+            node_id: node.to_string(),
+        };
+        let target = |node: &str| IrBlockTarget {
+            block_id: id(node),
+            source_pin_id: format!("exec_{node}"),
+        };
+        let block = |node: &str, terminator: IrTerminator| IrBasicBlock {
+            id: id(node),
+            operation_id: OperationId {
+                graph_id: "eventGraph".to_string(),
+                node_id: node.to_string(),
+                ordinal: 0,
+            },
+            terminator,
+        };
+
+        let mut ir = VisualIr {
+            source_version: 1,
+            project_id: None,
+            project_name: "DCE test".to_string(),
+            globals: Vec::new(),
+            functions: Vec::new(),
+            graphs: vec![IrGraph {
+                id: "eventGraph".to_string(),
+                kind: IrGraphKind::Event,
+                operations: Vec::new(),
+                edges: vec![
+                    IrEdge {
+                        id: "live_exec".to_string(),
+                        from_node: "entry_a".to_string(),
+                        from_pin: "exec_live".to_string(),
+                        to_node: "live".to_string(),
+                        to_pin: "exec_in".to_string(),
+                        kind: IrEdgeKind::Execution,
+                    },
+                    IrEdge {
+                        id: "dead_exec".to_string(),
+                        from_node: "orphan".to_string(),
+                        from_pin: "exec_dead".to_string(),
+                        to_node: "dead".to_string(),
+                        to_pin: "exec_in".to_string(),
+                        kind: IrEdgeKind::Execution,
+                    },
+                    IrEdge {
+                        id: "data_dependency".to_string(),
+                        from_node: "pure_value".to_string(),
+                        from_pin: "value".to_string(),
+                        to_node: "live".to_string(),
+                        to_pin: "input".to_string(),
+                        kind: IrEdgeKind::Data,
+                    },
+                ],
+                expressions: IrExpressionGraph::default(),
+                control_flow: IrControlFlowGraph {
+                    // Несколько независимых Entry Points поддерживаются.
+                    entry_blocks: vec![id("entry_a"), id("entry_b")],
+                    blocks: vec![
+                        block("entry_a", IrTerminator::Jump { target: target("live") }),
+                        block("live", IrTerminator::Exit),
+                        block("entry_b", IrTerminator::Exit),
+                        block("orphan", IrTerminator::Jump { target: target("dead") }),
+                        block("dead", IrTerminator::Exit),
+                    ],
+                },
+            }],
+        };
+
+        let report = super::run_optimization_passes(&mut ir);
+        let graph = &ir.graphs[0];
+
+        assert_eq!(report.eliminated_blocks, 2);
+        assert_eq!(report.removed_execution_edges, 1);
+        assert_eq!(report.preserved_data_edges, 1);
+        assert_eq!(
+            graph.control_flow.blocks.iter().map(|block| block.id.node_id.as_str()).collect::<Vec<_>>(),
+            vec!["entry_a", "live", "entry_b"]
+        );
+        assert!(graph.edges.iter().any(|edge| edge.id == "data_dependency"));
+        assert!(!graph.edges.iter().any(|edge| edge.id == "dead_exec"));
     }
 
     #[test]
