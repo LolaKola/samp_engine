@@ -1,7 +1,12 @@
 use super::analysis::{run_compiler_passes, CompilerPassExecution};
 use super::optimization::run_optimization_passes;
-use super::backend::{PawnGeneratedSource, PawnSourceGenerator};
-use super::cache::{cache_get, cache_get_semantic, cache_insert};
+use super::backend::{
+    PawnBackendCompilationUnit, PawnBackendCompilationUnitKind, PawnGeneratedSource,
+    PawnSourceGenerator,
+};
+use super::cache::{
+    cache_get, cache_get_semantic, cache_get_unit, cache_insert, cache_insert_unit,
+};
 use super::lowering::lower_visual_project_json;
 use super::ir::{IrExpressionKind, IrTerminator, IrType, VisualIr};
 use super::optimization::OptimizationDecision;
@@ -81,8 +86,62 @@ fn compile_visual_project_uncached(json: &str) -> Result<PawnGeneratedSource, St
     let mut optimized_source_map = lowered.source_map.clone();
     optimized_source_map.retain_operations(&retained_operation_ids);
 
-    let mut generated = PawnSourceGenerator::generate(&optimized_ir, &optimized_source_map)
-        .map_err(format_backend_diagnostics)?;
+    // Fingerprints строятся после production validation и учитывают
+    // metadata/globals, локальную семантику графа и вызываемые функции.
+    // При изменении shared contract меняются ключи всех зависимых units.
+    let unit_fingerprints = super::incremental::compilation_unit_fingerprints(json)?;
+
+    // Сохраняем стабильный порядок секций: Shared -> Functions -> Events -> EntryPoint.
+    // При cache hit emitter соответствующего графа вообще не запускается.
+    let mut unit_ids = Vec::with_capacity(optimized_ir.functions.len() + 3);
+    unit_ids.push("project:shared".to_string());
+    unit_ids.extend(
+        optimized_ir.functions.iter()
+            .map(|function| format!("function:{}", function.id)),
+    );
+    unit_ids.push("eventGraph".to_string());
+    unit_ids.push("project:entry-point".to_string());
+
+    let mut units = Vec::with_capacity(unit_ids.len());
+    for unit_id in unit_ids {
+        let fingerprint = unit_fingerprints.get(&unit_id).ok_or_else(|| {
+            format!("Отсутствует compilation fingerprint для backend unit '{}'", unit_id)
+        })?;
+        let kind = if unit_id == "project:shared" {
+            PawnBackendCompilationUnitKind::Shared
+        } else if unit_id == "eventGraph" {
+            PawnBackendCompilationUnitKind::Event
+        } else if unit_id == "project:entry-point" {
+            PawnBackendCompilationUnitKind::EntryPoint
+        } else if unit_id.starts_with("function:") {
+            PawnBackendCompilationUnitKind::Function
+        } else {
+            return Err(format!("Неизвестный backend unit '{}'", unit_id));
+        };
+
+        let generated_unit = match cache_get_unit(&unit_id, fingerprint) {
+            Some(cached) if cached.source_map_version == 2 => cached,
+            _ => {
+                let unit = PawnSourceGenerator::generate_unit(
+                    &optimized_ir,
+                    &optimized_source_map,
+                    &unit_id,
+                )
+                .map_err(format_backend_diagnostics)?;
+                cache_insert_unit(&unit_id, fingerprint, unit.generated.clone());
+                unit.generated
+            }
+        };
+
+        units.push(PawnBackendCompilationUnit {
+            id: unit_id,
+            kind,
+            generated: generated_unit,
+        });
+    }
+
+    // Сборщик сдвигает локальные SourceMap ranges в координаты полного .pwn.
+    let mut generated = PawnSourceGenerator::assemble_units(&units);
     generated.optimization_report = optimization_report;
 
     // DCE удаляет недостижимые CFG-блоки из генерации, но предупреждения
@@ -478,6 +537,37 @@ mod tests {
             .expect("Прямой путь должен компилировать fixture");
 
         assert_eq!(cached, uncached);
+    }
+
+    #[test]
+    fn production_incremental_units_match_full_generation_byte_for_byte() {
+        let incremental = compile_visual_project_uncached(FIXTURE)
+            .expect("Incremental production pipeline должен собирать fixture");
+        let lowered = super::super::lowering::lower_visual_project_json(FIXTURE)
+            .expect("Fixture должен проходить lowering");
+        let mut optimized_ir = lowered.ir.clone();
+        let mut optimization_report =
+            super::super::optimization::run_optimization_passes(&mut optimized_ir);
+        optimization_report.decisions =
+            super::collect_optimization_decisions(&lowered.ir, &optimized_ir);
+        let retained_ids = optimized_ir.graphs.iter()
+            .flat_map(|graph| graph.operations.iter().map(|operation| operation.id.clone()))
+            .collect::<Vec<_>>();
+        let mut source_map = lowered.source_map.clone();
+        source_map.retain_operations(&retained_ids);
+        let mut full = PawnSourceGenerator::generate(&optimized_ir, &source_map)
+            .expect("Full backend должен генерировать fixture");
+        full.optimization_report = optimization_report;
+        assert_eq!(incremental, full);
+    }
+
+    #[test]
+    fn production_unit_cache_reuses_artifacts_without_changing_output() {
+        let first = compile_visual_project_uncached(FIXTURE)
+            .expect("Первый unit compilation должен пройти");
+        let second = compile_visual_project_uncached(FIXTURE)
+            .expect("Повторный unit compilation должен пройти");
+        assert_eq!(first, second);
     }
 
     #[test]
