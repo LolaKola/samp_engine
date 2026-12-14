@@ -16,6 +16,7 @@ const MAX_CACHE_BYTES: usize = 16 * 1024 * 1024;
 #[derive(Debug, Clone)]
 struct CacheEntry {
     input: String,
+    semantic_fingerprint: String,
     output: PawnGeneratedSource,
     weight: usize,
 }
@@ -72,8 +73,25 @@ pub(super) fn cache_get(input: &str) -> Option<PawnGeneratedSource> {
     Some(output)
 }
 
+/// Ищет результат по fingerprint семантики, игнорируя presentation-only изменения.
+pub(super) fn cache_get_semantic(semantic_fingerprint: &str) -> Option<PawnGeneratedSource> {
+    let mut state = cache_state().lock().ok()?;
+    let index = state
+        .entries
+        .iter()
+        .position(|entry| entry.semantic_fingerprint == semantic_fingerprint)?;
+    let entry = state.entries.remove(index)?;
+    let output = entry.output.clone();
+    state.entries.push_front(entry);
+    Some(output)
+}
+
 /// Сохраняет небольшой успешный результат в пределах общего memory budget.
-pub(super) fn cache_insert(input: &str, output: PawnGeneratedSource) {
+pub(super) fn cache_insert(
+    input: &str,
+    semantic_fingerprint: &str,
+    output: PawnGeneratedSource,
+) {
     let weight = entry_weight(input, &output);
 
     // Один крупный проект не должен вытеснять весь полезный кэш.
@@ -94,6 +112,7 @@ pub(super) fn cache_insert(input: &str, output: PawnGeneratedSource) {
     state.total_bytes = state.total_bytes.saturating_add(weight);
     state.entries.push_front(CacheEntry {
         input: input.to_string(),
+        semantic_fingerprint: semantic_fingerprint.to_string(),
         output,
         weight,
     });
@@ -111,7 +130,7 @@ pub(super) fn cache_insert(input: &str, output: PawnGeneratedSource) {
 mod tests {
     use std::sync::{Mutex, OnceLock};
 
-    use super::{cache_get, cache_insert, cache_state, entry_weight, CacheState};
+    use super::{cache_get, cache_get_semantic, cache_insert, cache_state, entry_weight, CacheState};
     use crate::visual::compiler::backend::PawnGeneratedSource;
 
     static TEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -137,7 +156,7 @@ mod tests {
         let _guard = TEST_LOCK.get_or_init(|| Mutex::new(())).lock().expect("Test lock");
         reset_cache();
 
-        cache_insert("project-a", generated("main() {}"));
+        cache_insert("project-a", "semantic-a", generated("main() {}"));
 
         assert_eq!(cache_get("project-a"), Some(generated("main() {}")));
         assert_eq!(cache_get("project-b"), None);
@@ -149,8 +168,8 @@ mod tests {
         let _guard = TEST_LOCK.get_or_init(|| Mutex::new(())).lock().expect("Test lock");
         reset_cache();
 
-        cache_insert("project-a", generated("old"));
-        cache_insert("project-a", generated("new"));
+        cache_insert("project-a", "semantic-a", generated("old"));
+        cache_insert("project-a", "semantic-a", generated("new"));
 
         assert_eq!(cache_get("project-a"), Some(generated("new")));
 
@@ -178,7 +197,7 @@ mod tests {
             },
         );
 
-        cache_insert("golden-project", output.clone());
+        cache_insert("golden-project", "golden-semantic", output.clone());
 
         assert_eq!(cache_get("golden-project"), Some(output));
     }
@@ -206,12 +225,28 @@ mod tests {
     }
 
     #[test]
+    fn semantic_cache_reuses_output_for_equivalent_compilation_inputs() {
+        let _guard = TEST_LOCK.get_or_init(|| Mutex::new(())).lock().expect("Test lock");
+        reset_cache();
+
+        let output = generated("public OnGameModeInit() {}");
+        cache_insert("layout-a", "fingerprint-stable", output.clone());
+
+        assert_eq!(
+            cache_get_semantic("fingerprint-stable"),
+            Some(output),
+            "Семантически одинаковые проекты должны переиспользовать готовый результат"
+        );
+        assert_eq!(cache_get_semantic("fingerprint-missing"), None);
+    }
+
+    #[test]
     fn cache_hit_refreshes_lru_position() {
         let _guard = TEST_LOCK.get_or_init(|| Mutex::new(())).lock().expect("Test lock");
         reset_cache();
 
-        cache_insert("first", generated("1"));
-        cache_insert("second", generated("2"));
+        cache_insert("first", "semantic-first", generated("1"));
+        cache_insert("second", "semantic-second", generated("2"));
 
         assert_eq!(cache_get("first"), Some(generated("1")));
 

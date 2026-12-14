@@ -166,6 +166,31 @@ pub fn analyze_incremental_changes(
     })
 }
 
+/// Возвращает стабильный ключ всего набора compilation semantics.
+///
+/// Ключ не зависит от координат и подписей Blueprint Nodes, но включает
+/// проектную идентичность, глобальные переменные, сигнатуры функций,
+/// семантику операций и зависимости графов.
+pub fn compilation_fingerprint(json: &str) -> Result<String, String> {
+    let snapshot = build_snapshot(json)?;
+    let graphs = snapshot
+        .graphs
+        .iter()
+        .map(|(graph_id, record)| (graph_id.clone(), record.fingerprint.clone()))
+        .collect::<BTreeMap<_, _>>();
+
+    let cache_contract = serde_json::json!({
+        "generatorVersion": 1,
+        "sourceMapVersion": 2,
+        "fingerprintVersion": GRAPH_FINGERPRINT_VERSION,
+        "metadata": snapshot.metadata_fingerprint,
+        "globals": snapshot.globals_fingerprint,
+        "graphs": graphs,
+    });
+
+    fingerprint(&cache_contract)
+}
+
 fn build_snapshot(json: &str) -> Result<ProjectSnapshot, String> {
     // Полная валидация защищает fingerprint от некорректной или неполной модели.
     lower_visual_project_json(json)?;
@@ -351,6 +376,35 @@ mod tests {
 
         assert!(plan.recompiled_graphs.contains(&"function:fn_calculate_score".to_string()));
         assert!(plan.dependency_invalidated_graphs.contains(&"eventGraph".to_string()));
+    }
+
+    #[test]
+    fn compilation_fingerprint_ignores_layout_and_presentation_changes() {
+        let mut current = project();
+        current["functions"][0]["nodes"][0]["x"] = serde_json::json!(900.0);
+        current["functions"][0]["nodes"][0]["title"] = Value::String("Custom UI label".to_string());
+        current["eventGraph"]["nodes"][0]["y"] = serde_json::json!(450.0);
+
+        assert_eq!(
+            super::compilation_fingerprint(FIXTURE).expect("Исходный fingerprint должен строиться"),
+            super::compilation_fingerprint(&json(&current))
+                .expect("Fingerprint проекта после UI-изменений должен строиться"),
+            "Presentation-only изменения не должны инвалидировать backend cache"
+        );
+    }
+
+    #[test]
+    fn compilation_fingerprint_changes_with_pawn_semantics() {
+        let mut current = project();
+        current["functions"][0]["nodes"][2]["pinValues"]["return_true_result"] =
+            Value::String("99".to_string());
+
+        assert_ne!(
+            super::compilation_fingerprint(FIXTURE).expect("Исходный fingerprint должен строиться"),
+            super::compilation_fingerprint(&json(&current))
+                .expect("Новый fingerprint должен строиться"),
+            "Изменение Pawn semantics должно инвалидировать backend cache"
+        );
     }
 
     #[test]

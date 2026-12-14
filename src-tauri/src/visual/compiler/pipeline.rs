@@ -1,7 +1,7 @@
 use super::analysis::{run_compiler_passes, CompilerPassExecution};
 use super::optimization::run_optimization_passes;
 use super::backend::{PawnGeneratedSource, PawnSourceGenerator};
-use super::cache::{cache_get, cache_insert};
+use super::cache::{cache_get, cache_get_semantic, cache_insert};
 use super::lowering::lower_visual_project_json;
 use super::ir::{IrExpressionKind, IrTerminator, IrType, VisualIr};
 use super::optimization::OptimizationDecision;
@@ -19,12 +19,21 @@ use crate::diagnostics::{
 /// Повторная компиляция идентичного JSON обслуживается ограниченным LRU-кэшем.
 /// Ключом является точное содержимое JSON, а не только хеш.
 pub fn compile_visual_project_json(json: &str) -> Result<PawnGeneratedSource, String> {
+    // Сначала проверяем точное совпадение JSON, затем семантический ключ:
+    // перемещение нод и изменение UI-подписей не требуют повторного codegen.
     if let Some(cached) = cache_get(json) {
         return Ok(cached);
     }
 
+    let semantic_fingerprint =
+        super::incremental::compilation_fingerprint(json)?;
+
+    if let Some(cached) = cache_get_semantic(&semantic_fingerprint) {
+        return Ok(cached);
+    }
+
     let generated = compile_visual_project_uncached(json)?;
-    cache_insert(json, generated.clone());
+    cache_insert(json, &semantic_fingerprint, generated.clone());
 
     Ok(generated)
 }
