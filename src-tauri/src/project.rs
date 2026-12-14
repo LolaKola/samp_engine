@@ -2195,12 +2195,8 @@ pub fn save_generated_artifact_bundle(
         // Проверяем файлы текущей транзакции напрямую.
         // Важно: здесь запрещено вызывать open_project(),
         // потому что он запускает Recovery текущего Prepared Journal.
-        let validation = validate_generated_artifacts_for_manifest(
-            &canonical_root,
-            &manifest,
-            None,
-            None,
-        )?;
+        let validation =
+            validate_generated_artifacts_for_manifest(&canonical_root, &manifest, None, None)?;
 
         if validation.status != "current" {
             return Err(format!(
@@ -2278,10 +2274,7 @@ fn validate_generated_artifacts_for_manifest(
 
     let mut mismatches = Vec::new();
 
-    let graph_content = match read_project_text(
-        &canonical_root,
-        &manifest.visual_graph,
-    ) {
+    let graph_content = match read_project_text(&canonical_root, &manifest.visual_graph) {
         Ok(content) => Some(content),
 
         Err(_) => {
@@ -2290,10 +2283,7 @@ fn validate_generated_artifacts_for_manifest(
         }
     };
 
-    let source_content = match read_project_text(
-        &canonical_root,
-        &manifest.generated_script,
-    ) {
+    let source_content = match read_project_text(&canonical_root, &manifest.generated_script) {
         Ok(content) => Some(content),
 
         Err(_) => {
@@ -2302,63 +2292,47 @@ fn validate_generated_artifacts_for_manifest(
         }
     };
 
-    let source_map_content = match read_project_text(
-        &canonical_root,
-        &manifest.generated_source_map,
-    ) {
-        Ok(content) => Some(content),
+    let source_map_content =
+        match read_project_text(&canonical_root, &manifest.generated_source_map) {
+            Ok(content) => Some(content),
 
-        Err(_) => {
-            mismatches.push("sourceMap".into());
-            None
-        }
-    };
+            Err(_) => {
+                mismatches.push("sourceMap".into());
+                None
+            }
+        };
 
     // Если хотя бы один артефакт отсутствует, дальнейшая
     // проверка fingerprints невозможна.
-    let (graph_content, source_content, source_map_content) = match (
-        graph_content,
-        source_content,
-        source_map_content,
-    ) {
-        (Some(graph), Some(source), Some(source_map)) => {
-            (graph, source, source_map)
-        }
+    let (graph_content, source_content, source_map_content) =
+        match (graph_content, source_content, source_map_content) {
+            (Some(graph), Some(source), Some(source_map)) => (graph, source, source_map),
 
-        _ => {
-            return Ok(GeneratedArtifactsValidation {
-                status: "missing".into(),
-                revision: Some(state.revision),
-                mismatches,
-                state: Some(state),
-            });
-        }
-    };
+            _ => {
+                return Ok(GeneratedArtifactsValidation {
+                    status: "missing".into(),
+                    revision: Some(state.revision),
+                    mismatches,
+                    state: Some(state),
+                });
+            }
+        };
 
     // ========================================================================
     // FINGERPRINT VALIDATION
     // ========================================================================
 
-    if artifact_fingerprint(
-        "visual-graph",
-        graph_content.as_bytes(),
-    ) != state.graph_fingerprint
-    {
+    if artifact_fingerprint("visual-graph", graph_content.as_bytes()) != state.graph_fingerprint {
         mismatches.push("visualGraph".into());
     }
 
-    if artifact_fingerprint(
-        "generated-pawn",
-        source_content.as_bytes(),
-    ) != state.source_fingerprint
+    if artifact_fingerprint("generated-pawn", source_content.as_bytes()) != state.source_fingerprint
     {
         mismatches.push("generatedScript".into());
     }
 
-    if artifact_fingerprint(
-        "generated-source-map",
-        source_map_content.as_bytes(),
-    ) != state.source_map_fingerprint
+    if artifact_fingerprint("generated-source-map", source_map_content.as_bytes())
+        != state.source_map_fingerprint
     {
         mismatches.push("sourceMap".into());
     }
@@ -2394,14 +2368,8 @@ fn validate_generated_artifacts_for_manifest(
             mismatches.push("generatedScript.payload".into());
         }
 
-        let expected_map = serde_json::to_value(
-            &expected_source.source_map,
-        )
-        .map_err(|error| {
-            format!(
-                "Не удалось проверить SourceMap payload: {error}"
-            )
-        })?;
+        let expected_map = serde_json::to_value(&expected_source.source_map)
+            .map_err(|error| format!("Не удалось проверить SourceMap payload: {error}"))?;
 
         if source_map_value.as_ref() != Some(&expected_map) {
             mismatches.push("sourceMap.payload".into());

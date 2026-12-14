@@ -164,8 +164,7 @@ impl IrOpcode {
             },
 
             "call"
-                if node.subtitle.as_deref() == Some("function")
-                    && node.function_id.is_none() =>
+                if node.subtitle.as_deref() == Some("function") && node.function_id.is_none() =>
             {
                 Self::ExternalFunctionCall {
                     symbol: node.title.clone(),

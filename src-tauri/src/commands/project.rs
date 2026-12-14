@@ -10,9 +10,9 @@ use crate::project::{
     ProjectManifest, TreeNode, PROJECT_FILE,
 };
 
+use crate::jobs::BackgroundJobScope;
 use crate::server_proc::server_status;
 use crate::visual::compiler::backend::PawnGeneratedSource;
-use crate::jobs::BackgroundJobScope;
 use crate::{resource_include_dir, resource_root_dir, AppState, ProjectSessionSnapshot};
 
 /// Проверяет fencing token для новых session-aware IPC-вызовов.
@@ -193,8 +193,7 @@ pub fn open_existing_project(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ProjectInfo, String> {
-    open_project_session_internal(&root, &app, state.inner())
-        .map(|result| result.project)
+    open_project_session_internal(&root, &app, state.inner()).map(|result| result.project)
 }
 
 /// Session-aware API: возвращает ProjectInfo и fencing token одним ответом.
@@ -223,9 +222,7 @@ pub fn get_active_project(state: State<'_, AppState>) -> Result<Option<String>, 
 
 /// Возвращает авторитетный snapshot текущей Project Session.
 #[tauri::command]
-pub fn get_project_session(
-    state: State<'_, AppState>,
-) -> Result<ProjectSessionSnapshot, String> {
+pub fn get_project_session(state: State<'_, AppState>) -> Result<ProjectSessionSnapshot, String> {
     let _lifecycle = state
         .inner()
         .project_lifecycle
@@ -242,7 +239,10 @@ pub fn close_active_project(
     state: State<'_, AppState>,
 ) -> Result<ProjectSessionSnapshot, String> {
     // Отмена до lock позволяет остановить активный pawncc child process.
-    state.inner().jobs.cancel_scope(&app, BackgroundJobScope::Project)?;
+    state
+        .inner()
+        .jobs
+        .cancel_scope(&app, BackgroundJobScope::Project)?;
 
     let _lifecycle = state
         .inner()
@@ -250,7 +250,10 @@ pub fn close_active_project(
         .lock()
         .map_err(|e| e.to_string())?;
 
-    state.inner().jobs.cancel_scope(&app, BackgroundJobScope::Project)?;
+    state
+        .inner()
+        .jobs
+        .cancel_scope(&app, BackgroundJobScope::Project)?;
 
     ensure_server_stopped()?;
 

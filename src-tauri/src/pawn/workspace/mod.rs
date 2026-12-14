@@ -612,11 +612,7 @@ impl PawnWorkspaceIndex {
         offset: usize,
         limit: usize,
     ) -> (Vec<&WorkspaceSymbol>, usize) {
-        self.symbols.search_include_page(
-            query,
-            offset,
-            limit,
-        )
+        self.symbols.search_include_page(query, offset, limit)
     }
 
     /// Возвращает только вызываемые функции из Pawn Includes.
@@ -629,11 +625,8 @@ impl PawnWorkspaceIndex {
         offset: usize,
         limit: usize,
     ) -> (Vec<&WorkspaceSymbol>, usize) {
-        self.symbols.search_include_callable_page(
-            query,
-            offset,
-            limit,
-        )
+        self.symbols
+            .search_include_callable_page(query, offset, limit)
     }
 
     /// Возвращает символы документа.

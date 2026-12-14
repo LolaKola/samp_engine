@@ -34,9 +34,7 @@ pub fn cancel_background_job(
 
 /// Удаляет только завершённые задания из истории.
 #[tauri::command]
-pub fn clear_finished_background_jobs(
-    state: State<'_, AppState>,
-) -> Result<usize, String> {
+pub fn clear_finished_background_jobs(state: State<'_, AppState>) -> Result<usize, String> {
     state.inner().jobs.clear_finished()
 }
 

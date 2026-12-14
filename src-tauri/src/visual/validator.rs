@@ -568,15 +568,11 @@ fn validate_graph_node_references(
             None if kind == "call" => {
                 let subtitle = node.get("subtitle").and_then(serde_json::Value::as_str);
 
-                if !matches!(
-                    subtitle,
-                    Some("native" | "function")
-                ) {
+                if !matches!(subtitle, Some("native" | "function")) {
                     return Err(format!(
                         "Function Call {node_context} не содержит обязательный functionId"
                     ));
                 }
-
             }
 
             None => {}
@@ -691,7 +687,6 @@ fn append_visual_signature_pins(
     }
 }
 
-
 /// Строит ожидаемую структуру Function Call.
 ///
 /// Impure:
@@ -705,36 +700,16 @@ fn expected_visual_function_call_pins(
     let mut expected = Vec::new();
 
     if !contract.pure {
-        expected.push(
-            expected_visual_node_pin(
-                "In",
-                "exec",
-                "input",
-            )
-        );
+        expected.push(expected_visual_node_pin("In", "exec", "input"));
     }
 
-    append_visual_signature_pins(
-        &mut expected,
-        &contract.inputs,
-        "input",
-    );
+    append_visual_signature_pins(&mut expected, &contract.inputs, "input");
 
     if !contract.pure {
-        expected.push(
-            expected_visual_node_pin(
-                "Then",
-                "exec",
-                "output",
-            )
-        );
+        expected.push(expected_visual_node_pin("Then", "exec", "output"));
     }
 
-    append_visual_signature_pins(
-        &mut expected,
-        &contract.outputs,
-        "output",
-    );
+    append_visual_signature_pins(&mut expected, &contract.outputs, "output");
 
     expected
 }
@@ -1149,22 +1124,11 @@ fn validate_visual_external_function_call_node(
     node: &serde_json::Value,
     context: &str,
 ) -> Result<(), String> {
-    let title = visual_graph_string_field(
-        node,
-        "title",
-        context,
-        256,
-        false,
-    )?;
+    let title = visual_graph_string_field(node, "title", context, 256, false)?;
 
     validate_pawn_identifier(title, context)?;
 
-    let pins = visual_graph_array_field(
-        node,
-        "pins",
-        context,
-        MAX_VISUAL_GRAPH_PINS,
-    )?;
+    let pins = visual_graph_array_field(node, "pins", context, MAX_VISUAL_GRAPH_PINS)?;
 
     if pins.len() < 2 {
         return Err(format!(
@@ -1175,21 +1139,11 @@ fn validate_visual_external_function_call_node(
     // Первый пин обязан быть Exec In.
     let first_context = format!("{context}.pins[0]");
 
-    let (_, first_type, first_direction) =
-        validate_visual_graph_pin(&pins[0], &first_context)?;
+    let (_, first_type, first_direction) = validate_visual_graph_pin(&pins[0], &first_context)?;
 
-    let first_name = visual_graph_string_field(
-        &pins[0],
-        "name",
-        &first_context,
-        256,
-        false,
-    )?;
+    let first_name = visual_graph_string_field(&pins[0], "name", &first_context, 256, false)?;
 
-    if first_name != "In"
-        || first_type != "exec"
-        || first_direction != "input"
-    {
+    if first_name != "In" || first_type != "exec" || first_direction != "input" {
         return Err(format!(
             "External Function Call должен начинаться с In / exec / input: {context}"
         ));
@@ -1201,8 +1155,7 @@ fn validate_visual_external_function_call_node(
     for (index, pin) in pins.iter().enumerate().skip(1) {
         let pin_context = format!("{context}.pins[{index}]");
 
-        let (_, pin_type, direction) =
-            validate_visual_graph_pin(pin, &pin_context)?;
+        let (_, pin_type, direction) = validate_visual_graph_pin(pin, &pin_context)?;
 
         if pin_type == "exec" && direction == "output" {
             if then_index.replace(index).is_some() {
@@ -1213,21 +1166,13 @@ fn validate_visual_external_function_call_node(
         }
     }
 
-    let then_index = then_index.ok_or_else(|| {
-        format!(
-            "External Function Call не содержит Exec Then: {context}"
-        )
-    })?;
+    let then_index = then_index
+        .ok_or_else(|| format!("External Function Call не содержит Exec Then: {context}"))?;
 
     let then_context = format!("{context}.pins[{then_index}]");
 
-    let then_name = visual_graph_string_field(
-        &pins[then_index],
-        "name",
-        &then_context,
-        256,
-        false,
-    )?;
+    let then_name =
+        visual_graph_string_field(&pins[then_index], "name", &then_context, 256, false)?;
 
     if then_name != "Then" {
         return Err(format!(
@@ -1242,8 +1187,7 @@ fn validate_visual_external_function_call_node(
     for (index, pin) in pins.iter().enumerate().skip(1) {
         let pin_context = format!("{context}.pins[{index}]");
 
-        let (_, pin_type, direction) =
-            validate_visual_graph_pin(pin, &pin_context)?;
+        let (_, pin_type, direction) = validate_visual_graph_pin(pin, &pin_context)?;
 
         if pin_type == "exec" {
             if index != then_index {
@@ -1267,13 +1211,7 @@ fn validate_visual_external_function_call_node(
             ));
         }
 
-        let name = visual_graph_string_field(
-            pin,
-            "name",
-            &pin_context,
-            256,
-            false,
-        )?;
+        let name = visual_graph_string_field(pin, "name", &pin_context, 256, false)?;
 
         validate_pawn_identifier(name, &pin_context)?;
 
@@ -1284,11 +1222,7 @@ fn validate_visual_external_function_call_node(
         }
 
         if direction == "output" {
-            output_names.push((
-                name.to_string(),
-                pin_type,
-                index,
-            ));
+            output_names.push((name.to_string(), pin_type, index));
         }
     }
 
@@ -1297,9 +1231,7 @@ fn validate_visual_external_function_call_node(
         .iter()
         .find(|(name, _, _)| name == "ReturnValue")
     {
-        let first_output_index = output_names
-            .first()
-            .map(|(_, _, index)| *index);
+        let first_output_index = output_names.first().map(|(_, _, index)| *index);
 
         if first_output_index != Some(*index) {
             return Err(format!(
@@ -1337,17 +1269,11 @@ fn validate_visual_function_call_node(
             }
 
             if subtitle == Some("function") {
-                return validate_visual_external_function_call_node(
-                    node,
-                    context,
-                );
+                return validate_visual_external_function_call_node(node, context);
             }
 
             if subtitle == Some("function") {
-                return validate_visual_external_function_call_node(
-                    node,
-                    context,
-                );
+                return validate_visual_external_function_call_node(node, context);
             }
 
             return Err(format!("Function Call {context} не имеет functionId"));
@@ -1383,11 +1309,9 @@ fn build_visual_function_contracts(
         let pure = function
             .get("pure")
             .map(|value| {
-                value.as_bool().ok_or_else(|| {
-                    format!(
-                        "{context}.pure должен иметь boolean-тип"
-                    )
-                })
+                value
+                    .as_bool()
+                    .ok_or_else(|| format!("{context}.pure должен иметь boolean-тип"))
             })
             .transpose()?
             .unwrap_or(false);
@@ -1488,25 +1412,14 @@ fn validate_visual_function_graph_contract(
     contract: &VisualFunctionContract,
     contracts: &std::collections::HashMap<String, VisualFunctionContract>,
 ) -> Result<(), String> {
-    let nodes = visual_graph_array_field(
-        function,
-        "nodes",
-        context,
-        MAX_VISUAL_GRAPH_NODES,
-    )?;
+    let nodes = visual_graph_array_field(function, "nodes", context, MAX_VISUAL_GRAPH_NODES)?;
 
     let mut entry_count = 0usize;
 
     for (index, node) in nodes.iter().enumerate() {
         let node_context = format!("{context}.nodes[{index}]");
 
-        let kind = visual_graph_string_field(
-            node,
-            "kind",
-            &node_context,
-            128,
-            false,
-        )?;
+        let kind = visual_graph_string_field(node, "kind", &node_context, 128, false)?;
 
         // -------------------------------------------------------------
         // PURE FUNCTION CONTRACT
@@ -1523,13 +1436,9 @@ fn validate_visual_function_graph_contract(
                         )
                     })?;
 
-                let target = contracts
-                    .get(target_id)
-                    .ok_or_else(|| {
-                        format!(
-                            "Pure Function {context} вызывает неизвестную функцию {target_id}"
-                        )
-                    })?;
+                let target = contracts.get(target_id).ok_or_else(|| {
+                    format!("Pure Function {context} вызывает неизвестную функцию {target_id}")
+                })?;
 
                 if !target.pure {
                     return Err(format!(
@@ -1539,18 +1448,12 @@ fn validate_visual_function_graph_contract(
                 }
             }
 
-            let pins = visual_graph_array_field(
-                node,
-                "pins",
-                &node_context,
-                MAX_VISUAL_GRAPH_PINS,
-            )?;
+            let pins =
+                visual_graph_array_field(node, "pins", &node_context, MAX_VISUAL_GRAPH_PINS)?;
 
-            let has_execution_pin = pins.iter().any(|pin| {
-                pin.get("type")
-                    .and_then(serde_json::Value::as_str)
-                    == Some("exec")
-            });
+            let has_execution_pin = pins
+                .iter()
+                .any(|pin| pin.get("type").and_then(serde_json::Value::as_str) == Some("exec"));
 
             if has_execution_pin {
                 return Err(format!(
@@ -1574,47 +1477,27 @@ fn validate_visual_function_graph_contract(
                     ));
                 }
 
-                validate_visual_function_node_title(
-                    node,
-                    &node_context,
-                    contract,
-                )?;
+                validate_visual_function_node_title(node, &node_context, contract)?;
 
-                let expected =
-                    expected_visual_function_entry_pins(contract);
+                let expected = expected_visual_function_entry_pins(contract);
 
-                validate_visual_node_pin_layout(
-                    node,
-                    &node_context,
-                    &expected,
-                )?;
+                validate_visual_node_pin_layout(node, &node_context, &expected)?;
             }
 
             // ---------------------------------------------------------
             // FUNCTION RETURN
             // ---------------------------------------------------------
-
             "return" => {
-                let expected =
-                    expected_visual_function_return_pins(contract);
+                let expected = expected_visual_function_return_pins(contract);
 
-                validate_visual_node_pin_layout(
-                    node,
-                    &node_context,
-                    &expected,
-                )?;
+                validate_visual_node_pin_layout(node, &node_context, &expected)?;
             }
 
             // ---------------------------------------------------------
             // FUNCTION CALL
             // ---------------------------------------------------------
-
             "call" => {
-                validate_visual_function_call_node(
-                    node,
-                    &node_context,
-                    contracts,
-                )?;
+                validate_visual_function_call_node(node, &node_context, contracts)?;
             }
 
             _ => {}
@@ -2722,9 +2605,7 @@ pub fn validate_visual_graph_content(content: &str) -> Result<(), String> {
 ///
 /// Rust Visual Compiler использует возвращённое дерево JSON и для
 /// последующей десериализации модели, чтобы не выполнять повторный parse.
-pub(crate) fn parse_and_validate_visual_graph(
-    content: &str,
-) -> Result<serde_json::Value, String> {
+pub(crate) fn parse_and_validate_visual_graph(content: &str) -> Result<serde_json::Value, String> {
     if content.len() > MAX_VISUAL_GRAPH_BYTES {
         return Err("Размер визуального графа превышает 8 MiB".into());
     }
@@ -2746,9 +2627,9 @@ fn validate_visual_graph_value(value: &serde_json::Value) -> Result<(), String> 
         return Err("Корень визуального графа должен быть JSON-объектом".into());
     }
 
-    let version_value = value
-        .get("version")
-        .ok_or_else(|| "Отсутствует обязательное поле version (версия визуального графа)".to_string())?;
+    let version_value = value.get("version").ok_or_else(|| {
+        "Отсутствует обязательное поле version (версия визуального графа)".to_string()
+    })?;
 
     let version = version_value.as_u64().ok_or_else(|| {
         "Поле version визуального графа должно быть положительным целым числом".to_string()
@@ -5409,22 +5290,31 @@ mod visual_graph_io_tests {
 
     #[test]
     fn reports_unsupported_visual_project_version() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&valid_visual_graph()).expect("Fixture должен быть корректным JSON");
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph())
+            .expect("Fixture должен быть корректным JSON");
         value["version"] = serde_json::json!(999);
 
         let error = validate_visual_graph_content(&value.to_string())
             .expect_err("Неподдерживаемая версия должна быть отклонена");
 
-        assert!(error.contains("версия"), "Диагностика должна назвать проблему версии: {error}");
-        assert!(error.contains("999"), "Диагностика должна показать полученную версию: {error}");
-        assert!(error.contains("1"), "Диагностика должна показать поддерживаемую версию: {error}");
+        assert!(
+            error.contains("версия"),
+            "Диагностика должна назвать проблему версии: {error}"
+        );
+        assert!(
+            error.contains("999"),
+            "Диагностика должна показать полученную версию: {error}"
+        );
+        assert!(
+            error.contains("1"),
+            "Диагностика должна показать поддерживаемую версию: {error}"
+        );
     }
 
     #[test]
     fn reports_missing_visual_project_version() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&valid_visual_graph()).expect("Fixture должен быть корректным JSON");
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph())
+            .expect("Fixture должен быть корректным JSON");
         value
             .as_object_mut()
             .expect("Корень fixture должен быть объектом")
@@ -5441,8 +5331,8 @@ mod visual_graph_io_tests {
 
     #[test]
     fn rejects_visual_project_version_with_non_integer_type() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&valid_visual_graph()).expect("Fixture должен быть корректным JSON");
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph())
+            .expect("Fixture должен быть корректным JSON");
         value["version"] = serde_json::json!("1");
 
         let error = validate_visual_graph_content(&value.to_string())

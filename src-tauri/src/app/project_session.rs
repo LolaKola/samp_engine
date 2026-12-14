@@ -81,10 +81,7 @@ impl ProjectSessionManager {
         let root = canonical_root.to_string_lossy().into_owned();
         let opened_at_ms = now_ms();
 
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|error| error.to_string())?;
+        let mut state = self.state.lock().map_err(|error| error.to_string())?;
 
         let generation = state
             .snapshot
@@ -108,10 +105,7 @@ impl ProjectSessionManager {
 
     /// Закрывает текущую сессию и инвалидирует её fencing token.
     pub fn close(&self) -> Result<ProjectSessionSnapshot, String> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|error| error.to_string())?;
+        let mut state = self.state.lock().map_err(|error| error.to_string())?;
 
         if state.snapshot.phase == ProjectSessionPhase::Closed {
             return Ok(state.snapshot.clone());
@@ -137,20 +131,14 @@ impl ProjectSessionManager {
 
     /// Возвращает неизменяемый snapshot текущей сессии.
     pub fn snapshot(&self) -> Result<ProjectSessionSnapshot, String> {
-        let state = self
-            .state
-            .lock()
-            .map_err(|error| error.to_string())?;
+        let state = self.state.lock().map_err(|error| error.to_string())?;
 
         Ok(state.snapshot.clone())
     }
 
     /// Возвращает canonical root только для активной сессии.
     pub fn active_root(&self) -> Result<Option<PathBuf>, String> {
-        let state = self
-            .state
-            .lock()
-            .map_err(|error| error.to_string())?;
+        let state = self.state.lock().map_err(|error| error.to_string())?;
 
         if state.snapshot.phase != ProjectSessionPhase::Active {
             return Ok(None);
@@ -234,7 +222,10 @@ mod tests {
         assert!(snapshot.id.is_none());
         assert!(snapshot.root.is_none());
         assert_eq!(snapshot.generation, 0);
-        assert!(manager.active_root().expect("Root должен читаться").is_none());
+        assert!(manager
+            .active_root()
+            .expect("Root должен читаться")
+            .is_none());
     }
 
     #[test]
@@ -256,7 +247,10 @@ mod tests {
         assert_eq!(snapshot.root.as_deref(), Some(canonical_root.as_str()));
         assert!(snapshot.id.is_some());
         assert_eq!(snapshot.generation, 1);
-        assert_eq!(manager.active_root().expect("Root должен читаться"), Some(canonical));
+        assert_eq!(
+            manager.active_root().expect("Root должен читаться"),
+            Some(canonical)
+        );
     }
 
     #[test]
@@ -265,13 +259,21 @@ mod tests {
         let manager = ProjectSessionManager::new();
         let root = directory.path().to_string_lossy().into_owned();
 
-        let first = manager.activate(&root).expect("Первое открытие должно пройти");
-        let second = manager.activate(&root).expect("Повторное открытие должно пройти");
+        let first = manager
+            .activate(&root)
+            .expect("Первое открытие должно пройти");
+        let second = manager
+            .activate(&root)
+            .expect("Повторное открытие должно пройти");
 
         assert_eq!(second.generation, first.generation + 1);
         assert_ne!(second.id, first.id);
-        assert!(manager.require_session(first.id.as_deref().unwrap_or_default()).is_err());
-        assert!(manager.require_session(second.id.as_deref().unwrap_or_default()).is_ok());
+        assert!(manager
+            .require_session(first.id.as_deref().unwrap_or_default())
+            .is_err());
+        assert!(manager
+            .require_session(second.id.as_deref().unwrap_or_default())
+            .is_ok());
     }
 
     #[test]
@@ -288,8 +290,13 @@ mod tests {
         assert_eq!(closed.generation, opened.generation + 1);
         assert!(closed.id.is_none());
         assert!(closed.root.is_none());
-        assert!(manager.active_root().expect("Root должен читаться").is_none());
-        assert!(manager.require_session(opened.id.as_deref().unwrap_or_default()).is_err());
+        assert!(manager
+            .active_root()
+            .expect("Root должен читаться")
+            .is_none());
+        assert!(manager
+            .require_session(opened.id.as_deref().unwrap_or_default())
+            .is_err());
     }
 
     #[test]

@@ -534,12 +534,7 @@ pub fn scan_gta_assets_with_sources_and_cancel<F>(
 where
     F: Fn() -> bool,
 {
-    scan_gta_assets_with_callbacks_and_cancel(
-        root,
-        additional_roots,
-        is_cancelled,
-        |_, _| {},
-    )
+    scan_gta_assets_with_callbacks_and_cancel(root, additional_roots, is_cancelled, |_, _| {})
 }
 
 /// Индексирует все источники с кооперативной отменой и пакетным progress callback.
@@ -617,28 +612,27 @@ where
             break;
         }
 
-        let scanned =
-            match scan_gta_assets_single(
-                &source_root,
-                &label,
-                source_id,
-                remaining_assets,
-                &is_cancelled,
-                &on_progress,
-            ) {
-                Ok(catalog) => catalog,
-                Err(error) if is_cancelled() => return Err(error),
-                Err(error) if source_id > 0 => {
-                    if combined.warnings.len() < MAX_WARNINGS {
-                        combined.warnings.push(format!(
-                            "Источник «{label}» не удалось просканировать: {error}"
-                        ));
-                    }
-
-                    continue;
+        let scanned = match scan_gta_assets_single(
+            &source_root,
+            &label,
+            source_id,
+            remaining_assets,
+            &is_cancelled,
+            &on_progress,
+        ) {
+            Ok(catalog) => catalog,
+            Err(error) if is_cancelled() => return Err(error),
+            Err(error) if source_id > 0 => {
+                if combined.warnings.len() < MAX_WARNINGS {
+                    combined.warnings.push(format!(
+                        "Источник «{label}» не удалось просканировать: {error}"
+                    ));
                 }
-                Err(error) => return Err(error),
-            };
+
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
 
         combined.roots.extend(scanned.roots);
         combined.assets.extend(scanned.assets);
@@ -678,17 +672,11 @@ mod tests {
         let root = temp_root();
         fs::create_dir_all(&root).expect("Временная директория должна создаваться");
 
-        let result = scan_gta_assets_with_sources_and_cancel(
-            &root,
-            Vec::new(),
-            || true,
-        );
+        let result = scan_gta_assets_with_sources_and_cancel(&root, Vec::new(), || true);
 
-        assert!(
-            result
-                .expect_err("Отменённое сканирование не должно возвращать каталог")
-                .contains("отменено")
-        );
+        assert!(result
+            .expect_err("Отменённое сканирование не должно возвращать каталог")
+            .contains("отменено"));
 
         fs::remove_dir_all(root).expect("Временная директория должна удаляться");
     }

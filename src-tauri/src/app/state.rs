@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use tauri::{AppHandle, Emitter};
 
-use crate::jobs::JobManager;
 use super::project_session::{ProjectSessionManager, ProjectSessionSnapshot};
+use crate::jobs::JobManager;
 use crate::pawn::workspace::{PawnProjectIndexReport, PawnProjectIndexer, PawnProjectWatcher};
 
 use crate::vulkan::renderer::VkHandle;

@@ -156,10 +156,7 @@ pub fn get_vulkan_renderer_status(
     window: Window,
 ) -> Result<Option<RendererRuntimeSnapshot>, String> {
     let state = window.state::<AppState>();
-    let guard = state
-        .renderer
-        .lock()
-        .map_err(|error| error.to_string())?;
+    let guard = state.renderer.lock().map_err(|error| error.to_string())?;
 
     Ok(guard.as_ref().map(renderer::runtime_snapshot))
 }
@@ -427,15 +424,13 @@ pub fn stop_asset_preview(window: Window) -> Result<(), String> {
     stop_vulkan_scene(window, SceneId::AssetPreview)
 }
 
-
 #[cfg(test)]
 mod renderer_path_tests {
     use super::resolve_gta_root;
 
     #[test]
     fn resolves_existing_directory_to_canonical_path() {
-        let path = std::env::current_dir()
-            .expect("Текущая рабочая директория должна существовать");
+        let path = std::env::current_dir().expect("Текущая рабочая директория должна существовать");
         let expected = path
             .canonicalize()
             .expect("Текущая директория должна канонизироваться")
@@ -450,16 +445,14 @@ mod renderer_path_tests {
 
     #[test]
     fn rejects_empty_gta_root() {
-        let error = resolve_gta_root(" ")
-            .expect_err("Пустой путь GTA должен отклоняться");
+        let error = resolve_gta_root(" ").expect_err("Пустой путь GTA должен отклоняться");
 
         assert!(error.contains("Не указан путь"));
     }
 
     #[test]
     fn rejects_file_as_gta_root() {
-        let file = std::env::current_exe()
-            .expect("Исполняемый файл тестов должен существовать");
+        let file = std::env::current_exe().expect("Исполняемый файл тестов должен существовать");
 
         let error = resolve_gta_root(&file.to_string_lossy())
             .expect_err("Файл не может использоваться как каталог GTA");

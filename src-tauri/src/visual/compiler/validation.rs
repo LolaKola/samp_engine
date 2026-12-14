@@ -1172,13 +1172,10 @@ fn validate_ir_signature_pins(
     Ok(())
 }
 
-
 /// Проверяет ABI внешней Pawn Function из Include.
 ///
 /// In -> Input Data Pins -> Then -> ReturnValue / ref-out.
-fn validate_ir_external_function_call_layout(
-    operation: &IrOperation,
-) -> Result<(), String> {
+fn validate_ir_external_function_call_layout(operation: &IrOperation) -> Result<(), String> {
     let pins = &operation.pins;
 
     let Some(first) = pins.first() else {
@@ -1201,9 +1198,7 @@ fn validate_ir_external_function_call_layout(
     let mut then_index = None;
 
     for (index, pin) in pins.iter().enumerate().skip(1) {
-        if pin.data_type == IrType::Execution
-            && pin.direction == IrPinDirection::Output
-        {
+        if pin.data_type == IrType::Execution && pin.direction == IrPinDirection::Output {
             if then_index.replace(index).is_some() {
                 return Err(format!(
                     "External Function {} содержит несколько Then",
@@ -1213,12 +1208,8 @@ fn validate_ir_external_function_call_layout(
         }
     }
 
-    let then_index = then_index.ok_or_else(|| {
-        format!(
-            "External Function {} не содержит Then",
-            operation.title
-        )
-    })?;
+    let then_index = then_index
+        .ok_or_else(|| format!("External Function {} не содержит Then", operation.title))?;
 
     if pins[then_index].name != "Then" {
         return Err(format!(
@@ -1252,16 +1243,14 @@ fn validate_ir_external_function_call_layout(
         if pin.direction != expected_direction {
             return Err(format!(
                 "External Function {} содержит неправильное направление Pin {}",
-                operation.title,
-                pin.name
+                operation.title, pin.name
             ));
         }
 
         if !names.insert(pin.name.to_ascii_lowercase()) {
             return Err(format!(
                 "External Function {} содержит повторяющийся Pin {}",
-                operation.title,
-                pin.name
+                operation.title, pin.name
             ));
         }
 
@@ -1291,7 +1280,6 @@ fn validate_ir_external_function_call_layout(
 
     Ok(())
 }
-
 
 /// Проверяет полный порядок и типы пинов операции.
 ///
@@ -1633,19 +1621,14 @@ pub fn validate_visual_ir(ir: &VisualIr, source_map: &SourceMap) -> Result<(), S
     // ---------------------------------------------------------------------
 
     for graph in &ir.graphs {
-
         let current_function_id = match &graph.kind {
             IrGraphKind::Event => None,
 
-            IrGraphKind::Function { function_id } => {
-                Some(function_id.as_str())
-            }
+            IrGraphKind::Function { function_id } => Some(function_id.as_str()),
         };
 
-        let current_function = current_function_id
-            .and_then(|function_id| {
-                functions_by_id.get(function_id).copied()
-            });
+        let current_function =
+            current_function_id.and_then(|function_id| functions_by_id.get(function_id).copied());
 
         for operation in &graph.operations {
             // ---------------------------------------------------------
@@ -1658,10 +1641,7 @@ pub fn validate_visual_ir(ir: &VisualIr, source_map: &SourceMap) -> Result<(), S
                     IrOpcode::Entry | IrOpcode::Return => {}
 
                     // Pure разрешает вызовы только других Pure.
-                    IrOpcode::FunctionCall {
-                        function_id,
-                        ..
-                    } => {
+                    IrOpcode::FunctionCall { function_id, .. } => {
                         let target_id = function_id
                             .as_deref()
                             .or(operation.function_id.as_deref())
@@ -1674,15 +1654,9 @@ pub fn validate_visual_ir(ir: &VisualIr, source_map: &SourceMap) -> Result<(), S
                                 )
                             })?;
 
-                        let target = functions_by_id
-                            .get(target_id)
-                            .copied()
-                            .ok_or_else(|| {
-                                format!(
-                                    "Pure Function вызывает неизвестную функцию {}",
-                                    target_id
-                                )
-                            })?;
+                        let target = functions_by_id.get(target_id).copied().ok_or_else(|| {
+                            format!("Pure Function вызывает неизвестную функцию {}", target_id)
+                        })?;
 
                         if !target.pure {
                             return fail_project(format!(

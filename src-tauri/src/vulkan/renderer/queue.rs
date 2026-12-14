@@ -88,9 +88,7 @@ pub struct RendererCommandReceiver {
     submit_gate: Arc<Mutex<()>>,
 }
 
-pub fn bounded_command_queue(
-    capacity: usize,
-) -> (RendererCommandSender, RendererCommandReceiver) {
+pub fn bounded_command_queue(capacity: usize) -> (RendererCommandSender, RendererCommandReceiver) {
     let (sender, receiver) = sync_channel(capacity.max(1));
     let metrics = Arc::new(QueueMetrics::default());
     let accepting = Arc::new(AtomicBool::new(true));
@@ -240,9 +238,7 @@ impl RendererCommandReceiver {
         }
 
         if superseded > 0 {
-            self.metrics
-                .pending
-                .fetch_sub(superseded, Ordering::AcqRel);
+            self.metrics.pending.fetch_sub(superseded, Ordering::AcqRel);
             self.metrics
                 .superseded
                 .fetch_add(superseded as u64, Ordering::Relaxed);
@@ -279,7 +275,9 @@ impl RendererCommandReceiver {
 
         if discarded > 0 {
             self.metrics.pending.fetch_sub(discarded, Ordering::AcqRel);
-            self.metrics.discarded.fetch_add(discarded as u64, Ordering::Relaxed);
+            self.metrics
+                .discarded
+                .fetch_add(discarded as u64, Ordering::Relaxed);
         }
     }
 }
@@ -336,7 +334,9 @@ mod tests {
         assert_eq!(snapshot.submitted, 1);
         assert_eq!(snapshot.rejected, 1);
 
-        let _ = receiver.try_recv().expect("Команда должна оставаться в очереди");
+        let _ = receiver
+            .try_recv()
+            .expect("Команда должна оставаться в очереди");
         receiver.complete(false);
         assert_eq!(sender.snapshot().pending, 0);
     }
@@ -376,17 +376,26 @@ mod tests {
             .expect("Последний Preview запрос должен попасть в очередь");
 
         // Команды до ResetCamera не объединяются через границу другого типа.
-        let first_preview = receiver.try_recv().expect("Первая Preview-команда должна читаться");
-        assert!(matches!(first_preview.command, RendererCommand::AssetPreview(_)));
+        let first_preview = receiver
+            .try_recv()
+            .expect("Первая Preview-команда должна читаться");
+        assert!(matches!(
+            first_preview.command,
+            RendererCommand::AssetPreview(_)
+        ));
         receiver.complete(false);
 
-        let barrier = receiver.try_recv().expect("ResetCamera должен сохранить FIFO");
+        let barrier = receiver
+            .try_recv()
+            .expect("ResetCamera должен сохранить FIFO");
         assert_eq!(barrier.id, barrier_id);
         assert!(matches!(barrier.command, RendererCommand::ResetCamera));
         receiver.complete(false);
 
         // Два подряд идущих Preview после ResetCamera схлопываются в последний.
-        let preview = receiver.try_recv().expect("Последний Preview должен читаться");
+        let preview = receiver
+            .try_recv()
+            .expect("Последний Preview должен читаться");
         assert_eq!(preview.id, latest_id);
         assert!(matches!(preview.command, RendererCommand::AssetPreview(_)));
         assert!(receiver.try_recv().is_none());

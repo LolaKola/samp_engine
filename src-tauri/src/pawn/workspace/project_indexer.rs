@@ -30,7 +30,9 @@ use super::super::language_services::{PawnCompletionItem, PawnCompletionKind, Pa
 
 use super::document::{normalize_uri, path_to_uri, WorkspaceDocumentKind};
 
-use super::project_scanner::{scan_pawn_project_with_cancel, PawnProjectFile, PawnProjectScanOptions};
+use super::project_scanner::{
+    scan_pawn_project_with_cancel, PawnProjectFile, PawnProjectScanOptions,
+};
 
 use super::{PawnWorkspaceIndex, WorkspaceReferenceLocation, WorkspaceSymbolLocation};
 
@@ -243,12 +245,9 @@ impl PawnProjectIndexer {
     {
         let started = Instant::now();
 
-        let scan = scan_pawn_project_with_cancel(
-            &self.root,
-            self.scan_options.clone(),
-            &is_cancelled,
-        )
-        .map_err(|error| error.to_string())?;
+        let scan =
+            scan_pawn_project_with_cancel(&self.root, self.scan_options.clone(), &is_cancelled)
+                .map_err(|error| error.to_string())?;
 
         let mut report = PawnProjectIndexReport {
             scanned_files: scan.file_count(),
@@ -800,16 +799,9 @@ impl PawnProjectIndexer {
         offset: usize,
         limit: usize,
     ) -> (Vec<super::WorkspaceSymbol>, usize) {
-        let (symbols, total) = self.workspace.search_include_symbols(
-            query,
-            offset,
-            limit,
-        );
+        let (symbols, total) = self.workspace.search_include_symbols(query, offset, limit);
 
-        (
-            symbols.into_iter().cloned().collect(),
-            total,
-        )
+        (symbols.into_iter().cloned().collect(), total)
     }
 
     /// Возвращает страницу вызываемых Pawn-функций из .inc.
@@ -822,16 +814,11 @@ impl PawnProjectIndexer {
         offset: usize,
         limit: usize,
     ) -> (Vec<super::WorkspaceSymbol>, usize) {
-        let (symbols, total) = self.workspace.search_include_callable_symbols(
-            query,
-            offset,
-            limit,
-        );
+        let (symbols, total) = self
+            .workspace
+            .search_include_callable_symbols(query, offset, limit);
 
-        (
-            symbols.into_iter().cloned().collect(),
-            total,
-        )
+        (symbols.into_iter().cloned().collect(), total)
     }
 
     // ========================================================================

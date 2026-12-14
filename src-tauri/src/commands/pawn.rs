@@ -5,15 +5,12 @@ use serde::Serialize;
 use tauri::{AppHandle, State};
 
 use crate::diagnostics::{Diagnostic, SourcePosition, SourceRange};
-use crate::jobs::{BackgroundJobKind, BackgroundJobScope};
 use crate::inc_parser::{index_include_dirs, parse_inc_file, IncFileInfo, IncIndex};
+use crate::jobs::{BackgroundJobKind, BackgroundJobScope};
 use crate::pawn::language_services::PawnCompletionItem;
 use crate::pawn::lexer::TokenKind;
 use crate::pawn::workspace::{
-    PawnProjectIndexReport,
-    PawnProjectIndexer,
-    WorkspaceReferenceLocation,
-    WorkspaceSymbol,
+    PawnProjectIndexReport, PawnProjectIndexer, WorkspaceReferenceLocation, WorkspaceSymbol,
 };
 use crate::{filesystem, resource_include_dir, AppState};
 
@@ -164,18 +161,12 @@ pub struct PawnWorkspaceParameterDto {
 ///
 /// Оригинальный tag и размерность отдельно сохраняются в DTO.
 /// type_hint используется только для построения графа.
-fn pawn_visual_type_hint(
-    tag: Option<&str>,
-    dimensions: usize,
-    is_variadic: bool,
-) -> String {
+fn pawn_visual_type_hint(tag: Option<&str>, dimensions: usize, is_variadic: bool) -> String {
     if is_variadic {
         return "varargs".to_owned();
     }
 
-    let normalized_tag = tag
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+    let normalized_tag = tag.unwrap_or_default().to_ascii_lowercase();
 
     match normalized_tag.as_str() {
         "float" => "float".to_owned(),
@@ -365,9 +356,7 @@ pub fn start_pawn_workspace_index(
             context.checkpoint()?;
 
             let report = {
-                let mut indexer = indexer
-                    .lock()
-                    .map_err(|error| error.to_string())?;
+                let mut indexer = indexer.lock().map_err(|error| error.to_string())?;
 
                 indexer.index_project_with_progress(
                     || context.is_cancelled(),
@@ -552,34 +541,30 @@ pub fn pawn_document_references(
 }
 
 /// Преобразует внутренний WorkspaceSymbol в DTO Frontend.
-fn pawn_workspace_symbol_to_dto(
-    symbol: &WorkspaceSymbol,
-) -> PawnWorkspaceSymbolDto {
+fn pawn_workspace_symbol_to_dto(symbol: &WorkspaceSymbol) -> PawnWorkspaceSymbolDto {
     let params = symbol
         .parameters
         .iter()
-        .map(|parameter| {
-            PawnWorkspaceParameterDto {
-                name: parameter.name.clone(),
+        .map(|parameter| PawnWorkspaceParameterDto {
+            name: parameter.name.clone(),
 
-                type_hint: pawn_visual_type_hint(
-                    parameter.tag.as_deref(),
-                    parameter.dimensions,
-                    parameter.is_variadic,
-                ),
+            type_hint: pawn_visual_type_hint(
+                parameter.tag.as_deref(),
+                parameter.dimensions,
+                parameter.is_variadic,
+            ),
 
-                tag: parameter.tag.clone(),
+            tag: parameter.tag.clone(),
 
-                dimensions: parameter.dimensions,
+            dimensions: parameter.dimensions,
 
-                is_ref: parameter.is_reference,
+            is_ref: parameter.is_reference,
 
-                is_const: parameter.is_const,
+            is_const: parameter.is_const,
 
-                is_variadic: parameter.is_variadic,
+            is_variadic: parameter.is_variadic,
 
-                has_default: parameter.has_default,
-            }
+            has_default: parameter.has_default,
         })
         .collect();
 
@@ -594,11 +579,7 @@ fn pawn_workspace_symbol_to_dto(
         tag: symbol.tag.clone(),
         dimensions: symbol.dimensions,
 
-        return_type: pawn_visual_type_hint(
-            symbol.tag.as_deref(),
-            symbol.dimensions,
-            false,
-        ),
+        return_type: pawn_visual_type_hint(symbol.tag.as_deref(), symbol.dimensions, false),
 
         params,
         is_definition: symbol.is_definition,
@@ -614,17 +595,11 @@ pub fn pawn_workspace_search_symbols(
     limit: Option<usize>,
     state: State<'_, AppState>,
 ) -> Result<Vec<PawnWorkspaceSymbolDto>, String> {
-    let indexer = state
-        .inner()
-        .pawn_workspace_indexer()?;
+    let indexer = state.inner().pawn_workspace_indexer()?;
 
-    let indexer = indexer
-        .lock()
-        .map_err(|error| error.to_string())?;
+    let indexer = indexer.lock().map_err(|error| error.to_string())?;
 
-    let limit = limit
-        .unwrap_or(100)
-        .clamp(1, 1000);
+    let limit = limit.unwrap_or(100).clamp(1, 1000);
 
     Ok(indexer
         .search_symbols(&query, limit)
@@ -649,25 +624,15 @@ pub fn pawn_workspace_search_include_symbols(
     limit: Option<usize>,
     state: State<'_, AppState>,
 ) -> Result<PawnWorkspaceIncludeSymbolsPageDto, String> {
-    let indexer = state
-        .inner()
-        .pawn_workspace_indexer()?;
+    let indexer = state.inner().pawn_workspace_indexer()?;
 
-    let indexer = indexer
-        .lock()
-        .map_err(|error| error.to_string())?;
+    let indexer = indexer.lock().map_err(|error| error.to_string())?;
 
     let offset = offset.unwrap_or(0);
 
-    let limit = limit
-        .unwrap_or(250)
-        .clamp(1, 500);
+    let limit = limit.unwrap_or(250).clamp(1, 500);
 
-    let (symbols, total) = indexer.search_include_symbols(
-        &query,
-        offset,
-        limit,
-    );
+    let (symbols, total) = indexer.search_include_symbols(&query, offset, limit);
 
     let items = symbols
         .iter()
@@ -702,25 +667,15 @@ pub fn pawn_workspace_search_include_callable_symbols(
     limit: Option<usize>,
     state: State<'_, AppState>,
 ) -> Result<PawnWorkspaceIncludeSymbolsPageDto, String> {
-    let indexer = state
-        .inner()
-        .pawn_workspace_indexer()?;
+    let indexer = state.inner().pawn_workspace_indexer()?;
 
-    let indexer = indexer
-        .lock()
-        .map_err(|error| error.to_string())?;
+    let indexer = indexer.lock().map_err(|error| error.to_string())?;
 
     let offset = offset.unwrap_or(0);
 
-    let limit = limit
-        .unwrap_or(250)
-        .clamp(1, 500);
+    let limit = limit.unwrap_or(250).clamp(1, 500);
 
-    let (symbols, total) = indexer.search_include_callable_symbols(
-        &query,
-        offset,
-        limit,
-    );
+    let (symbols, total) = indexer.search_include_callable_symbols(&query, offset, limit);
 
     let items = symbols
         .iter()

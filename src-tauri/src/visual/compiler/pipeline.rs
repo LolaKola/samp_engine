@@ -74,7 +74,6 @@ mod tests {
         }
     }
 
-
     #[test]
     fn production_pipeline_is_deterministic_for_identical_input() {
         let first = compile_visual_project_json(FIXTURE)

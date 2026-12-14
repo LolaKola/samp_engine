@@ -1112,21 +1112,13 @@ impl PawnExpressionEmitter {
 
         let result = match &operation.opcode {
             // Встроенные Pawn native-функции.
-            IrOpcode::NativeCall { symbol } => {
-                self.emit_native_call(&operation, symbol)
-            }
+            IrOpcode::NativeCall { symbol } => self.emit_native_call(&operation, symbol),
 
             // Функции, созданные внутри Blueprint-проекта.
             IrOpcode::FunctionCall {
                 function_id,
                 symbol,
-            } => {
-                self.emit_function_call(
-                    &operation,
-                    function_id.as_deref(),
-                    symbol,
-                )
-            }
+            } => self.emit_function_call(&operation, function_id.as_deref(), symbol),
 
             // Обычные Pawn-функции, найденные в подключённых .inc.
             // Они не имеют Function ID внутри Blueprint-проекта.
@@ -1135,9 +1127,7 @@ impl PawnExpressionEmitter {
             }
 
             // Специальная встроенная функция получения имени игрока.
-            IrOpcode::GetPlayerName => {
-                self.emit_get_player_name(&operation)
-            }
+            IrOpcode::GetPlayerName => self.emit_get_player_name(&operation),
 
             _ => Err(self.operation_diagnostic(
                 &operation,
@@ -1298,14 +1288,12 @@ impl PawnExpressionEmitter {
             .pins
             .iter()
             .filter(|pin| {
-                pin.direction == IrPinDirection::Output
-                    && pin.data_type != IrType::Execution
+                pin.direction == IrPinDirection::Output && pin.data_type != IrType::Execution
             })
             .cloned()
             .collect::<Vec<_>>();
 
-        let (input_values, mut prelude) =
-            self.resolve_all_inputs(operation)?;
+        let (input_values, mut prelude) = self.resolve_all_inputs(operation)?;
 
         // Выходы после первого являются ref/out аргументами.
         let mut ref_out_arguments = Vec::new();
@@ -1313,35 +1301,24 @@ impl PawnExpressionEmitter {
         for pin in output_pins.iter().skip(1) {
             let temp_name = self.allocate_temp_name();
 
-            let declaration = self.temporary_declaration(
-                operation,
-                &temp_name,
-                pin.data_type,
-            )?;
+            let declaration = self.temporary_declaration(operation, &temp_name, pin.data_type)?;
 
-            prelude.push(
-                self.statement(operation, declaration)
-            );
+            prelude.push(self.statement(operation, declaration));
 
             ref_out_arguments.push(temp_name.clone());
 
-            self.cache_output(
-                operation,
-                pin,
-                &temp_name,
-            );
+            self.cache_output(operation, pin, &temp_name);
         }
 
         // Первый Output Pin — обычный scalar ReturnValue.
         let result_temp = if let Some(return_pin) = output_pins.first() {
-            let pawn_type = PawnType::from_ir(return_pin.data_type)
-                .ok_or_else(|| {
-                    self.operation_diagnostic(
-                        operation,
-                        "VISUAL_BACKEND_INVALID_EXTERNAL_FUNCTION_RESULT",
-                        "External Function ReturnValue не может иметь Execution-тип",
-                    )
-                })?;
+            let pawn_type = PawnType::from_ir(return_pin.data_type).ok_or_else(|| {
+                self.operation_diagnostic(
+                    operation,
+                    "VISUAL_BACKEND_INVALID_EXTERNAL_FUNCTION_RESULT",
+                    "External Function ReturnValue не может иметь Execution-тип",
+                )
+            })?;
 
             if pawn_type.is_array() {
                 return Err(self.operation_diagnostic(
@@ -1353,21 +1330,12 @@ impl PawnExpressionEmitter {
 
             let temp_name = self.allocate_temp_name();
 
-            let declaration = self.temporary_declaration(
-                operation,
-                &temp_name,
-                return_pin.data_type,
-            )?;
+            let declaration =
+                self.temporary_declaration(operation, &temp_name, return_pin.data_type)?;
 
-            prelude.push(
-                self.statement(operation, declaration)
-            );
+            prelude.push(self.statement(operation, declaration));
 
-            self.cache_output(
-                operation,
-                return_pin,
-                &temp_name,
-            );
+            self.cache_output(operation, return_pin, &temp_name);
 
             Some(temp_name)
         } else {
@@ -1378,26 +1346,12 @@ impl PawnExpressionEmitter {
 
         arguments.extend(ref_out_arguments);
 
-        let call = format!(
-            "{}({})",
-            symbol,
-            arguments.join(", ")
-        );
+        let call = format!("{}({})", symbol, arguments.join(", "));
 
         if let Some(result_temp) = result_temp {
-            prelude.push(
-                self.statement(
-                    operation,
-                    format!("{} = {};", result_temp, call),
-                )
-            );
+            prelude.push(self.statement(operation, format!("{} = {};", result_temp, call)));
         } else {
-            prelude.push(
-                self.statement(
-                    operation,
-                    format!("{};", call),
-                )
-            );
+            prelude.push(self.statement(operation, format!("{};", call)));
         }
 
         Ok(prelude)

@@ -6,14 +6,14 @@ mod queue;
 pub use lifecycle::{RendererRuntimeSnapshot, RendererStatus};
 pub use queue::AssetPreviewRequest;
 
+use anyhow::{Context, Result};
+use ash::vk;
+use cgmath::{EuclideanSpace, Matrix4, Point3, SquareMatrix, Vector3};
 use lifecycle::RendererLifecycle;
 use queue::{
     bounded_command_queue, RendererCommand, RendererCommandReceiver, RendererCommandSender,
     DEFAULT_RENDER_COMMAND_CAPACITY,
 };
-use anyhow::{Context, Result};
-use ash::vk;
-use cgmath::{EuclideanSpace, Matrix4, Point3, SquareMatrix, Vector3};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -143,8 +143,7 @@ pub fn start_on_hwnd(hwnd_val: isize, cam: SharedCam, scene_id: SceneId) -> Resu
     let stop = Arc::new(AtomicBool::new(false));
     let resized = Arc::new(AtomicBool::new(true));
     let hidden = Arc::new(AtomicBool::new(false));
-    let (commands, command_receiver) =
-        bounded_command_queue(DEFAULT_RENDER_COMMAND_CAPACITY);
+    let (commands, command_receiver) = bounded_command_queue(DEFAULT_RENDER_COMMAND_CAPACITY);
     let lifecycle = Arc::new(RendererLifecycle::new());
 
     let stop_thread = Arc::clone(&stop);
@@ -269,11 +268,7 @@ pub fn spawn_object(
         .map(|_| ())
 }
 
-pub fn load_texture(
-    handle: &VkHandle,
-    gta_root: String,
-    txd: String,
-) -> Result<(), String> {
+pub fn load_texture(handle: &VkHandle, gta_root: String, txd: String) -> Result<(), String> {
     if handle.scene != SceneId::Editor {
         return Err("Загрузка TXD доступна только в Editor Scene".into());
     }
@@ -284,10 +279,7 @@ pub fn load_texture(
         .map(|_| ())
 }
 
-pub fn preview_asset(
-    handle: &VkHandle,
-    request: AssetPreviewRequest,
-) -> Result<(), String> {
+pub fn preview_asset(handle: &VkHandle, request: AssetPreviewRequest) -> Result<(), String> {
     if handle.scene != SceneId::AssetPreview {
         return Err("Команда доступна только в AssetPreview Scene".into());
     }
@@ -435,10 +427,7 @@ fn process_renderer_command<'gpu>(
                     .context("wait for GPU before replacing Editor Scene")?;
             }
 
-            let previous = std::mem::replace(
-                scenes.objects_mut(SceneId::Editor),
-                replacement,
-            );
+            let previous = std::mem::replace(scenes.objects_mut(SceneId::Editor), replacement);
             drop(previous);
 
             eprintln!(
@@ -520,13 +509,9 @@ fn process_renderer_command<'gpu>(
             }
             .ok_or_else(|| anyhow::anyhow!("TXD {txd_name} не содержит растров"))?;
 
-            let new_texture = texture::create_texture_rgba(
-                gpu,
-                selected.width,
-                selected.height,
-                &selected.rgba,
-            )
-            .context("create GPU texture from TXD raster")?;
+            let new_texture =
+                texture::create_texture_rgba(gpu, selected.width, selected.height, &selected.rgba)
+                    .context("create GPU texture from TXD raster")?;
 
             // DescriptorSet не должен ссылаться на старый ImageView после Drop.
             unsafe {

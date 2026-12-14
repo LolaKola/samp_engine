@@ -149,10 +149,7 @@ impl JobManager {
         let cancellation = Arc::new(AtomicBool::new(false));
 
         let snapshot = {
-            let mut registry = self
-                .registry
-                .lock()
-                .map_err(|error| error.to_string())?;
+            let mut registry = self.registry.lock().map_err(|error| error.to_string())?;
 
             let active_count = registry
                 .entries
@@ -238,10 +235,7 @@ impl JobManager {
     }
 
     pub fn get(&self, id: &str) -> Result<BackgroundJobSnapshot, String> {
-        let registry = self
-            .registry
-            .lock()
-            .map_err(|error| error.to_string())?;
+        let registry = self.registry.lock().map_err(|error| error.to_string())?;
 
         registry
             .entries
@@ -251,15 +245,12 @@ impl JobManager {
     }
 
     pub fn list(&self) -> Result<Vec<BackgroundJobSnapshot>, String> {
-        let registry = self
-            .registry
-            .lock()
-            .map_err(|error| error.to_string())?;
+        let registry = self.registry.lock().map_err(|error| error.to_string())?;
 
         let mut jobs = registry
             .entries
             .values()
-.map(|entry| snapshot_without_result(&entry.snapshot))
+            .map(|entry| snapshot_without_result(&entry.snapshot))
             .collect::<Vec<_>>();
 
         jobs.sort_by(|left, right| right.created_at_ms.cmp(&left.created_at_ms));
@@ -274,10 +265,7 @@ impl JobManager {
         id: &str,
     ) -> Result<BackgroundJobSnapshot, String> {
         let snapshot = {
-            let mut registry = self
-                .registry
-                .lock()
-                .map_err(|error| error.to_string())?;
+            let mut registry = self.registry.lock().map_err(|error| error.to_string())?;
 
             let entry = registry
                 .entries
@@ -303,10 +291,7 @@ impl JobManager {
     /// Задание считается отменённым только после фактического завершения worker.
     pub fn cancel(&self, app: &AppHandle, id: &str) -> Result<bool, String> {
         let snapshot = {
-            let mut registry = self
-                .registry
-                .lock()
-                .map_err(|error| error.to_string())?;
+            let mut registry = self.registry.lock().map_err(|error| error.to_string())?;
 
             let Some(entry) = registry.entries.get_mut(id) else {
                 return Err(format!("Фоновое задание не найдено: {id}"));
@@ -334,12 +319,13 @@ impl JobManager {
     }
 
     /// Отменяет задания выбранного владельца перед закрытием ресурса.
-    pub fn cancel_scope(&self, app: &AppHandle, scope: BackgroundJobScope) -> Result<usize, String> {
+    pub fn cancel_scope(
+        &self,
+        app: &AppHandle,
+        scope: BackgroundJobScope,
+    ) -> Result<usize, String> {
         let snapshots = {
-            let mut registry = self
-                .registry
-                .lock()
-                .map_err(|error| error.to_string())?;
+            let mut registry = self.registry.lock().map_err(|error| error.to_string())?;
 
             let mut changed = Vec::new();
 
@@ -378,11 +364,7 @@ impl JobManager {
     /// Приложение не должно уничтожать renderer/project resources, пока
     /// worker ещё использует их. Timeout приводит к отказу от shutdown:
     /// закрытие окна остаётся заблокированным, ресурсы не освобождаются.
-    pub fn cancel_all_and_wait(
-        &self,
-        app: &AppHandle,
-        timeout: Duration,
-    ) -> Result<(), String> {
+    pub fn cancel_all_and_wait(&self, app: &AppHandle, timeout: Duration) -> Result<(), String> {
         for scope in [
             BackgroundJobScope::Project,
             BackgroundJobScope::Application,
@@ -395,10 +377,7 @@ impl JobManager {
 
         loop {
             let active_count = {
-                let registry = self
-                    .registry
-                    .lock()
-                    .map_err(|error| error.to_string())?;
+                let registry = self.registry.lock().map_err(|error| error.to_string())?;
 
                 registry
                     .entries
@@ -422,10 +401,7 @@ impl JobManager {
     }
 
     pub fn clear_finished(&self) -> Result<usize, String> {
-        let mut registry = self
-            .registry
-            .lock()
-            .map_err(|error| error.to_string())?;
+        let mut registry = self.registry.lock().map_err(|error| error.to_string())?;
 
         let before = registry.entries.len();
 
@@ -476,12 +452,7 @@ impl JobManager {
         running
     }
 
-    fn update_progress(
-        &self,
-        app: &AppHandle,
-        id: &str,
-        progress: BackgroundJobProgress,
-    ) {
+    fn update_progress(&self, app: &AppHandle, id: &str, progress: BackgroundJobProgress) {
         let snapshot = {
             let mut registry = match self.registry.lock() {
                 Ok(registry) => registry,
@@ -587,12 +558,7 @@ impl JobContext {
         self.manager.update_progress(
             &self.app,
             &self.id,
-            BackgroundJobProgress::new(
-                phase,
-                Some(message.into()),
-                current,
-                total,
-            ),
+            BackgroundJobProgress::new(phase, Some(message.into()), current, total),
         );
     }
 }

@@ -78,10 +78,7 @@ pub fn start_asset_catalog_scan(
         .as_deref()
         .filter(|path| !path.trim().is_empty())
     {
-        additional_roots.push((
-            Path::new(project_root).to_path_buf(),
-            "Проект".to_string(),
-        ));
+        additional_roots.push((Path::new(project_root).to_path_buf(), "Проект".to_string()));
     }
 
     if let Some(resources_root) = resource_root_dir(&app) {
@@ -116,10 +113,7 @@ pub fn start_asset_catalog_scan(
         .filter(|path| !path.trim().is_empty())
     {
         state.inner().require_active_project_root(project_root)?;
-        state
-            .inner()
-            .project_session_snapshot()?
-            .id
+        state.inner().project_session_snapshot()?.id
     } else {
         None
     };

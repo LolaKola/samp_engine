@@ -9,11 +9,7 @@ use crate::diagnostics::SourcePosition;
 use super::document::normalize_uri;
 use crate::pawn::symbols::SymbolKind;
 
-use super::symbol::{
-    WorkspaceSymbol,
-    WorkspaceSymbolId,
-    WorkspaceSymbolKind,
-};
+use super::symbol::{WorkspaceSymbol, WorkspaceSymbolId, WorkspaceSymbolKind};
 
 #[derive(Debug, Clone, Default)]
 pub struct WorkspaceSymbolIndex {
@@ -151,9 +147,7 @@ impl WorkspaceSymbolIndex {
                     .unwrap_or_default()
                     .to_ascii_lowercase();
 
-                name.contains(&query)
-                    || uri.contains(&query)
-                    || detail.contains(&query)
+                name.contains(&query) || uri.contains(&query) || detail.contains(&query)
             })
             .collect();
 
@@ -165,11 +159,7 @@ impl WorkspaceSymbolIndex {
                 .cmp(&right_score)
                 .then_with(|| left.name.cmp(&right.name))
                 .then_with(|| left.uri.cmp(&right.uri))
-                .then_with(|| {
-                    left.selection_range
-                        .start
-                        .cmp(&right.selection_range.start)
-                })
+                .then_with(|| left.selection_range.start.cmp(&right.selection_range.start))
         });
 
         let total = result.len();
@@ -218,9 +208,7 @@ impl WorkspaceSymbolIndex {
                 matches!(
                     symbol.kind,
                     WorkspaceSymbolKind::Pawn(
-                        SymbolKind::Native
-                            | SymbolKind::Function
-                            | SymbolKind::Forward
+                        SymbolKind::Native | SymbolKind::Function | SymbolKind::Forward
                     )
                 )
             })
@@ -248,12 +236,7 @@ impl WorkspaceSymbolIndex {
                 let parameter_match = symbol
                     .parameters
                     .iter()
-                    .any(|parameter| {
-                        parameter
-                            .name
-                            .to_ascii_lowercase()
-                            .contains(&query)
-                    });
+                    .any(|parameter| parameter.name.to_ascii_lowercase().contains(&query));
 
                 name.contains(&query)
                     || uri.contains(&query)
@@ -272,11 +255,7 @@ impl WorkspaceSymbolIndex {
                 .cmp(&right_score)
                 .then_with(|| left.name.cmp(&right.name))
                 .then_with(|| left.uri.cmp(&right.uri))
-                .then_with(|| {
-                    left.selection_range
-                        .start
-                        .cmp(&right.selection_range.start)
-                })
+                .then_with(|| left.selection_range.start.cmp(&right.selection_range.start))
         });
 
         let total = result.len();
@@ -379,19 +358,14 @@ impl WorkspaceSymbolIndex {
 /// Самостоятельные документы .inc тоже должны попадать
 /// в библиотеку Includes.
 fn is_pawn_include_uri(uri: &str) -> bool {
-    let path = uri
-        .split(['?', '#'])
-        .next()
-        .unwrap_or(uri);
+    let path = uri.split(['?', '#']).next().unwrap_or(uri);
 
     let file_name = path
         .rsplit(|character| character == '/' || character == '\\')
         .next()
         .unwrap_or(path);
 
-    file_name
-        .to_ascii_lowercase()
-        .ends_with(".inc")
+    file_name.to_ascii_lowercase().ends_with(".inc")
 }
 
 fn search_score(name: &str, query: &str) -> u8 {

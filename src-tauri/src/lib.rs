@@ -5,8 +5,8 @@ mod asset_browser;
 mod codegen_rs;
 mod compile;
 mod filesystem;
-mod jobs;
 mod gta_assets;
+mod jobs;
 mod project;
 mod server_proc;
 
