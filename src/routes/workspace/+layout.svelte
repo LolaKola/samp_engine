@@ -253,14 +253,9 @@
                 <button
                     type="button"
                     class="sidebar-resizer"
-                    role="separator"
                     aria-label="Изменить ширину Sidebar"
-                    aria-orientation="vertical"
-                    aria-valuemin={68}
-                    aria-valuemax={420}
-                    aria-valuenow={Math.round(sidebarWidth)}
-                    aria-valuetext={`${Math.round(sidebarWidth)} пикселей`}
-                    tabindex="0"
+                    aria-keyshortcuts="ArrowLeft ArrowRight"
+                    title="Изменить ширину Sidebar. Используйте стрелки для точной настройки."
                     onpointerdown={startSidebarResize}
                     onkeydown={handleSidebarResizeKeydown}
                 ></button>

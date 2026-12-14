@@ -24,6 +24,7 @@
     PawnSyntaxSegment,
     PawnSyntaxToken,
     PawnWorkspaceSymbol,
+    PawnProjectIndexReport,
     SourcePosition
   } from '$lib/features/pawn-editor/domain/contracts';
 

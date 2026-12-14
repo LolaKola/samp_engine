@@ -4,7 +4,8 @@ import type {
   GeneratedArtifactsValidation,
   IncIndex,
   ProjectInfo,
-  ProjectRecoveryState
+  ProjectRecoveryState,
+  ProjectSessionSnapshot
 } from '../domain/contracts';
 
 /**
@@ -13,6 +14,9 @@ import type {
  * выполняет coordinator в src/lib/stores/project.ts.
  */
 export const projectInfo = writable<ProjectInfo | null>(null);
+
+/** Snapshot backend-owned Project Session и fencing token. */
+export const projectSession = writable<ProjectSessionSnapshot | null>(null);
 export const generatedArtifactsValidation =
   writable<GeneratedArtifactsValidation | null>(null);
 export const includeIndex = writable<IncIndex | null>(null);
@@ -25,6 +29,7 @@ export const projectRecovery =
  */
 export function clearProjectSessionState(): void {
   projectInfo.set(null);
+  projectSession.set(null);
   generatedArtifactsValidation.set(null);
   includeIndex.set(null);
 }

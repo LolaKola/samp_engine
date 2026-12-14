@@ -532,21 +532,17 @@
               </section>
 
               <!-- Ручка изменения ширины Details Panel. -->
-              <div
+              <button
                   type="button"
                   class="visual-resizer"
-                  role="separator"
                   aria-label="Изменить ширину панели деталей"
-                  aria-orientation="vertical"
-                  aria-valuemin={180}
-                  aria-valuemax={460}
-                  aria-valuenow={Math.round(visualDetailsWidth)}
-                  tabindex="0"
+                  aria-keyshortcuts="ArrowLeft ArrowRight"
+                  title="Перетащите для изменения ширины. Используйте стрелки для точной настройки."
                   onpointerdown={(event) =>
                       startVisualDockResize(event, 'details')}
                   onkeydown={(event) =>
                       handleVisualDockResizeKeydown(event, 'details')}
-              ></div>
+              ></button>
           {:else}
               <!-- Кнопка возвращения Details Panel. -->
               <button
@@ -574,21 +570,17 @@
 
           {#if visualGraphSidebarVisible}
               <!-- Ручка изменения ширины Graph Sidebar. -->
-              <div
+              <button
                   type="button"
                   class="visual-resizer"
-                  role="separator"
                   aria-label="Изменить ширину панели графов"
-                  aria-orientation="vertical"
-                  aria-valuemin={180}
-                  aria-valuemax={460}
-                  aria-valuenow={Math.round(visualGraphSidebarWidth)}
-                  tabindex="0"
+                  aria-keyshortcuts="ArrowLeft ArrowRight"
+                  title="Перетащите для изменения ширины. Используйте стрелки для точной настройки."
                   onpointerdown={(event) =>
                       startVisualDockResize(event, 'graph-sidebar')}
                   onkeydown={(event) =>
                       handleVisualDockResizeKeydown(event, 'graph-sidebar')}
-              ></div>
+              ></button>
 
               <section
                   class="visual-dock graph-sidebar-dock"

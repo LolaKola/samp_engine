@@ -6,6 +6,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
 use crate::jobs::JobManager;
+use super::project_session::{ProjectSessionManager, ProjectSessionSnapshot};
 use crate::pawn::workspace::{PawnProjectIndexReport, PawnProjectIndexer, PawnProjectWatcher};
 
 use crate::vulkan::renderer::VkHandle;
@@ -17,7 +18,8 @@ pub struct AppState {
 
     pub renderer: Mutex<Option<VkHandle>>,
 
-    project_root: Mutex<Option<PathBuf>>,
+    /// Авторитетный владелец root и идентичности активной Project Session.
+    project_session: ProjectSessionManager,
 
     pub(crate) project_lifecycle: Mutex<()>,
 
@@ -37,7 +39,7 @@ impl AppState {
         Self {
             jobs: JobManager::new(),
             renderer: Mutex::new(None),
-            project_root: Mutex::new(None),
+            project_session: ProjectSessionManager::new(),
             project_lifecycle: Mutex::new(()),
             shutdown_request_pending: AtomicBool::new(false),
             shutdown_authorized: AtomicBool::new(false),
@@ -96,22 +98,20 @@ impl AppState {
     ///
     /// Сохраняет только канонический путь существующей директории.
     pub(crate) fn set_active_project_root(&self, root: &str) -> Result<(), String> {
-        let canonical = PathBuf::from(root)
-            .canonicalize()
-            .map_err(|error| format!("Не удалось определить папку проекта: {error}"))?;
+        self.project_session.activate(root).map(|_| ())
+    }
 
-        if !canonical.is_dir() {
-            return Err("Корень проекта не является папкой".into());
-        }
+    /// Возвращает snapshot сессии проекта, включая fencing token.
+    pub(crate) fn project_session_snapshot(&self) -> Result<ProjectSessionSnapshot, String> {
+        self.project_session.snapshot()
+    }
 
-        let mut active = self
-            .project_root
-            .lock()
-            .map_err(|error| error.to_string())?;
-
-        *active = Some(canonical);
-
-        Ok(())
+    /// Проверяет, что async-результат принадлежит актуальной сессии.
+    pub(crate) fn require_project_session(
+        &self,
+        session_id: &str,
+    ) -> Result<ProjectSessionSnapshot, String> {
+        self.project_session.require_session(session_id)
     }
 
     /// Проверяет, что команда обращается именно к активному проекту.
@@ -123,20 +123,13 @@ impl AppState {
             .canonicalize()
             .map_err(|error| format!("Некорректный путь проекта: {error}"))?;
 
-        let active = self
-            .project_root
-            .lock()
-            .map_err(|error| error.to_string())?;
+        let active = self.project_session.require_active_root()?;
 
-        let active = active
-            .as_ref()
-            .ok_or_else(|| "Сначала открой проект".to_string())?;
-
-        if requested != *active {
+        if requested != active {
             return Err("Доступ к другому проекту запрещён".into());
         }
 
-        Ok(active.clone())
+        Ok(active)
     }
 
     /// Инициализирует Pawn Workspace для нового активного проекта.
@@ -226,23 +219,11 @@ impl AppState {
     pub(crate) fn clear_active_project_root(&self) -> Result<(), String> {
         self.clear_pawn_workspace()?;
 
-        let mut active = self
-            .project_root
-            .lock()
-            .map_err(|error| error.to_string())?;
-
-        *active = None;
-
-        Ok(())
+        self.project_session.close().map(|_| ())
     }
 
     /// Возвращает корень активного проекта.
     pub(crate) fn active_project_root(&self) -> Result<Option<PathBuf>, String> {
-        let active = self
-            .project_root
-            .lock()
-            .map_err(|error| error.to_string())?;
-
-        Ok(active.clone())
+        self.project_session.active_root()
     }
 }

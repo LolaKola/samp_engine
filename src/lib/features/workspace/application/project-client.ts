@@ -10,6 +10,8 @@ import type {
   PawnGeneratedSource,
   ProjectInfo,
   ProjectManifest,
+  ProjectSessionSnapshot,
+  ProjectSessionOpenResult,
   TreeNode
 } from '../domain/contracts';
 
@@ -34,54 +36,74 @@ export type CompileScriptWithSourceMapRequest = CompileScriptRequest & {
  * проверка активной сессии и сохранение состояния принадлежат application state.
  */
 export const projectClient = {
-  createProject(parentDir: string, name: string): Promise<ProjectInfo> {
-    return invoke<ProjectInfo>('create_new_project', { parentDir, name });
+  createProject(parentDir: string, name: string): Promise<ProjectSessionOpenResult> {
+    return invoke<ProjectSessionOpenResult>('create_new_project_with_session', { parentDir, name });
   },
 
-  openProject(root: string): Promise<ProjectInfo> {
-    return invoke<ProjectInfo>('open_existing_project', { root });
+  openProject(root: string): Promise<ProjectSessionOpenResult> {
+    return invoke<ProjectSessionOpenResult>('open_existing_project_with_session', { root });
   },
 
   getActiveProjectRoot(): Promise<string | null> {
     return invoke<string | null>('get_active_project');
   },
 
-  closeProject(): Promise<void> {
-    return invoke<void>('close_active_project');
+  getProjectSession(): Promise<ProjectSessionSnapshot> {
+    return invoke<ProjectSessionSnapshot>('get_project_session');
   },
 
-  readProjectFile(root: string, relativePath: string): Promise<string> {
-    return invoke<string>('read_project_file', { root, relativePath });
+  closeProject(): Promise<ProjectSessionSnapshot> {
+    return invoke<ProjectSessionSnapshot>('close_active_project');
   },
 
-  saveManifest(root: string, manifest: ProjectManifest): Promise<void> {
-    return invoke<void>('save_project_manifest', { root, manifest });
+  readProjectFile(
+    root: string,
+    relativePath: string,
+    sessionId?: string
+  ): Promise<string> {
+    return invoke<string>('read_project_file', { root, relativePath, sessionId });
   },
 
-  validateGeneratedArtifacts(root: string): Promise<GeneratedArtifactsValidation> {
+  saveManifest(
+    root: string,
+    manifest: ProjectManifest,
+    sessionId?: string
+  ): Promise<void> {
+    return invoke<void>('save_project_manifest', { root, manifest, sessionId });
+  },
+
+  validateGeneratedArtifacts(
+    root: string,
+    sessionId?: string
+  ): Promise<GeneratedArtifactsValidation> {
     return invoke<GeneratedArtifactsValidation>(
       'validate_visual_artifact_bundle',
-      { root }
+      { root, sessionId }
     );
   },
 
   saveGeneratedArtifactBundle(
     root: string,
     graphContent: string,
-    generatedSource: PawnGeneratedSource
+    generatedSource: PawnGeneratedSource,
+    sessionId?: string
   ): Promise<GeneratedArtifactsValidation> {
     return invoke<GeneratedArtifactsValidation>(
       'save_visual_artifact_bundle',
-      { root, graphContent, generatedSource }
+      { root, graphContent, generatedSource, sessionId }
     );
   },
 
-  indexIncludes(dirs: string[]): Promise<IncIndex> {
-    return invoke<IncIndex>('index_includes', { dirs });
+  indexIncludes(dirs: string[], sessionId?: string): Promise<IncIndex> {
+    return invoke<IncIndex>('index_includes', { dirs, sessionId });
   },
 
-  getProjectTree(root: string, maxDepth = 6): Promise<TreeNode[]> {
-    return invoke<TreeNode[]>('project_tree', { root, maxDepth });
+  getProjectTree(
+    root: string,
+    maxDepth = 6,
+    sessionId?: string
+  ): Promise<TreeNode[]> {
+    return invoke<TreeNode[]>('project_tree', { root, maxDepth, sessionId });
   },
 
   detectPawnCompiler(root: string | null): Promise<string[]> {

@@ -1580,27 +1580,6 @@
         background: rgba(226, 180, 94, 0.11);
     }
 
-    .tool-chevron {
-        flex-shrink: 0;
-
-        color: var(--text-muted);
-
-        opacity: 0.55;
-
-        transition:
-            color 0.15s ease,
-            transform 0.15s ease,
-            opacity 0.15s ease;
-    }
-
-    .tool-card:hover .tool-chevron {
-        transform: translateX(2px);
-
-        color: var(--accent-primary);
-
-        opacity: 1;
-    }
-
     .settings-group {
         margin-top: 1px;
     }
@@ -2086,7 +2065,6 @@
         .metric-card,
         .tool-card,
         .tool-icon,
-        .tool-chevron,
         .text-action {
             transition-duration: 0.01ms;
         }

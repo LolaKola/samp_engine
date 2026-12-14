@@ -250,7 +250,8 @@
         throw new Error('Asset Browser завершил сканирование без каталога');
       }
 
-      catalog = job.result;
+      const result = job.result;
+      catalog = result;
 
       currentPage = 0;
 

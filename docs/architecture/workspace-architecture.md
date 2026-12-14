@@ -77,3 +77,11 @@ public call sites.
 ## Background Operations
 
 Workspace использует общий [Background Job System](./background-jobs.md) для длительных операций. Project lifecycle отменяет задания области `project` до переключения корня; после захвата lifecycle lock выполняется повторная отмена для закрытия гонки с постановкой нового задания. IPC-команды и совместимые синхронные API сохраняются.
+
+## Project Session Ownership
+
+Backend `ProjectSessionManager` является единственным владельцем canonical root, session ID и generation. Любое повторное открытие того же каталога создаёт новый fencing token. `create_new_project_with_session` и `open_existing_project_with_session` возвращают `ProjectInfo` и `ProjectSessionSnapshot` одним IPC-ответом; закрытие также возвращает закрытую generation.
+
+Frontend `project-session` хранит snapshot, а Project Lifecycle coordinator проверяет session ID после асинхронных операций. Результаты старой сессии не могут примениться к повторно открытому тому же root. Background Job snapshots содержат `project_session_id`; Workspace Job Center показывает только задания активной сессии и общие Application jobs.
+
+Project Session generation меняется при open и close. Это fencing mechanism внутри жизненного цикла приложения, а не идентификатор проекта на диске и не замена manifest revision.

@@ -635,14 +635,9 @@
                 <button
                     type="button"
                     class="dock-resizer vertical"
-                    role="separator"
                     aria-label="Изменить ширину Project Explorer"
-                    aria-orientation="vertical"
-                    aria-valuemin={190}
-                    aria-valuemax={420}
-                    aria-valuenow={projectDockWidth}
-                    tabindex="0"
-                    title="Перетащите для изменения ширины. Двойной щелчок — сброс."
+                    aria-keyshortcuts="ArrowLeft ArrowRight"
+                    title="Перетащите для изменения ширины. Стрелки — точная настройка. Двойной щелчок — сброс."
                     onpointerdown={startProjectResize}
                     ondblclick={resetProjectDockSize}
                     onkeydown={handleProjectResizeKeydown}
@@ -687,14 +682,9 @@
             <button
                 type="button"
                 class="dock-resizer horizontal"
-                role="separator"
                 aria-label="Изменить высоту Compiler Dock"
-                aria-orientation="horizontal"
-                aria-valuemin={150}
-                aria-valuemax={430}
-                aria-valuenow={compilerDockHeight}
-                tabindex="0"
-                title="Перетащите для изменения высоты. Двойной щелчок — сброс."
+                aria-keyshortcuts="ArrowUp ArrowDown"
+                title="Перетащите для изменения высоты. Стрелки — точная настройка. Двойной щелчок — сброс."
                 onpointerdown={startCompilerResize}
                 ondblclick={resetCompilerDockSize}
                 onkeydown={handleCompilerResizeKeydown}

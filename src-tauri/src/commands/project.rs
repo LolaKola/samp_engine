@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use serde::Serialize;
 use tauri::{AppHandle, State};
 
 use crate::project::{
@@ -11,7 +12,20 @@ use crate::project::{
 
 use crate::server_proc::server_status;
 use crate::visual::compiler::backend::PawnGeneratedSource;
-use crate::{resource_include_dir, resource_root_dir, AppState};
+use crate::jobs::BackgroundJobScope;
+use crate::{resource_include_dir, resource_root_dir, AppState, ProjectSessionSnapshot};
+
+/// Проверяет fencing token для новых session-aware IPC-вызовов.
+///
+/// Option сохраняет совместимость с прежними Tauri clients, которые ещё
+/// не передают session_id.
+fn verify_project_session(state: &AppState, session_id: Option<&str>) -> Result<(), String> {
+    if let Some(session_id) = session_id {
+        state.require_project_session(session_id)?;
+    }
+
+    Ok(())
+}
 
 /// Запрещает переключение проекта при работающем SA-MP сервере.
 fn ensure_server_stopped() -> Result<(), String> {
@@ -63,6 +77,93 @@ fn pawn_include_dirs(info: &ProjectInfo, app: &AppHandle) -> Vec<PathBuf> {
     directories
 }
 
+/// Результат атомарного открытия проекта и создания Project Session.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSessionOpenResult {
+    pub project: ProjectInfo,
+    pub session: ProjectSessionSnapshot,
+}
+
+/// Общая реализация создания проекта для legacy и session-aware IPC.
+fn create_project_session_internal(
+    parent_dir: &str,
+    name: &str,
+    app: &AppHandle,
+    state: &AppState,
+) -> Result<ProjectSessionOpenResult, String> {
+    // Запрашиваем отмену до lifecycle lock, чтобы остановить pawncc.
+    state.jobs.cancel_scope(app, BackgroundJobScope::Project)?;
+
+    let _lifecycle = state
+        .project_lifecycle
+        .lock()
+        .map_err(|error| error.to_string())?;
+
+    // Повторная отмена закрывает гонку с задачей, поставленной одновременно.
+    state.jobs.cancel_scope(app, BackgroundJobScope::Project)?;
+    ensure_server_stopped()?;
+
+    let resources = resource_root_dir(app);
+    let parent = PathBuf::from(parent_dir);
+    let project = create_project(&parent, name, resources.as_deref())?;
+
+    state.set_active_project_root(&project.root)?;
+
+    if let Err(error) = state.initialize_pawn_workspace(
+        &project.root,
+        pawn_include_dirs(&project, app),
+        app.clone(),
+    ) {
+        let _ = state.clear_active_project_root();
+        return Err(error);
+    }
+
+    let session = state.project_session_snapshot()?;
+
+    Ok(ProjectSessionOpenResult { project, session })
+}
+
+/// Общая реализация открытия проекта и восстановления его транзакций.
+fn open_project_session_internal(
+    root: &str,
+    app: &AppHandle,
+    state: &AppState,
+) -> Result<ProjectSessionOpenResult, String> {
+    // Запрашиваем отмену до lifecycle lock, чтобы остановить pawncc.
+    state.jobs.cancel_scope(app, BackgroundJobScope::Project)?;
+
+    let _lifecycle = state
+        .project_lifecycle
+        .lock()
+        .map_err(|error| error.to_string())?;
+
+    // Повторная отмена закрывает гонку с задачей, поставленной одновременно.
+    state.jobs.cancel_scope(app, BackgroundJobScope::Project)?;
+    ensure_server_stopped()?;
+
+    // До чтения Manifest восстанавливаем незавершённую транзакцию.
+    let requested_root = PathBuf::from(root);
+    recover_generated_artifact_transaction(&requested_root)?;
+
+    let project = open_project(&requested_root)?;
+    state.set_active_project_root(&project.root)?;
+
+    if let Err(error) = state.initialize_pawn_workspace(
+        &project.root,
+        pawn_include_dirs(&project, app),
+        app.clone(),
+    ) {
+        let _ = state.clear_active_project_root();
+        return Err(error);
+    }
+
+    let session = state.project_session_snapshot()?;
+
+    Ok(ProjectSessionOpenResult { project, session })
+}
+
+/// Legacy API: возвращает только ProjectInfo.
 #[tauri::command]
 pub fn create_new_project(
     parent_dir: String,
@@ -70,83 +171,40 @@ pub fn create_new_project(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ProjectInfo, String> {
-    // Отмена до lock позволяет worker-ам остановиться и освободить lifecycle.
-    state.inner().jobs.cancel_scope(&app, BackgroundJobScope::Project)?;
-
-    let _lifecycle = state
-        .inner()
-        .project_lifecycle
-        .lock()
-        .map_err(|e| e.to_string())?;
-
-    // Повторная отмена закрывает гонку с задачей, поставленной одновременно.
-    state.inner().jobs.cancel_scope(&app, BackgroundJobScope::Project)?;
-
-    ensure_server_stopped()?;
-
-    let res = resource_root_dir(&app);
-    let parent = PathBuf::from(parent_dir);
-
-    let info = create_project(&parent, &name, res.as_deref())?;
-
-    state.inner().set_active_project_root(&info.root)?;
-
-    state.inner().initialize_pawn_workspace(
-        &info.root,
-        pawn_include_dirs(&info, &app),
-        app.clone(),
-    )?;
-
-    Ok(info)
+    create_project_session_internal(&parent_dir, &name, &app, state.inner())
+        .map(|result| result.project)
 }
 
+/// Session-aware API: возвращает ProjectInfo и fencing token одним ответом.
+#[tauri::command]
+pub fn create_new_project_with_session(
+    parent_dir: String,
+    name: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ProjectSessionOpenResult, String> {
+    create_project_session_internal(&parent_dir, &name, &app, state.inner())
+}
+
+/// Legacy API: возвращает только ProjectInfo.
 #[tauri::command]
 pub fn open_existing_project(
     root: String,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ProjectInfo, String> {
-    // Отмена до lock позволяет worker-ам остановиться и освободить lifecycle.
-    state.inner().jobs.cancel_scope(&app, BackgroundJobScope::Project)?;
+    open_project_session_internal(&root, &app, state.inner())
+        .map(|result| result.project)
+}
 
-    let _lifecycle = state
-        .inner()
-        .project_lifecycle
-        .lock()
-        .map_err(|e| e.to_string())?;
-
-    // Повторная отмена закрывает гонку с задачей, поставленной одновременно.
-    state.inner().jobs.cancel_scope(&app, BackgroundJobScope::Project)?;
-
-    ensure_server_stopped()?;
-
-    // ------------------------------------------------------------------------
-    // CRASH RECOVERY
-    // ------------------------------------------------------------------------
-    //
-    // До чтения Manifest восстанавливаем незавершённую транзакцию.
-    // Это важно: Manifest и артефакты должны относиться к одной revision.
-    //
-
-    let requested_root = PathBuf::from(&root);
-
-    recover_generated_artifact_transaction(&requested_root)?;
-
-    // ------------------------------------------------------------------------
-    // OPEN PROJECT
-    // ------------------------------------------------------------------------
-
-    let info = open_project(&requested_root)?;
-
-    state.inner().set_active_project_root(&info.root)?;
-
-    state.inner().initialize_pawn_workspace(
-        &info.root,
-        pawn_include_dirs(&info, &app),
-        app.clone(),
-    )?;
-
-    Ok(info)
+/// Session-aware API: возвращает ProjectInfo и fencing token одним ответом.
+#[tauri::command]
+pub fn open_existing_project_with_session(
+    root: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ProjectSessionOpenResult, String> {
+    open_project_session_internal(&root, &app, state.inner())
 }
 
 /// Возвращает путь активного проекта или None, если проект не открыт.
@@ -161,6 +219,20 @@ pub fn get_active_project(state: State<'_, AppState>) -> Result<Option<String>, 
     let root = state.inner().active_project_root()?;
 
     Ok(root.map(|path| path.to_string_lossy().into_owned()))
+}
+
+/// Возвращает авторитетный snapshot текущей Project Session.
+#[tauri::command]
+pub fn get_project_session(
+    state: State<'_, AppState>,
+) -> Result<ProjectSessionSnapshot, String> {
+    let _lifecycle = state
+        .inner()
+        .project_lifecycle
+        .lock()
+        .map_err(|error| error.to_string())?;
+
+    state.inner().project_session_snapshot()
 }
 
 /// Закрывает активный проект.
@@ -182,7 +254,8 @@ pub fn close_active_project(
 
     ensure_server_stopped()?;
 
-    state.inner().clear_active_project_root()
+    state.inner().clear_active_project_root()?;
+    state.inner().project_session_snapshot()
 }
 
 /// Сохраняет manifest активного проекта.
@@ -190,6 +263,7 @@ pub fn close_active_project(
 pub fn save_project_manifest(
     root: String,
     manifest: ProjectManifest,
+    session_id: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     let _lifecycle = state
@@ -197,6 +271,8 @@ pub fn save_project_manifest(
         .project_lifecycle
         .lock()
         .map_err(|e| e.to_string())?;
+
+    verify_project_session(state.inner(), session_id.as_deref())?;
 
     let active_root = state.inner().require_active_project_root(&root)?;
 
@@ -220,6 +296,7 @@ pub fn save_visual_artifact_bundle(
     root: String,
     graph_content: String,
     generated_source: PawnGeneratedSource,
+    session_id: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<GeneratedArtifactsValidation, String> {
     let _lifecycle = state
@@ -227,6 +304,8 @@ pub fn save_visual_artifact_bundle(
         .project_lifecycle
         .lock()
         .map_err(|error| error.to_string())?;
+
+    verify_project_session(state.inner(), session_id.as_deref())?;
 
     let active_root = state.inner().require_active_project_root(&root)?;
 
@@ -255,6 +334,7 @@ pub fn save_visual_artifact_bundle(
 #[tauri::command]
 pub fn validate_visual_artifact_bundle(
     root: String,
+    session_id: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<GeneratedArtifactsValidation, String> {
     let _lifecycle = state
@@ -262,6 +342,8 @@ pub fn validate_visual_artifact_bundle(
         .project_lifecycle
         .lock()
         .map_err(|error| error.to_string())?;
+
+    verify_project_session(state.inner(), session_id.as_deref())?;
 
     let active_root = state.inner().require_active_project_root(&root)?;
 
@@ -273,6 +355,7 @@ pub fn validate_visual_artifact_bundle(
 pub fn read_project_file(
     root: String,
     relative_path: String,
+    session_id: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
     let _lifecycle = state
@@ -280,6 +363,8 @@ pub fn read_project_file(
         .project_lifecycle
         .lock()
         .map_err(|e| e.to_string())?;
+
+    verify_project_session(state.inner(), session_id.as_deref())?;
 
     let active_root = state.inner().require_active_project_root(&root)?;
 
@@ -292,6 +377,7 @@ pub fn write_project_file(
     root: String,
     relative_path: String,
     content: String,
+    session_id: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     let _lifecycle = state
@@ -299,6 +385,8 @@ pub fn write_project_file(
         .project_lifecycle
         .lock()
         .map_err(|e| e.to_string())?;
+
+    verify_project_session(state.inner(), session_id.as_deref())?;
 
     let active_root = state.inner().require_active_project_root(&root)?;
 
@@ -310,6 +398,7 @@ pub fn write_project_file(
 pub fn project_tree(
     root: String,
     max_depth: Option<u32>,
+    session_id: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<Vec<TreeNode>, String> {
     let _lifecycle = state
@@ -317,6 +406,8 @@ pub fn project_tree(
         .project_lifecycle
         .lock()
         .map_err(|e| e.to_string())?;
+
+    verify_project_session(state.inner(), session_id.as_deref())?;
 
     let active_root = state.inner().require_active_project_root(&root)?;
 

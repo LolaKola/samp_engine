@@ -50,6 +50,7 @@ pub fn parse_include_file(path: String, state: State<'_, AppState>) -> Result<In
 pub fn index_includes(
     dirs: Vec<String>,
     app: AppHandle,
+    session_id: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<IncIndex, String> {
     let _lifecycle = state
@@ -57,6 +58,10 @@ pub fn index_includes(
         .project_lifecycle
         .lock()
         .map_err(|e| e.to_string())?;
+
+    if let Some(session_id) = session_id.as_deref() {
+        state.inner().require_project_session(session_id)?;
+    }
 
     let active_root = state.inner().active_project_root()?;
     let mut paths: Vec<PathBuf> = Vec::new();
@@ -338,12 +343,18 @@ pub fn start_pawn_workspace_index(
         .map_err(|error| error.to_string())?;
 
     let indexer = state.inner().pawn_workspace_indexer()?;
+    let session_id = state
+        .inner()
+        .project_session_snapshot()?
+        .id
+        .ok_or_else(|| "Активная Project Session отсутствует".to_string())?;
     let jobs = state.inner().jobs.clone();
 
     jobs.spawn(
         app,
         BackgroundJobKind::PawnWorkspaceIndex,
         BackgroundJobScope::Project,
+        Some(session_id),
         move |context| {
             context.report_progress(
                 "indexing",

@@ -23,6 +23,7 @@ export function clearProjectTree(): void {
  */
 export async function refreshProjectTree(
   root: string,
+  sessionId: string,
   isSessionCurrent: () => boolean
 ): Promise<TreeNode[]> {
   if (!root.trim()) {
@@ -30,7 +31,7 @@ export async function refreshProjectTree(
   }
 
   const requestRevision = ++treeRequestRevision;
-  const tree = await projectClient.getProjectTree(root, 6);
+  const tree = await projectClient.getProjectTree(root, 6, sessionId);
 
   if (
     requestRevision === treeRequestRevision &&

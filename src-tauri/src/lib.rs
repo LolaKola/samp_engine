@@ -1,5 +1,5 @@
 mod app;
-pub use app::AppState;
+pub use app::{AppState, ProjectSessionSnapshot};
 
 mod asset_browser;
 mod codegen_rs;
@@ -158,7 +158,10 @@ pub fn run() {
             commands::assets::scan_gta_sa,
             commands::project::create_new_project,
             commands::project::open_existing_project,
+            commands::project::create_new_project_with_session,
+            commands::project::open_existing_project_with_session,
             commands::project::get_active_project,
+            commands::project::get_project_session,
             commands::project::close_active_project,
             commands::app::greet,
             commands::app::is_application_close_requested,

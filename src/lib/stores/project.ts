@@ -3,6 +3,7 @@ import { writable, get } from 'svelte/store';
 import { projectClient } from '$lib/features/workspace/application/project-client';
 import {
   projectInfo,
+  projectSession,
   generatedArtifactsValidation,
   includeIndex,
   projectRecovery,
@@ -42,12 +43,14 @@ import {
 
 import type {
   ProjectInfo,
+  ProjectSessionSnapshot,
   CompileResult,
   TreeNode
 } from '$lib/features/workspace/domain/contracts';
 
 export {
   projectInfo,
+  projectSession,
   generatedArtifactsValidation,
   includeIndex,
   projectRecovery,
@@ -224,8 +227,38 @@ function clearProjectState(graphName = 'My Gamemode') {
   resetWorkspaceState();
 }
 
-function isActiveProject(info: ProjectInfo) {
-  return get(projectInfo)?.root === info.root;
+function getActiveProjectSessionId(info: ProjectInfo): string {
+  const session = get(projectSession);
+
+  if (
+    get(projectInfo)?.root !== info.root ||
+    session?.phase !== 'active' ||
+    session.root !== info.root ||
+    !session.id
+  ) {
+    throw new Error('Project Session больше не активна');
+  }
+
+  return session.id;
+}
+
+/**
+ * Проверяет не только каталог, но и конкретное открытие этого каталога.
+ * Повторное открытие того же root обязано инвалидировать старые ответы.
+ */
+function isActiveProject(
+  info: ProjectInfo,
+  sessionId: string
+): boolean {
+  const activeInfo = get(projectInfo);
+  const session = get(projectSession);
+
+  return (
+    activeInfo?.root === info.root &&
+    session?.phase === 'active' &&
+    session.root === info.root &&
+    session.id === sessionId
+  );
 }
 
 /**
@@ -235,12 +268,25 @@ function isActiveProject(info: ProjectInfo) {
  * - последний активный путь;
  * - запись в истории проектов.
  */
-async function activateProject(info: ProjectInfo) {
+async function activateProject(
+  info: ProjectInfo,
+  session: ProjectSessionSnapshot
+) {
+
+  if (
+    session.phase !== 'active' ||
+    session.id === null ||
+    session.root !== info.root
+  ) {
+    throw new Error('Backend вернул несовместимую Project Session для открытого проекта');
+  }
+
   autosaveSuspended = true;
 
   clearProjectState(info.manifest.name);
 
   projectInfo.set(info);
+  projectSession.set(session);
 
   try {
     // Запоминаем последнюю успешно открытую папку.
@@ -252,7 +298,7 @@ async function activateProject(info: ProjectInfo) {
     // Обновляем историю.
     recordRecentProject(info);
 
-    await afterOpen(info);
+    await afterOpen(info, session.id);
   } finally {
     autosaveSuspended = false;
   }
@@ -342,13 +388,14 @@ export function flushProjectForApplicationExit(): Promise<void> {
     cancelAutosave();
 
     const info = get(projectInfo);
+    const sessionId = info ? getActiveProjectSessionId(info) : null;
 
-    if (info) {
+    if (info && sessionId) {
       // Принудительно сохраняем актуальный Graph + Generated Pawn
       // + SourceMap + Manifest одной Backend-транзакцией.
       await saveProjectFiles();
 
-      if (!isActiveProject(info)) {
+      if (!isActiveProject(info, sessionId)) {
         throw new Error(
           'Активный проект изменился во время подготовки к выходу'
         );
@@ -375,11 +422,11 @@ export function createProject(
   return enqueueProjectTransition(async () => {
     await flushProjectBeforeTransition();
 
-    const info = await projectClient.createProject(parentDir, name);
+    const opened = await projectClient.createProject(parentDir, name);
 
-    await activateProject(info);
+    await activateProject(opened.project, opened.session);
 
-    return info;
+    return opened.project;
   });
 }
 
@@ -393,11 +440,11 @@ export function openProject(root: string): Promise<ProjectInfo> {
   return enqueueProjectTransition(async () => {
     await flushProjectBeforeTransition();
 
-    const info = await projectClient.openProject(root);
+    const opened = await projectClient.openProject(root);
 
-    await activateProject(info);
+    await activateProject(opened.project, opened.session);
 
-    return info;
+    return opened.project;
   });
 }
 
@@ -479,10 +526,12 @@ export function closeProject(): Promise<void> {
       autosaveSuspended = true;
       cancelAutosave();
 
-      await projectClient.closeProject();
+      // Backend возвращает закрытую generation атомарно вместе с закрытием проекта.
+      const closedSession = await projectClient.closeProject();
 
       // Backend подтвердил закрытие.
       clearProjectState();
+      projectSession.set(closedSession);
 
       // Явное закрытие проекта отменяет автоматическое восстановление.
       // Список недавних проектов не очищаем.
@@ -499,35 +548,44 @@ export function closeProject(): Promise<void> {
   });
 }
 
-async function afterOpen(info: ProjectInfo) {
+async function afterOpen(
+  info: ProjectInfo,
+  sessionId: string
+) {
+  const isCurrentSession = () => isActiveProject(info, sessionId);
+
   await refreshIncludes();
 
-  if (!isActiveProject(info)) return;
+  if (!isCurrentSession()) return;
 
   await refreshTree();
 
-  if (!isActiveProject(info)) return;
+  if (!isCurrentSession()) return;
 
   // Загружаем Visual Scripting.
   try {
-    const json = await projectClient.readProjectFile(info.root, info.manifest.visual_graph);
+    const json = await projectClient.readProjectFile(
+      info.root,
+      info.manifest.visual_graph,
+      sessionId
+    );
 
-    if (!isActiveProject(info)) return;
+    if (!isCurrentSession()) return;
 
     loadProject(JSON.parse(json));
   } catch (e) {
-    if (isActiveProject(info)) {
+    if (isCurrentSession()) {
       console.warn('graph load', e);
     }
   }
 
-  if (!isActiveProject(info)) return;
+  if (!isCurrentSession()) return;
 
   // Автоматическое обнаружение Pawn Compiler.
   try {
     const found = await projectClient.detectPawnCompiler(info.root);
 
-    if (!isActiveProject(info)) return;
+    if (!isCurrentSession()) return;
 
     if (found.length && !info.manifest.settings.pawncc_path) {
       info.manifest.settings.pawncc_path = found[0];
@@ -543,9 +601,9 @@ async function afterOpen(info: ProjectInfo) {
   // --------------------------------------------------------------------------
 
   try {
-    const validation = await projectClient.validateGeneratedArtifacts(info.root);
+    const validation = await projectClient.validateGeneratedArtifacts(info.root, sessionId);
 
-    if (!isActiveProject(info)) {
+    if (!isCurrentSession()) {
       return;
     }
 
@@ -557,7 +615,7 @@ async function afterOpen(info: ProjectInfo) {
       ...info
     });
   } catch (error) {
-    if (isActiveProject(info)) {
+    if (isCurrentSession()) {
       generatedArtifactsValidation.set(null);
 
       console.warn(
@@ -571,26 +629,33 @@ async function afterOpen(info: ProjectInfo) {
 export async function saveManifest() {
   const info = get(projectInfo);
   if (!info) return;
-  await projectClient.saveManifest(info.root, info.manifest);
+
+  const sessionId = getActiveProjectSessionId(info);
+
+  await projectClient.saveManifest(info.root, info.manifest, sessionId);
+
+  if (!isActiveProject(info, sessionId)) {
+    throw new Error('Project Session изменилась во время сохранения Manifest');
+  }
 }
 
 export async function refreshIncludes() {
   const info = get(projectInfo);
-  const expectedRoot = info?.root ?? null;
+  const sessionId = info ? getActiveProjectSessionId(info) : null;
   const dirs: string[] = [];
 
   if (info) {
     dirs.push(joinPath(info.root, 'pawno/include'));
     dirs.push(joinPath(info.root, 'includes'));
 
-    for (const p of info.manifest.settings.include_paths) {
-      dirs.push(joinPath(info.root, p));
+    for (const path of info.manifest.settings.include_paths) {
+      dirs.push(joinPath(info.root, path));
     }
   }
 
-  const idx = await projectClient.indexIncludes(dirs);
+  const idx = await projectClient.indexIncludes(dirs, sessionId ?? undefined);
 
-  if ((get(projectInfo)?.root ?? null) === expectedRoot) {
+  if (info && sessionId && isActiveProject(info, sessionId)) {
     includeIndex.set(idx);
   }
 
@@ -610,9 +675,12 @@ export async function refreshTree(): Promise<TreeNode[]> {
     return [];
   }
 
+  const sessionId = getActiveProjectSessionId(info);
+
   return refreshProjectTree(
     info.root,
-    () => isActiveProject(info)
+    sessionId,
+    () => isActiveProject(info, sessionId)
   );
 }
 
@@ -622,6 +690,8 @@ export async function saveProjectFiles() {
   if (!info) {
     throw new Error('Проект не открыт');
   }
+
+  const sessionId = getActiveProjectSessionId(info);
 
   // --------------------------------------------------------------------------
   // VISUAL GRAPH SNAPSHOT
@@ -659,7 +729,7 @@ export async function saveProjectFiles() {
     graphSnapshot
   );
 
-  if (!isActiveProject(info)) {
+  if (!isActiveProject(info, sessionId)) {
     throw new Error(
       'Активный проект изменился во время Rust Codegen'
     );
@@ -685,7 +755,12 @@ export async function saveProjectFiles() {
   // Всё сохраняется через единый Backend API.
   //
 
-  const validation = await projectClient.saveGeneratedArtifactBundle(info.root, graphJson, generatedSource);
+  const validation = await projectClient.saveGeneratedArtifactBundle(
+    info.root,
+    graphJson,
+    generatedSource,
+    sessionId
+  );
 
   if (validation.status !== 'current') {
     throw new Error(
@@ -698,7 +773,7 @@ export async function saveProjectFiles() {
   // PROJECT / GRAPH CONSISTENCY
   // --------------------------------------------------------------------------
 
-  if (!isActiveProject(info)) {
+  if (!isActiveProject(info, sessionId)) {
     throw new Error(
       'Активный проект изменился во время сохранения Bundle'
     );
@@ -738,10 +813,13 @@ export async function saveProjectFiles() {
 export async function compileMain() {
   const info = get(projectInfo);
   if (!info) throw new Error('Проект не открыт');
+
+  const sessionId = getActiveProjectSessionId(info);
+
   // save first
   await saveProjectFiles();
 
-  if (!isActiveProject(info)) {
+  if (!isActiveProject(info, sessionId)) {
     throw new Error('Активный проект изменился во время компиляции');
   }
 
@@ -760,7 +838,7 @@ export async function compileMain() {
   // Старый compileMain не использует Rust SourceMap.
   visualNodeDiagnostics.set([]);
 
-  if (!isActiveProject(info)) {
+  if (!isActiveProject(info, sessionId)) {
     throw new Error('Активный проект изменился во время компиляции');
   }
 
@@ -804,6 +882,8 @@ export async function compileVisualMain(): Promise<CompileResult> {
     throw new Error('Проект не открыт');
   }
 
+  const sessionId = getActiveProjectSessionId(info);
+
   // --------------------------------------------------------------------------
   // RESET PREVIOUS RESULT
   // --------------------------------------------------------------------------
@@ -829,7 +909,7 @@ export async function compileVisualMain(): Promise<CompileResult> {
     graphSnapshot
   );
 
-  if (!isActiveProject(info)) {
+  if (!isActiveProject(info, sessionId)) {
     throw new Error(
       'Активный проект изменился во время Rust Source Generation'
     );
@@ -874,7 +954,8 @@ export async function compileVisualMain(): Promise<CompileResult> {
   const validation = await projectClient.saveGeneratedArtifactBundle(
     info.root,
     graphJson,
-    generatedSource
+    generatedSource,
+    sessionId
   );
 
   if (validation.status !== 'current') {
@@ -884,7 +965,7 @@ export async function compileVisualMain(): Promise<CompileResult> {
     );
   }
 
-  if (!isActiveProject(info) || toJSON() !== graphJson) {
+  if (!isActiveProject(info, sessionId) || toJSON() !== graphJson) {
     throw new Error(
       'Visual Graph изменился во время сохранения Bundle'
     );
@@ -925,7 +1006,7 @@ export async function compileVisualMain(): Promise<CompileResult> {
   // PROJECT / GRAPH CONSISTENCY
   // --------------------------------------------------------------------------
 
-  if (!isActiveProject(info)) {
+  if (!isActiveProject(info, sessionId)) {
     throw new Error(
       'Активный проект изменился во время pawncc'
     );

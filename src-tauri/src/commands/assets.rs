@@ -74,9 +74,12 @@ pub fn start_asset_catalog_scan(
         .as_ref()
         .is_some_and(|path| !path.trim().is_empty());
 
-    if let Some(project_root) = project_root.filter(|path| !path.trim().is_empty()) {
+    if let Some(project_root) = project_root
+        .as_deref()
+        .filter(|path| !path.trim().is_empty())
+    {
         additional_roots.push((
-            Path::new(&project_root).to_path_buf(),
+            Path::new(project_root).to_path_buf(),
             "Проект".to_string(),
         ));
     }
@@ -95,10 +98,37 @@ pub fn start_asset_catalog_scan(
         return Err("Приложение завершает работу: новое сканирование запрещено".to_string());
     }
 
+    // Для проектного каталога сериализуем проверку сессии с переходами проекта.
+    let _lifecycle = if has_project_root {
+        Some(
+            state
+                .inner()
+                .project_lifecycle
+                .lock()
+                .map_err(|error| error.to_string())?,
+        )
+    } else {
+        None
+    };
+
+    let session_id = if let Some(project_root) = project_root
+        .as_deref()
+        .filter(|path| !path.trim().is_empty())
+    {
+        state.inner().require_active_project_root(project_root)?;
+        state
+            .inner()
+            .project_session_snapshot()?
+            .id
+    } else {
+        None
+    };
+
     state.inner().jobs.spawn(
         app,
         BackgroundJobKind::AssetCatalogScan,
         scope,
+        session_id,
         move |context| {
             context.report_progress(
                 "scanning",

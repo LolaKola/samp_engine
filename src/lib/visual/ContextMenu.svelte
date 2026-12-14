@@ -127,10 +127,7 @@
   let menuElement: HTMLDivElement | undefined = $state();
 
   // Сразу используем точку открытия: меню не должно мигать из угла экрана.
-  let menuPosition = $state({
-    x,
-    y
-  });
+  let menuPosition = $state<{ x: number; y: number } | null>(null);
 
   const q = $derived(
     query.trim().toLowerCase()
@@ -193,6 +190,9 @@
   $effect(() => {
     const requestedX = x;
     const requestedY = y;
+
+    // Пока измеряем меню, рендерим исходные props без захвата их в $state.
+    menuPosition = null;
 
     void tick().then(() => {
       if (!menuElement) {
@@ -759,7 +759,7 @@
   aria-label="Blueprint node menu"
   tabindex="-1"
   bind:this={menuElement}
-  style={`left: ${menuPosition.x}px; top: ${menuPosition.y}px;`}
+  style={`left: ${(menuPosition?.x ?? x)}px; top: ${(menuPosition?.y ?? y)}px;`}
   onkeydown={handleMenuKeydown}
   onpointerdown={(event) => event.stopPropagation()}
 >

@@ -1,3 +1,18 @@
+/** Фаза backend-owned Project Session. */
+export type ProjectSessionPhase = 'closed' | 'active';
+
+/**
+ * Fencing token активного открытия проекта.
+ * generation меняется при каждом open/close, даже если root тот же.
+ */
+export type ProjectSessionSnapshot = {
+  id: string | null;
+  generation: number;
+  phase: ProjectSessionPhase;
+  root: string | null;
+  openedAtMs: number | null;
+};
+
 export type ProjectSettings = {
   pawncc_path: string;
   include_paths: string[];
@@ -52,6 +67,12 @@ export type GeneratedArtifactsValidation = {
 export type ProjectInfo = {
   root: string;
   manifest: ProjectManifest;
+};
+
+/** Результат атомарного открытия проекта и выдачи session fencing token. */
+export type ProjectSessionOpenResult = {
+  project: ProjectInfo;
+  session: ProjectSessionSnapshot;
 };
 
 export type IncNative = {

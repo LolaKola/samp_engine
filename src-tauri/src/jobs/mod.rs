@@ -98,6 +98,8 @@ pub struct BackgroundJobSnapshot {
     pub id: String,
     pub kind: BackgroundJobKind,
     pub scope: BackgroundJobScope,
+    /// ID Project Session, которой принадлежит задание.
+    pub project_session_id: Option<String>,
     pub status: BackgroundJobStatus,
     pub created_at_ms: u64,
     pub started_at_ms: Option<u64>,
@@ -137,6 +139,7 @@ impl JobManager {
         app: AppHandle,
         kind: BackgroundJobKind,
         scope: BackgroundJobScope,
+        project_session_id: Option<String>,
         task: F,
     ) -> Result<String, String>
     where
@@ -167,6 +170,7 @@ impl JobManager {
                 id: id.clone(),
                 kind,
                 scope,
+                project_session_id,
                 status: BackgroundJobStatus::Queued,
                 created_at_ms: now_ms(),
                 started_at_ms: None,
@@ -623,6 +627,7 @@ fn snapshot_without_result(snapshot: &BackgroundJobSnapshot) -> BackgroundJobSna
         id: snapshot.id.clone(),
         kind: snapshot.kind,
         scope: snapshot.scope,
+        project_session_id: snapshot.project_session_id.clone(),
         status: snapshot.status,
         created_at_ms: snapshot.created_at_ms,
         started_at_ms: snapshot.started_at_ms,

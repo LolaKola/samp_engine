@@ -5,6 +5,7 @@
     backgroundJobs,
     type BackgroundJobKind
   } from '$lib/features/background-jobs';
+  import { projectSession } from '$lib/features/workspace/state/project-session';
 
   const labels: Record<BackgroundJobKind, string> = {
     asset_catalog_scan: 'Asset Browser',
@@ -14,7 +15,13 @@
     project_operation: 'Project'
   };
 
-  let activeJobs = $derived(backgroundJobs.active);
+  let activeJobs = $derived(
+    backgroundJobs.active.filter((job) =>
+      job.scope !== 'project' ||
+      (job.project_session_id !== null &&
+        job.project_session_id === $projectSession?.id)
+    )
+  );
   let currentJob = $derived(activeJobs[0] ?? null);
 
   onMount(() => {

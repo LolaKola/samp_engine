@@ -28,6 +28,7 @@ export type BackgroundJobSnapshot<TResult = unknown> = {
   id: string;
   kind: BackgroundJobKind;
   scope: BackgroundJobScope;
+  project_session_id: string | null;
   status: BackgroundJobStatus;
   created_at_ms: number;
   started_at_ms: number | null;

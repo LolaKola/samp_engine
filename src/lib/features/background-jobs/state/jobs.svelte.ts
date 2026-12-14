@@ -29,6 +29,18 @@ function upsert(snapshot: BackgroundJobSnapshot): void {
   );
 }
 
+function releaseListener(): void {
+  // TypeScript не отслеживает assignment из async IIFE.
+  // Локальное сужение восстанавливает точный callback type.
+  const cleanup = unlisten as (() => void) | null;
+
+  if (cleanup) {
+    cleanup();
+  }
+
+  unlisten = null;
+}
+
 function delay(milliseconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
@@ -60,8 +72,7 @@ async function initialize(): Promise<void> {
   try {
     await initialization;
   } catch (error) {
-    unlisten?.();
-    unlisten = null;
+    releaseListener();
     initialization = null;
     throw error;
   }
@@ -146,8 +157,7 @@ export const backgroundJobs = {
   },
 
   dispose(): void {
-    unlisten?.();
-    unlisten = null;
+    releaseListener();
     initialization = null;
   }
 };

@@ -135,6 +135,7 @@ pub fn compile_script(
         state.inner(),
         None,
         None,
+        None,
     )
 }
 
@@ -173,6 +174,7 @@ pub fn compile_script_with_source_map(
         &app,
         state.inner(),
         Some(&generated_source),
+        None,
         None,
     )
 }
@@ -238,6 +240,21 @@ fn spawn_compile_job(
         return Err("Приложение завершает работу: новая компиляция запрещена".to_string());
     }
 
+    // Захватываем session identity до постановки задания в очередь.
+    // Это не позволяет принять запрос, относящийся к уже закрытому проекту.
+    let _lifecycle = state
+        .project_lifecycle
+        .lock()
+        .map_err(|error| error.to_string())?;
+
+    state.require_active_project_root(&root)?;
+
+    let session_id = state
+        .project_session_snapshot()?
+        .id
+        .ok_or_else(|| "Активная Project Session отсутствует".to_string())?;
+
+    let job_session_id = session_id.clone();
     let jobs = state.jobs.clone();
     let worker_app = app.clone();
 
@@ -245,6 +262,7 @@ fn spawn_compile_job(
         app,
         BackgroundJobKind::PawnCompile,
         BackgroundJobScope::Project,
+        Some(session_id),
         move |context: JobContext| {
             context.report_progress(
                 "validating",
@@ -274,6 +292,7 @@ fn spawn_compile_job(
                 worker_state.inner(),
                 generated_source.as_ref(),
                 Some(&is_cancelled),
+                Some(&job_session_id),
             )?;
 
             context.checkpoint()?;
@@ -317,11 +336,16 @@ fn compile_script_internal(
     state: &AppState,
     generated_source: Option<&PawnGeneratedSource>,
     cancel_check: Option<&dyn Fn() -> bool>,
+    expected_session_id: Option<&str>,
 ) -> Result<CompileResult, String> {
     let _lifecycle = state
         .project_lifecycle
         .lock()
         .map_err(|error| error.to_string())?;
+
+    if let Some(session_id) = expected_session_id {
+        state.require_project_session(session_id)?;
+    }
 
     // ------------------------------------------------------------------------
     // ACTIVE PROJECT
