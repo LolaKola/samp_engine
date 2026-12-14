@@ -1,3 +1,4 @@
+use super::analysis::run_compiler_passes;
 use super::backend::{PawnGeneratedSource, PawnSourceGenerator};
 use super::cache::{cache_get, cache_insert};
 use super::lowering::lower_visual_project_json;
@@ -28,6 +29,9 @@ pub fn compile_visual_project_json(json: &str) -> Result<PawnGeneratedSource, St
 /// валидацию и не может получить старую неудачную диагностику.
 fn compile_visual_project_uncached(json: &str) -> Result<PawnGeneratedSource, String> {
     let lowered = lower_visual_project_json(json)?;
+
+    // Анализируем CFG до backend. Анализ не меняет IR и SourceMap.
+    let _pass_report = run_compiler_passes(&lowered.ir);
 
     PawnSourceGenerator::generate(&lowered.ir, &lowered.source_map)
         .map_err(format_backend_diagnostics)

@@ -6,6 +6,7 @@ import type {
   Connection,
   GraphVariable,
   GraphFunction,
+  GraphAnnotation,
   VisualProject
 } from './contracts';
 
@@ -17,6 +18,7 @@ export type {
   Connection,
   GraphVariable,
   GraphFunction,
+  GraphAnnotation,
   VisualProject
 } from './contracts';
 

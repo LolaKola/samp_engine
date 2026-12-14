@@ -5,6 +5,7 @@
  * команды используют их как внутренний application/domain механизм.
  */
 export * from './graph-context';
+export * from './annotations';
 export * from './selection';
 export * from './nodes';
 export {

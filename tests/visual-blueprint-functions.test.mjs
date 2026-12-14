@@ -15,6 +15,10 @@ const fixture = JSON.parse(
 let vite;
 let projectStore;
 let duplicateFunction;
+let createGraphAnnotation;
+let updateGraphAnnotation;
+let deleteGraphAnnotation;
+let currentView;
 
 before(async () => {
   vite = await createServer({
@@ -33,6 +37,13 @@ before(async () => {
 
   projectStore = projectModule.project;
   duplicateFunction = functionCommands.duplicateFunction;
+
+  const annotationCommands = await vite.ssrLoadModule('/src/lib/features/visual/commands/annotations.ts');
+  const editorState = await vite.ssrLoadModule('/src/lib/features/visual/state/editor.ts');
+  createGraphAnnotation = annotationCommands.createGraphAnnotation;
+  updateGraphAnnotation = annotationCommands.updateGraphAnnotation;
+  deleteGraphAnnotation = annotationCommands.deleteGraphAnnotation;
+  currentView = editorState.currentView;
 });
 
 after(async () => {
@@ -178,4 +189,43 @@ test('duplicates a Function Graph with isolated node, pin, wire and variable ide
     duplicated.id,
     'Рекурсивный вызов должен ссылаться на новую функцию'
   );
+});
+
+
+test('stores Blueprint comments and regions per graph and validates annotation updates', () => {
+  const sourceProject = structuredClone(fixture);
+  projectStore.set(sourceProject);
+  currentView.set('event');
+
+  const commentId = createGraphAnnotation('comment', 120, 240);
+  let updatedProject = get(projectStore);
+  let comment = updatedProject.eventGraph.annotations.find((annotation) => annotation.id === commentId);
+  assert.ok(comment, 'Comment должен сохраниться в Event Graph');
+  assert.equal(comment.kind, 'comment');
+  assert.equal(comment.width, 240);
+
+  assert.equal(updateGraphAnnotation(commentId, {
+    title: 'Connection flow',
+    text: 'Explains the player connection sequence.',
+    width: 10,
+    color: 'invalid'
+  }), true);
+
+  updatedProject = get(projectStore);
+  comment = updatedProject.eventGraph.annotations.find((annotation) => annotation.id === commentId);
+  assert.equal(comment.title, 'Connection flow');
+  assert.equal(comment.text, 'Explains the player connection sequence.');
+  assert.equal(comment.width, 120, 'Минимальная ширина должна быть ограничена');
+  assert.equal(comment.color, '#64748b', 'Некорректный цвет должен быть нормализован');
+
+  if (sourceProject.functions[0]) {
+    currentView.set(sourceProject.functions[0].id);
+    const regionId = createGraphAnnotation('region', 500, 300);
+    updatedProject = get(projectStore);
+    const targetFunction = updatedProject.functions.find((fn) => fn.id === sourceProject.functions[0].id);
+    assert.ok(targetFunction.annotations.some((annotation) => annotation.id === regionId));
+    assert.ok(!targetFunction.annotations.some((annotation) => annotation.id === commentId));
+    assert.equal(deleteGraphAnnotation(regionId), true);
+    assert.equal(deleteGraphAnnotation(regionId), false);
+  }
 });

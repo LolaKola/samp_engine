@@ -2,6 +2,7 @@
   import GraphNode from './GraphNode.svelte';
   import GraphToolbar from '$lib/features/visual/components/GraphToolbar.svelte';
   import GraphWireLayer from '$lib/features/visual/components/GraphWireLayer.svelte';
+  import { createGraphAnnotation, updateGraphAnnotation, deleteGraphAnnotation } from '$lib/features/visual/commands/annotations';
 
   import {
     visualNodeDiagnostics
@@ -250,6 +251,20 @@
 
   const graph = $derived(getActiveGraph($project, $currentView));
   const cam = $derived($camera);
+
+  /** Ограничивает цвет аннотации безопасным HEX значением из проекта. */
+  function getAnnotationColor(color: string): string {
+    return /^#[0-9a-f]{6}$/i.test(color) ? color : '#64748b';
+  }
+
+  /** Размещает новую аннотацию около центра текущего viewport. */
+  function addGraphAnnotation(kind: 'comment' | 'region'): void {
+    if (!viewport) return;
+    const zoom = Math.max(cam.zoom, 0.25);
+    const centerX = (viewport.clientWidth / 2 - cam.x) / zoom;
+    const centerY = (viewport.clientHeight / 2 - cam.y) / zoom;
+    createGraphAnnotation(kind, centerX - 120, centerY - 75);
+  }
 
   // ==========================================================================
   // AUTOMATIC NODE FORMATTING
@@ -1511,6 +1526,11 @@
     }}
   />
 
+  <div class="annotation-toolbar" aria-label="Blueprint annotations">
+    <button type="button" onclick={() => addGraphAnnotation('comment')}>+ Comment</button>
+    <button type="button" onclick={() => addGraphAnnotation('region')}>+ Region</button>
+  </div>
+
   <div class="world" style="transform: translate({cam.x}px, {cam.y}px) scale({cam.zoom})">
 
     <!-- Размер визуальной сетки соответствует настройке Blueprint Canvas. -->
@@ -1518,6 +1538,23 @@
       class="grid"
       style={`background-size: ${$appSettings.blueprintCanvas.gridSize}px ${$appSettings.blueprintCanvas.gridSize}px;`}
     ></div>
+
+    {#each (graph.annotations ?? []) as annotation (annotation.id)}
+      <div
+        class="graph-annotation"
+        class:region={annotation.kind === 'region'}
+        style={'left:' + annotation.x + 'px;top:' + annotation.y + 'px;width:' + annotation.width + 'px;height:' + annotation.height + 'px;--annotation-color:' + getAnnotationColor(annotation.color) + ';'}
+        aria-label={annotation.kind + ': ' + annotation.title}
+      >
+        <div class="annotation-header">
+          <input class="annotation-title-input" aria-label="Annotation title" value={annotation.title} onpointerdown={(event) => event.stopPropagation()} oninput={(event) => updateGraphAnnotation(annotation.id, { title: event.currentTarget.value })} />
+          <button type="button" class="annotation-delete" aria-label="Delete annotation" onpointerdown={(event) => event.stopPropagation()} onclick={() => deleteGraphAnnotation(annotation.id)}>×</button>
+        </div>
+        {#if annotation.text}
+          <textarea class="annotation-text" aria-label="Annotation text" value={annotation.text} onpointerdown={(event) => event.stopPropagation()} oninput={(event) => updateGraphAnnotation(annotation.id, { text: event.currentTarget.value })}></textarea>
+        {/if}
+      </div>
+    {/each}
 
     <GraphWireLayer
       connections={graph.connections}
@@ -1907,5 +1944,41 @@
     position: fixed;
     inset: 0;
     z-index: 199;
+  }
+  .annotation-toolbar {
+    position: absolute; right: 14px; bottom: 14px; z-index: 40;
+    display: flex; gap: 7px; padding: 6px;
+    border: 1px solid rgba(126, 145, 170, 0.2); border-radius: 9px;
+    background: rgba(18, 24, 33, 0.92); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  }
+  .annotation-toolbar button {
+    min-height: 28px; padding: 0 10px; border: 1px solid rgba(142, 160, 185, 0.24);
+    border-radius: 6px; background: rgba(255, 255, 255, 0.045); color: #cbd5e1;
+    font: inherit; font-size: 11px; cursor: pointer;
+  }
+  .annotation-toolbar button:hover { border-color: #c69b45; background: rgba(255,255,255,0.09); color: #fff; }
+  .graph-annotation {
+    position: absolute; z-index: 0; box-sizing: border-box; overflow: hidden; padding: 12px 14px;
+    border: 1px solid color-mix(in srgb, var(--annotation-color) 72%, transparent);
+    border-radius: 9px; background: color-mix(in srgb, var(--annotation-color) 10%, rgba(19,25,35,0.94));
+    box-shadow: inset 3px 0 0 var(--annotation-color); pointer-events: auto;
+  }
+  .graph-annotation.region { border-style: dashed; background: color-mix(in srgb, var(--annotation-color) 5%, transparent); box-shadow: none; pointer-events: none; }
+  .annotation-header { display: flex; align-items: center; gap: 6px; }
+  .annotation-title-input {
+    width: 100%; min-width: 0; padding: 2px 0; border: 0; outline: 0;
+    background: transparent; color: var(--annotation-color); font: inherit;
+    font-size: 12px; font-weight: 800;
+  }
+  .annotation-delete {
+    flex: 0 0 auto; width: 20px; height: 20px; border: 0; border-radius: 4px;
+    background: transparent; color: rgba(226,232,240,0.65); cursor: pointer;
+  }
+  .annotation-delete:hover { background: rgba(220,70,70,0.2); color: #ff9a9a; }
+  .annotation-text {
+    display: block; width: 100%; height: calc(100% - 28px); min-height: 54px;
+    margin-top: 7px; padding: 0; resize: none; border: 0; outline: 0;
+    background: transparent; color: rgba(219,228,240,0.78);
+    font: inherit; font-size: 11px; line-height: 1.5;
   }
 </style>

@@ -7,7 +7,7 @@ import { currentView, type GraphView } from '../state/editor';
 export function getActiveGraph(p: VisualProject, view: GraphView) {
   if (view === 'event') return p.eventGraph;
   const fn = p.functions.find((f) => f.id === view);
-  return fn ? { nodes: fn.nodes, connections: fn.connections } : p.eventGraph;
+  return fn ? { nodes: fn.nodes, connections: fn.connections, annotations: fn.annotations ?? [] } : p.eventGraph;
 }
 
 export function updateActiveGraph(
@@ -20,7 +20,7 @@ export function updateActiveGraph(
   project.update((p) => {
     if (view === 'event') {
       const next = updater(p.eventGraph.nodes, p.eventGraph.connections);
-      return { ...p, eventGraph: next };
+      return { ...p, eventGraph: { ...p.eventGraph, ...next } };
     }
     return {
       ...p,

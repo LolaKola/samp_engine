@@ -62,6 +62,18 @@ export interface GraphVariable {
   defaultValue?: string;
 }
 
+export interface GraphAnnotation {
+  id: string;
+  kind: 'comment' | 'region';
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  title: string;
+  text: string;
+  color: string;
+}
+
 export interface GraphFunction {
   id: string;
   name: string;
@@ -86,6 +98,8 @@ export interface GraphFunction {
   connections: Connection[];
 
   localVariables: GraphVariable[];
+  /** Blueprint comments and visual regions; ignored by Pawn code generation. */
+  annotations?: GraphAnnotation[];
 }
 
 export interface VisualProject {
@@ -96,6 +110,8 @@ export interface VisualProject {
   eventGraph: {
     nodes: GraphNode[];
     connections: Connection[];
+    /** Notes and visual grouping metadata for the Event Graph. */
+    annotations?: GraphAnnotation[];
   };
 
   functions: GraphFunction[];
