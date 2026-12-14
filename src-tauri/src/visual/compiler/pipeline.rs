@@ -49,6 +49,7 @@ fn compile_visual_project_uncached(json: &str) -> Result<PawnGeneratedSource, St
             diagnostics_count: 0,
             unreachable_blocks: 0,
             optimized_expressions: optimization_report.folded_expressions,
+            simplified_branches: optimization_report.simplified_branches,
         },
     );
 

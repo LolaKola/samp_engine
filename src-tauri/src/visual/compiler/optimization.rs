@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use super::ir::{
     ArithmeticOperation, ComparisonOperation, IrExpression, IrExpressionKind,
-    IrExpressionOperand, IrOpcode, IrType, IrValueId, LogicOperation, VisualIr,
+    IrExpressionOperand, IrOpcode, IrTerminator, IrType, IrValueId, LogicOperation, VisualIr,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -17,6 +17,7 @@ pub struct OptimizationReport {
     pub folded_expressions: usize,
     pub graphs_processed: usize,
     pub iterations: usize,
+    pub simplified_branches: usize,
 }
 
 type ConstantMap = HashMap<IrValueId, (IrType, String)>;
@@ -285,6 +286,39 @@ pub fn run_optimization_passes(ir: &mut VisualIr) -> OptimizationReport {
                 break;
             }
         }
+
+        // После свёртки Data Expressions можно безопасно заменить Branch
+        // на Jump, если условие стало известной Boolean-константой.
+        // Basic Blocks и Operation IDs не удаляются: это сохраняет SourceMap.
+        for block in &mut graph.control_flow.blocks {
+            let replacement = match &block.terminator {
+                IrTerminator::Branch {
+                    condition,
+                    then_target,
+                    else_target,
+                } => resolve_constant_operand(condition, &constants)
+                    .filter(|(data_type, _)| *data_type == IrType::Boolean)
+                    .and_then(|(_, value)| parse_boolean(&value))
+                    .map(|condition| {
+                        let target = if condition {
+                            then_target.clone()
+                        } else {
+                            else_target.clone()
+                        };
+
+                        target
+                            .map(|target| IrTerminator::Jump { target })
+                            .unwrap_or(IrTerminator::Exit)
+                    }),
+                _ => None,
+            };
+
+            if let Some(terminator) = replacement {
+                block.terminator = terminator;
+                report.simplified_branches =
+                    report.simplified_branches.saturating_add(1);
+            }
+        }
     }
 
     report
@@ -380,6 +414,82 @@ mod tests {
         assert!(matches!(
             &expressions[1].kind,
             IrExpressionKind::Constant { value, .. } if value == "12"
+        ));
+    }
+
+    #[test]
+    fn simplifies_branch_when_boolean_expression_is_constant() {
+        use crate::visual::compiler::ir::{
+            IrBasicBlock, IrBlockId, IrBlockTarget, IrControlFlowGraph, IrExpression,
+            IrExpressionGraph, IrExpressionKind, IrGraph, IrGraphKind, IrOpcode,
+            IrTerminator, IrType, IrValueId, OperationId, VisualIr,
+        };
+
+        let condition_id = IrValueId {
+            graph_id: "eventGraph".to_string(),
+            node_id: "constant_condition".to_string(),
+            pin_id: "result".to_string(),
+        };
+        let block_id = |node: &str| IrBlockId {
+            graph_id: "eventGraph".to_string(),
+            node_id: node.to_string(),
+        };
+        let target = |node: &str| IrBlockTarget {
+            block_id: block_id(node),
+            source_pin_id: format!("pin_{node}"),
+        };
+
+        let condition = IrExpression {
+            id: condition_id.clone(),
+            data_type: IrType::Boolean,
+            kind: IrExpressionKind::Operation {
+                opcode: IrOpcode::Logic(LogicOperation::Not),
+                operands: vec![IrExpressionOperand::Literal {
+                    data_type: IrType::Boolean,
+                    value: "false".to_string(),
+                }],
+            },
+        };
+
+        let mut ir = VisualIr {
+            source_version: 1,
+            project_id: None,
+            project_name: "CFG simplification test".to_string(),
+            globals: Vec::new(),
+            functions: Vec::new(),
+            graphs: vec![IrGraph {
+                id: "eventGraph".to_string(),
+                kind: IrGraphKind::Event,
+                operations: Vec::new(),
+                edges: Vec::new(),
+                expressions: IrExpressionGraph {
+                    expressions: vec![condition],
+                },
+                control_flow: IrControlFlowGraph {
+                    entry_blocks: vec![block_id("branch")],
+                    blocks: vec![IrBasicBlock {
+                        id: block_id("branch"),
+                        operation_id: OperationId {
+                            graph_id: "eventGraph".to_string(),
+                            node_id: "branch".to_string(),
+                            ordinal: 0,
+                        },
+                        terminator: IrTerminator::Branch {
+                            condition: IrExpressionOperand::Value(condition_id),
+                            then_target: Some(target("then")),
+                            else_target: Some(target("else")),
+                        },
+                    }],
+                },
+            }],
+        };
+
+        let report = super::run_optimization_passes(&mut ir);
+        assert_eq!(report.folded_expressions, 1);
+        assert_eq!(report.simplified_branches, 1);
+        assert!(matches!(
+            &ir.graphs[0].control_flow.blocks[0].terminator,
+            IrTerminator::Jump { target } if target.block_id.node_id == "then"
         ));
     }
 
