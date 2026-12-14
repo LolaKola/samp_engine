@@ -290,8 +290,8 @@ pub fn run_optimization_passes(ir: &mut VisualIr) -> OptimizationReport {
         // После свёртки Data Expressions оставляем Branch Terminator,
         // но удаляем невыбранную ветку и её Execution Edge.
         //
-        // Это сохраняет Condition для IR Validation и SourceMap, а CFG
-        // больше не содержит путь, который не может быть выполнен.
+        // Сопоставляем Source Pin ID с реальными IR Pins: ID не обязан
+        // совпадать с именем "true"/"false".
         for block in &mut graph.control_flow.blocks {
             let replacement = match &block.terminator {
                 IrTerminator::Branch {
@@ -302,18 +302,28 @@ pub fn run_optimization_passes(ir: &mut VisualIr) -> OptimizationReport {
                     .filter(|(data_type, _)| *data_type == IrType::Boolean)
                     .and_then(|(_, value)| parse_boolean(&value))
                     .and_then(|condition_value| {
-                        let (selected, rejected_pin) = if condition_value {
-                            (then_target.clone(), "false")
+                        let (selected, rejected) = if condition_value {
+                            (then_target.as_ref(), else_target.as_ref())
                         } else {
-                            (else_target.clone(), "true")
+                            (else_target.as_ref(), then_target.as_ref())
                         };
-                        selected.map(|target| (condition.clone(), target, rejected_pin))
+                        let selected = selected.cloned()?;
+                        let rejected_pin_id = rejected.map(|target| target.source_pin_id.clone());
+                        Some((condition.clone(), selected, rejected_pin_id))
                     }),
                 _ => None,
             };
 
-            if let Some((condition, selected_target, rejected_pin)) = replacement {
-                let selected_is_true = selected_target.source_pin_id.eq_ignore_ascii_case("true");
+            if let Some((condition, selected_target, rejected_pin_id)) = replacement {
+                let selected_is_true = graph
+                    .operations
+                    .iter()
+                    .find(|operation| operation.source_node_id == block.id.node_id)
+                    .and_then(|operation| {
+                        operation.pins.iter().find(|pin| pin.id == selected_target.source_pin_id)
+                    })
+                    .is_some_and(|pin| pin.name.eq_ignore_ascii_case("true"));
+
                 block.terminator = IrTerminator::Branch {
                     condition,
                     then_target: if selected_is_true {
@@ -328,10 +338,13 @@ pub fn run_optimization_passes(ir: &mut VisualIr) -> OptimizationReport {
                     },
                 };
 
-                // Удаляем только невыбранное Execution Edge.
-                graph.edges.retain(|edge| {
-                    edge.from_node != block.id.node_id || edge.from_pin != rejected_pin
-                });
+                // Удаляем ребро по его реальному Pin ID, не по имени пина.
+                if let Some(rejected_pin_id) = rejected_pin_id {
+                    graph.edges.retain(|edge| {
+                        edge.from_node != block.id.node_id || edge.from_pin != rejected_pin_id
+                    });
+                }
+
                 report.simplified_branches =
                     report.simplified_branches.saturating_add(1);
             }
