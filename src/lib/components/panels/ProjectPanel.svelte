@@ -16,7 +16,7 @@
   import RefreshCw from '@lucide/svelte/icons/refresh-cw';
   import ExternalLink from '@lucide/svelte/icons/external-link';
   import PanelShell from '$lib/components/PanelShell.svelte';
-  import { invoke } from '@tauri-apps/api/core';
+  import { projectClient } from '$lib/features/workspace/application/project-client';
   import { onMount } from 'svelte';
 
   let openPaths = $state<Set<string>>(new Set());
@@ -34,7 +34,7 @@
 
   async function openNative(path: string) {
     try {
-      await invoke('open_path_native', { path });
+      await projectClient.openNativePath(path);
     } catch (e) {
       console.error(e);
     }

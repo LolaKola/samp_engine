@@ -1,6 +1,25 @@
 import { visualNodeDiagnostics } from '$lib/visual/diagnostics';
 import { writable, get } from 'svelte/store';
-import { invoke } from '@tauri-apps/api/core';
+import { projectClient } from '$lib/features/workspace/application/project-client';
+import {
+  projectInfo,
+  generatedArtifactsValidation,
+  includeIndex,
+  projectRecovery,
+  clearProjectSessionState
+} from '$lib/features/workspace/state/project-session';
+import {
+  projectTree,
+  clearProjectTree,
+  refreshProjectTree
+} from '$lib/features/workspace/state/project-tree';
+import {
+  recentProjects,
+  recordRecentProject,
+  clearRecentProjects,
+  sortRecentProjects
+} from '$lib/features/workspace/state/recent-projects';
+
 import {
   project as visualProject,
   loadProject,
@@ -21,185 +40,51 @@ import {
   removeLastActiveProject
 } from '$lib/utils/project-session.js';
 
-export type ProjectSettings = {
-  pawncc_path: string;
-  include_paths: string[];
-  compile_args: string[];
-  auto_save: boolean;
-  theme: string;
+import type {
+  ProjectInfo,
+  CompileResult,
+  TreeNode
+} from '$lib/features/workspace/domain/contracts';
+
+export {
+  projectInfo,
+  generatedArtifactsValidation,
+  includeIndex,
+  projectRecovery,
+  projectTree,
+  recentProjects
+};
+export {
+  clearRecentProjects as clearRecent,
+  sortRecentProjects as sortRecent
 };
 
-export type ProjectManifest = {
-  version: number;
-  name: string;
-  created_at: string;
+export type {
+  ProjectSettings,
+  ProjectManifest,
+  GeneratedArtifactsState,
+  GeneratedArtifactsValidation,
+  ProjectInfo,
+  IncNative,
+  IncIndex,
+  DiagnosticSeverity,
+  DiagnosticSource,
+  DiagnosticPosition,
+  DiagnosticRange,
+  DiagnosticLocation,
+  DiagnosticRelatedInformation,
+  Diagnostic,
+  CompileResult,
+  PawnSourceMapping,
+  PawnGeneratedSource,
+  TreeNode,
+  RecentProject,
+  ProjectRecoveryState
+} from '$lib/features/workspace/domain/contracts';
 
-  /** Пользовательский Pawn Source. */
-  main_script: string;
-
-  /** Отдельный Pawn Source, созданный Visual Compiler. */
-  generated_script: string;
-
-  /** Отдельный JSON-файл с SourceMap сгенерированного Pawn Source. */
-  generated_source_map: string;
-
-  /** Подтверждённое состояние Generated Artifact Bundle. */
-  generated_artifacts?: GeneratedArtifactsState | null;
-
-  /** VisualProject JSON. */
-  visual_graph: string;
-
-  settings: ProjectSettings;
-};
-
-export type GeneratedArtifactsState = {
-  revision: number;
-
-  graphFingerprint: string;
-  sourceFingerprint: string;
-  sourceMapFingerprint: string;
-
-  committedAt: string;
-};
-
-export type GeneratedArtifactsValidation = {
-  status: 'current' | 'stale' | 'missing' | 'untracked';
-
-  revision: number | null;
-
-  mismatches: string[];
-
-  state: GeneratedArtifactsState | null;
-};
-
-export type ProjectInfo = {
-  root: string;
-  manifest: ProjectManifest;
-};
-
-export type IncNative = {
-  name: string;
-  return_type: string;
-  params: { name: string; type_hint: string; is_ref?: boolean; is_const?: boolean }[];
-  source_file: string;
-  line: number;
-};
-
-export type IncIndex = {
-  files: {
-    path: string;
-    name: string;
-    natives: IncNative[];
-    forwards: IncNative[];
-    defines: { name: string; value: string; source_file: string }[];
-    includes: string[];
-  }[];
-  natives: IncNative[];
-  defines: { name: string; value: string; source_file: string }[];
-};
-
-// =============================================================
-// Backend Diagnostics
-// =============================================================
-
-export type DiagnosticSeverity =
-  | 'error'
-  | 'warning'
-  | 'information'
-  | 'hint';
-
-export type DiagnosticSource =
-  | 'pawn'
-  | 'compiler'
-  | 'visual'
-  | 'project'
-  | 'debugger';
-
-export type DiagnosticPosition = {
-  line: number;
-  character: number;
-};
-
-export type DiagnosticRange = {
-  start: DiagnosticPosition;
-  end: DiagnosticPosition;
-};
-
-export type DiagnosticLocation = {
-  uri: string;
-  range: DiagnosticRange;
-};
-
-export type DiagnosticRelatedInformation = {
-  location: DiagnosticLocation;
-  message: string;
-};
-
-export type Diagnostic = {
-  severity: DiagnosticSeverity;
-  source: DiagnosticSource;
-  code: string;
-  message: string;
-
-  location?: DiagnosticLocation;
-  related_information?: DiagnosticRelatedInformation[];
-
-  graph_id?: string;
-  node_id?: string;
-};
-
-// =============================================================
-// Compile Result
-// =============================================================
-
-export type CompileResult = {
-  success: boolean;
-  exit_code: number;
-  stdout: string;
-  stderr: string;
-  output_amx: string | null;
-  command: string;
-
-  diagnostics: Diagnostic[];
-};
-
-// ============================================================================
-// RUST PAWN SOURCE MAP CONTRACT
-// ============================================================================
-
-export type PawnSourceMapping = {
-  generatedLineStart: number;
-  generatedLineEnd: number;
-
-  operationId: {
-    graphId: string;
-    nodeId: string;
-    ordinal: number;
-  };
-
-  sourceGraphId: string;
-  sourceNodeId: string;
-};
-
-export type PawnGeneratedSource = {
-  code: string;
-  sourceMap: PawnSourceMapping[];
-};
-
-export type TreeNode = {
-  name: string;
-  path: string;
-  is_dir: boolean;
-  children: TreeNode[];
-};
-
-export const projectInfo = writable<ProjectInfo | null>(null);
-export const generatedArtifactsValidation = writable<GeneratedArtifactsValidation | null>(null);
-export const includeIndex = writable<IncIndex | null>(null);
 export const lastCompile = writable<CompileResult | null>(null);
 export const compileLog = writable<string>('');
 export const saveStatus = writable<string>('');
-export const projectTree = writable<TreeNode[]>([]);
 
 let autoTimer: ReturnType<typeof setTimeout> | null = null;
 let autosaveSuspended = false;
@@ -242,24 +127,11 @@ let visualAutosaveInFlight: Promise<void> | null = null;
 // Не разрешаем переключить проект, если Graph не удалось сохранить.
 let visualAutosaveError: unknown = null;
 
-export type RecentProject = { name: string; root: string; openedAt: number };
-const RECENT_KEY = 'samp_engine_recent_projects';
-
-export const recentProjects = writable<RecentProject[]>(loadRecent());
 
 // ============================================================================
 // PERSISTENT PROJECT RECOVERY
 // ============================================================================
 
-export type ProjectRecoveryState = {
-  root: string | null;
-  message: string;
-};
-
-// Ошибка восстановления последнего проекта.
-// Сохраняется в Store, чтобы StartScreen мог показать её пользователю.
-export const projectRecovery =
-  writable<ProjectRecoveryState | null>(null);
 
 /**
  * Безопасно получает browser localStorage.
@@ -319,42 +191,6 @@ export function forgetLastActiveProject(): void {
   projectRecovery.set(null);
 }
 
-function loadRecent(): RecentProject[] {
-  try {
-    const raw = localStorage.getItem(RECENT_KEY);
-    if (raw) return JSON.parse(raw);
-  } catch { /* */ }
-  return [];
-}
-
-function pushRecent(info: ProjectInfo) {
-  const item: RecentProject = {
-    name: info.manifest.name,
-    root: info.root,
-    openedAt: Date.now()
-  };
-  let list = loadRecent().filter((r) => r.root !== item.root);
-  list.unshift(item);
-  list = list.slice(0, 12);
-  localStorage.setItem(RECENT_KEY, JSON.stringify(list));
-  recentProjects.set(list);
-}
-
-export function clearRecent() {
-  localStorage.removeItem(RECENT_KEY);
-  recentProjects.set([]);
-}
-
-export function sortRecent(by: 'date' | 'name') {
-  recentProjects.update((list) => {
-    const next = [...list];
-    if (by === 'name') next.sort((a, b) => a.name.localeCompare(b.name));
-    else next.sort((a, b) => b.openedAt - a.openedAt);
-    return next;
-  });
-}
-
-
 export function joinProjectPath(root: string, rel: string) {
   return joinPath(root, rel);
 }
@@ -378,13 +214,11 @@ function cancelAutosave() {
 function clearProjectState(graphName = 'My Gamemode') {
   cancelAutosave();
 
-  projectInfo.set(null);
-  generatedArtifactsValidation.set(null);
-  includeIndex.set(null);
+  clearProjectSessionState();
+  clearProjectTree();
   lastCompile.set(null);
   compileLog.set('');
   saveStatus.set('');
-  projectTree.set([]);
 
   resetVisualProject(graphName);
   resetWorkspaceState();
@@ -416,7 +250,7 @@ async function activateProject(info: ProjectInfo) {
     projectRecovery.set(null);
 
     // Обновляем историю.
-    pushRecent(info);
+    recordRecentProject(info);
 
     await afterOpen(info);
   } finally {
@@ -541,10 +375,7 @@ export function createProject(
   return enqueueProjectTransition(async () => {
     await flushProjectBeforeTransition();
 
-    const info = await invoke<ProjectInfo>('create_new_project', {
-      parentDir,
-      name
-    });
+    const info = await projectClient.createProject(parentDir, name);
 
     await activateProject(info);
 
@@ -562,9 +393,7 @@ export function openProject(root: string): Promise<ProjectInfo> {
   return enqueueProjectTransition(async () => {
     await flushProjectBeforeTransition();
 
-    const info = await invoke<ProjectInfo>('open_existing_project', {
-      root
-    });
+    const info = await projectClient.openProject(root);
 
     await activateProject(info);
 
@@ -589,7 +418,7 @@ export async function restoreActiveProject(): Promise<ProjectInfo | null> {
   try {
     // Совместимость с Backend-сессией, если persistent path отсутствует.
     if (!root) {
-      root = await invoke<string | null>('get_active_project');
+      root = await projectClient.getActiveProjectRoot();
     }
 
     if (!root) {
@@ -650,7 +479,7 @@ export function closeProject(): Promise<void> {
       autosaveSuspended = true;
       cancelAutosave();
 
-      await invoke<void>('close_active_project');
+      await projectClient.closeProject();
 
       // Backend подтвердил закрытие.
       clearProjectState();
@@ -681,10 +510,7 @@ async function afterOpen(info: ProjectInfo) {
 
   // Загружаем Visual Scripting.
   try {
-    const json = await invoke<string>('read_project_file', {
-      root: info.root,
-      relativePath: info.manifest.visual_graph
-    });
+    const json = await projectClient.readProjectFile(info.root, info.manifest.visual_graph);
 
     if (!isActiveProject(info)) return;
 
@@ -699,9 +525,7 @@ async function afterOpen(info: ProjectInfo) {
 
   // Автоматическое обнаружение Pawn Compiler.
   try {
-    const found = await invoke<string[]>('detect_pawncc', {
-      root: info.root
-    });
+    const found = await projectClient.detectPawnCompiler(info.root);
 
     if (!isActiveProject(info)) return;
 
@@ -719,12 +543,7 @@ async function afterOpen(info: ProjectInfo) {
   // --------------------------------------------------------------------------
 
   try {
-    const validation = await invoke<GeneratedArtifactsValidation>(
-      'validate_visual_artifact_bundle',
-      {
-        root: info.root
-      }
-    );
+    const validation = await projectClient.validateGeneratedArtifacts(info.root);
 
     if (!isActiveProject(info)) {
       return;
@@ -752,7 +571,7 @@ async function afterOpen(info: ProjectInfo) {
 export async function saveManifest() {
   const info = get(projectInfo);
   if (!info) return;
-  await invoke('save_project_manifest', { root: info.root, manifest: info.manifest });
+  await projectClient.saveManifest(info.root, info.manifest);
 }
 
 export async function refreshIncludes() {
@@ -769,7 +588,7 @@ export async function refreshIncludes() {
     }
   }
 
-  const idx = await invoke<IncIndex>('index_includes', { dirs });
+  const idx = await projectClient.indexIncludes(dirs);
 
   if ((get(projectInfo)?.root ?? null) === expectedRoot) {
     includeIndex.set(idx);
@@ -778,24 +597,23 @@ export async function refreshIncludes() {
   return idx;
 }
 
-export async function refreshTree() {
+/**
+ * Обновляет дерево файлов только для той версии активной сессии,
+ * из которой был запущен запрос. Устаревший ответ не перезаписывает
+ * дерево после переключения или повторного открытия проекта.
+ */
+export async function refreshTree(): Promise<TreeNode[]> {
   const info = get(projectInfo);
 
   if (!info) {
-    projectTree.set([]);
+    clearProjectTree();
     return [];
   }
 
-  const tree = await invoke<TreeNode[]>('project_tree', {
-    root: info.root,
-    maxDepth: 6
-  });
-
-  if (isActiveProject(info)) {
-    projectTree.set(tree);
-  }
-
-  return tree;
+  return refreshProjectTree(
+    info.root,
+    () => isActiveProject(info)
+  );
 }
 
 export async function saveProjectFiles() {
@@ -867,16 +685,7 @@ export async function saveProjectFiles() {
   // Всё сохраняется через единый Backend API.
   //
 
-  const validation = await invoke<GeneratedArtifactsValidation>(
-    'save_visual_artifact_bundle',
-    {
-      root: info.root,
-
-      graphContent: graphJson,
-
-      generatedSource
-    }
-  );
+  const validation = await projectClient.saveGeneratedArtifactBundle(info.root, graphJson, generatedSource);
 
   if (validation.status !== 'current') {
     throw new Error(
@@ -939,7 +748,7 @@ export async function compileMain() {
   const s = info.manifest.settings;
   let pawncc = s.pawncc_path || 'pawno/pawncc.exe';
 
-  const result = await invoke<CompileResult>('compile_script', {
+  const result = await projectClient.compileScript({
     root: info.root,
     sourceRel: info.manifest.main_script,
     pawnccPath: pawncc,
@@ -1062,13 +871,10 @@ export async function compileVisualMain(): Promise<CompileResult> {
   // Все пять файлов сохраняются одной Backend-транзакцией.
   //
 
-  const validation = await invoke<GeneratedArtifactsValidation>(
-    'save_visual_artifact_bundle',
-    {
-      root: info.root,
-      graphContent: graphJson,
-      generatedSource
-    }
+  const validation = await projectClient.saveGeneratedArtifactBundle(
+    info.root,
+    graphJson,
+    generatedSource
   );
 
   if (validation.status !== 'current') {
@@ -1104,22 +910,16 @@ export async function compileVisualMain(): Promise<CompileResult> {
   // COMPILE WITH SOURCE MAP
   // --------------------------------------------------------------------------
 
-  const result = await invoke<CompileResult>(
-    'compile_script_with_source_map',
-    {
-      root: info.root,
-      sourceRel: generatedSourceRel,
-      pawnccPath: pawncc,
-
-      includePaths: settings.include_paths.length
-        ? settings.include_paths
-        : ['pawno/include'],
-
-      extraArgs: settings.compile_args,
-
-      generatedSource
-    }
-  );
+  const result = await projectClient.compileScriptWithSourceMap({
+    root: info.root,
+    sourceRel: generatedSourceRel,
+    pawnccPath: pawncc,
+    includePaths: settings.include_paths.length
+      ? settings.include_paths
+      : ['pawno/include'],
+    extraArgs: settings.compile_args,
+    generatedSource
+  });
 
   // --------------------------------------------------------------------------
   // PROJECT / GRAPH CONSISTENCY
@@ -1185,7 +985,7 @@ export async function compileVisualMain(): Promise<CompileResult> {
 
 export async function detectPawncc() {
   const info = get(projectInfo);
-  return invoke<string[]>('detect_pawncc', { root: info?.root ?? null });
+  return projectClient.detectPawnCompiler(info?.root ?? null);
 }
 
 /**

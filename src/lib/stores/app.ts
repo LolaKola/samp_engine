@@ -1,31 +1,12 @@
 import { writable } from 'svelte/store';
 
-// ============================================================================
-// APPLICATION MODULES
-// ============================================================================
+import { resetWorkspaceNavigation } from '$lib/features/workspace/state/navigation';
+export { activeModule, editorMode } from '$lib/features/workspace/state/navigation';
+export type { ModuleId, EditorMode } from '$lib/features/workspace/state/navigation';
 
-export type ModuleId =
-  | 'assets'
-  | 'editor'
-  | 'compiler'
-  | 'includes'
-  | 'map'
-  | 'project'
-  | 'server'
-  | 'settings'
-  | 'cfg'
-  | 'dialogs'
-  | 'ui_builder'
-  | 'accessories';
-
-export type EditorMode = 'code' | 'visual' | 'pawn';
-
-export const activeModule = writable<ModuleId>('editor');
-export const editorMode = writable<EditorMode>('code');
-
-export function resetWorkspaceState() {
-  activeModule.set('editor');
-  editorMode.set('code');
+/** Совместимый фасад сброса навигации Workspace. */
+export function resetWorkspaceState(): void {
+  resetWorkspaceNavigation();
 }
 
 // ============================================================================
