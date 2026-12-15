@@ -2724,14 +2724,33 @@ mod tests {
         };
 
         let graph_id = graph.id.clone();
-        let add_node_id = graph.operations.iter()
-            .find(|operation| matches!(&operation.opcode, IrOpcode::Arithmetic(_)))
-            .map(|operation| operation.source_node_id.clone())
-            .expect("Arithmetic operation");
+        let entry_index = graph.operations.iter()
+            .position(|operation| matches!(&operation.opcode, IrOpcode::Entry))
+            .expect("Entry operation");
         let return_index = graph.operations.iter()
             .position(|operation| matches!(&operation.opcode, IrOpcode::Return))
             .expect("Return operation");
-        let mut alternate_return = graph.operations[return_index].clone();
+
+        // Arithmetic остается Pure Data Node и не получает искусственный CFG block.
+        let mut entry = graph.operations[entry_index].clone();
+        entry.pins.insert(0, IrPin {
+            id: "then".into(),
+            name: "Then".into(),
+            data_type: IrType::Execution,
+            direction: IrPinDirection::Output,
+        });
+        graph.operations[entry_index] = entry.clone();
+
+        let mut first_return = graph.operations[return_index].clone();
+        first_return.pins.insert(0, IrPin {
+            id: "in".into(),
+            name: "In".into(),
+            data_type: IrType::Execution,
+            direction: IrPinDirection::Input,
+        });
+        graph.operations[return_index] = first_return.clone();
+
+        let mut alternate_return = first_return.clone();
         alternate_return.id.node_id = alternate_return_id.to_string();
         alternate_return.source_node_id = alternate_return_id.to_string();
         alternate_return.title = "Return".to_string();
@@ -2773,26 +2792,32 @@ mod tests {
             graph_id: graph_id.clone(),
             node_id: branch.source_node_id.clone(),
         };
+        let entry_id = IrBlockId {
+            graph_id: graph_id.clone(),
+            node_id: entry.source_node_id.clone(),
+        };
         let first_return_id = IrBlockId {
             graph_id: graph_id.clone(),
-            node_id: graph.operations[return_index].source_node_id.clone(),
+            node_id: first_return.source_node_id.clone(),
         };
         let alternate_id = IrBlockId {
             graph_id: graph_id.clone(),
             node_id: alternate_return_id.to_string(),
         };
 
-        let Some(add_block) = graph.control_flow.blocks.iter_mut()
-            .find(|block| block.id.node_id == add_node_id) else {
-            panic!("Arithmetic BasicBlock");
+        let Some(entry_block) = graph.control_flow.blocks.iter_mut()
+            .find(|block| block.id == entry_id) else {
+            panic!("Entry BasicBlock");
         };
-        add_block.terminator = IrTerminator::Jump {
+        entry_block.terminator = IrTerminator::Jump {
             target: IrBlockTarget {
                 block_id: branch_id.clone(),
-                source_pin_id: "exec_branch".into(),
+                source_pin_id: "then".into(),
             },
         };
 
+        // CFG содержит только исполняемые узлы; арифметика остается в expression graph.
+        graph.control_flow.blocks.retain(|block| block.id.node_id != "sum_add");
         graph.control_flow.blocks.push(IrBasicBlock {
             id: branch_id.clone(),
             operation_id: branch.id.clone(),
@@ -2819,9 +2844,9 @@ mod tests {
 
         graph.edges.extend([
             IrEdge {
-                id: "sum-add-branch".into(),
-                from_node: add_node_id,
-                from_pin: "exec_branch".into(),
+                id: "sum-entry-branch".into(),
+                from_node: entry.source_node_id.clone(),
+                from_pin: "then".into(),
                 to_node: branch.source_node_id.clone(),
                 to_pin: "in".into(),
                 kind: IrEdgeKind::Execution,
