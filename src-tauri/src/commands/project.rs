@@ -296,6 +296,7 @@ pub fn save_project_manifest(
 /// Это не позволяет сохранить несовместимые Graph / Pawn / SourceMap.
 #[tauri::command]
 pub fn save_visual_artifact_bundle(
+    app: AppHandle,
     root: String,
     graph_content: String,
     generated_source: PawnGeneratedSource,
@@ -317,7 +318,10 @@ pub fn save_visual_artifact_bundle(
     // ------------------------------------------------------------------------
 
     let verified_source =
-        crate::commands::visual::generate_pawn_with_source_map_from_json(graph_content.clone())?;
+        crate::commands::visual::generate_pawn_with_source_map_from_json(
+            app,
+            graph_content.clone(),
+        )?;
 
     if verified_source != generated_source {
         return Err(

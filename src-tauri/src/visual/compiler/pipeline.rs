@@ -9,7 +9,7 @@ use super::cache::{
     cache_note_invalid_unit, cache_note_persistent_hit, cache_note_persistent_invalid,
     cache_note_persistent_miss, cache_note_persistent_write, cache_unit_stats,
 };
-use super::persistent::{self, PersistentCacheManifest};
+use super::persistent;
 use std::path::Path;
 use super::lowering::lower_visual_project_json;
 use super::ir::{IrExpressionKind, IrTerminator, IrType, VisualIr};
@@ -199,7 +199,7 @@ fn compile_visual_project_uncached_with_cache(
         };
 
         let persistent_key = persistent::unit_entry_key(&unit_id, fingerprint);
-        retained_persistent_keys.insert(persistent_key);
+        retained_persistent_keys.insert(persistent_key.clone());
 
         let memory_cached = cache_get_unit(&unit_id, fingerprint);
         let generated_unit = match memory_cached {

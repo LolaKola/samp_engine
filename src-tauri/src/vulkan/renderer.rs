@@ -4,7 +4,6 @@ mod deferred;
 mod lifecycle;
 mod queue;
 
-pub use deferred::DeferredRetirementSnapshot;
 pub use lifecycle::{RendererRuntimeSnapshot, RendererStatus};
 pub use queue::AssetPreviewRequest;
 
