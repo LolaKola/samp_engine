@@ -1995,29 +1995,32 @@ pub fn validate_visual_ir(ir: &VisualIr, source_map: &SourceMap) -> Result<(), S
     // ---------------------------------------------------------------------
 
     let mut operations_by_id = HashMap::<OperationId, (&IrGraph, &IrOperation)>::new();
+    let source_origins = ir.graphs.iter()
+        .flat_map(|graph| graph.operations.iter().map(move |operation| {
+            (graph.id.clone(), operation.source_node_id.clone())
+        }))
+        .collect::<HashSet<_>>();
 
     for graph in &ir.graphs {
         for operation in &graph.operations {
-            if operations_by_id
-                .insert(operation.id.clone(), (graph, operation))
-                .is_some()
-            {
+            if operations_by_id.insert(operation.id.clone(), (graph, operation)).is_some() {
                 return fail_project(format!(
                     "повторяющийся Operation ID {}",
                     operation.id.node_id
                 ));
             }
-
             let Some(origin) = source_map.get(&operation.id) else {
                 return fail_project(format!(
                     "для Operation {} отсутствует Source Map",
                     operation.source_node_id
                 ));
             };
-
-            if origin.graph_id != graph.id || origin.node_id != operation.source_node_id {
+            let local = origin.graph_id == graph.id && origin.node_id == operation.source_node_id;
+            let cloned = origin.graph_id != graph.id
+                && source_origins.contains(&(origin.graph_id.clone(), origin.node_id.clone()));
+            if !local && !cloned {
                 return fail_project(format!(
-                    "Source Map не соответствует Operation {}",
+                    "Source Map не соответствует Operation {} и не ссылается на реальный исходный узел",
                     operation.source_node_id
                 ));
             }
@@ -2031,7 +2034,6 @@ pub fn validate_visual_ir(ir: &VisualIr, source_map: &SourceMap) -> Result<(), S
             operations_by_id.len()
         ));
     }
-
     for (operation_id, origin) in source_map.iter() {
         let Some((graph, operation)) = operations_by_id.get(operation_id) else {
             return fail_project(format!(
@@ -2039,10 +2041,12 @@ pub fn validate_visual_ir(ir: &VisualIr, source_map: &SourceMap) -> Result<(), S
                 operation_id.node_id
             ));
         };
-
-        if origin.graph_id != graph.id || origin.node_id != operation.source_node_id {
+        let local = origin.graph_id == graph.id && origin.node_id == operation.source_node_id;
+        let cloned = origin.graph_id != graph.id
+            && source_origins.contains(&(origin.graph_id.clone(), origin.node_id.clone()));
+        if !local && !cloned {
             return fail_project(format!(
-                "Source Map содержит неправильный Source Origin для {}",
+                "Source Map содержит неизвестный Source Origin для {}",
                 operation_id.node_id
             ));
         }

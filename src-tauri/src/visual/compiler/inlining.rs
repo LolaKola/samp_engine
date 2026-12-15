@@ -10,10 +10,11 @@ use serde::{Deserialize, Serialize};
 use super::cross_graph::CrossGraphOptimizationReport;
 use super::ir::{
     IrBasicBlock, IrBlockId, IrBlockTarget, IrDataInput, IrDataInputSource, IrEdge,
-    IrExpression, IrExpressionKind, IrExpressionOperand, IrFunction, IrGraph,
-    IrGraphKind, IrOpcode, IrOperation, IrPinDirection, IrTerminator, IrType,
-    IrValueId, OperationId, VisualIr,
+    IrEdgeKind, IrExpression, IrExpressionKind, IrExpressionOperand, IrFunction,
+    IrGraph, IrGraphKind, IrOpcode, IrOperation, IrPin, IrPinDirection,
+    IrTerminator, IrType, IrValueId, OperationId, VisualIr,
 };
+use super::source_map::SourceMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FunctionInliningConfig {
@@ -103,66 +104,91 @@ fn has_linear_cfg(graph: &IrGraph, budget: &mut usize) -> Result<(), &'static st
     if graph.control_flow.entry_blocks.len() != 1 {
         return Err("CFG должен иметь ровно одну точку входа");
     }
-    if graph.control_flow.blocks.is_empty() {
-        return Err("CFG не содержит basic blocks");
-    }
-
     let blocks = graph.control_flow.blocks.iter()
         .map(|block| (block.id.clone(), block))
         .collect::<BTreeMap<_, _>>();
-    if blocks.len() != graph.control_flow.blocks.len() {
-        return Err("CFG содержит повторяющиеся block IDs");
+    if blocks.len() != graph.control_flow.blocks.len()
+        || blocks.len() != graph.operations.len()
+    {
+        return Err("CFG содержит повторяющиеся или отсутствующие blocks");
     }
-    if graph.control_flow.entry_blocks[0].graph_id != graph.id {
-        return Err("CFG entry принадлежит другому графу");
-    }
+
     let operations = graph.operations.iter()
-        .map(|operation| (operation.id.clone(), operation))
+        .map(|operation| (operation.source_node_id.as_str(), operation))
         .collect::<BTreeMap<_, _>>();
     if operations.len() != graph.operations.len() {
-        return Err("Function Graph содержит повторяющиеся OperationId");
+        return Err("Function Graph содержит повторяющиеся source node IDs");
     }
-    if blocks.values().any(|block| {
-        block.operation_id.graph_id != graph.id
-            || operations.get(&block.operation_id).is_none()
-    }) {
-        return Err("CFG block не связан с уникальной Operation того же графа");
-    }
-    let expression_ids = graph.expressions.expressions.iter()
-        .map(|expression| expression.id.clone())
-        .collect::<BTreeSet<_>>();
-    if expression_ids.len() != graph.expressions.expressions.len()
-        || expression_ids.iter().any(|id| id.graph_id != graph.id)
-    {
-        return Err("Function Graph содержит повторяющиеся или чужие Expression Value IDs");
-    }
-
-    let mut current = graph.control_flow.entry_blocks[0].clone();
-    let mut visited = BTreeSet::new();
-    loop {
+    for block in blocks.values() {
         *budget = budget.saturating_sub(1);
-        if *budget == 0 {
-            return Err("исчерпан бюджет анализа CFG");
-        }
-        if !visited.insert(current.clone()) {
-            return Err("CFG содержит цикл");
-        }
-        let Some(block) = blocks.get(&current) else {
-            return Err("CFG ссылается на отсутствующий basic block");
+        if *budget == 0 { return Err("исчерпан бюджет анализа CFG"); }
+        let Some(operation) = operations.get(block.id.node_id.as_str()) else {
+            return Err("CFG ссылается на отсутствующую Operation");
         };
-        match &block.terminator {
-            IrTerminator::Jump { target } => current = target.block_id.clone(),
-            IrTerminator::Return => break,
-            IrTerminator::Branch { .. } => return Err("ветвление CFG требует отдельного доказательства"),
-            IrTerminator::Sequence { .. } | IrTerminator::Dispatch { .. } => {
-                return Err("CFG содержит несколько путей исполнения");
-            }
-            IrTerminator::Exit => return Err("CFG содержит путь без Return"),
+        if block.id.graph_id != graph.id
+            || block.operation_id != operation.id
+            || operation.id.graph_id != graph.id
+        {
+            return Err("CFG block не соответствует Operation ID");
         }
     }
 
-    if visited.len() != blocks.len() {
-        return Err("CFG содержит недостижимые blocks");
+    let entries = graph.operations.iter()
+        .filter(|operation| matches!(&operation.opcode, IrOpcode::Entry))
+        .collect::<Vec<_>>();
+    let returns = graph.operations.iter()
+        .filter(|operation| matches!(&operation.opcode, IrOpcode::Return))
+        .collect::<Vec<_>>();
+    if entries.len() != 1 || returns.len() != 1 {
+        return Err("Pure Function должна иметь ровно один Entry и один Return");
+    }
+
+    let entry_id = &graph.control_flow.entry_blocks[0];
+    if entry_id.graph_id != graph.id || entry_id.node_id != entries[0].source_node_id {
+        return Err("CFG Entry не соответствует Entry operation");
+    }
+    let return_id = IrBlockId {
+        graph_id: graph.id.clone(),
+        node_id: returns[0].source_node_id.clone(),
+    };
+    let entry_block = blocks.get(entry_id).ok_or("Entry block отсутствует")?;
+    let return_block = blocks.get(&return_id).ok_or("Return block отсутствует")?;
+    match &entry_block.terminator {
+        IrTerminator::Jump { target } if target.block_id == return_id => {}
+        _ => return Err("Pure Function должна иметь прямой Exec-путь Entry -> Return"),
+    }
+    if !matches!(&return_block.terminator, IrTerminator::Return) {
+        return Err("Return operation должен иметь Return terminator");
+    }
+
+    // Остальные разрешённые узлы являются чистыми Data Nodes и не участвуют
+    // в Exec path. Они остаются Exit blocks, но клонируются как полноценные операции.
+    for operation in &graph.operations {
+        if operation.source_node_id == entries[0].source_node_id
+            || operation.source_node_id == returns[0].source_node_id
+        {
+            continue;
+        }
+        *budget = budget.saturating_sub(1);
+        if *budget == 0 { return Err("исчерпан бюджет анализа CFG"); }
+        if operation.pins.iter().any(|pin| pin.data_type == IrType::Execution) {
+            return Err("Pure data node содержит Exec Pins");
+        }
+        let block = blocks.get(&IrBlockId {
+            graph_id: graph.id.clone(),
+            node_id: operation.source_node_id.clone(),
+        }).ok_or("Data node не имеет CFG block")?;
+        if !matches!(&block.terminator, IrTerminator::Exit) {
+            return Err("Pure data node должен иметь Exit terminator");
+        }
+    }
+
+    if graph.edges.iter().any(|edge| {
+        edge.kind == IrEdgeKind::Execution
+            && !(edge.from_node == entries[0].source_node_id
+                && edge.to_node == returns[0].source_node_id)
+    }) {
+        return Err("Function Graph содержит дополнительный Exec flow");
     }
     Ok(())
 }
@@ -873,6 +899,437 @@ pub fn materialize_function_inline_clone(
     })
 }
 
+/// Статистика фактической вставки одного detached inline clone.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FunctionInliningApplyReport {
+    pub function_id: String,
+    pub call_graph_id: String,
+    pub call_node_id: String,
+    pub cloned_operations: usize,
+    pub cloned_expressions: usize,
+    pub cloned_data_edges: usize,
+    pub rewired_exec_predecessors: usize,
+    pub rewired_data_consumers: usize,
+}
+
+fn redirect_cfg_target(
+    terminator: &mut IrTerminator,
+    old_target: &IrBlockId,
+    new_target: &IrBlockId,
+) -> usize {
+    let mut rewritten = 0usize;
+    let mut redirect = |target: &mut IrBlockTarget| {
+        if &target.block_id == old_target {
+            target.block_id = new_target.clone();
+            rewritten = rewritten.saturating_add(1);
+        }
+    };
+    match terminator {
+        IrTerminator::Jump { target } => redirect(target),
+        IrTerminator::Branch { then_target, else_target, .. } => {
+            if let Some(target) = then_target { redirect(target); }
+            if let Some(target) = else_target { redirect(target); }
+        }
+        IrTerminator::Sequence { targets }
+        | IrTerminator::Dispatch { targets } => {
+            for target in targets { redirect(target); }
+        }
+        IrTerminator::Return | IrTerminator::Exit => {}
+    }
+    rewritten
+}
+
+fn replace_expression_operand(
+    operand: &mut IrExpressionOperand,
+    target: &IrValueId,
+    replacement: &IrExpressionOperand,
+) {
+    if matches!(operand, IrExpressionOperand::Value(value) if value == target) {
+        *operand = replacement.clone();
+    }
+}
+
+fn operand_to_data_source(operand: &IrExpressionOperand) -> Result<IrDataInputSource, String> {
+    match operand {
+        IrExpressionOperand::Value(value) => Ok(IrDataInputSource::Connection {
+            source_node_id: value.node_id.clone(),
+            source_pin_id: value.pin_id.clone(),
+        }),
+        IrExpressionOperand::Literal { value, .. } => Ok(IrDataInputSource::Literal { value: value.clone() }),
+        IrExpressionOperand::Unbound { .. } => Err("Unbound Return Value нельзя безопасно встроить".to_string()),
+    }
+}
+
+fn entry_edge_source(
+    edge: &IrEdge,
+    entry_operation: &IrOperation,
+    function: &IrFunction,
+    arguments: &BTreeMap<String, IrDataInputSource>,
+) -> Result<IrDataInputSource, String> {
+    let entry_pin = entry_operation.pins.iter().find(|pin| {
+        pin.id == edge.from_pin && pin.direction == IrPinDirection::Output
+            && pin.data_type != IrType::Execution
+    }).ok_or_else(|| format!("Entry Edge ссылается на неизвестный output pin '{}'", edge.from_pin))?;
+    let parameter = function.inputs.iter().find(|pin| {
+        pin.name.eq_ignore_ascii_case(&entry_pin.name)
+            && pin.data_type == entry_pin.data_type
+            && pin.direction == IrPinDirection::Input
+    }).ok_or_else(|| format!("Entry pin '{}' отсутствует в сигнатуре", entry_pin.name))?;
+    arguments.get(&parameter.name.to_ascii_lowercase())
+        .cloned()
+        .ok_or_else(|| format!("Аргумент '{}' не найден", parameter.name))
+}
+
+/// Атомарно применяет detached clone к caller graph.
+///
+/// Exec path Pure Function ограничен Entry -> Return. Все остальные узлы —
+/// pure Data Nodes. Поэтому incoming Exec edges перенаправляются на исходную
+/// continuation, а Data Nodes добавляются вместе с remapped values и SourceMap.
+pub fn apply_function_inline_clone(
+    ir: &mut VisualIr,
+    source_map: &mut SourceMap,
+    clone: &FunctionInliningClone,
+) -> Result<FunctionInliningApplyReport, String> {
+    let mut next_ir = ir.clone();
+    let mut next_source_map = source_map.clone();
+
+    let function = next_ir.functions.iter()
+        .find(|function| function.id == clone.function_id)
+        .cloned()
+        .ok_or_else(|| "Inline Function отсутствует в Visual IR".to_string())?;
+    if !function.pure || function.outputs.len() != 1 || !is_scalar(function.outputs[0].data_type) {
+        return Err("Inlining разрешён только для Pure Function с одним scalar output".to_string());
+    }
+
+    let function_graph = next_ir.graphs.iter()
+        .find(|graph| {
+            graph.id == format!("function:{}", clone.function_id)
+                && matches!(&graph.kind, IrGraphKind::Function { function_id } if function_id == &clone.function_id)
+        })
+        .cloned()
+        .ok_or_else(|| "Исходный Function Graph отсутствует".to_string())?;
+    let caller_index = next_ir.graphs.iter()
+        .position(|graph| graph.id == clone.call_graph_id)
+        .ok_or_else(|| "Caller Graph отсутствует".to_string())?;
+    let caller_snapshot = next_ir.graphs[caller_index].clone();
+    let call_operation = caller_snapshot.operations.iter()
+        .find(|operation| operation.source_node_id == clone.call_node_id)
+        .cloned()
+        .ok_or_else(|| "FunctionCall operation отсутствует".to_string())?;
+    if !matches!(
+        &call_operation.opcode,
+        IrOpcode::FunctionCall { function_id: Some(target), .. } if target == &clone.function_id
+    ) {
+        return Err("Call node больше не ссылается на клонированную функцию".to_string());
+    }
+    let arguments = resolve_inline_call_arguments(&function, &call_operation)?;
+
+    let exec_inputs = call_operation.pins.iter().filter(|pin| {
+        pin.direction == IrPinDirection::Input && pin.data_type == IrType::Execution
+    }).collect::<Vec<_>>();
+    let exec_outputs = call_operation.pins.iter().filter(|pin| {
+        pin.direction == IrPinDirection::Output && pin.data_type == IrType::Execution
+    }).collect::<Vec<_>>();
+    if exec_inputs.len() != 1 || exec_outputs.len() != 1 {
+        return Err("FunctionCall должен иметь ровно один Exec Input и один Exec Output".to_string());
+    }
+
+    let incoming_exec = caller_snapshot.edges.iter().filter(|edge| {
+        edge.kind == IrEdgeKind::Execution && edge.to_node == clone.call_node_id
+    }).cloned().collect::<Vec<_>>();
+    let outgoing_exec = caller_snapshot.edges.iter().filter(|edge| {
+        edge.kind == IrEdgeKind::Execution && edge.from_node == clone.call_node_id
+    }).cloned().collect::<Vec<_>>();
+    if incoming_exec.is_empty() || outgoing_exec.len() != 1
+        || incoming_exec.iter().any(|edge| edge.to_pin != exec_inputs[0].id)
+        || outgoing_exec[0].from_pin != exec_outputs[0].id
+    {
+        return Err("Exec edges не соответствуют In/Then pins или отсутствует единственная continuation".to_string());
+    }
+
+    let continuation_node = outgoing_exec[0].to_node.clone();
+    let continuation_pin = outgoing_exec[0].to_pin.clone();
+    let continuation_block = IrBlockId {
+        graph_id: clone.call_graph_id.clone(),
+        node_id: continuation_node.clone(),
+    };
+    if !caller_snapshot.control_flow.blocks.iter().any(|block| block.id == continuation_block) {
+        return Err("Exec continuation не имеет CFG block".to_string());
+    }
+    let call_block_id = IrBlockId {
+        graph_id: clone.call_graph_id.clone(),
+        node_id: clone.call_node_id.clone(),
+    };
+    if caller_snapshot.control_flow.entry_blocks.contains(&call_block_id) {
+        return Err("FunctionCall не может быть CFG Entry".to_string());
+    }
+
+    let output = &function.outputs[0];
+    let mut output_pins = call_operation.pins.iter().filter(|pin| {
+        pin.direction == IrPinDirection::Output
+            && pin.name.eq_ignore_ascii_case(&output.name)
+            && pin.data_type == output.data_type
+    });
+    let output_pin = output_pins.next()
+        .ok_or_else(|| "Call node не содержит scalar Return pin".to_string())?;
+    if output_pins.next().is_some() {
+        return Err("Call node содержит неоднозначные Return pins".to_string());
+    }
+    let call_value_id = IrValueId {
+        graph_id: clone.call_graph_id.clone(),
+        node_id: clone.call_node_id.clone(),
+        pin_id: output_pin.id.clone(),
+    };
+    let call_expressions = caller_snapshot.expressions.expressions.iter()
+        .filter(|expression| expression.id == call_value_id)
+        .collect::<Vec<_>>();
+    if call_expressions.len() != 1 || call_expressions[0].data_type != output.data_type {
+        return Err("FunctionCall должен иметь ровно один typed Expression для Return pin".to_string());
+    }
+    let expression_is_call = match &call_expressions[0].kind {
+        IrExpressionKind::Operation { opcode: IrOpcode::FunctionCall { function_id: Some(id), .. }, .. }
+        | IrExpressionKind::Constant { opcode: IrOpcode::FunctionCall { function_id: Some(id), .. }, .. } => id == &clone.function_id,
+        _ => false,
+    };
+    if !expression_is_call {
+        return Err("FunctionCall Expression отсутствует или имеет другой Function ID".to_string());
+    }
+
+    let return_value = clone.return_value.clone()
+        .ok_or_else(|| "Detached clone не содержит Return Value".to_string())?;
+    if matches!(&return_value, IrExpressionOperand::Unbound { .. }) {
+        return Err("Unbound Return Value нельзя встроить".to_string());
+    }
+    match &return_value {
+        IrExpressionOperand::Literal { data_type, .. } if *data_type != output.data_type => {
+            return Err("Literal Return Value имеет неправильный тип".to_string());
+        }
+        IrExpressionOperand::Value(value_id) => {
+            let internal = clone.expressions.iter().find(|expression| expression.id == *value_id);
+            let external = caller_snapshot.expressions.expressions.iter().find(|expression| expression.id == *value_id);
+            let value_type = internal.or(external)
+                .map(|expression| expression.data_type)
+                .ok_or_else(|| "Return Value ссылается на отсутствующее Expression".to_string())?;
+            if value_type != output.data_type || value_id.graph_id != clone.call_graph_id {
+                return Err("Return Value имеет неправильный тип или Graph ID".to_string());
+            }
+        }
+        IrExpressionOperand::Literal { .. } | IrExpressionOperand::Unbound { .. } => {}
+    }
+
+    let entry_clones = clone.operations.iter().filter(|operation| matches!(&operation.opcode, IrOpcode::Entry)).collect::<Vec<_>>();
+    let return_clones = clone.operations.iter().filter(|operation| matches!(&operation.opcode, IrOpcode::Return)).collect::<Vec<_>>();
+    if entry_clones.len() != 1 || return_clones.len() != 1 {
+        return Err("Detached clone должен содержать один Entry и один Return".to_string());
+    }
+    let entry_clone_id = entry_clones[0].source_node_id.clone();
+    let return_clone_id = return_clones[0].source_node_id.clone();
+    let original_entry = function_graph.operations.iter()
+        .find(|operation| matches!(&operation.opcode, IrOpcode::Entry))
+        .ok_or_else(|| "Function Graph не содержит Entry operation".to_string())?;
+
+    let body_operations = clone.operations.iter()
+        .filter(|operation| !matches!(&operation.opcode, IrOpcode::Entry | IrOpcode::Return))
+        .cloned().collect::<Vec<_>>();
+    let body_ids = body_operations.iter().map(|operation| operation.id.clone()).collect::<BTreeSet<_>>();
+    let body_blocks = clone.blocks.iter()
+        .filter(|block| body_ids.contains(&block.operation_id))
+        .cloned().collect::<Vec<_>>();
+    if body_blocks.len() != body_operations.len()
+        || body_blocks.iter().any(|block| !matches!(&block.terminator, IrTerminator::Exit))
+        || body_operations.iter().any(|operation| {
+            operation.pins.iter().any(|pin| pin.data_type == IrType::Execution)
+        })
+    {
+        return Err("Встроенные Pure Data Nodes должны иметь Exit blocks без Exec Pins".to_string());
+    }
+
+    for operation in &body_operations {
+        let mapping = clone.source_mappings.iter()
+            .find(|mapping| mapping.cloned_operation_id == operation.id)
+            .ok_or_else(|| "Для cloned operation отсутствует source mapping".to_string())?;
+        if !next_source_map.insert_cloned_operation(
+            mapping.cloned_operation_id.clone(),
+            &mapping.source_operation_id,
+        ) {
+            return Err(format!("Для исходной операции '{}' отсутствует SourceMap", mapping.source_operation_id.node_id));
+        }
+    }
+
+    let mut cloned_data_edges = Vec::new();
+    for edge in &clone.edges {
+        match edge.kind {
+            IrEdgeKind::Execution => {
+                if edge.from_node == entry_clone_id && edge.to_node == return_clone_id {
+                    continue;
+                }
+                return Err("Detached clone содержит дополнительный Exec flow".to_string());
+            }
+            IrEdgeKind::Data => {
+                if edge.to_node == return_clone_id {
+                    continue;
+                }
+                if edge.to_node == entry_clone_id || edge.from_node == return_clone_id {
+                    return Err("Detached clone содержит некорректную Data Edge около Entry/Return".to_string());
+                }
+                let mut mapped = edge.clone();
+                if edge.from_node == entry_clone_id {
+                    match entry_edge_source(edge, original_entry, &function, &arguments)? {
+                        IrDataInputSource::Connection { source_node_id, source_pin_id } => {
+                            mapped.from_node = source_node_id;
+                            mapped.from_pin = source_pin_id;
+                        }
+                        IrDataInputSource::Literal { .. } | IrDataInputSource::Unbound => continue,
+                    }
+                }
+                cloned_data_edges.push(mapped);
+            }
+        }
+    }
+
+    let mut caller_graph = caller_snapshot.clone();
+    let mut exec_predecessors = 0usize;
+    for block in &mut caller_graph.control_flow.blocks {
+        if block.id != call_block_id {
+            exec_predecessors = exec_predecessors.saturating_add(
+                redirect_cfg_target(&mut block.terminator, &call_block_id, &continuation_block)
+            );
+        }
+    }
+    if exec_predecessors != incoming_exec.len() {
+        return Err("CFG predecessor count не совпадает с incoming Exec edges".to_string());
+    }
+
+    let replacement_source = operand_to_data_source(&return_value)?;
+    let mut data_consumers = 0usize;
+    for operation in &mut caller_graph.operations {
+        if operation.source_node_id == clone.call_node_id { continue; }
+        for input in &mut operation.data_inputs {
+            if matches!(
+                &input.source,
+                IrDataInputSource::Connection { source_node_id, source_pin_id }
+                    if source_node_id == &clone.call_node_id && source_pin_id == &output_pin.id
+            ) {
+                input.source = replacement_source.clone();
+                data_consumers = data_consumers.saturating_add(1);
+            }
+        }
+    }
+    for expression in &mut caller_graph.expressions.expressions {
+        match &mut expression.kind {
+            IrExpressionKind::Operation { operands, .. }
+            | IrExpressionKind::Constant { operands, .. } => {
+                for operand in operands {
+                    replace_expression_operand(operand, &call_value_id, &return_value);
+                }
+            }
+            IrExpressionKind::EventParameter { .. }
+            | IrExpressionKind::EntryParameter { .. }
+            | IrExpressionKind::VariableRead { .. } => {}
+        }
+    }
+    for block in &mut caller_graph.control_flow.blocks {
+        if block.id != call_block_id {
+            if let IrTerminator::Branch { condition, .. } = &mut block.terminator {
+                replace_expression_operand(condition, &call_value_id, &return_value);
+            }
+        }
+    }
+
+    let mut rewritten_edges = Vec::new();
+    for mut edge in caller_graph.edges.into_iter() {
+        if edge.kind == IrEdgeKind::Execution {
+            if edge.to_node == clone.call_node_id {
+                edge.to_node = continuation_node.clone();
+                edge.to_pin = continuation_pin.clone();
+                rewritten_edges.push(edge);
+            } else if edge.from_node != clone.call_node_id {
+                rewritten_edges.push(edge);
+            }
+            continue;
+        }
+        if edge.to_node == clone.call_node_id {
+            continue;
+        }
+        if edge.from_node == clone.call_node_id {
+            if edge.from_pin != output_pin.id {
+                return Err("FunctionCall Data Edge использует неизвестный output pin".to_string());
+            }
+            match &return_value {
+                IrExpressionOperand::Value(value_id) => {
+                    edge.from_node = value_id.node_id.clone();
+                    edge.from_pin = value_id.pin_id.clone();
+                    rewritten_edges.push(edge);
+                }
+                IrExpressionOperand::Literal { .. } => {}
+                IrExpressionOperand::Unbound { .. } => return Err("Unbound Return Value нельзя использовать в Data Edge".to_string()),
+            }
+        } else {
+            rewritten_edges.push(edge);
+        }
+    }
+
+    let mut edge_ids = rewritten_edges.iter().map(|edge| edge.id.clone()).collect::<BTreeSet<_>>();
+    let cloned_edge_count = cloned_data_edges.len();
+    for edge in cloned_data_edges {
+        if !edge_ids.insert(edge.id.clone()) {
+            return Err(format!("Edge ID '{}' конфликтует с caller graph", edge.id));
+        }
+        rewritten_edges.push(edge);
+    }
+
+    caller_graph.operations.retain(|operation| operation.source_node_id != clone.call_node_id);
+    caller_graph.operations.extend(body_operations.iter().cloned());
+    caller_graph.expressions.expressions.retain(|expression| expression.id != call_value_id);
+    caller_graph.expressions.expressions.extend(clone.expressions.iter().cloned());
+    caller_graph.edges = rewritten_edges;
+    caller_graph.control_flow.blocks.retain(|block| block.id != call_block_id);
+    caller_graph.control_flow.blocks.extend(body_blocks);
+    super::validation::validate_ir_graph(&caller_graph)
+        .map_err(|error| format!("Caller Graph после inlining не прошёл IR Validation: {error}"))?;
+
+    next_ir.graphs[caller_index] = caller_graph;
+    let retained_ids = next_ir.graphs.iter()
+        .flat_map(|graph| graph.operations.iter().map(|operation| operation.id.clone()))
+        .collect::<Vec<_>>();
+    next_source_map.retain_operations(&retained_ids);
+
+    let operations_total = next_ir.graphs.iter().map(|graph| graph.operations.len()).sum::<usize>();
+    if next_source_map.len() != operations_total {
+        return Err("SourceMap entry count не совпадает с числом operations после inlining".to_string());
+    }
+    for graph in &next_ir.graphs {
+        for operation in &graph.operations {
+            let origin = next_source_map.get(&operation.id)
+                .ok_or_else(|| format!("Для операции '{}' отсутствует SourceMap", operation.source_node_id))?;
+            let origin_exists = next_ir.graphs.iter().any(|source_graph| {
+                source_graph.id == origin.graph_id
+                    && source_graph.operations.iter().any(|source_operation| {
+                        source_operation.source_node_id == origin.node_id
+                    })
+            });
+            if !origin_exists {
+                return Err(format!("SourceMap origin {}::{} больше не существует", origin.graph_id, origin.node_id));
+            }
+        }
+    }
+
+    *ir = next_ir;
+    *source_map = next_source_map;
+
+    Ok(FunctionInliningApplyReport {
+        function_id: clone.function_id.clone(),
+        call_graph_id: clone.call_graph_id.clone(),
+        call_node_id: clone.call_node_id.clone(),
+        cloned_operations: body_operations.len(),
+        cloned_expressions: clone.expressions.len(),
+        cloned_data_edges: cloned_edge_count,
+        rewired_exec_predecessors: exec_predecessors,
+        rewired_data_consumers: data_consumers,
+    })
+}
+
 fn rejection_reason(
     ir: &VisualIr,
     graph: &IrGraph,
@@ -1245,6 +1702,7 @@ mod tests {
             pins: vec![
                 IrPin { id: "entry_a".into(), name: "a".into(), data_type: IrType::Integer, direction: IrPinDirection::Output },
                 IrPin { id: "entry_b".into(), name: "b".into(), data_type: IrType::Integer, direction: IrPinDirection::Output },
+                IrPin { id: "then".into(), name: "Then".into(), data_type: IrType::Execution, direction: IrPinDirection::Output },
             ],
             data_inputs: Vec::new(),
             pin_values: Default::default(),
@@ -1282,6 +1740,7 @@ mod tests {
             title: "Return".into(),
             pins: vec![
                 IrPin { id: "return_result".into(), name: "result".into(), data_type: IrType::Integer, direction: IrPinDirection::Input },
+                IrPin { id: "in".into(), name: "In".into(), data_type: IrType::Execution, direction: IrPinDirection::Input },
             ],
             data_inputs: vec![
                 IrDataInput {
@@ -1302,8 +1761,10 @@ mod tests {
             kind: IrGraphKind::Function { function_id: function_id.clone() },
             operations: vec![entry, add, ret],
             edges: vec![
-                IrEdge { id: "entry-add".into(), from_node: "entry".into(), from_pin: "then".into(), to_node: "add".into(), to_pin: "exec".into(), kind: IrEdgeKind::Execution },
-                IrEdge { id: "add-return".into(), from_node: "add".into(), from_pin: "then".into(), to_node: "return".into(), to_pin: "exec".into(), kind: IrEdgeKind::Execution },
+                IrEdge { id: "entry-return".into(), from_node: "entry".into(), from_pin: "then".into(), to_node: "return".into(), to_pin: "in".into(), kind: IrEdgeKind::Execution },
+                IrEdge { id: "entry-add-a".into(), from_node: "entry".into(), from_pin: "entry_a".into(), to_node: "add".into(), to_pin: "left".into(), kind: IrEdgeKind::Data },
+                IrEdge { id: "entry-add-b".into(), from_node: "entry".into(), from_pin: "entry_b".into(), to_node: "add".into(), to_pin: "right".into(), kind: IrEdgeKind::Data },
+                IrEdge { id: "add-return".into(), from_node: "add".into(), from_pin: "sum".into(), to_node: "return".into(), to_pin: "return_result".into(), kind: IrEdgeKind::Data },
             ],
             expressions: super::super::ir::IrExpressionGraph {
                 expressions: vec![
@@ -1336,12 +1797,12 @@ mod tests {
                     IrBasicBlock {
                         id: entry_id.clone(),
                         operation_id: OperationId { graph_id: function_graph_id.clone(), node_id: "entry".into(), ordinal: 0 },
-                        terminator: IrTerminator::Jump { target: IrBlockTarget { block_id: add_id.clone(), source_pin_id: "then".into() } },
+                        terminator: IrTerminator::Jump { target: IrBlockTarget { block_id: return_id.clone(), source_pin_id: "then".into() } },
                     },
                     IrBasicBlock {
                         id: add_id.clone(),
                         operation_id: OperationId { graph_id: function_graph_id.clone(), node_id: "add".into(), ordinal: 0 },
-                        terminator: IrTerminator::Jump { target: IrBlockTarget { block_id: return_id.clone(), source_pin_id: "then".into() } },
+                        terminator: IrTerminator::Exit,
                     },
                     IrBasicBlock {
                         id: return_id.clone(),
@@ -1408,7 +1869,7 @@ mod tests {
         ).expect("Deep clone должен успешно материализоваться");
 
         assert_eq!(cloned.operations.len(), 3);
-        assert_eq!(cloned.edges.len(), 2);
+        assert_eq!(cloned.edges.len(), 4);
         assert_eq!(cloned.blocks.len(), 3);
         assert_eq!(cloned.entry_blocks.len(), 1);
         assert_eq!(cloned.return_blocks.len(), 1);
@@ -1459,6 +1920,162 @@ mod tests {
             &ir, "fn_add", &plan, &cross_graph, FunctionInliningConfig::default()
         ).expect_err("Устаревший plan должен отклоняться");
         assert!(error.contains("Function Graph") || error.contains("CFG"));
+    }
+
+    #[test]
+    fn applies_inline_clone_and_rewires_exec_data_cfg_and_source_map_atomically() {
+        use crate::visual::compiler::ir::{
+            ArithmeticOperation, IrDataInput, IrDataInputSource, IrExpression,
+            IrExpressionKind, IrExpressionOperand, IrOperation, IrPin, IrPinDirection,
+            IrValueId,
+        };
+        use crate::visual::compiler::source_map::SourceOrigin;
+
+        let (mut ir, cross_graph) = materializable_add_fixture();
+        {
+            let function_graph = &mut ir.graphs[0];
+            let entry_id = IrBlockId { graph_id: function_graph.id.clone(), node_id: "entry".into() };
+            let add_id = IrBlockId { graph_id: function_graph.id.clone(), node_id: "add".into() };
+            let return_id = IrBlockId { graph_id: function_graph.id.clone(), node_id: "return".into() };
+            function_graph.edges = vec![
+                IrEdge { id: "fn-exec".into(), from_node: "entry".into(), from_pin: "then".into(), to_node: "return".into(), to_pin: "in".into(), kind: IrEdgeKind::Execution },
+                IrEdge { id: "fn-a".into(), from_node: "entry".into(), from_pin: "entry_a".into(), to_node: "add".into(), to_pin: "left".into(), kind: IrEdgeKind::Data },
+                IrEdge { id: "fn-b".into(), from_node: "entry".into(), from_pin: "entry_b".into(), to_node: "add".into(), to_pin: "right".into(), kind: IrEdgeKind::Data },
+                IrEdge { id: "fn-return".into(), from_node: "add".into(), from_pin: "sum".into(), to_node: "return".into(), to_pin: "return_result".into(), kind: IrEdgeKind::Data },
+            ];
+            function_graph.control_flow.blocks = vec![
+                IrBasicBlock {
+                    id: entry_id.clone(), operation_id: function_graph.operations[0].id.clone(),
+                    terminator: IrTerminator::Jump {
+                        target: IrBlockTarget { block_id: return_id.clone(), source_pin_id: "then".into() },
+                    },
+                },
+                IrBasicBlock {
+                    id: add_id, operation_id: function_graph.operations[1].id.clone(),
+                    terminator: IrTerminator::Exit,
+                },
+                IrBasicBlock {
+                    id: return_id, operation_id: function_graph.operations[2].id.clone(),
+                    terminator: IrTerminator::Return,
+                },
+            ];
+        }
+
+        let caller = &mut ir.graphs[1];
+        caller.operations[0].pins.extend([
+            IrPin { id: "in".into(), name: "In".into(), data_type: IrType::Execution, direction: IrPinDirection::Input },
+            IrPin { id: "then".into(), name: "Then".into(), data_type: IrType::Execution, direction: IrPinDirection::Output },
+        ]);
+        let call = caller.operations[0].clone();
+        let event = IrOperation {
+            id: OperationId { graph_id: "eventGraph".into(), node_id: "event".into(), ordinal: 0 },
+            source_node_id: "event".into(), opcode: IrOpcode::Event { kind: "event_connect".into() },
+            title: "Event".into(),
+            pins: vec![IrPin { id: "event_then".into(), name: "Then".into(), data_type: IrType::Execution, direction: IrPinDirection::Output }],
+            data_inputs: Vec::new(), pin_values: Default::default(), variable_id: None, function_id: None,
+        };
+        let after = IrOperation {
+            id: OperationId { graph_id: "eventGraph".into(), node_id: "after".into(), ordinal: 0 },
+            source_node_id: "after".into(), opcode: IrOpcode::Return, title: "Return".into(),
+            pins: vec![IrPin { id: "in".into(), name: "In".into(), data_type: IrType::Execution, direction: IrPinDirection::Input }],
+            data_inputs: Vec::new(), pin_values: Default::default(), variable_id: None, function_id: None,
+        };
+        let consumer = IrOperation {
+            id: OperationId { graph_id: "eventGraph".into(), node_id: "consumer".into(), ordinal: 0 },
+            source_node_id: "consumer".into(),
+            opcode: IrOpcode::Arithmetic(ArithmeticOperation::Add), title: "Consumer".into(),
+            pins: vec![
+                IrPin { id: "a".into(), name: "A".into(), data_type: IrType::Integer, direction: IrPinDirection::Input },
+                IrPin { id: "b".into(), name: "B".into(), data_type: IrType::Integer, direction: IrPinDirection::Input },
+                IrPin { id: "result".into(), name: "Result".into(), data_type: IrType::Integer, direction: IrPinDirection::Output },
+            ],
+            data_inputs: vec![
+                IrDataInput { target_pin_id: "a".into(), data_type: IrType::Integer, source: IrDataInputSource::Connection { source_node_id: "call_add".into(), source_pin_id: "call_result".into() } },
+                IrDataInput { target_pin_id: "b".into(), data_type: IrType::Integer, source: IrDataInputSource::Literal { value: "1".into() } },
+            ],
+            pin_values: Default::default(), variable_id: None, function_id: None,
+        };
+        caller.operations = vec![event, call, after, consumer];
+        caller.edges = vec![
+            IrEdge { id: "event-call".into(), from_node: "event".into(), from_pin: "event_then".into(), to_node: "call_add".into(), to_pin: "in".into(), kind: IrEdgeKind::Execution },
+            IrEdge { id: "call-after".into(), from_node: "call_add".into(), from_pin: "then".into(), to_node: "after".into(), to_pin: "in".into(), kind: IrEdgeKind::Execution },
+            IrEdge { id: "call-consumer".into(), from_node: "call_add".into(), from_pin: "call_result".into(), to_node: "consumer".into(), to_pin: "a".into(), kind: IrEdgeKind::Data },
+        ];
+        caller.expressions.expressions = vec![
+            IrExpression {
+                id: IrValueId { graph_id: "eventGraph".into(), node_id: "call_add".into(), pin_id: "call_result".into() },
+                data_type: IrType::Integer,
+                kind: IrExpressionKind::Operation {
+                    opcode: IrOpcode::FunctionCall { function_id: Some("fn_add".into()), symbol: "Add".into() },
+                    operands: vec![
+                        IrExpressionOperand::Literal { data_type: IrType::Integer, value: "19".into() },
+                        IrExpressionOperand::Literal { data_type: IrType::Integer, value: "23".into() },
+                    ],
+                },
+            },
+            IrExpression {
+                id: IrValueId { graph_id: "eventGraph".into(), node_id: "consumer".into(), pin_id: "result".into() },
+                data_type: IrType::Integer,
+                kind: IrExpressionKind::Operation {
+                    opcode: IrOpcode::Arithmetic(ArithmeticOperation::Add),
+                    operands: vec![
+                        IrExpressionOperand::Value(IrValueId { graph_id: "eventGraph".into(), node_id: "call_add".into(), pin_id: "call_result".into() }),
+                        IrExpressionOperand::Literal { data_type: IrType::Integer, value: "1".into() },
+                    ],
+                },
+            },
+        ];
+        let event_id = IrBlockId { graph_id: "eventGraph".into(), node_id: "event".into() };
+        let call_id = IrBlockId { graph_id: "eventGraph".into(), node_id: "call_add".into() };
+        let after_id = IrBlockId { graph_id: "eventGraph".into(), node_id: "after".into() };
+        let consumer_id = IrBlockId { graph_id: "eventGraph".into(), node_id: "consumer".into() };
+        caller.control_flow = IrControlFlowGraph {
+            entry_blocks: vec![event_id.clone()],
+            blocks: vec![
+                IrBasicBlock { id: event_id, operation_id: caller.operations[0].id.clone(), terminator: IrTerminator::Jump { target: IrBlockTarget { block_id: call_id.clone(), source_pin_id: "event_then".into() } } },
+                IrBasicBlock { id: call_id, operation_id: caller.operations[1].id.clone(), terminator: IrTerminator::Jump { target: IrBlockTarget { block_id: after_id.clone(), source_pin_id: "then".into() } } },
+                IrBasicBlock { id: after_id, operation_id: caller.operations[2].id.clone(), terminator: IrTerminator::Return },
+                IrBasicBlock { id: consumer_id, operation_id: caller.operations[3].id.clone(), terminator: IrTerminator::Exit },
+            ],
+        };
+
+        let eligibility = analyze_function_inlining(&ir, &cross_graph, FunctionInliningConfig::default());
+        let candidate = &eligibility.candidates_detail[0];
+        assert!(candidate.eligible, "Candidate rejected: {}", candidate.reason);
+        let detached = materialize_function_inline_clone(
+            &ir, "fn_add", &candidate.planned_sites[0], &cross_graph, FunctionInliningConfig::default()
+        ).expect("Detached clone должен материализоваться");
+
+        let mut source_map = SourceMap::new();
+        for graph in &ir.graphs {
+            for operation in &graph.operations {
+                source_map.insert(
+                    operation.id.clone(),
+                    SourceOrigin { graph_id: graph.id.clone(), node_id: operation.source_node_id.clone() },
+                );
+            }
+        }
+        let report = apply_function_inline_clone(&mut ir, &mut source_map, &detached)
+            .expect("Inline clone должен применяться атомарно");
+
+        assert_eq!(report.cloned_operations, 1);
+        assert_eq!(report.rewired_exec_predecessors, 1);
+        assert_eq!(report.rewired_data_consumers, 1);
+        let caller = ir.graphs.iter().find(|graph| graph.id == "eventGraph").expect("Caller graph");
+        assert!(!caller.operations.iter().any(|operation| operation.source_node_id == "call_add"));
+        assert_eq!(caller.operations.len(), 4);
+        assert_eq!(caller.control_flow.blocks.len(), caller.operations.len());
+        let event_block = caller.control_flow.blocks.iter().find(|block| block.id.node_id == "event").expect("Event block");
+        assert!(matches!(&event_block.terminator, IrTerminator::Jump { target } if target.block_id.node_id == "after"));
+        let consumer = caller.operations.iter().find(|operation| operation.source_node_id == "consumer").expect("Consumer");
+        assert!(matches!(&consumer.data_inputs[0].source,
+            IrDataInputSource::Connection { source_node_id, source_pin_id }
+                if source_node_id.starts_with("__se_inline_") && source_pin_id == "sum"));
+        let clone_operation = caller.operations.iter().find(|operation| operation.source_node_id.starts_with("__se_inline_")).expect("Cloned operation");
+        let origin = source_map.get(&clone_operation.id).expect("Cloned SourceMap");
+        assert_eq!(origin.graph_id, "function:fn_add");
+        assert_eq!(origin.node_id, "add");
+        super::super::validation::validate_ir_graph(caller).expect("Caller graph должен пройти IR Validation");
     }
 
     #[test]
