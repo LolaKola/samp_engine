@@ -125,6 +125,11 @@ fn compile_visual_project_uncached_with_cache(
 
     let mut optimization_report = run_optimization_passes(&mut optimized_ir);
     optimization_report.cross_graph = cross_graph_report.clone();
+    optimization_report.function_inlining = super::inlining::analyze_function_inlining(
+        &optimized_ir,
+        &cross_graph_report,
+        super::inlining::FunctionInliningConfig::default(),
+    );
     optimization_report.passes.insert(
         0,
         super::optimization::OptimizationPassReport {

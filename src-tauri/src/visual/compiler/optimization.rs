@@ -82,6 +82,9 @@ pub struct OptimizationReport {
     /// Межграфовый call graph, SCC, reachability и side-effect summary.
     #[serde(default)]
     pub cross_graph: super::cross_graph::CrossGraphOptimizationReport,
+    /// Консервативный план кандидатов Safe Function Inlining (без изменения IR).
+    #[serde(default)]
+    pub function_inlining: super::inlining::FunctionInliningReport,
 }
 
 type ConstantMap = HashMap<IrValueId, (IrType, String)>;

@@ -11,3 +11,4 @@ pub mod validation;
 pub mod optimization;
 mod expression_optimization;
 pub mod persistent;
+pub mod inlining;
