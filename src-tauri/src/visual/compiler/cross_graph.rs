@@ -503,7 +503,7 @@ fn collect_constant_return_summaries(
                     current = target.block_id.node_id.as_str();
                 }
                 IrTerminator::Return => {
-                    if !matches!(operation.opcode, IrOpcode::Return) {
+                    if !matches!(&operation.opcode, IrOpcode::Return) {
                         valid = false;
                         break;
                     }
