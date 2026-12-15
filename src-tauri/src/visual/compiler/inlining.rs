@@ -20,6 +20,8 @@ use super::source_map::SourceMap;
 pub struct FunctionInliningConfig {
     /// Максимальное число операций/выражений при анализе и подготовке plan.
     pub max_work_items: usize,
+    /// Максимальное число bottom-up раундов для вложенных Pure Function calls.
+    pub max_inlining_rounds: usize,
     /// Максимальный размер исходного Function Graph.
     pub max_inline_operations: usize,
     /// Максимум call sites одной функции.
@@ -38,6 +40,7 @@ impl Default for FunctionInliningConfig {
     fn default() -> Self {
         Self {
             max_work_items: 500_000,
+            max_inlining_rounds: 64,
             max_inline_operations: 64,
             max_call_sites_per_function: 256,
             max_total_inlined_calls: 512,
@@ -113,6 +116,18 @@ pub struct FunctionInliningReport {
     pub call_sites_analyzed: usize,
     pub work_items: usize,
     pub budget_exhausted: bool,
+    /// Количество bottom-up analysis/apply rounds.
+    #[serde(default)]
+    pub inlining_rounds: usize,
+    /// Максимальное разрешённое число bottom-up rounds.
+    #[serde(default)]
+    pub max_inlining_rounds: usize,
+    /// Число call sites, встроенных внутри Function Graph других функций.
+    #[serde(default)]
+    pub nested_call_sites_inlined: usize,
+    /// Лимит раундов достигнут до завершения всех обнаруженных nested calls.
+    #[serde(default)]
+    pub round_budget_exhausted: bool,
     /// Настроенные project-wide growth budgets.
     #[serde(default)]
     pub max_total_inlined_calls: usize,
@@ -1436,124 +1451,259 @@ pub fn apply_function_inline_clone(
     })
 }
 
-/// Применяет подготовленные Safe Function Inline plans под едиными лимитами проекта.
+/// Применяет Safe Function Inline plans в bottom-up раундах.
 ///
-/// Общие бюджеты проверяются после detached materialization, но до атомарного
-/// apply. Размер одного временного clone ограничен per-function лимитом, а
-/// суммарный рост опубликованного IR никогда не превышает настроенные пределы.
+/// Вложенный вызов сначала встраивается в Function Graph вызывающей функции.
+/// После этого следующий analysis round повторно проверяет вызывающую функцию:
+/// если её тело стало линейным Pure Data Graph, она может быть встроена уровнем выше.
+///
+/// Все work/growth budgets общие для всего проекта и всех раундов. Ошибка одного
+/// call site атомарна: исходный FunctionCall остаётся на месте и не блокирует
+/// остальные независимые кандидаты.
 pub fn apply_safe_function_inlining(
     ir: &mut VisualIr,
     source_map: &mut SourceMap,
     cross_graph_report: &CrossGraphOptimizationReport,
     config: FunctionInliningConfig,
 ) -> FunctionInliningReport {
-    let mut report = analyze_function_inlining(ir, cross_graph_report, config);
-    if report.budget_exhausted {
-        return report;
-    }
+    let mut report = FunctionInliningReport {
+        max_inlining_rounds: config.max_inlining_rounds,
+        max_total_inlined_calls: config.max_total_inlined_calls,
+        max_total_inlined_operations: config.max_total_inlined_operations,
+        max_total_inlined_expressions: config.max_total_inlined_expressions,
+        max_total_inlined_data_edges: config.max_total_inlined_data_edges,
+        ..FunctionInliningReport::default()
+    };
 
-    let candidates = report.candidates_detail.clone();
-    for candidate in candidates {
-        if !candidate.eligible {
-            continue;
+    let mut remaining_work_items = config.max_work_items;
+    let mut failed_sites = BTreeSet::<(String, String, String)>::new();
+    let mut budget_skipped_sites = BTreeSet::<(String, String, String)>::new();
+    let mut latest_candidates = BTreeMap::<String, FunctionInliningCandidate>::new();
+
+    for round_index in 0..config.max_inlining_rounds {
+        if report.inlined_calls >= config.max_total_inlined_calls {
+            break;
+        }
+        if remaining_work_items == 0 {
+            report.budget_exhausted = true;
+            break;
         }
 
-        for plan in candidate.planned_sites {
-            let call_graph_id = plan.call_graph_id.clone();
-            let call_node_id = plan.call_node_id.clone();
+        let mut round_config = config;
+        round_config.max_work_items = remaining_work_items;
 
-            if report.inlined_calls >= config.max_total_inlined_calls {
-                report.growth_budget_exhausted = true;
-                report.budget_skipped_calls = report.budget_skipped_calls.saturating_add(1);
-                report.budget_skip_details.push(FunctionInliningBudgetSkip {
-                    function_id: candidate.function_id.clone(),
-                    call_graph_id,
-                    call_node_id,
-                    reason: "исчерпан project-wide лимит встроенных вызовов".to_string(),
-                });
+        // Analysis заново читает уже изменённый IR. Благодаря этому Function,
+        // освобождённая от nested FunctionCall предыдущим раундом, становится
+        // кандидатом только после фактического удаления вложенного вызова.
+        let round_report = analyze_function_inlining(ir, cross_graph_report, round_config);
+        report.inlining_rounds = report.inlining_rounds.saturating_add(1);
+        report.functions_analyzed = report.functions_analyzed
+            .saturating_add(round_report.functions_analyzed);
+        report.call_sites_analyzed = report.call_sites_analyzed
+            .saturating_add(round_report.call_sites_analyzed);
+        report.work_items = report.work_items.saturating_add(round_report.work_items);
+        remaining_work_items = remaining_work_items.saturating_sub(round_report.work_items);
+
+        for candidate in &round_report.candidates_detail {
+            latest_candidates.insert(candidate.function_id.clone(), candidate.clone());
+        }
+
+        if round_report.budget_exhausted {
+            report.budget_exhausted = true;
+            break;
+        }
+
+        let mut round_applied = 0usize;
+
+        for candidate in round_report.candidates_detail {
+            if !candidate.eligible {
                 continue;
             }
 
-            let detached = match materialize_function_inline_clone(
-                ir,
-                &candidate.function_id,
-                &plan,
-                cross_graph_report,
-                config,
-            ) {
-                Ok(clone) => clone,
-                Err(reason) => {
-                    report.apply_failures = report.apply_failures.saturating_add(1);
-                    report.apply_failure_details.push(FunctionInliningApplyFailure {
+            for plan in candidate.planned_sites {
+                let call_graph_id = plan.call_graph_id.clone();
+                let call_node_id = plan.call_node_id.clone();
+                let site_key = (
+                    candidate.function_id.clone(),
+                    call_graph_id.clone(),
+                    call_node_id.clone(),
+                );
+
+                if failed_sites.contains(&site_key) || budget_skipped_sites.contains(&site_key) {
+                    continue;
+                }
+
+                if report.inlined_calls >= config.max_total_inlined_calls {
+                    report.growth_budget_exhausted = true;
+                    report.budget_skipped_calls = report.budget_skipped_calls.saturating_add(1);
+                    budget_skipped_sites.insert(site_key);
+                    report.budget_skip_details.push(FunctionInliningBudgetSkip {
                         function_id: candidate.function_id.clone(),
                         call_graph_id,
                         call_node_id,
-                        reason,
+                        reason: "исчерпан project-wide лимит встроенных вызовов".to_string(),
                     });
                     continue;
                 }
-            };
 
-            let clone_operations = detached.operations.iter()
-                .filter(|operation| !matches!(&operation.opcode, IrOpcode::Entry | IrOpcode::Return))
-                .count();
-            let clone_expressions = detached.expressions.len();
-            let clone_data_edges = detached.edges.iter()
-                .filter(|edge| edge.kind == IrEdgeKind::Data)
-                .count();
-
-            let operations_after = report.inlined_operations.saturating_add(clone_operations);
-            let expressions_after = report.inlined_expressions.saturating_add(clone_expressions);
-            let data_edges_after = report.inlined_data_edges.saturating_add(clone_data_edges);
-
-            let budget_reason = if operations_after > config.max_total_inlined_operations {
-                Some("исчерпан project-wide лимит добавленных Data Operations")
-            } else if expressions_after > config.max_total_inlined_expressions {
-                Some("исчерпан project-wide лимит Expression Values")
-            } else if data_edges_after > config.max_total_inlined_data_edges {
-                Some("исчерпан project-wide лимит Data Edges")
-            } else {
-                None
-            };
-
-            if let Some(reason) = budget_reason {
-                report.growth_budget_exhausted = true;
-                report.budget_skipped_calls = report.budget_skipped_calls.saturating_add(1);
-                report.budget_skip_details.push(FunctionInliningBudgetSkip {
-                    function_id: candidate.function_id.clone(),
-                    call_graph_id,
-                    call_node_id,
-                    reason: reason.to_string(),
-                });
-                continue;
-            }
-
-            match apply_function_inline_clone(ir, source_map, &detached) {
-                Ok(applied) => {
-                    report.inlined_calls = report.inlined_calls.saturating_add(1);
-                    report.inlined_operations = report.inlined_operations
-                        .saturating_add(applied.cloned_operations);
-                    report.inlined_expressions = report.inlined_expressions
-                        .saturating_add(applied.cloned_expressions);
-                    report.inlined_data_edges = report.inlined_data_edges
-                        .saturating_add(applied.cloned_data_edges);
-                    report.rewired_exec_predecessors = report.rewired_exec_predecessors
-                        .saturating_add(applied.rewired_exec_predecessors);
-                    report.rewired_data_consumers = report.rewired_data_consumers
-                        .saturating_add(applied.rewired_data_consumers);
-                }
-                Err(reason) => {
+                // До materialization оцениваем стоимость по всем remapped IDs,
+                // операциям и связям исходной функции.
+                let callee_graph_id = format!("function:{}", candidate.function_id);
+                let Some(callee_graph) = ir.graphs.iter()
+                    .find(|graph| graph.id == callee_graph_id)
+                else {
+                    failed_sites.insert(site_key);
                     report.apply_failures = report.apply_failures.saturating_add(1);
                     report.apply_failure_details.push(FunctionInliningApplyFailure {
                         function_id: candidate.function_id.clone(),
                         call_graph_id,
                         call_node_id,
-                        reason,
+                        reason: "Function Graph исчез до materialization".to_string(),
                     });
+                    continue;
+                };
+                let estimated_materialization_work = plan.operation_mappings.len()
+                    .saturating_add(plan.block_mappings.len())
+                    .saturating_add(plan.value_mappings.len())
+                    .saturating_add(callee_graph.edges.len())
+                    .saturating_add(callee_graph.operations.len())
+                    .saturating_add(callee_graph.expressions.expressions.len());
+
+                if estimated_materialization_work > remaining_work_items {
+                    report.budget_exhausted = true;
+                    report.budget_skipped_calls = report.budget_skipped_calls.saturating_add(1);
+                    budget_skipped_sites.insert(site_key);
+                    report.budget_skip_details.push(FunctionInliningBudgetSkip {
+                        function_id: candidate.function_id.clone(),
+                        call_graph_id,
+                        call_node_id,
+                        reason: "исчерпан общий CPU budget подготовки и materialization".to_string(),
+                    });
+                    break;
+                }
+
+                round_config.max_work_items = remaining_work_items;
+                let detached = match materialize_function_inline_clone(
+                    ir,
+                    &candidate.function_id,
+                    &plan,
+                    cross_graph_report,
+                    round_config,
+                ) {
+                    Ok(clone) => clone,
+                    Err(reason) => {
+                        remaining_work_items = remaining_work_items
+                            .saturating_sub(estimated_materialization_work);
+                        report.work_items = report.work_items
+                            .saturating_add(estimated_materialization_work);
+                        failed_sites.insert(site_key);
+                        report.apply_failures = report.apply_failures.saturating_add(1);
+                        report.apply_failure_details.push(FunctionInliningApplyFailure {
+                            function_id: candidate.function_id.clone(),
+                            call_graph_id,
+                            call_node_id,
+                            reason,
+                        });
+                        continue;
+                    }
+                };
+
+                remaining_work_items = remaining_work_items
+                    .saturating_sub(estimated_materialization_work);
+                report.work_items = report.work_items
+                    .saturating_add(estimated_materialization_work);
+
+                let clone_operations = detached.operations.iter()
+                    .filter(|operation| !matches!(&operation.opcode, IrOpcode::Entry | IrOpcode::Return))
+                    .count();
+                let clone_expressions = detached.expressions.len();
+                // Growth preflight counts the full detached Data Edge set as an
+                // upper bound; actual telemetry counts only inserted edges.
+                let estimated_data_edges = detached.edges.iter()
+                    .filter(|edge| edge.kind == IrEdgeKind::Data)
+                    .count();
+
+                let operations_after = report.inlined_operations.saturating_add(clone_operations);
+                let expressions_after = report.inlined_expressions.saturating_add(clone_expressions);
+                let data_edges_after = report.inlined_data_edges.saturating_add(estimated_data_edges);
+
+                let budget_reason = if operations_after > config.max_total_inlined_operations {
+                    Some("исчерпан project-wide лимит добавленных Data Operations")
+                } else if expressions_after > config.max_total_inlined_expressions {
+                    Some("исчерпан project-wide лимит Expression Values")
+                } else if data_edges_after > config.max_total_inlined_data_edges {
+                    Some("исчерпан project-wide лимит Data Edges")
+                } else {
+                    None
+                };
+
+                if let Some(reason) = budget_reason {
+                    report.growth_budget_exhausted = true;
+                    report.budget_skipped_calls = report.budget_skipped_calls.saturating_add(1);
+                    budget_skipped_sites.insert(site_key);
+                    report.budget_skip_details.push(FunctionInliningBudgetSkip {
+                        function_id: candidate.function_id.clone(),
+                        call_graph_id,
+                        call_node_id,
+                        reason: reason.to_string(),
+                    });
+                    continue;
+                }
+
+                match apply_function_inline_clone(ir, source_map, &detached) {
+                    Ok(applied) => {
+                        report.inlined_calls = report.inlined_calls.saturating_add(1);
+                        report.inlined_operations = report.inlined_operations
+                            .saturating_add(applied.cloned_operations);
+                        report.inlined_expressions = report.inlined_expressions
+                            .saturating_add(applied.cloned_expressions);
+                        report.inlined_data_edges = report.inlined_data_edges
+                            .saturating_add(applied.cloned_data_edges);
+                        report.rewired_exec_predecessors = report.rewired_exec_predecessors
+                            .saturating_add(applied.rewired_exec_predecessors);
+                        report.rewired_data_consumers = report.rewired_data_consumers
+                            .saturating_add(applied.rewired_data_consumers);
+                        if plan.call_graph_id.starts_with("function:") {
+                            report.nested_call_sites_inlined =
+                                report.nested_call_sites_inlined.saturating_add(1);
+                        }
+                        round_applied = round_applied.saturating_add(1);
+                    }
+                    Err(reason) => {
+                        failed_sites.insert(site_key);
+                        report.apply_failures = report.apply_failures.saturating_add(1);
+                        report.apply_failure_details.push(FunctionInliningApplyFailure {
+                            function_id: candidate.function_id.clone(),
+                            call_graph_id,
+                            call_node_id,
+                            reason,
+                        });
+                    }
                 }
             }
+
+            if report.budget_exhausted {
+                break;
+            }
+        }
+
+        if report.budget_exhausted || round_applied == 0 {
+            break;
+        }
+
+        if round_index + 1 == config.max_inlining_rounds {
+            // Следующий раунд нужен, чтобы повторно проверить функции,
+            // освобождённые от nested calls текущим раундом.
+            report.round_budget_exhausted = true;
         }
     }
+
+    report.candidates_detail = latest_candidates.into_values().collect();
+    report.candidates = report.candidates_detail.len();
+    report.eligible_candidates = report.candidates_detail.iter()
+        .filter(|candidate| candidate.eligible)
+        .count();
+    report.rejected_candidates = report.candidates.saturating_sub(report.eligible_candidates);
 
     report.apply_failure_details.sort_by(|left, right| {
         (&left.function_id, &left.call_graph_id, &left.call_node_id)
@@ -1603,7 +1753,7 @@ fn rejection_reason(
         *budget = budget.saturating_sub(1);
         if *budget == 0 { return Err("исчерпан общий бюджет inlining analysis".to_string()); }
         if matches!(&operation.opcode, IrOpcode::FunctionCall { .. }) {
-            return Err("вложенные FunctionCall пока не встраиваются: требуется отдельный interprocedural round".to_string());
+            return Err("Function Graph содержит nested FunctionCall; вызывающая функция будет повторно проверена после bottom-up раунда".to_string());
         }
         if !is_inline_opcode(&operation.opcode) {
             return Err(format!("операция '{}' пока не поддерживается", operation.title));
@@ -1620,7 +1770,7 @@ fn rejection_reason(
                 opcode: IrOpcode::FunctionCall { .. },
                 ..
             } => {
-                return Err("вложенные FunctionCall в Expression IR пока не встраиваются".to_string());
+                return Err("Expression IR содержит nested FunctionCall; вызывающая функция будет повторно проверена после bottom-up раунда".to_string());
             }
             IrExpressionKind::Operation { opcode, .. } if is_inline_opcode(opcode) => {}
             _ => return Err("Expression IR содержит состояние или неподдерживаемый opcode".to_string()),
@@ -1638,6 +1788,7 @@ pub fn analyze_function_inlining(
 ) -> FunctionInliningReport {
     let mut report = FunctionInliningReport {
         functions_analyzed: ir.functions.len(),
+        max_inlining_rounds: config.max_inlining_rounds,
         max_total_inlined_calls: config.max_total_inlined_calls,
         max_total_inlined_operations: config.max_total_inlined_operations,
         max_total_inlined_expressions: config.max_total_inlined_expressions,
@@ -2590,6 +2741,199 @@ mod tests {
         assert!(report.budget_exhausted);
         assert_eq!(report.eligible_candidates, 0);
     }
+    fn nested_call_apply_fixture() -> (VisualIr, CrossGraphOptimizationReport, SourceMap) {
+        use crate::visual::compiler::ir::{
+            IrBasicBlock, IrBlockId, IrBlockTarget, IrControlFlowGraph,
+            IrDataInput, IrDataInputSource, IrEdge, IrEdgeKind,
+            IrExpression, IrExpressionKind, IrExpressionOperand, IrFunction,
+            IrGraph, IrGraphKind, IrOperation, IrPin, IrPinDirection, IrType,
+            IrValueId, OperationId, IrOpcode,
+        };
+        use crate::visual::compiler::source_map::SourceOrigin;
+
+        let (mut ir, _, mut source_map) = multi_call_site_apply_fixture(1);
+        let event_graph = ir.graphs.iter_mut()
+            .find(|graph| graph.id == "eventGraph")
+            .expect("Event Graph");
+        let root_call = event_graph.operations.iter_mut()
+            .find(|operation| operation.source_node_id == "call_add_0")
+            .expect("Root FunctionCall");
+        root_call.opcode = IrOpcode::FunctionCall {
+            function_id: Some("fn_parent".into()),
+            symbol: "Parent".into(),
+        };
+        root_call.function_id = Some("fn_parent".into());
+        root_call.title = "Parent".into();
+
+        let root_expression = event_graph.expressions.expressions.iter_mut()
+            .find(|expression| {
+                expression.id.node_id == "call_add_0"
+                    && expression.id.pin_id == "call_result"
+            })
+            .expect("Root FunctionCall Expression");
+        let IrExpressionKind::Operation { opcode, .. } = &mut root_expression.kind else {
+            panic!("Root call expression must be an operation");
+        };
+        *opcode = IrOpcode::FunctionCall {
+            function_id: Some("fn_parent".into()),
+            symbol: "Parent".into(),
+        };
+
+        let function_id = "fn_parent".to_string();
+        let graph_id = "function:fn_parent".to_string();
+        let function = IrFunction {
+            id: function_id.clone(),
+            name: "Parent".into(),
+            pure: true,
+            inputs: vec![
+                IrPin { id: "arg_a".into(), name: "a".into(), data_type: IrType::Integer, direction: IrPinDirection::Input },
+                IrPin { id: "arg_b".into(), name: "b".into(), data_type: IrType::Integer, direction: IrPinDirection::Input },
+            ],
+            outputs: vec![
+                IrPin { id: "result".into(), name: "result".into(), data_type: IrType::Integer, direction: IrPinDirection::Output },
+            ],
+            local_variables: Vec::new(),
+        };
+        let entry = IrOperation {
+            id: OperationId { graph_id: graph_id.clone(), node_id: "entry_parent".into(), ordinal: 0 },
+            source_node_id: "entry_parent".into(),
+            opcode: IrOpcode::Entry,
+            title: "Entry".into(),
+            pins: vec![
+                IrPin { id: "entry_a".into(), name: "a".into(), data_type: IrType::Integer, direction: IrPinDirection::Output },
+                IrPin { id: "entry_b".into(), name: "b".into(), data_type: IrType::Integer, direction: IrPinDirection::Output },
+                IrPin { id: "then".into(), name: "Then".into(), data_type: IrType::Execution, direction: IrPinDirection::Output },
+            ],
+            data_inputs: Vec::new(),
+            pin_values: Default::default(),
+            variable_id: None,
+            function_id: None,
+        };
+        let nested_call = IrOperation {
+            id: OperationId { graph_id: graph_id.clone(), node_id: "nested_add".into(), ordinal: 0 },
+            source_node_id: "nested_add".into(),
+            opcode: IrOpcode::FunctionCall { function_id: Some("fn_add".into()), symbol: "Add".into() },
+            title: "Add".into(),
+            pins: vec![
+                IrPin { id: "call_a".into(), name: "a".into(), data_type: IrType::Integer, direction: IrPinDirection::Input },
+                IrPin { id: "call_b".into(), name: "b".into(), data_type: IrType::Integer, direction: IrPinDirection::Input },
+                IrPin { id: "call_result".into(), name: "result".into(), data_type: IrType::Integer, direction: IrPinDirection::Output },
+                IrPin { id: "in".into(), name: "In".into(), data_type: IrType::Execution, direction: IrPinDirection::Input },
+                IrPin { id: "then".into(), name: "Then".into(), data_type: IrType::Execution, direction: IrPinDirection::Output },
+            ],
+            data_inputs: vec![
+                IrDataInput {
+                    target_pin_id: "call_a".into(), data_type: IrType::Integer,
+                    source: IrDataInputSource::Connection { source_node_id: "entry_parent".into(), source_pin_id: "entry_a".into() },
+                },
+                IrDataInput {
+                    target_pin_id: "call_b".into(), data_type: IrType::Integer,
+                    source: IrDataInputSource::Connection { source_node_id: "entry_parent".into(), source_pin_id: "entry_b".into() },
+                },
+            ],
+            pin_values: Default::default(), variable_id: None, function_id: Some("fn_add".into()),
+        };
+        let ret = IrOperation {
+            id: OperationId { graph_id: graph_id.clone(), node_id: "return_parent".into(), ordinal: 0 },
+            source_node_id: "return_parent".into(),
+            opcode: IrOpcode::Return,
+            title: "Return".into(),
+            pins: vec![
+                IrPin { id: "return_result".into(), name: "result".into(), data_type: IrType::Integer, direction: IrPinDirection::Input },
+                IrPin { id: "in".into(), name: "In".into(), data_type: IrType::Execution, direction: IrPinDirection::Input },
+            ],
+            data_inputs: vec![
+                IrDataInput {
+                    target_pin_id: "return_result".into(), data_type: IrType::Integer,
+                    source: IrDataInputSource::Connection { source_node_id: "nested_add".into(), source_pin_id: "call_result".into() },
+                },
+            ],
+            pin_values: Default::default(), variable_id: None, function_id: None,
+        };
+
+        let entry_id = IrBlockId { graph_id: graph_id.clone(), node_id: "entry_parent".into() };
+        let nested_id = IrBlockId { graph_id: graph_id.clone(), node_id: "nested_add".into() };
+        let return_id = IrBlockId { graph_id: graph_id.clone(), node_id: "return_parent".into() };
+        let parent_graph = IrGraph {
+            id: graph_id.clone(),
+            kind: IrGraphKind::Function { function_id: function_id.clone() },
+            operations: vec![entry, nested_call, ret],
+            edges: vec![
+                IrEdge { id: "parent-exec-entry-call".into(), from_node: "entry_parent".into(), from_pin: "then".into(), to_node: "nested_add".into(), to_pin: "in".into(), kind: IrEdgeKind::Execution },
+                IrEdge { id: "parent-exec-call-return".into(), from_node: "nested_add".into(), from_pin: "then".into(), to_node: "return_parent".into(), to_pin: "in".into(), kind: IrEdgeKind::Execution },
+                IrEdge { id: "parent-data-a".into(), from_node: "entry_parent".into(), from_pin: "entry_a".into(), to_node: "nested_add".into(), to_pin: "call_a".into(), kind: IrEdgeKind::Data },
+                IrEdge { id: "parent-data-b".into(), from_node: "entry_parent".into(), from_pin: "entry_b".into(), to_node: "nested_add".into(), to_pin: "call_b".into(), kind: IrEdgeKind::Data },
+                IrEdge { id: "parent-data-return".into(), from_node: "nested_add".into(), from_pin: "call_result".into(), to_node: "return_parent".into(), to_pin: "return_result".into(), kind: IrEdgeKind::Data },
+            ],
+            expressions: super::super::ir::IrExpressionGraph {
+                expressions: vec![
+                    IrExpression {
+                        id: IrValueId { graph_id: graph_id.clone(), node_id: "entry_parent".into(), pin_id: "entry_a".into() },
+                        data_type: IrType::Integer,
+                        kind: IrExpressionKind::EntryParameter { function_id: function_id.clone(), parameter_name: "a".into() },
+                    },
+                    IrExpression {
+                        id: IrValueId { graph_id: graph_id.clone(), node_id: "entry_parent".into(), pin_id: "entry_b".into() },
+                        data_type: IrType::Integer,
+                        kind: IrExpressionKind::EntryParameter { function_id: function_id.clone(), parameter_name: "b".into() },
+                    },
+                    IrExpression {
+                        id: IrValueId { graph_id: graph_id.clone(), node_id: "nested_add".into(), pin_id: "call_result".into() },
+                        data_type: IrType::Integer,
+                        kind: IrExpressionKind::Operation {
+                            opcode: IrOpcode::FunctionCall { function_id: Some("fn_add".into()), symbol: "Add".into() },
+                            operands: vec![
+                                IrExpressionOperand::Value(IrValueId { graph_id: graph_id.clone(), node_id: "entry_parent".into(), pin_id: "entry_a".into() }),
+                                IrExpressionOperand::Value(IrValueId { graph_id: graph_id.clone(), node_id: "entry_parent".into(), pin_id: "entry_b".into() }),
+                            ],
+                        },
+                    },
+                ],
+            },
+            control_flow: IrControlFlowGraph {
+                entry_blocks: vec![entry_id.clone()],
+                blocks: vec![
+                    IrBasicBlock {
+                        id: entry_id,
+                        operation_id: OperationId { graph_id: graph_id.clone(), node_id: "entry_parent".into(), ordinal: 0 },
+                        terminator: IrTerminator::Jump {
+                            target: IrBlockTarget { block_id: nested_id.clone(), source_pin_id: "then".into() },
+                        },
+                    },
+                    IrBasicBlock {
+                        id: nested_id,
+                        operation_id: OperationId { graph_id: graph_id.clone(), node_id: "nested_add".into(), ordinal: 0 },
+                        terminator: IrTerminator::Jump {
+                            target: IrBlockTarget { block_id: return_id.clone(), source_pin_id: "then".into() },
+                        },
+                    },
+                    IrBasicBlock {
+                        id: return_id,
+                        operation_id: OperationId { graph_id: graph_id.clone(), node_id: "return_parent".into(), ordinal: 0 },
+                        terminator: IrTerminator::Return,
+                    },
+                ],
+            },
+        };
+
+        ir.functions.push(function);
+        ir.graphs.push(parent_graph);
+        let parent_graph = ir.graphs.iter().find(|graph| graph.id == graph_id)
+            .expect("Parent Function Graph");
+        for operation in &parent_graph.operations {
+            source_map.insert(
+                operation.id.clone(),
+                SourceOrigin {
+                    graph_id: graph_id.clone(),
+                    node_id: operation.source_node_id.clone(),
+                },
+            );
+        }
+
+        let cross_graph = super::super::cross_graph::run_cross_graph_optimization(&mut ir);
+        (ir, cross_graph, source_map)
+    }
+
     #[test]
     fn applies_every_eligible_call_site_under_project_wide_budgets() {
         let (mut ir, cross_graph, mut source_map) = multi_call_site_apply_fixture(3);
@@ -2745,6 +3089,96 @@ mod tests {
             skip.reason.contains("Data Edges")
         }));
         assert_eq!(ir.graphs, original_ir.graphs);
+    }
+
+    #[test]
+    fn inlines_nested_pure_calls_bottom_up_across_function_graphs() {
+        let (mut ir, cross_graph, mut source_map) = nested_call_apply_fixture();
+        assert_eq!(ir.functions.len(), 2);
+
+        let initial_analysis = analyze_function_inlining(
+            &ir,
+            &cross_graph,
+            FunctionInliningConfig::default(),
+        );
+        let parent_candidate = initial_analysis.candidates_detail.iter()
+            .find(|candidate| candidate.function_id == "fn_parent")
+            .expect("Parent candidate");
+        assert!(!parent_candidate.eligible);
+        assert!(parent_candidate.reason.contains("nested FunctionCall"));
+
+        let report = apply_safe_function_inlining(
+            &mut ir,
+            &mut source_map,
+            &cross_graph,
+            FunctionInliningConfig::default(),
+        );
+
+        assert_eq!(report.inlined_calls, 2);
+        assert_eq!(report.nested_call_sites_inlined, 1);
+        assert!(report.inlining_rounds >= 3);
+        assert!(!report.round_budget_exhausted);
+        assert_eq!(report.apply_failures, 0);
+        assert!(ir.graphs.iter().all(|graph| {
+            graph.operations.iter().all(|operation| {
+                !matches!(&operation.opcode, IrOpcode::FunctionCall { .. })
+            })
+        }));
+
+        let event_graph = ir.graphs.iter()
+            .find(|graph| graph.id == "eventGraph")
+            .expect("Event Graph");
+        assert!(event_graph.operations.iter().any(|operation| {
+            operation.source_node_id.starts_with("__se_inline_")
+        }));
+        let parent_graph = ir.graphs.iter()
+            .find(|graph| graph.id == "function:fn_parent")
+            .expect("Parent Function Graph");
+        assert!(parent_graph.operations.iter().any(|operation| {
+            operation.source_node_id.starts_with("__se_inline_")
+        }));
+
+        let dce = super::super::cross_graph::run_post_inlining_function_dce(
+            &mut ir,
+            super::super::cross_graph::CrossGraphOptimizationConfig::default(),
+        );
+        assert_eq!(dce.functions_eliminated, 2);
+        assert!(ir.functions.is_empty());
+
+        let retained_ids = ir.graphs.iter()
+            .flat_map(|graph| graph.operations.iter().map(|operation| operation.id.clone()))
+            .collect::<Vec<_>>();
+        source_map.retain_operations(&retained_ids);
+        super::super::validation::validate_visual_ir(&ir, &source_map)
+            .expect("SourceMap lineage должен пережить nested inlining и DCE");
+    }
+
+    #[test]
+    fn bottom_up_round_limit_keeps_outer_function_call_intact() {
+        let (mut ir, cross_graph, mut source_map) = nested_call_apply_fixture();
+        let report = apply_safe_function_inlining(
+            &mut ir,
+            &mut source_map,
+            &cross_graph,
+            FunctionInliningConfig {
+                max_inlining_rounds: 1,
+                ..FunctionInliningConfig::default()
+            },
+        );
+
+        assert_eq!(report.inlined_calls, 1);
+        assert_eq!(report.nested_call_sites_inlined, 1);
+        assert!(report.round_budget_exhausted);
+        let event_graph = ir.graphs.iter()
+            .find(|graph| graph.id == "eventGraph")
+            .expect("Event Graph");
+        assert!(event_graph.operations.iter().any(|operation| {
+            matches!(
+                &operation.opcode,
+                IrOpcode::FunctionCall { function_id: Some(function_id), .. }
+                    if function_id == "fn_parent"
+            )
+        }));
     }
 
     #[test]
