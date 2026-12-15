@@ -1014,16 +1014,27 @@ mod tests {
 
         let report = &generated.optimization_report;
         assert!(report.passes.iter().any(|pass| pass.name == "safe-function-inlining"));
-        assert_eq!(
-            report.function_inlining.inlined_calls,
-            report.function_inlining.inlined_operations.min(report.function_inlining.inlined_calls)
-                .max(report.function_inlining.inlined_calls),
-            "Inlining telemetry должна сериализоваться как стабильная статистика"
+        assert!(
+            report.function_inlining.inlined_calls
+                <= report.function_inlining.call_sites_analyzed,
+            "Нельзя встроить больше вызовов, чем было проанализировано"
+        );
+        assert!(
+            report.function_inlining.inlined_calls
+                .saturating_add(report.function_inlining.apply_failures)
+                <= report.function_inlining.call_sites_analyzed,
+            "Успешные и отклонённые apply sites не должны превышать число вызовов"
         );
         assert_eq!(
             report.function_inlining.apply_failures,
             report.function_inlining.apply_failure_details.len()
         );
+
+        let inline_pass = report.passes.iter()
+            .find(|pass| pass.name == "safe-function-inlining")
+            .expect("OptimizationReport должен содержать Safe Function Inlining pass");
+        assert_eq!(inline_pass.optimized_items, report.function_inlining.inlined_calls);
+        assert_eq!(inline_pass.iterations, report.function_inlining.call_sites_analyzed);
     }
 
     #[test]
