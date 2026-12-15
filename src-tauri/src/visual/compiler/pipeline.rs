@@ -395,6 +395,15 @@ fn compile_visual_project_uncached_with_cache(
     let mut generated = PawnSourceGenerator::assemble_units(&units);
     generated.optimization_report = optimization_report;
 
+    // Причины безопасных отказов и лимитов оптимизатора доступны в Problems/LSP,
+    // но не превращаются в ошибки успешной генерации Pawn.
+    append_optimization_diagnostics(
+        &mut generated.diagnostics,
+        &cross_graph_report,
+        &inlining_report,
+        &post_inline_dce,
+    )?;
+
     // DCE удаляет недостижимые CFG-блоки из генерации, но предупреждения
     // строятся по исходному IR, чтобы пользователь сохранил навигацию
     // к исходным Blueprint Nodes, которые оптимизатор исключил.
@@ -572,6 +581,337 @@ fn collect_optimization_decisions(
             .then_with(|| left.pin_id.cmp(&right.pin_id))
     });
     decisions
+}
+
+const MAX_OPTIMIZATION_DIAGNOSTICS: usize = 256;
+
+/// Добавляет ограниченную диагностику решения компилятора с привязкой к Graph/Node.
+fn push_optimization_diagnostic(
+    diagnostics: &mut Vec<Diagnostic>,
+    emitted: &mut usize,
+    suppressed: &mut usize,
+    code: &str,
+    severity: DiagnosticSeverity,
+    message: impl Into<String>,
+    graph_id: Option<&str>,
+    node_id: Option<&str>,
+) -> Result<(), String> {
+    if *emitted >= MAX_OPTIMIZATION_DIAGNOSTICS {
+        *suppressed = suppressed.saturating_add(1);
+        return Ok(());
+    }
+
+    let code = DiagnosticCode::new(code).map_err(str::to_string)?;
+    let mut diagnostic = Diagnostic::new(
+        severity,
+        DiagnosticSource::Compiler,
+        code,
+        message,
+    );
+
+    if let Some(graph_id) = graph_id {
+        diagnostic = diagnostic.with_graph_context(
+            graph_id.to_string(),
+            node_id.map(str::to_string),
+        );
+    }
+
+    diagnostics.push(diagnostic);
+    *emitted = emitted.saturating_add(1);
+    Ok(())
+}
+
+/// Превращает причины консервативного поведения оптимизатора в LSP-диагностики.
+///
+/// Безопасные отказы не считаются ошибками компиляции: они объясняются как
+/// Warning/Hint/Information, а исходный IR и корректный FunctionCall сохраняются.
+fn append_optimization_diagnostics(
+    diagnostics: &mut Vec<Diagnostic>,
+    cross_graph: &super::cross_graph::CrossGraphOptimizationReport,
+    inlining: &super::inlining::FunctionInliningReport,
+    post_inline_dce: &super::cross_graph::PostInliningFunctionDceReport,
+) -> Result<(), String> {
+    let mut emitted = 0usize;
+    let mut suppressed = 0usize;
+
+    let mut unresolved_calls = cross_graph.edges.iter()
+        .filter(|edge| !edge.resolved)
+        .collect::<Vec<_>>();
+    unresolved_calls.sort_by(|left, right| {
+        (&left.source_graph_id, &left.source_node_id, &left.callee)
+            .cmp(&(&right.source_graph_id, &right.source_node_id, &right.callee))
+    });
+    for edge in unresolved_calls {
+        push_optimization_diagnostic(
+            diagnostics,
+            &mut emitted,
+            &mut suppressed,
+            "COMPILER_UNRESOLVED_INTERNAL_CALL",
+            DiagnosticSeverity::Warning,
+            format!(
+                "Не удалось разрешить внутренний вызов '{}'. Межграфовые оптимизации используют консервативный режим и сохраняют потенциально связанные функции.",
+                edge.callee
+            ),
+            Some(&edge.source_graph_id),
+            Some(&edge.source_node_id),
+        )?;
+    }
+
+    let mut pure_violations = cross_graph.declared_pure_violations.clone();
+    pure_violations.sort();
+    pure_violations.dedup();
+    for function_id in pure_violations {
+        let graph_id = format!("function:{function_id}");
+        push_optimization_diagnostic(
+            diagnostics,
+            &mut emitted,
+            &mut suppressed,
+            "COMPILER_PURE_FUNCTION_SIDE_EFFECT",
+            DiagnosticSeverity::Warning,
+            format!(
+                "Функция '{}' объявлена Pure, но межпроцедурный анализ обнаружил прямой или транзитивный побочный эффект.",
+                function_id
+            ),
+            Some(&graph_id),
+            None,
+        )?;
+    }
+
+    let mut recursive_functions = cross_graph.components.iter()
+        .filter(|component| component.recursive)
+        .flat_map(|component| component.function_ids.iter().cloned())
+        .collect::<Vec<_>>();
+    recursive_functions.sort();
+    recursive_functions.dedup();
+    for function_id in recursive_functions {
+        let graph_id = format!("function:{function_id}");
+        push_optimization_diagnostic(
+            diagnostics,
+            &mut emitted,
+            &mut suppressed,
+            "COMPILER_RECURSIVE_FUNCTION_NOT_INLINED",
+            DiagnosticSeverity::Hint,
+            format!(
+                "Функция '{}' входит в рекурсивную компоненту вызовов. Safe Function Inlining пропускает рекурсивные функции.",
+                function_id
+            ),
+            Some(&graph_id),
+            None,
+        )?;
+    }
+
+    let mut function_decisions = cross_graph.decisions.iter()
+        .filter(|decision| {
+            decision.action == "function-eliminated"
+                || decision.action == "function-preserved"
+        })
+        .collect::<Vec<_>>();
+    function_decisions.sort_by(|left, right| {
+        (&left.function_id, &left.action).cmp(&(&right.function_id, &right.action))
+    });
+    for decision in function_decisions {
+        let eliminated = decision.action == "function-eliminated";
+        let graph_id = format!("function:{}", decision.function_id);
+        push_optimization_diagnostic(
+            diagnostics,
+            &mut emitted,
+            &mut suppressed,
+            if eliminated {
+                "COMPILER_FUNCTION_ELIMINATED"
+            } else {
+                "COMPILER_FUNCTION_PRESERVED_CONSERVATIVE"
+            },
+            if eliminated {
+                DiagnosticSeverity::Hint
+            } else {
+                DiagnosticSeverity::Information
+            },
+            format!(
+                "Функция '{}': {}",
+                decision.function_id,
+                decision.reason
+            ),
+            Some(&graph_id),
+            None,
+        )?;
+    }
+
+    let mut interprocedural_limits = Vec::new();
+    if cross_graph.call_collection_budget_exhausted {
+        interprocedural_limits.push("сбор Call Graph");
+    }
+    if cross_graph.analysis_budget_exhausted {
+        interprocedural_limits.push("анализ достижимости/SCC");
+    }
+    if cross_graph.return_analysis_budget_exhausted {
+        interprocedural_limits.push("Return summaries");
+    }
+    if cross_graph.parameter_analysis_budget_exhausted {
+        interprocedural_limits.push("Parameter summaries");
+    }
+    if cross_graph.expression_return_analysis_budget_exhausted {
+        interprocedural_limits.push("Expression Return summaries");
+    }
+    if cross_graph.propagation_budget_exhausted {
+        interprocedural_limits.push("межпроцедурная propagation");
+    }
+    if !interprocedural_limits.is_empty() {
+        interprocedural_limits.sort_unstable();
+        interprocedural_limits.dedup();
+        push_optimization_diagnostic(
+            diagnostics,
+            &mut emitted,
+            &mut suppressed,
+            "COMPILER_INTERPROCEDURAL_ANALYSIS_BUDGET",
+            DiagnosticSeverity::Information,
+            format!(
+                "Межпроцедурный анализ достиг лимита в фазах: {} ({} work items). Неизвестные зависимости сохранены, соответствующие удаления отключены.",
+                interprocedural_limits.join(", "),
+                cross_graph.analysis_work_items
+            ),
+            Some("VisualProject"),
+            None,
+        )?;
+    }
+
+    let mut rejected_candidates = inlining.candidates_detail.iter()
+        .filter(|candidate| !candidate.eligible && candidate.call_sites > 0)
+        .collect::<Vec<_>>();
+    rejected_candidates.sort_by(|left, right| left.function_id.cmp(&right.function_id));
+    for candidate in rejected_candidates {
+        push_optimization_diagnostic(
+            diagnostics,
+            &mut emitted,
+            &mut suppressed,
+            "COMPILER_SAFE_INLINE_NOT_ELIGIBLE",
+            DiagnosticSeverity::Hint,
+            format!(
+                "Функция '{}' не встроена в {} call site(s): {}",
+                candidate.function_id,
+                candidate.call_sites,
+                candidate.reason
+            ),
+            Some(&candidate.graph_id),
+            None,
+        )?;
+    }
+
+    if inlining.budget_exhausted {
+        push_optimization_diagnostic(
+            diagnostics,
+            &mut emitted,
+            &mut suppressed,
+            "COMPILER_SAFE_INLINE_ANALYSIS_BUDGET",
+            DiagnosticSeverity::Information,
+            format!(
+                "Анализ Safe Function Inlining остановлен по лимиту work items ({}). Необработанные вызовы оставлены без изменений.",
+                inlining.work_items
+            ),
+            Some("VisualProject"),
+            None,
+        )?;
+    }
+
+    if inlining.round_budget_exhausted {
+        push_optimization_diagnostic(
+            diagnostics,
+            &mut emitted,
+            &mut suppressed,
+            "COMPILER_SAFE_INLINE_ROUND_BUDGET",
+            DiagnosticSeverity::Information,
+            format!(
+                "Достигнут лимит bottom-up раундов Safe Function Inlining ({}/{}). Оставшиеся вложенные вызовы будут скомпилированы обычным путём.",
+                inlining.inlining_rounds,
+                inlining.max_inlining_rounds
+            ),
+            Some("VisualProject"),
+            None,
+        )?;
+    }
+
+    let mut budget_skips = inlining.budget_skip_details.iter().collect::<Vec<_>>();
+    budget_skips.sort_by(|left, right| {
+        (&left.call_graph_id, &left.call_node_id, &left.function_id)
+            .cmp(&(&right.call_graph_id, &right.call_node_id, &right.function_id))
+    });
+    for skipped in budget_skips {
+        push_optimization_diagnostic(
+            diagnostics,
+            &mut emitted,
+            &mut suppressed,
+            "COMPILER_SAFE_INLINE_BUDGET_SKIP",
+            DiagnosticSeverity::Hint,
+            format!(
+                "Вызов функции '{}' не встроен из-за project-wide growth budget: {}. Исходный FunctionCall сохранён.",
+                skipped.function_id,
+                skipped.reason
+            ),
+            Some(&skipped.call_graph_id),
+            Some(&skipped.call_node_id),
+        )?;
+    }
+
+    let mut apply_failures = inlining.apply_failure_details.iter().collect::<Vec<_>>();
+    apply_failures.sort_by(|left, right| {
+        (&left.call_graph_id, &left.call_node_id, &left.function_id)
+            .cmp(&(&right.call_graph_id, &right.call_node_id, &right.function_id))
+    });
+    for failure in apply_failures {
+        push_optimization_diagnostic(
+            diagnostics,
+            &mut emitted,
+            &mut suppressed,
+            "COMPILER_SAFE_INLINE_APPLY_FAILURE",
+            DiagnosticSeverity::Warning,
+            format!(
+                "Не удалось безопасно встроить '{}': {}. Изменения call site отменены, исходный FunctionCall сохранён.",
+                failure.function_id,
+                failure.reason
+            ),
+            Some(&failure.call_graph_id),
+            Some(&failure.call_node_id),
+        )?;
+    }
+
+    if post_inline_dce.budget_exhausted || post_inline_dce.conservative_fallback {
+        let reason = if post_inline_dce.budget_exhausted {
+            "достигнут лимит анализа"
+        } else {
+            "обнаружен неразрешённый вызов"
+        };
+        push_optimization_diagnostic(
+            diagnostics,
+            &mut emitted,
+            &mut suppressed,
+            "COMPILER_POST_INLINE_DCE_FALLBACK",
+            DiagnosticSeverity::Information,
+            format!(
+                "Повторный Function DCE после inlining перешёл в консервативный режим: {}. Функции сохранены, чтобы не удалить потенциально используемый код.",
+                reason
+            ),
+            Some("VisualProject"),
+            None,
+        )?;
+    }
+
+    if suppressed > 0 {
+        let code = DiagnosticCode::new("COMPILER_OPTIMIZATION_DIAGNOSTICS_TRUNCATED")
+            .map_err(str::to_string)?;
+        diagnostics.push(
+            Diagnostic::new(
+                DiagnosticSeverity::Information,
+                DiagnosticSource::Compiler,
+                code,
+                format!(
+                    "Ограничение диагностики оптимизатора: скрыто ещё {} сообщений. Подробные причины доступны в OptimizationReport.",
+                    suppressed
+                ),
+            )
+            .with_graph_context("VisualProject", None),
+        );
+    }
+
+    Ok(())
 }
 
 /// Сохраняет контекст Graph/Node в IPC-совместимой диагностике.
@@ -1070,3 +1410,167 @@ mod tests {
         assert!(compile_visual_project_json(invalid).is_err());
     }
 }
+
+#[cfg(test)]
+mod optimization_diagnostic_tests {
+    use super::append_optimization_diagnostics;
+    use crate::diagnostics::DiagnosticSeverity;
+    use crate::visual::compiler::cross_graph::{
+        CrossGraphCallEdge, CrossGraphComponent, CrossGraphFunctionDecision,
+        CrossGraphOptimizationReport, PostInliningFunctionDceReport,
+    };
+    use crate::visual::compiler::inlining::{
+        FunctionInliningApplyFailure, FunctionInliningBudgetSkip, FunctionInliningCandidate,
+        FunctionInliningReport,
+    };
+
+    #[test]
+    fn emits_graph_contextual_diagnostics_for_optimization_skips() {
+        let cross_graph = CrossGraphOptimizationReport {
+            declared_pure_violations: vec!["fn_impure".into()],
+            edges: vec![CrossGraphCallEdge {
+                caller_function_id: None,
+                callee: "MissingFunction".into(),
+                source_graph_id: "eventGraph".into(),
+                source_node_id: "call_missing".into(),
+                resolved: false,
+            }],
+            components: vec![CrossGraphComponent {
+                function_ids: vec!["fn_recursive".into()],
+                recursive: true,
+            }],
+            analysis_budget_exhausted: true,
+            analysis_work_items: 17,
+            decisions: vec![
+                CrossGraphFunctionDecision {
+                    function_id: "fn_dead".into(),
+                    action: "function-eliminated".into(),
+                    reason: "Функция не достижима из Event Graph.".into(),
+                },
+                CrossGraphFunctionDecision {
+                    function_id: "fn_kept".into(),
+                    action: "function-preserved".into(),
+                    reason: "Анализ завершился безопасным fallback.".into(),
+                },
+            ],
+            ..CrossGraphOptimizationReport::default()
+        };
+        let inlining = FunctionInliningReport {
+            budget_exhausted: true,
+            work_items: 11,
+            inlining_rounds: 4,
+            max_inlining_rounds: 4,
+            round_budget_exhausted: true,
+            candidates_detail: vec![FunctionInliningCandidate {
+                function_id: "fn_large".into(),
+                graph_id: "function:fn_large".into(),
+                call_sites: 2,
+                operation_count: 90,
+                expression_count: 120,
+                eligible: false,
+                reason: "превышен лимит размера функции".into(),
+                planned_sites: Vec::new(),
+            }],
+            budget_skip_details: vec![FunctionInliningBudgetSkip {
+                function_id: "fn_budget".into(),
+                call_graph_id: "eventGraph".into(),
+                call_node_id: "call_budget".into(),
+                reason: "превышен лимит Execution Edges".into(),
+            }],
+            apply_failure_details: vec![FunctionInliningApplyFailure {
+                function_id: "fn_apply".into(),
+                call_graph_id: "function:fn_caller".into(),
+                call_node_id: "call_apply".into(),
+                reason: "не удалось сопоставить SourceMap".into(),
+            }],
+            ..FunctionInliningReport::default()
+        };
+        let post_inline_dce = PostInliningFunctionDceReport {
+            budget_exhausted: true,
+            conservative_fallback: true,
+            ..PostInliningFunctionDceReport::default()
+        };
+
+        let mut diagnostics = Vec::new();
+        append_optimization_diagnostics(
+            &mut diagnostics,
+            &cross_graph,
+            &inlining,
+            &post_inline_dce,
+        )
+        .expect("Optimization diagnostics должны создаваться");
+
+        let codes = diagnostics.iter()
+            .map(|diagnostic| diagnostic.code.as_str())
+            .collect::<Vec<_>>();
+        for expected in [
+            "COMPILER_UNRESOLVED_INTERNAL_CALL",
+            "COMPILER_PURE_FUNCTION_SIDE_EFFECT",
+            "COMPILER_RECURSIVE_FUNCTION_NOT_INLINED",
+            "COMPILER_INTERPROCEDURAL_ANALYSIS_BUDGET",
+            "COMPILER_FUNCTION_ELIMINATED",
+            "COMPILER_FUNCTION_PRESERVED_CONSERVATIVE",
+            "COMPILER_SAFE_INLINE_NOT_ELIGIBLE",
+            "COMPILER_SAFE_INLINE_ANALYSIS_BUDGET",
+            "COMPILER_SAFE_INLINE_ROUND_BUDGET",
+            "COMPILER_SAFE_INLINE_BUDGET_SKIP",
+            "COMPILER_SAFE_INLINE_APPLY_FAILURE",
+            "COMPILER_POST_INLINE_DCE_FALLBACK",
+        ] {
+            assert!(codes.contains(&expected), "Отсутствует диагностика {expected}");
+        }
+
+        let unresolved = diagnostics.iter()
+            .find(|diagnostic| diagnostic.code.as_str() == "COMPILER_UNRESOLVED_INTERNAL_CALL")
+            .expect("Unresolved call diagnostic");
+        assert_eq!(unresolved.severity, DiagnosticSeverity::Warning);
+        assert_eq!(unresolved.graph_id.as_deref(), Some("eventGraph"));
+        assert_eq!(unresolved.node_id.as_deref(), Some("call_missing"));
+
+        let budget_skip = diagnostics.iter()
+            .find(|diagnostic| diagnostic.code.as_str() == "COMPILER_SAFE_INLINE_BUDGET_SKIP")
+            .expect("Budget skip diagnostic");
+        assert_eq!(budget_skip.graph_id.as_deref(), Some("eventGraph"));
+        assert_eq!(budget_skip.node_id.as_deref(), Some("call_budget"));
+
+        let apply_failure = diagnostics.iter()
+            .find(|diagnostic| diagnostic.code.as_str() == "COMPILER_SAFE_INLINE_APPLY_FAILURE")
+            .expect("Apply failure diagnostic");
+        assert_eq!(apply_failure.graph_id.as_deref(), Some("function:fn_caller"));
+        assert_eq!(apply_failure.node_id.as_deref(), Some("call_apply"));
+    }
+
+    #[test]
+    fn caps_optimizer_diagnostics_and_reports_suppressed_count() {
+        let cross_graph = CrossGraphOptimizationReport {
+            edges: (0..300)
+                .map(|index| CrossGraphCallEdge {
+                    caller_function_id: None,
+                    callee: format!("Missing{index}"),
+                    source_graph_id: "eventGraph".into(),
+                    source_node_id: format!("call_{index:03}"),
+                    resolved: false,
+                })
+                .collect(),
+            ..CrossGraphOptimizationReport::default()
+        };
+
+        let mut diagnostics = Vec::new();
+        append_optimization_diagnostics(
+            &mut diagnostics,
+            &cross_graph,
+            &FunctionInliningReport::default(),
+            &PostInliningFunctionDceReport::default(),
+        )
+        .expect("Diagnostics должны ограничиваться без ошибки");
+
+        assert_eq!(diagnostics.len(), 257);
+        let truncated = diagnostics.last().expect("Truncation diagnostic");
+        assert_eq!(
+            truncated.code.as_str(),
+            "COMPILER_OPTIMIZATION_DIAGNOSTICS_TRUNCATED"
+        );
+        assert!(truncated.message.contains("44"));
+    }
+}
+
