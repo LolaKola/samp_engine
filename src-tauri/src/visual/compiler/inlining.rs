@@ -70,6 +70,15 @@ pub struct FunctionInliningCandidate {
     pub planned_sites: Vec<FunctionInliningSitePlan>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FunctionInliningApplyFailure {
+    pub function_id: String,
+    pub call_graph_id: String,
+    pub call_node_id: String,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FunctionInliningReport {
@@ -80,6 +89,29 @@ pub struct FunctionInliningReport {
     pub call_sites_analyzed: usize,
     pub work_items: usize,
     pub budget_exhausted: bool,
+    /// Количество реально удалённых FunctionCall nodes.
+    #[serde(default)]
+    pub inlined_calls: usize,
+    /// Количество добавленных в caller graph pure Data Operations.
+    #[serde(default)]
+    pub inlined_operations: usize,
+    /// Количество перенесённых Expression Values.
+    #[serde(default)]
+    pub inlined_expressions: usize,
+    /// Количество перенесённых Data Edges.
+    #[serde(default)]
+    pub inlined_data_edges: usize,
+    /// Количество перенаправленных входящих Exec predecessors.
+    #[serde(default)]
+    pub rewired_exec_predecessors: usize,
+    /// Количество переподключённых Data consumers.
+    #[serde(default)]
+    pub rewired_data_consumers: usize,
+    /// Call sites, которые были безопасно оставлены обычными вызовами.
+    #[serde(default)]
+    pub apply_failures: usize,
+    #[serde(default)]
+    pub apply_failure_details: Vec<FunctionInliningApplyFailure>,
     pub candidates_detail: Vec<FunctionInliningCandidate>,
 }
 

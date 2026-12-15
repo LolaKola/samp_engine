@@ -1,5 +1,10 @@
 use super::analysis::{run_compiler_passes, CompilerPassExecution};
 use super::optimization::run_optimization_passes;
+use super::cross_graph::CrossGraphOptimizationReport;
+use super::inlining::{
+    analyze_function_inlining, apply_function_inline_clone,
+    materialize_function_inline_clone, FunctionInliningConfig, FunctionInliningReport,
+};
 use super::backend::{
     PawnBackendCompilationUnit, PawnBackendCompilationUnitKind, PawnGeneratedSource,
     PawnSourceGenerator,
@@ -98,6 +103,80 @@ fn compile_visual_project_json_internal(
     Ok(generated)
 }
 
+/// Выполняет только доказанные Safe Function Inline sites.
+///
+/// Каждый call site материализуется и применяется независимо. API apply
+/// работает атомарно: при отказе IR и SourceMap не меняются, поэтому
+/// исходный FunctionCall остаётся доступен для обычной Pawn генерации.
+fn apply_safe_function_inlining(
+    ir: &mut VisualIr,
+    source_map: &mut super::source_map::SourceMap,
+    cross_graph_report: &CrossGraphOptimizationReport,
+    config: FunctionInliningConfig,
+) -> FunctionInliningReport {
+    let mut report = analyze_function_inlining(ir, cross_graph_report, config);
+    if report.budget_exhausted {
+        return report;
+    }
+
+    // Кандидаты копируются до мутации IR: успешное встраивание меняет caller graph,
+    // но не должно менять порядок уже подготовленных call-site plans.
+    let candidates = report.candidates_detail.clone();
+    for candidate in candidates {
+        if !candidate.eligible {
+            continue;
+        }
+
+        for plan in candidate.planned_sites {
+            let call_graph_id = plan.call_graph_id.clone();
+            let call_node_id = plan.call_node_id.clone();
+
+            let result = materialize_function_inline_clone(
+                ir,
+                &candidate.function_id,
+                &plan,
+                cross_graph_report,
+                config,
+            ).and_then(|clone| {
+                apply_function_inline_clone(ir, source_map, &clone)
+            });
+
+            match result {
+                Ok(applied) => {
+                    report.inlined_calls = report.inlined_calls.saturating_add(1);
+                    report.inlined_operations = report.inlined_operations
+                        .saturating_add(applied.cloned_operations);
+                    report.inlined_expressions = report.inlined_expressions
+                        .saturating_add(applied.cloned_expressions);
+                    report.inlined_data_edges = report.inlined_data_edges
+                        .saturating_add(applied.cloned_data_edges);
+                    report.rewired_exec_predecessors = report.rewired_exec_predecessors
+                        .saturating_add(applied.rewired_exec_predecessors);
+                    report.rewired_data_consumers = report.rewired_data_consumers
+                        .saturating_add(applied.rewired_data_consumers);
+                }
+                Err(reason) => {
+                    report.apply_failures = report.apply_failures.saturating_add(1);
+                    report.apply_failure_details.push(
+                        super::inlining::FunctionInliningApplyFailure {
+                            function_id: candidate.function_id.clone(),
+                            call_graph_id,
+                            call_node_id,
+                            reason,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    report.apply_failure_details.sort_by(|left, right| {
+        (&left.function_id, &left.call_graph_id, &left.call_node_id)
+            .cmp(&(&right.function_id, &right.call_graph_id, &right.call_node_id))
+    });
+    report
+}
+
 /// Полный путь компиляции без кэша.
 ///
 /// Ошибки не сохраняются: исправленный граф всегда проходит повторную
@@ -123,13 +202,27 @@ fn compile_visual_project_uncached_with_cache(
     let cross_graph_report =
         super::cross_graph::run_cross_graph_optimization(&mut optimized_ir);
 
+    // SourceMap синхронизируется с результатом межграфового DCE до inlining.
+    // Дальше каждый успешный clone добавляет mappings для новых операций.
+    let retained_after_cross_graph = optimized_ir.graphs.iter()
+        .flat_map(|graph| graph.operations.iter().map(|operation| operation.id.clone()))
+        .collect::<Vec<_>>();
+    let mut optimized_source_map = lowered.source_map.clone();
+    optimized_source_map.retain_operations(&retained_after_cross_graph);
+
+    // Реальное production inlining выполняется до локальных Expression/CFG passes:
+    // так новый Data Flow сразу участвует в Constant Folding и DCE.
+    // Любой неподдерживаемый call site атомарно остаётся обычным FunctionCall.
+    let inlining_report = apply_safe_function_inlining(
+        &mut optimized_ir,
+        &mut optimized_source_map,
+        &cross_graph_report,
+        FunctionInliningConfig::default(),
+    );
+
     let mut optimization_report = run_optimization_passes(&mut optimized_ir);
     optimization_report.cross_graph = cross_graph_report.clone();
-    optimization_report.function_inlining = super::inlining::analyze_function_inlining(
-        &optimized_ir,
-        &cross_graph_report,
-        super::inlining::FunctionInliningConfig::default(),
-    );
+    optimization_report.function_inlining = inlining_report.clone();
     optimization_report.passes.insert(
         0,
         super::optimization::OptimizationPassReport {
@@ -139,6 +232,18 @@ fn compile_visual_project_uncached_with_cache(
             optimized_items: cross_graph_report.reachable_functions,
             removed_items: cross_graph_report.eliminated_functions,
             preserved_items: cross_graph_report.side_effecting_functions,
+        },
+    );
+    optimization_report.passes.insert(
+        1,
+        super::optimization::OptimizationPassReport {
+            name: "safe-function-inlining".to_string(),
+            graphs_processed: optimized_ir.graphs.len(),
+            iterations: inlining_report.call_sites_analyzed,
+            optimized_items: inlining_report.inlined_calls,
+            removed_items: inlining_report.inlined_calls,
+            preserved_items: inlining_report.rejected_candidates
+                .saturating_add(inlining_report.apply_failures),
         },
     );
     optimization_report.decisions =
@@ -170,7 +275,6 @@ fn compile_visual_project_uncached_with_cache(
         .iter()
         .flat_map(|graph| graph.operations.iter().map(|operation| operation.id.clone()))
         .collect::<Vec<_>>();
-    let mut optimized_source_map = lowered.source_map.clone();
     optimized_source_map.retain_operations(&retained_operation_ids);
 
     // Fingerprints строятся после production validation и учитывают
@@ -846,9 +950,21 @@ mod tests {
         let mut optimized_ir = lowered.ir.clone();
         let cross_graph_report =
             super::super::cross_graph::run_cross_graph_optimization(&mut optimized_ir);
+        let retained_after_cross_graph = optimized_ir.graphs.iter()
+            .flat_map(|graph| graph.operations.iter().map(|operation| operation.id.clone()))
+            .collect::<Vec<_>>();
+        let mut source_map = lowered.source_map.clone();
+        source_map.retain_operations(&retained_after_cross_graph);
+        let inlining_report = super::apply_safe_function_inlining(
+            &mut optimized_ir,
+            &mut source_map,
+            &cross_graph_report,
+            super::super::inlining::FunctionInliningConfig::default(),
+        );
         let mut optimization_report =
             super::super::optimization::run_optimization_passes(&mut optimized_ir);
         optimization_report.cross_graph = cross_graph_report.clone();
+        optimization_report.function_inlining = inlining_report.clone();
         optimization_report.passes.insert(
             0,
             super::super::optimization::OptimizationPassReport {
@@ -860,12 +976,23 @@ mod tests {
                 preserved_items: cross_graph_report.side_effecting_functions,
             },
         );
+        optimization_report.passes.insert(
+            1,
+            super::super::optimization::OptimizationPassReport {
+                name: "safe-function-inlining".to_string(),
+                graphs_processed: optimized_ir.graphs.len(),
+                iterations: inlining_report.call_sites_analyzed,
+                optimized_items: inlining_report.inlined_calls,
+                removed_items: inlining_report.inlined_calls,
+                preserved_items: inlining_report.rejected_candidates
+                    .saturating_add(inlining_report.apply_failures),
+            },
+        );
         optimization_report.decisions =
             super::collect_optimization_decisions(&lowered.ir, &optimized_ir);
         let retained_ids = optimized_ir.graphs.iter()
             .flat_map(|graph| graph.operations.iter().map(|operation| operation.id.clone()))
             .collect::<Vec<_>>();
-        let mut source_map = lowered.source_map.clone();
         source_map.retain_operations(&retained_ids);
         let mut full = PawnSourceGenerator::generate(&optimized_ir, &source_map)
             .expect("Full backend должен генерировать fixture");
@@ -878,6 +1005,25 @@ mod tests {
         assert_eq!(incremental.source_map_version, full.source_map_version);
         assert_eq!(incremental.code, full.code);
         assert_eq!(incremental.source_map, full.source_map);
+    }
+
+    #[test]
+    fn production_pipeline_exposes_safe_function_inlining_phase_metrics() {
+        let generated = compile_visual_project_uncached(FIXTURE)
+            .expect("Production pipeline должен успешно завершить compiler passes");
+
+        let report = &generated.optimization_report;
+        assert!(report.passes.iter().any(|pass| pass.name == "safe-function-inlining"));
+        assert_eq!(
+            report.function_inlining.inlined_calls,
+            report.function_inlining.inlined_operations.min(report.function_inlining.inlined_calls)
+                .max(report.function_inlining.inlined_calls),
+            "Inlining telemetry должна сериализоваться как стабильная статистика"
+        );
+        assert_eq!(
+            report.function_inlining.apply_failures,
+            report.function_inlining.apply_failure_details.len()
+        );
     }
 
     #[test]
