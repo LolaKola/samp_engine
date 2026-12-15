@@ -2351,7 +2351,9 @@ mod tests {
 
     use crate::visual::compiler::backend::PawnSourceGenerator;
 
-    use crate::visual::compiler::ir::{IrExpressionKind, IrExpressionOperand, IrOpcode, IrValueId};
+    use crate::visual::compiler::ir::{
+        IrExpressionKind, IrExpressionOperand, IrOpcode, IrPinDirection, IrType, IrValueId,
+    };
 
     use crate::visual::compiler::lowering::lower_visual_project_json;
 
@@ -3193,6 +3195,10 @@ mod tests {
             .clone();
 
         for (pin_name, expected_index) in [("Pitch", 0), ("Yaw", 1), ("Roll", 2)] {
+            // Каждый выход тестируем независимым emitter, без зависимости от предыдущего цикла.
+            let mut emitter = PawnExpressionEmitter::new(&lowered.ir, "eventGraph")
+                .expect("Expression Emitter должен создаваться");
+
             let pin = break_rotator.pins.iter()
                 .find(|pin| pin.name == pin_name && pin.direction == IrPinDirection::Output)
                 .expect("Break Rotator должен содержать все три выхода");
