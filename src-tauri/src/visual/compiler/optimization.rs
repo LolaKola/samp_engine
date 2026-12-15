@@ -301,6 +301,32 @@ fn fold_expression(
     Some((folded, opcode.clone(), operands.clone()))
 }
 
+/// Вычисляет pure scalar operation из уже разрешённых literal operands.
+///
+/// Межпроцедурный анализ вызывает тот же evaluator, что и обычный
+/// Constant Folding, поэтому обе фазы имеют одинаковые правила Pawn cell
+/// overflow, finite float arithmetic, Boolean semantics и checked division.
+pub(super) fn evaluate_constant_operation(
+    data_type: IrType,
+    opcode: &IrOpcode,
+    operands: &[IrExpressionOperand],
+) -> Option<String> {
+    let expression = IrExpression {
+        id: IrValueId {
+            graph_id: String::new(),
+            node_id: String::new(),
+            pin_id: String::new(),
+        },
+        data_type,
+        kind: IrExpressionKind::Operation {
+            opcode: opcode.clone(),
+            operands: operands.to_vec(),
+        },
+    };
+
+    fold_expression(&expression, &ConstantMap::new()).map(|(value, _, _)| value)
+}
+
 /// Возвращает все CFG successor-ы без изменения исходного Terminator.
 fn cfg_successors(terminator: &IrTerminator) -> Vec<&IrBlockId> {
     match terminator {
