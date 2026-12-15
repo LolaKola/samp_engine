@@ -12,7 +12,7 @@ use crate::project::{
 
 use crate::jobs::BackgroundJobScope;
 use crate::server_proc::server_status;
-use crate::visual::compiler::backend::{PawnGeneratedSource, PawnWriter};
+use crate::visual::compiler::backend::PawnGeneratedSource;
 use crate::{resource_include_dir, resource_root_dir, AppState, ProjectSessionSnapshot};
 
 /// Проверяет fencing token для новых session-aware IPC-вызовов.
