@@ -350,7 +350,8 @@ function supportsDynamicMathInputs(
   return (
     /^(add|sub|mul|div|eq|neq|lt|lte|gt|gte)_(int|float)$/.test(kind) ||
     kind === 'and_bool' ||
-    kind === 'or_bool'
+    kind === 'or_bool' ||
+    kind === 'append_string'
   );
 }
 
@@ -399,6 +400,8 @@ export function addDynamicMathInput(
     pinType = 'integer';
   } else if (targetNode.kind.endsWith('_float')) {
     pinType = 'float';
+  } else if (targetNode.kind === 'append_string') {
+    pinType = 'string';
   } else {
     pinType = 'boolean';
   }

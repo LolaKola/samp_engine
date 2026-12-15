@@ -13,6 +13,7 @@ pub enum PinType {
 
     #[serde(rename = "vector2d")]
     Vector2d,
+    Wildcard,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

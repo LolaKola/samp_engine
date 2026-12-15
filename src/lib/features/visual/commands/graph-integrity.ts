@@ -9,6 +9,7 @@ import type {
   PinType
 } from '../domain/contracts';
 import {
+  canConnect,
   defaultValueFor,
   makeExecPin,
   uid
@@ -76,7 +77,7 @@ export function pruneGraphConnections(
       return false;
     }
 
-    if (sourcePin.type !== targetPin.type) {
+    if (!canConnect(sourcePin.type, targetPin.type)) {
       return false;
     }
 

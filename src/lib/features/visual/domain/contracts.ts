@@ -10,7 +10,8 @@ export type PinType =
   | 'float'
   | 'string'
   | 'vector'
-  | 'vector2d';
+  | 'vector2d'
+  | 'wildcard';
 
 export type PinDirection = 'input' | 'output';
 

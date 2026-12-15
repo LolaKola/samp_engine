@@ -40,6 +40,8 @@ impl From<PinType> for IrType {
             PinType::String => Self::String,
             PinType::Vector => Self::Vector3,
             PinType::Vector2d => Self::Vector2,
+            // Lowering ниже заменяет Wildcard типом подключённого Output.
+            PinType::Wildcard => Self::String,
         }
     }
 }

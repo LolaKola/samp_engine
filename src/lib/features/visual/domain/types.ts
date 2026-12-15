@@ -29,7 +29,8 @@ export const PIN_COLORS: Record<PinType, string> = {
   float: '#3dd6b0',
   string: '#c586c0',
   vector: '#e8c547',
-  vector2d: '#d4a84b'
+  vector2d: '#d4a84b',
+  wildcard: '#c4a7e7'
 };
 
 export const PIN_LABELS: Record<PinType, string> = {
@@ -39,7 +40,8 @@ export const PIN_LABELS: Record<PinType, string> = {
   float: 'Float',
   string: 'String',
   vector: 'Vector (3× float)',
-  vector2d: 'Vector2D (2× float)'
+  vector2d: 'Vector2D (2× float)',
+  wildcard: 'Wildcard (type inferred from connection)'
 };
 
 export function typeComponents(t: PinType): number {
@@ -53,7 +55,12 @@ export function uid(prefix = 'id'): string {
 }
 
 export function canConnect(a: PinType, b: PinType): boolean {
-  return a === b;
+  // Exec остаётся отдельной областью. Wildcard разрешён только для Data Pins.
+  if (a === 'exec' || b === 'exec') {
+    return a === 'exec' && b === 'exec';
+  }
+
+  return a === b || a === 'wildcard' || b === 'wildcard';
 }
 
 export function makeExecPin(dir: PinDirection, name = dir === 'input' ? 'In' : 'Out'): Pin {
@@ -177,6 +184,33 @@ export const NODE_LIBRARY: NodeTemplate[] = [
       makeExecPin('input', 'In'),
       makeDataPin('input', 'string', 'Text'),
       makeExecPin('output', 'Then')
+    ]
+  },
+
+  // ——— Samp Engine: pure string expressions ———
+  {
+    kind: 'format_string',
+    title: 'Format String',
+    category: 'Samp Engine',
+    subcategory: 'String',
+    color: '#4f7ca8',
+    subtitle: 'Named / indexed placeholders',
+    pins: () => [
+      makeDataPin('input', 'string', 'Format'),
+      makeDataPin('output', 'string', 'Result')
+    ]
+  },
+  {
+    kind: 'append_string',
+    title: 'Append',
+    category: 'Samp Engine',
+    subcategory: 'String',
+    color: '#4f7ca8',
+    subtitle: 'Concatenate strings',
+    pins: () => [
+      makeDataPin('input', 'string', 'A'),
+      makeDataPin('input', 'string', 'B'),
+      makeDataPin('output', 'string', 'Result')
     ]
   },
 

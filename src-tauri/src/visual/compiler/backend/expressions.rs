@@ -36,6 +36,242 @@ pub struct PawnExpression {
     pub prelude: Vec<PawnExpressionStatement>,
 }
 
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum FormatSegment {
+    Literal(String),
+    Placeholder { key: String, specifier: String },
+}
+
+/// Разбирает форматную строку без выполнения форматирования на frontend.
+fn parse_format_pattern(pattern: &str) -> Result<Vec<FormatSegment>, String> {
+    let characters = pattern.chars().collect::<Vec<_>>();
+    let mut segments = Vec::new();
+    let mut literal = String::new();
+    let mut index = 0usize;
+
+    while index < characters.len() {
+        match characters[index] {
+            '{' if characters.get(index + 1) == Some(&'{') => {
+                literal.push('{');
+                index += 2;
+            }
+            '{' => {
+                if !literal.is_empty() {
+                    segments.push(FormatSegment::Literal(std::mem::take(&mut literal)));
+                }
+                let closing = (index + 1..characters.len())
+                    .find(|position| characters[*position] == '}')
+                    .ok_or_else(|| "Не закрыта фигурная скобка плейсхолдера".to_string())?;
+                let content = characters[index + 1..closing].iter().collect::<String>();
+
+                if content.contains('{') {
+                    return Err("Вложенные фигурные скобки в плейсхолдере запрещены".to_string());
+                }
+
+                let (raw_key, raw_specifier) = content
+                    .split_once(':')
+                    .map(|(key, specifier)| (key, specifier))
+                    .unwrap_or((&content, ""));
+                let key = raw_key.trim();
+
+                let valid_index = !key.is_empty()
+                    && key.chars().all(|character| character.is_ascii_digit());
+                let valid_name = {
+                    let mut characters = key.chars();
+                    characters.next().is_some_and(|first| {
+                        first.is_ascii_alphabetic() || first == '_'
+                    }) && characters.all(|character| {
+                        character.is_ascii_alphanumeric() || character == '_'
+                    })
+                };
+
+                if !valid_index && !valid_name {
+                    return Err(format!("Недопустимое имя аргумента Format String: {key}"));
+                }
+
+                segments.push(FormatSegment::Placeholder {
+                    key: key.to_string(),
+                    specifier: raw_specifier.trim().to_ascii_lowercase(),
+                });
+                index = closing + 1;
+            }
+            '}' if characters.get(index + 1) == Some(&'}') => {
+                literal.push('}');
+                index += 2;
+            }
+            '}' => {
+                return Err("Одиночная закрывающая фигурная скобка в Format String".to_string());
+            }
+            character => {
+                literal.push(character);
+                index += 1;
+            }
+        }
+    }
+
+    if !literal.is_empty() {
+        segments.push(FormatSegment::Literal(literal));
+    }
+
+    Ok(segments)
+}
+
+fn format_argument_pin_name(key: &str) -> String {
+    if key.chars().all(|character| character.is_ascii_digit()) {
+        format!("Arg{key}")
+    } else {
+        key.to_string()
+    }
+}
+
+fn string_node_diagnostic(
+    operation: &IrOperation,
+    code: &str,
+    message: impl Into<String>,
+) -> Diagnostic {
+    backend_diagnostic(code, message).with_graph_context(
+        operation.id.graph_id.clone(),
+        Some(operation.source_node_id.clone()),
+    )
+}
+
+fn format_placeholder_type_is_supported(data_type: IrType, specifier: &str) -> bool {
+    match (data_type, specifier) {
+        (IrType::Integer, "" | "n0" | "hh:mm") => true,
+        (IrType::Float, "" | "n0") => true,
+        (IrType::Boolean | IrType::String, "") => true,
+        _ => false,
+    }
+}
+
+/// Проверяет Format String на границе Rust Backend до генерации Pawn.
+pub(super) fn validate_format_string_operation(
+    operation: &IrOperation,
+) -> Result<(), Diagnostic> {
+    let fail = |message: String| {
+        string_node_diagnostic(operation, "VISUAL_BACKEND_INVALID_FORMAT_STRING", message)
+    };
+
+    let format_pin = operation.pins.iter().find(|pin| {
+        pin.direction == IrPinDirection::Input
+            && pin.name.eq_ignore_ascii_case("Format")
+            && pin.data_type == IrType::String
+    }).ok_or_else(|| fail("Format String должен иметь String Input с именем Format".to_string()))?;
+
+    let output_pins = operation.pins.iter()
+        .filter(|pin| pin.direction == IrPinDirection::Output)
+        .collect::<Vec<_>>();
+
+    if output_pins.len() != 1
+        || output_pins[0].name != "Result"
+        || output_pins[0].data_type != IrType::String
+    {
+        return Err(fail("Format String должен иметь единственный String Output Result".to_string()));
+    }
+
+    if operation.pins.iter().any(|pin| pin.data_type == IrType::Execution) {
+        return Err(fail("Format String является чистой Data-нодой и не принимает Exec Pins".to_string()));
+    }
+
+    let format_input = operation.data_inputs.iter()
+        .find(|input| input.target_pin_id == format_pin.id)
+        .ok_or_else(|| fail("Для пина Format отсутствует Data Input".to_string()))?;
+
+    let pattern = match &format_input.source {
+        IrDataInputSource::Literal { value } => value,
+        IrDataInputSource::Connection { .. } => {
+            return Err(fail("Шаблон Format должен быть константным, чтобы Rust мог построить динамические пины".to_string()));
+        }
+        IrDataInputSource::Unbound => {
+            return Err(fail("Шаблон Format не задан".to_string()));
+        }
+    };
+
+    let segments = parse_format_pattern(pattern).map_err(fail)?;
+    let argument_pins = operation.pins.iter()
+        .filter(|pin| pin.direction == IrPinDirection::Input && pin.id != format_pin.id)
+        .collect::<Vec<_>>();
+    let mut pins_by_name = HashMap::<String, &IrPin>::new();
+
+    for pin in argument_pins {
+        let normalized_name = pin.name.to_ascii_lowercase();
+        if normalized_name == "result" || normalized_name == "format" {
+            return Err(fail(format!("Имя аргумента {} зарезервировано", pin.name)));
+        }
+        if pins_by_name.insert(normalized_name, pin).is_some() {
+            return Err(fail(format!("Повторяется аргумент {}", pin.name)));
+        }
+        if !matches!(
+            pin.data_type,
+            IrType::Integer | IrType::Float | IrType::Boolean | IrType::String
+        ) {
+            return Err(fail(format!(
+                "Тип {:?} пока не поддерживается Format String в Pawn",
+                pin.data_type
+            )));
+        }
+    }
+
+    let mut required_names = std::collections::HashSet::<String>::new();
+    for segment in segments {
+        let FormatSegment::Placeholder { key, specifier } = segment else {
+            continue;
+        };
+
+        let pin_name = format_argument_pin_name(&key);
+        let normalized_name = pin_name.to_ascii_lowercase();
+        let pin = pins_by_name.get(&normalized_name)
+            .ok_or_else(|| fail(format!(
+                "Для плейсхолдера {{{key}}} отсутствует входной пин {pin_name}"
+            )))?;
+
+        if !format_placeholder_type_is_supported(pin.data_type, &specifier) {
+            return Err(fail(format!(
+                "Спецификатор '{}' несовместим с типом {:?} аргумента {}",
+                specifier, pin.data_type, pin_name
+            )));
+        }
+        required_names.insert(normalized_name);
+    }
+
+    if required_names.len() != pins_by_name.len() {
+        return Err(fail(
+            "Список динамических входов не совпадает с плейсхолдерами Format String".to_string()
+        ));
+    }
+    if required_names.len() > 16 {
+        return Err(fail("Format String поддерживает не более 16 уникальных аргументов".to_string()));
+    }
+
+    Ok(())
+}
+
+/// Проверяет Append: только String Data Pins, минимум два входа и Result.
+pub(super) fn validate_append_string_operation(
+    operation: &IrOperation,
+) -> Result<(), Diagnostic> {
+    let fail = |message: String| {
+        string_node_diagnostic(operation, "VISUAL_BACKEND_INVALID_APPEND", message)
+    };
+
+    let inputs = operation.pins.iter()
+        .filter(|pin| pin.direction == IrPinDirection::Input)
+        .collect::<Vec<_>>();
+    let outputs = operation.pins.iter()
+        .filter(|pin| pin.direction == IrPinDirection::Output)
+        .collect::<Vec<_>>();
+
+    if inputs.len() < 2 || inputs.iter().any(|pin| pin.data_type != IrType::String) {
+        return Err(fail("Append требует минимум два String Input".to_string()));
+    }
+    if outputs.len() != 1 || outputs[0].name != "Result" || outputs[0].data_type != IrType::String {
+        return Err(fail("Append должен иметь единственный String Output Result".to_string()));
+    }
+
+    Ok(())
+}
+
 /// Генератор выражений одного Visual Graph.
 ///
 /// Один экземпляр соответствует одному Event Graph
@@ -544,6 +780,14 @@ impl PawnExpressionEmitter {
                 self.resolve_cast(operation, output_type, IrType::Float, IrType::Integer)
             }
 
+            IrOpcode::Custom { kind } if kind == "format_string" => {
+                self.resolve_format_string(operation, output_type)
+            }
+
+            IrOpcode::Custom { kind } if kind == "append_string" => {
+                self.resolve_append_string(operation, output_type)
+            }
+
             IrOpcode::MakeVector3 => {
                 self.resolve_make_vector(operation, output_type, &["X", "Y", "Z"], IrType::Vector3)
             }
@@ -603,6 +847,233 @@ impl PawnExpressionEmitter {
                 ),
             )),
         }
+    }
+
+    /// Создаёт String через Pawn format() и динамические typed arguments.
+    fn resolve_format_string(
+        &mut self,
+        operation: &IrOperation,
+        output_type: IrType,
+    ) -> Result<PawnExpression, Diagnostic> {
+        if output_type != IrType::String {
+            return Err(self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_INVALID_FORMAT_OUTPUT",
+                "Format String должен возвращать String",
+            ));
+        }
+
+        validate_format_string_operation(operation)?;
+
+        let format_pin_id = operation.pins.iter().find(|pin| {
+            pin.direction == IrPinDirection::Input && pin.name.eq_ignore_ascii_case("Format")
+        }).map(|pin| pin.id.clone()).ok_or_else(|| {
+            self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_MISSING_FORMAT_PIN",
+                "Format String не содержит вход Format",
+            )
+        })?;
+
+        let pattern = operation.data_inputs.iter()
+            .find(|input| input.target_pin_id == format_pin_id)
+            .and_then(|input| match &input.source {
+                IrDataInputSource::Literal { value } => Some(value.clone()),
+                _ => None
+            })
+            .ok_or_else(|| {
+                self.operation_diagnostic(
+                    operation,
+                    "VISUAL_BACKEND_NON_CONSTANT_FORMAT",
+                    "Format String требует константный шаблон Format",
+                )
+            })?;
+
+        let format_expression = self.resolve_named_input(operation, "Format")?;
+        let mut prelude = format_expression.prelude;
+        let segments = parse_format_pattern(&pattern).map_err(|message| {
+            self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_INVALID_FORMAT_STRING",
+                message,
+            )
+        })?;
+
+        let mut format_template = String::new();
+        let mut format_arguments = Vec::<String>::new();
+        let mut expression_cache = HashMap::<String, PawnExpression>::new();
+        let mut boolean_cache = HashMap::<String, String>::new();
+
+        for segment in segments {
+            match segment {
+                FormatSegment::Literal(text) => {
+                    // Проценты пользовательского текста экранируются для Pawn format().
+                    format_template.push_str(&text.replace('%', "%%"));
+                }
+                FormatSegment::Placeholder { key, specifier } => {
+                    let pin_name = format_argument_pin_name(&key);
+                    let cache_key = pin_name.to_ascii_lowercase();
+
+                    if !expression_cache.contains_key(&cache_key) {
+                        let expression = self.resolve_named_input(operation, &pin_name)?;
+                        prelude.extend(expression.prelude.clone());
+                        expression_cache.insert(cache_key.clone(), expression);
+                    }
+
+                    let expression = expression_cache.get(&cache_key).cloned().ok_or_else(|| {
+                        self.operation_diagnostic(
+                            operation,
+                            "VISUAL_BACKEND_FORMAT_ARGUMENT_NOT_FOUND",
+                            format!("Аргумент {} не удалось разрешить", pin_name),
+                        )
+                    })?;
+
+                    match (expression.data_type, specifier.as_str()) {
+                        (IrType::Integer, "hh:mm") => {
+                            // Integer для hh:mm трактуется как секунды от начала суток.
+                            format_template.push_str("%02d:%02d");
+                            format_arguments.push(format!("(({} / 3600) % 24)", expression.value));
+                            format_arguments.push(format!("(({} / 60) % 60)", expression.value));
+                        }
+                        (IrType::Integer, "" | "n0") => {
+                            format_template.push_str("%d");
+                            format_arguments.push(expression.value);
+                        }
+                        (IrType::Float, "") => {
+                            format_template.push_str("%f");
+                            format_arguments.push(expression.value);
+                        }
+                        (IrType::Float, "n0") => {
+                            format_template.push_str("%.0f");
+                            format_arguments.push(expression.value);
+                        }
+                        (IrType::String, "") => {
+                            format_template.push_str("%s");
+                            format_arguments.push(expression.value);
+                        }
+                        (IrType::Boolean, "") => {
+                            let boolean_buffer = if let Some(buffer) = boolean_cache.get(&cache_key) {
+                                buffer.clone()
+                            } else {
+                                let buffer = self.allocate_temp_name();
+                                prelude.push(self.statement(operation, format!("new {}[6];", buffer)));
+                                prelude.push(self.statement(
+                                    operation,
+                                    format!(
+                                        "if ({}) format({}, sizeof({}), \"true\"); else format({}, sizeof({}), \"false\");",
+                                        expression.value,
+                                        buffer,
+                                        buffer,
+                                        buffer,
+                                        buffer
+                                    ),
+                                ));
+                                boolean_cache.insert(cache_key.clone(), buffer.clone());
+                                buffer
+                            };
+
+                            format_template.push_str("%s");
+                            format_arguments.push(boolean_buffer);
+                        }
+                        _ => {
+                            return Err(self.operation_diagnostic(
+                                operation,
+                                "VISUAL_BACKEND_UNSUPPORTED_FORMAT_SPECIFIER",
+                                format!(
+                                    "Тип {:?} не поддерживает спецификатор '{}'",
+                                    expression.data_type, specifier
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        let format_literal = format_pawn_literal(IrType::String, &format_template)
+            .map_err(|diagnostic| {
+                diagnostic.with_graph_context(
+                    self.graph_id.clone(),
+                    Some(operation.source_node_id.clone()),
+                )
+            })?;
+        let result_name = self.allocate_temp_name();
+        let declaration = self.temporary_declaration(operation, &result_name, IrType::String)?;
+        prelude.push(self.statement(operation, declaration));
+
+        let arguments = if format_arguments.is_empty() {
+            String::new()
+        } else {
+            format!(", {}", format_arguments.join(", "))
+        };
+
+        prelude.push(self.statement(
+            operation,
+            format!(
+                "format({}, sizeof({}), {}{});",
+                result_name, result_name, format_literal, arguments
+            ),
+        ));
+
+        Ok(PawnExpression {
+            value: result_name,
+            data_type: IrType::String,
+            prelude,
+        })
+    }
+
+    /// Объединяет два или более String через штатный Pawn format().
+    fn resolve_append_string(
+        &mut self,
+        operation: &IrOperation,
+        output_type: IrType,
+    ) -> Result<PawnExpression, Diagnostic> {
+        if output_type != IrType::String {
+            return Err(self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_INVALID_APPEND_OUTPUT",
+                "Append должен возвращать String",
+            ));
+        }
+
+        validate_append_string_operation(operation)?;
+        let (values, mut prelude) = self.resolve_all_inputs(operation)?;
+
+        if values.len() < 2 || values.len() != operation.data_inputs.len() {
+            return Err(self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_INVALID_APPEND_INPUT_COUNT",
+                "Append требует минимум два корректных входных значения",
+            ));
+        }
+
+        let template = "%s".repeat(values.len());
+        let template_literal = format_pawn_literal(IrType::String, &template)
+            .map_err(|diagnostic| {
+                diagnostic.with_graph_context(
+                    self.graph_id.clone(),
+                    Some(operation.source_node_id.clone()),
+                )
+            })?;
+        let result_name = self.allocate_temp_name();
+        let declaration = self.temporary_declaration(operation, &result_name, IrType::String)?;
+        prelude.push(self.statement(operation, declaration));
+        prelude.push(self.statement(
+            operation,
+            format!(
+                "format({}, sizeof({}), {}, {});",
+                result_name,
+                result_name,
+                template_literal,
+                values.join(", ")
+            ),
+        ));
+
+        Ok(PawnExpression {
+            value: result_name,
+            data_type: IrType::String,
+            prelude,
+        })
     }
 
     fn resolve_named_input(
@@ -1648,7 +2119,9 @@ impl ComparisonOperation {
 
 #[cfg(test)]
 mod tests {
-    use super::PawnExpressionEmitter;
+    use super::{parse_format_pattern, FormatSegment, PawnExpressionEmitter};
+
+    use crate::visual::compiler::backend::PawnSourceGenerator;
 
     use crate::visual::compiler::ir::{IrExpressionKind, IrExpressionOperand, IrOpcode};
 
@@ -2192,4 +2665,112 @@ mod tests {
             "User Function Call должен передавать массив как ref/out"
         );
     }
+
+    #[test]
+    fn format_string_parser_handles_named_indexed_escaped_and_specified_arguments() {
+        let segments = parse_format_pattern(
+            "Player {{name}}: {PlayerName}, score {0:N0}, time {1:hh:mm}"
+        )
+        .expect("Format String должен разбираться");
+
+        assert!(segments.contains(&FormatSegment::Literal("Player {name}: ".to_string())));
+        assert!(segments.contains(&FormatSegment::Placeholder {
+            key: "PlayerName".to_string(),
+            specifier: String::new()
+        }));
+        assert!(segments.contains(&FormatSegment::Placeholder {
+            key: "0".to_string(),
+            specifier: "n0".to_string()
+        }));
+        assert!(segments.contains(&FormatSegment::Placeholder {
+            key: "1".to_string(),
+            specifier: "hh:mm".to_string()
+        }));
+    }
+
+    #[test]
+    fn format_string_rejects_malformed_placeholders_and_unescaped_closing_braces() {
+        assert!(parse_format_pattern("Health {PlayerName").is_err());
+        assert!(parse_format_pattern("Health }").is_err());
+        assert!(parse_format_pattern("Value {bad-key}").is_err());
+    }
+
+    #[test]
+    fn pawn_codegen_emits_format_string_and_append_nodes() {
+        let mut project: serde_json::Value =
+            serde_json::from_str(FIXTURE).expect("Fixture должен быть корректным JSON");
+
+        project["eventGraph"]["nodes"]
+            .as_array_mut()
+            .expect("Event Graph должен содержать nodes")
+            .extend([
+                serde_json::json!({
+                    "id": "format_string_test",
+                    "kind": "format_string",
+                    "title": "Format String",
+                    "x": 1800,
+                    "y": 120,
+                    "pins": [
+                        {"id":"format_test_pattern","name":"Format","type":"string","direction":"input"},
+                        {"id":"format_test_score","name":"Arg0","type":"wildcard","direction":"input","dynamic":true},
+                        {"id":"format_test_result","name":"Result","type":"string","direction":"output"}
+                    ],
+                    "pinValues": {"format_test_pattern":"Score: {0:N0}"}
+                }),
+                serde_json::json!({
+                    "id": "append_string_test",
+                    "kind": "append_string",
+                    "title": "Append",
+                    "x": 1800,
+                    "y": 280,
+                    "pins": [
+                        {"id":"append_test_a","name":"A","type":"string","direction":"input"},
+                        {"id":"append_test_b","name":"B","type":"string","direction":"input"},
+                        {"id":"append_test_result","name":"Result","type":"string","direction":"output"}
+                    ],
+                    "pinValues": {
+                        "append_test_a":"Appended: ",
+                        "append_test_b":"ready"
+                    }
+                })
+            ]);
+
+        project["eventGraph"]["connections"]
+            .as_array_mut()
+            .expect("Event Graph должен содержать connections")
+            .extend([
+                serde_json::json!({
+                    "id":"score_to_format_test",
+                    "fromNode":"score_get",
+                    "fromPin":"get_score_value",
+                    "toNode":"format_string_test",
+                    "toPin":"format_test_score"
+                }),
+                serde_json::json!({
+                    "id":"format_to_print_test",
+                    "fromNode":"format_string_test",
+                    "fromPin":"format_test_result",
+                    "toNode":"print_1",
+                    "toPin":"print_1_text"
+                }),
+                serde_json::json!({
+                    "id":"append_to_print_test",
+                    "fromNode":"append_string_test",
+                    "fromPin":"append_test_result",
+                    "toNode":"print_2",
+                    "toPin":"print_2_text"
+                })
+            ]);
+
+        let json = serde_json::to_string(&project)
+            .expect("Тестовый Visual Project должен сериализоваться");
+        let lowered = lower_visual_project_json(&json)
+            .expect("Format String и Append должны проходить IR Lowering");
+        let generated = PawnSourceGenerator::generate(&lowered.ir, &lowered.source_map)
+            .expect("Rust Pawn Backend должен генерировать Format String и Append");
+
+        assert!(generated.code.contains("Score: %d"));
+        assert!(generated.code.contains("%s%s"));
+    }
+
 }

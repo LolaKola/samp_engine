@@ -151,9 +151,13 @@ fn validate_visual_graph_pin(
 
     let pin_type = visual_graph_string_field(pin, "type", context, 32, false)?;
 
+    if pin_type == "wildcard" && !context.contains(".nodes[") {
+        return Err(format!("Wildcard запрещён в сигнатурах и переменных: {context}"));
+    }
+
     if !matches!(
         pin_type,
-        "exec" | "boolean" | "integer" | "float" | "string" | "vector" | "vector2d"
+        "exec" | "boolean" | "integer" | "float" | "string" | "vector" | "vector2d" | "wildcard"
     ) {
         return Err(format!("Неизвестный тип пина: {context}"));
     }
@@ -256,7 +260,7 @@ fn validate_visual_graph_graph(
         let id =
             visual_graph_string_field(node, "id", &node_context, MAX_VISUAL_GRAPH_ID_BYTES, false)?;
 
-        visual_graph_string_field(&node, "kind", &node_context, 128, false)?;
+        let node_kind = visual_graph_string_field(&node, "kind", &node_context, 128, false)?;
         visual_graph_string_field(&node, "title", &node_context, 256, false)?;
 
         visual_graph_optional_string_field(
@@ -301,6 +305,14 @@ fn validate_visual_graph_graph(
         for (pin_number, pin) in pins.iter().enumerate() {
             let pin_context = format!("{node_context}.pins[{pin_number}]");
             let (pin_id, pin_type, direction) = validate_visual_graph_pin(pin, &pin_context)?;
+
+            if pin_type == "wildcard"
+                && (node_kind != "format_string" || direction != "input")
+            {
+                return Err(format!(
+                    "Wildcard разрешён только на входных аргументах Format String: {pin_context}"
+                ));
+            }
 
             if pin_index.insert(pin_id, (pin_type, direction)).is_some() {
                 return Err(format!("Повторяющийся ID пина: {pin_context}"));
@@ -436,9 +448,17 @@ fn validate_visual_graph_graph(
             ));
         }
 
-        if source.0 != target.0 {
+        let wildcard_input = target.0 == "wildcard" && source.0 != "exec";
+
+        if source.0 != target.0 && !wildcard_input {
             return Err(format!(
                 "Типы пинов связи не совпадают: {connection_context}"
+            ));
+        }
+
+        if source.0 == "wildcard" {
+            return Err(format!(
+                "Wildcard не может быть источником данных: {connection_context}"
             ));
         }
 

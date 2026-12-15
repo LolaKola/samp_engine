@@ -43,6 +43,7 @@ fn default_data_pin_value(pin_type: PinType) -> Option<&'static str> {
         PinType::String => Some(""),
         PinType::Vector => Some("0.0, 0.0, 0.0"),
         PinType::Vector2d => Some("0.0, 0.0"),
+        PinType::Wildcard => Some(""),
         PinType::Exec => None,
     }
 }
@@ -61,6 +62,7 @@ fn default_data_pin_value(pin_type: PinType) -> Option<&'static str> {
 fn lower_data_inputs(
     node: &crate::visual::model::VisualNode,
     connections: &[crate::visual::model::VisualConnection],
+    lowered_pins: &[IrPin],
 ) -> Vec<IrDataInput> {
     use crate::visual::model::{PinDirection, PinType};
 
@@ -89,9 +91,15 @@ fn lower_data_inputs(
                 })
                 .unwrap_or(IrDataInputSource::Unbound);
 
+            let data_type = lowered_pins
+                .iter()
+                .find(|lowered_pin| lowered_pin.id == pin.id)
+                .map(|lowered_pin| lowered_pin.data_type)
+                .unwrap_or_else(|| IrType::from(pin.pin_type));
+
             IrDataInput {
                 target_pin_id: pin.id.clone(),
-                data_type: IrType::from(pin.pin_type),
+                data_type,
                 source,
             }
         })
@@ -417,15 +425,49 @@ fn lower_graph(
             },
         );
 
+        let lowered_pins = node
+            .pins
+            .iter()
+            .map(|pin| {
+                let mut lowered = lower_pin(pin);
+
+                if pin.pin_type == PinType::Wildcard {
+                    // Wildcard получает тип подключённого Output до проверки IR.
+                    // Неподключённый параметр остаётся String literal.
+                    let source_type = connections
+                        .iter()
+                        .find(|connection| {
+                            connection.to_node == node.id && connection.to_pin == pin.id
+                        })
+                        .and_then(|connection| {
+                            node_index
+                                .get(connection.from_node.as_str())
+                                .and_then(|source_node| {
+                                    source_node
+                                        .pins
+                                        .iter()
+                                        .find(|source_pin| source_pin.id == connection.from_pin)
+                                })
+                        })
+                        .map(|source_pin| IrType::from(source_pin.pin_type))
+                        .unwrap_or(IrType::String);
+
+                    lowered.data_type = source_type;
+                }
+
+                lowered
+            })
+            .collect::<Vec<_>>();
+
         operations.push(IrOperation {
             id: operation_id,
             source_node_id: node.id.clone(),
             opcode: IrOpcode::from_visual_node(node),
             title: node.title.clone(),
 
-            pins: node.pins.iter().map(lower_pin).collect(),
+            pins: lowered_pins.clone(),
 
-            data_inputs: lower_data_inputs(node, connections),
+            data_inputs: lower_data_inputs(node, connections, &lowered_pins),
 
             pin_values: node.pin_values.clone(),
 
@@ -473,7 +515,9 @@ fn lower_graph(
             .find(|pin| pin.id == connection.to_pin)
             .ok_or_else(|| format!("IR Lowering: не найден целевой пин {}", connection.to_pin))?;
 
-        if source_pin.pin_type != target_pin.pin_type {
+        if source_pin.pin_type != target_pin.pin_type
+            && target_pin.pin_type != PinType::Wildcard
+        {
             return Err(format!(
                 "IR Lowering: несовместимые типы соединения {}",
                 connection.id
@@ -1008,7 +1052,8 @@ mod tests {
             pin_values: Default::default(),
         };
 
-        let inputs = lower_data_inputs(&node, &[]);
+        let lowered_pins = node.pins.iter().map(lower_pin).collect::<Vec<_>>();
+        let inputs = lower_data_inputs(&node, &[], &lowered_pins);
 
         assert_eq!(
             inputs.len(),

@@ -133,7 +133,7 @@ export function getInsertableNodeKinds(
     !targetPin ||
     sourcePin.direction !== 'output' ||
     targetPin.direction !== 'input' ||
-    sourcePin.type !== targetPin.type
+    !canConnect(sourcePin.type, targetPin.type)
   ) {
     return [];
   }
@@ -147,13 +147,13 @@ export function getInsertableNodeKinds(
       const hasInput = pins.some(
         (pin) =>
           pin.direction === 'input' &&
-          pin.type === connectionType
+          canConnect(connectionType, pin.type)
       );
 
       const hasOutput = pins.some(
         (pin) =>
           pin.direction === 'output' &&
-          pin.type === connectionType
+          canConnect(pin.type, connectionType)
       );
 
       return hasInput && hasOutput;
@@ -231,7 +231,7 @@ export function insertNodeIntoConnection(
     !targetPin ||
     sourcePin.direction !== 'output' ||
     targetPin.direction !== 'input' ||
-    sourcePin.type !== targetPin.type
+    !canConnect(sourcePin.type, targetPin.type)
   ) {
     return null;
   }

@@ -135,6 +135,14 @@ pub fn validate_backend_input(
                     ),
                 )),
 
+                IrOpcode::Custom { kind } if kind == "format_string" => {
+                    expressions::validate_format_string_operation(operation).err()
+                }
+
+                IrOpcode::Custom { kind } if kind == "append_string" => {
+                    expressions::validate_append_string_operation(operation).err()
+                }
+
                 IrOpcode::Custom { kind } => Some(backend_diagnostic(
                     "VISUAL_BACKEND_UNSUPPORTED_OPERATION",
                     format!(

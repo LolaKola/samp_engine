@@ -342,7 +342,8 @@
       'Players',
       'Debug',
       'Flow',
-      'Math'
+      'Math',
+      'String'
     ];
 
     return [...map.values()].sort((left, right) => {
