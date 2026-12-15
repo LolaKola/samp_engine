@@ -450,7 +450,16 @@ export function syncVariableNodesInGraph(
   const nodes = graph.nodes.map((node) => {
     if (
       node.varId !== variable.id ||
-      !['var_get', 'var_set', 'array_add', 'array_remove_at', 'array_clear'].includes(node.kind)
+      ![
+        'var_get',
+        'var_set',
+        'array_add',
+        'array_remove_at',
+        'array_clear',
+        'array_length',
+        'array_is_valid_index',
+        'array_contains'
+      ].includes(node.kind)
     ) {
       return node;
     }
@@ -460,8 +469,23 @@ export function syncVariableNodesInGraph(
         ? 'output'
         : 'input';
 
-    if (node.kind === 'array_remove_at' || node.kind === 'array_clear') {
+    if (
+      node.kind === 'array_remove_at' ||
+      node.kind === 'array_clear' ||
+      node.kind === 'array_length' ||
+      node.kind === 'array_is_valid_index'
+    ) {
       return { ...node, subtitle: variable.name };
+    }
+
+    if (node.kind === 'array_contains') {
+      const pins = node.pins.map((pin) =>
+        pin.direction === 'input' && pin.name === 'Value'
+          ? { ...pin, type: dataType }
+          : pin
+      );
+
+      return { ...node, subtitle: variable.name, pins };
     }
 
     const pinIndex = node.pins.findIndex(

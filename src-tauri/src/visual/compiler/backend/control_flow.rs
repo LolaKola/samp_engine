@@ -322,7 +322,10 @@ impl PawnControlFlowEmitter {
             | IrOpcode::Entry
             | IrOpcode::Branch
             | IrOpcode::Sequence
-            | IrOpcode::Return => Ok(()),
+            | IrOpcode::Return
+            | IrOpcode::ArrayLength
+            | IrOpcode::ArrayIsValidIndex
+            | IrOpcode::ArrayContains => Ok(()),
 
             IrOpcode::Print => {
                 let expression = self.resolve_named_input(operation, "Text")?;

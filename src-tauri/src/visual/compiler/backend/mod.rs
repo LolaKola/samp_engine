@@ -104,6 +104,20 @@ fn validate_array_operation(
         IrOpcode::ArrayClear => {
             layout.emit_clear(&variable.name)?;
         }
+        IrOpcode::ArrayLength => {
+            layout.emit_length_expression(&variable.name)?;
+        }
+        IrOpcode::ArrayIsValidIndex => {
+            layout.emit_is_valid_index(&variable.name, "array_index")?;
+        }
+        IrOpcode::ArrayContains => {
+            layout.emit_contains(
+                &variable.name,
+                "array_value",
+                "__se_array_search",
+                "__se_array_contains",
+            )?;
+        }
         _ => {}
     }
 
@@ -180,9 +194,12 @@ pub fn validate_backend_input(
 
                 IrOpcode::FunctionCall { symbol, .. } => validate_pawn_identifier(symbol).err(),
 
-                IrOpcode::ArrayAdd | IrOpcode::ArrayRemoveAt | IrOpcode::ArrayClear => {
-                    validate_array_operation(ir, operation).err()
-                }
+                IrOpcode::ArrayAdd
+                | IrOpcode::ArrayRemoveAt
+                | IrOpcode::ArrayClear
+                | IrOpcode::ArrayLength
+                | IrOpcode::ArrayIsValidIndex
+                | IrOpcode::ArrayContains => validate_array_operation(ir, operation).err(),
 
                 IrOpcode::Delay => Some(backend_diagnostic(
                     "VISUAL_BACKEND_UNSUPPORTED_OPERATION",

@@ -7,7 +7,7 @@ use super::super::ir::{
 };
 
 use super::{
-    backend_diagnostic, format_pawn_literal, validate_pawn_identifier, PawnType,
+    backend_diagnostic, format_pawn_literal, validate_pawn_identifier, PawnArrayLayout, PawnType,
     PAWN_STRING_CAPACITY,
 };
 
@@ -754,6 +754,121 @@ impl PawnExpressionEmitter {
         }
     }
 
+    /// Разрешает чистые Blueprint Array expressions через общий bounded-array ABI.
+    ///
+    /// Все вычисления используют logical count, а не физическую Capacity.
+    /// Contains создаёт prelude-инструкции, которые SourceMap привязывает к исходному узлу.
+    fn resolve_array_expression(
+        &mut self,
+        operation: &IrOperation,
+        opcode: &IrOpcode,
+        output_type: IrType,
+    ) -> Result<PawnExpression, Diagnostic> {
+        let variable_id = operation.variable_id.as_deref().ok_or_else(|| {
+            self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_ARRAY_VARIABLE_MISSING",
+                "Array expression не содержит Variable ID",
+            )
+        })?;
+
+        let variable = self.variables.get(variable_id).cloned().ok_or_else(|| {
+            self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_ARRAY_VARIABLE_NOT_FOUND",
+                format!("Array Variable '{}' не найдена", variable_id),
+            )
+        })?;
+
+        let capacity = variable.array_capacity.ok_or_else(|| {
+            self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_ARRAY_VARIABLE_REQUIRED",
+                format!("Переменная '{}' не является bounded Array", variable.name),
+            )
+        })?;
+
+        let layout = PawnArrayLayout::new(variable.data_type, capacity).map_err(|diagnostic| {
+            diagnostic.with_graph_context(
+                self.graph_id.clone(),
+                Some(operation.source_node_id.clone()),
+            )
+        })?;
+
+        match opcode {
+            IrOpcode::ArrayLength => {
+                if output_type != IrType::Integer {
+                    return Err(self.operation_diagnostic(
+                        operation,
+                        "VISUAL_BACKEND_ARRAY_LENGTH_OUTPUT_TYPE",
+                        "Array Length должен возвращать Integer",
+                    ));
+                }
+
+                Ok(PawnExpression {
+                    value: layout.emit_length_expression(&variable.name)?,
+                    data_type: IrType::Integer,
+                    prelude: Vec::new(),
+                })
+            }
+            IrOpcode::ArrayIsValidIndex => {
+                if output_type != IrType::Boolean {
+                    return Err(self.operation_diagnostic(
+                        operation,
+                        "VISUAL_BACKEND_ARRAY_INDEX_OUTPUT_TYPE",
+                        "Array Is Valid Index должен возвращать Boolean",
+                    ));
+                }
+
+                let index = self.resolve_named_input(operation, "Index")?;
+                let mut prelude = index.prelude;
+                let value = layout.emit_is_valid_index(&variable.name, &index.value)?;
+
+                Ok(PawnExpression {
+                    value,
+                    data_type: IrType::Boolean,
+                    prelude: std::mem::take(&mut prelude),
+                })
+            }
+            IrOpcode::ArrayContains => {
+                if output_type != IrType::Boolean {
+                    return Err(self.operation_diagnostic(
+                        operation,
+                        "VISUAL_BACKEND_ARRAY_CONTAINS_OUTPUT_TYPE",
+                        "Array Contains должен возвращать Boolean",
+                    ));
+                }
+
+                let item = self.resolve_named_input(operation, "Value")?;
+                let mut prelude = item.prelude;
+                let result = format!("__se_array_contains_{}", operation.id.ordinal);
+                let index = format!("__se_array_search_{}", operation.id.ordinal);
+                let code = layout.emit_contains(
+                    &variable.name,
+                    &item.value,
+                    &index,
+                    &result,
+                )?;
+
+                prelude.push(PawnExpressionStatement {
+                    code,
+                    operation_id: operation.id.clone(),
+                });
+
+                Ok(PawnExpression {
+                    value: result,
+                    data_type: IrType::Boolean,
+                    prelude,
+                })
+            }
+            _ => Err(self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_INVALID_ARRAY_EXPRESSION",
+                "Передана неподдерживаемая чистая Array Operation",
+            )),
+        }
+    }
+
     fn resolve_operation(
         &mut self,
         operation: &IrOperation,
@@ -762,6 +877,10 @@ impl PawnExpressionEmitter {
         output_type: IrType,
     ) -> Result<PawnExpression, Diagnostic> {
         match opcode {
+            IrOpcode::ArrayLength | IrOpcode::ArrayIsValidIndex | IrOpcode::ArrayContains => {
+                self.resolve_array_expression(operation, opcode, output_type)
+            }
+
             IrOpcode::Arithmetic(arithmetic) => {
                 self.resolve_binary(operation, output_type, arithmetic.operator(), false)
             }

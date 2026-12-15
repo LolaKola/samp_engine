@@ -287,8 +287,17 @@
           <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'clear')}>
             Clear
           </button>
+          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'length')}>
+            Length
+          </button>
+          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'is_valid_index')}>
+            Is Valid Index
+          </button>
+          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'contains')}>
+            Contains
+          </button>
           {#if !['boolean', 'integer', 'float', 'string'].includes(selectedVar.type)}
-            <div class="hint">Add пока доступен только для Boolean, Integer, Float и String.</div>
+            <div class="hint">Add и Contains поддерживают Boolean, Integer, Float и String. Остальные операции работают с составными типами.</div>
           {/if}
         </div>
       {/if}

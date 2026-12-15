@@ -65,7 +65,13 @@ export function addLocalVariable(fnId: string, name: string, type: PinType) {
  */
 export function addArrayOperation(
   variableId: string,
-  operation: 'add' | 'remove_at' | 'clear',
+  operation:
+    | 'add'
+    | 'remove_at'
+    | 'clear'
+    | 'length'
+    | 'is_valid_index'
+    | 'contains',
   x?: number,
   y?: number
 ): string | null {
@@ -85,38 +91,60 @@ export function addArrayOperation(
     return null;
   }
 
-  // Scalar/String Add доступен сразу; составные типы подключим
-  // после введения typed component-value ABI для Array inputs.
+  // Add и Contains используют scalar/string ABI. Составные значения
+  // пока доступны для Length, Is Valid Index, Remove At и Clear.
   if (
-    operation === 'add' &&
+    (operation === 'add' || operation === 'contains') &&
     !['boolean', 'integer', 'float', 'string'].includes(variable.type)
   ) {
     return null;
   }
 
-  const kind =
-    operation === 'add'
-      ? 'array_add'
-      : operation === 'remove_at'
-        ? 'array_remove_at'
-        : 'array_clear';
+  const kindByOperation = {
+    add: 'array_add',
+    remove_at: 'array_remove_at',
+    clear: 'array_clear',
+    length: 'array_length',
+    is_valid_index: 'array_is_valid_index',
+    contains: 'array_contains'
+  } as const;
 
-  const title =
-    operation === 'add'
-      ? 'Add'
-      : operation === 'remove_at'
-        ? 'Remove At'
-        : 'Clear';
+  const titleByOperation = {
+    add: 'Add',
+    remove_at: 'Remove At',
+    clear: 'Clear',
+    length: 'Length',
+    is_valid_index: 'Is Valid Index',
+    contains: 'Contains'
+  } as const;
 
-  const pins = [
-    makeExecPin('input', 'In'),
-    ...(operation === 'add'
-      ? [makeDataPin('input', variable.type, 'Item')]
-      : operation === 'remove_at'
-        ? [makeDataPin('input', 'integer', 'Index')]
-        : []),
-    makeExecPin('output', 'Then')
-  ];
+  const kind = kindByOperation[operation];
+  const title = titleByOperation[operation];
+  const pure = operation === 'length'
+    || operation === 'is_valid_index'
+    || operation === 'contains';
+
+  const pins = pure
+    ? operation === 'length'
+      ? [makeDataPin('output', 'integer', 'Length')]
+      : operation === 'is_valid_index'
+        ? [
+            makeDataPin('input', 'integer', 'Index'),
+            makeDataPin('output', 'boolean', 'Valid')
+          ]
+        : [
+            makeDataPin('input', variable.type, 'Value'),
+            makeDataPin('output', 'boolean', 'Contains')
+          ]
+    : [
+        makeExecPin('input', 'In'),
+        ...(operation === 'add'
+          ? [makeDataPin('input', variable.type, 'Item')]
+          : operation === 'remove_at'
+            ? [makeDataPin('input', 'integer', 'Index')]
+            : []),
+        makeExecPin('output', 'Then')
+      ];
 
   // Сначала разрешаем активный граф и проверяем его существование.
   // Только после этого вычисляем свободную позицию для нового узла.

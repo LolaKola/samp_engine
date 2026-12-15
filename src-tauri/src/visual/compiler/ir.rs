@@ -133,6 +133,12 @@ pub enum IrOpcode {
     ArrayRemoveAt,
     /// Сбрасывает runtime length без очистки физического хранилища.
     ArrayClear,
+    /// Возвращает текущую логическую длину bounded Array.
+    ArrayLength,
+    /// Проверяет индекс относительно текущей логической длины.
+    ArrayIsValidIndex,
+    /// Ищет scalar/string значение в логической части массива.
+    ArrayContains,
 
     Arithmetic(ArithmeticOperation),
     Compare(ComparisonOperation),
@@ -204,6 +210,9 @@ impl IrOpcode {
             "array_add" => Self::ArrayAdd,
             "array_remove_at" => Self::ArrayRemoveAt,
             "array_clear" => Self::ArrayClear,
+            "array_length" => Self::ArrayLength,
+            "array_is_valid_index" => Self::ArrayIsValidIndex,
+            "array_contains" => Self::ArrayContains,
 
             // -----------------------------------------------------------------
             // INTEGER / FLOAT ARITHMETIC
