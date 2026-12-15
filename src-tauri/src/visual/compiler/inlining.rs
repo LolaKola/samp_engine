@@ -34,6 +34,8 @@ pub struct FunctionInliningConfig {
     pub max_total_inlined_expressions: usize,
     /// Общий максимум добавленных Data Edges на один проект.
     pub max_total_inlined_data_edges: usize,
+    /// Общий максимум Exec Edges, добавленных при встраивании CFG.
+    pub max_total_inlined_execution_edges: usize,
 }
 
 impl Default for FunctionInliningConfig {
@@ -47,6 +49,7 @@ impl Default for FunctionInliningConfig {
             max_total_inlined_operations: 2_048,
             max_total_inlined_expressions: 8_192,
             max_total_inlined_data_edges: 16_384,
+            max_total_inlined_execution_edges: 16_384,
         }
     }
 }
@@ -137,6 +140,8 @@ pub struct FunctionInliningReport {
     pub max_total_inlined_expressions: usize,
     #[serde(default)]
     pub max_total_inlined_data_edges: usize,
+    #[serde(default)]
+    pub max_total_inlined_execution_edges: usize,
     /// Хотя бы один call site пропущен из-за общего лимита роста IR.
     #[serde(default)]
     pub growth_budget_exhausted: bool,
@@ -170,6 +175,9 @@ pub struct FunctionInliningReport {
     /// Количество перенесённых Data Edges.
     #[serde(default)]
     pub inlined_data_edges: usize,
+    /// Количество перенесённых Execution Edges из клонированных Branch Nodes.
+    #[serde(default)]
+    pub inlined_execution_edges: usize,
     /// Количество перенаправленных входящих Exec predecessors.
     #[serde(default)]
     pub rewired_exec_predecessors: usize,
@@ -193,6 +201,7 @@ fn is_inline_opcode(opcode: &IrOpcode) -> bool {
         opcode,
         IrOpcode::Entry
             | IrOpcode::Return
+            | IrOpcode::Branch
             | IrOpcode::Arithmetic(_)
             | IrOpcode::Compare(_)
             | IrOpcode::Logic(_)
@@ -205,6 +214,7 @@ fn has_linear_cfg(graph: &IrGraph, budget: &mut usize) -> Result<(), &'static st
     if graph.control_flow.entry_blocks.len() != 1 {
         return Err("CFG должен иметь ровно одну точку входа");
     }
+
     let blocks = graph.control_flow.blocks.iter()
         .map(|block| (block.id.clone(), block))
         .collect::<BTreeMap<_, _>>();
@@ -220,6 +230,7 @@ fn has_linear_cfg(graph: &IrGraph, budget: &mut usize) -> Result<(), &'static st
     if operations.len() != graph.operations.len() {
         return Err("Function Graph содержит повторяющиеся source node IDs");
     }
+
     for block in blocks.values() {
         *budget = budget.saturating_sub(1);
         if *budget == 0 { return Err("исчерпан бюджет анализа CFG"); }
@@ -252,45 +263,226 @@ fn has_linear_cfg(graph: &IrGraph, budget: &mut usize) -> Result<(), &'static st
         graph_id: graph.id.clone(),
         node_id: returns[0].source_node_id.clone(),
     };
-    let entry_block = blocks.get(entry_id).ok_or("Entry block отсутствует")?;
-    let return_block = blocks.get(&return_id).ok_or("Return block отсутствует")?;
-    match &entry_block.terminator {
-        IrTerminator::Jump { target } if target.block_id == return_id => {}
-        _ => return Err("Pure Function должна иметь прямой Exec-путь Entry -> Return"),
+    if !blocks.contains_key(&return_id) {
+        return Err("Return block отсутствует");
     }
-    if !matches!(&return_block.terminator, IrTerminator::Return) {
+    if !matches!(
+        &blocks.get(&return_id).ok_or("Return block отсутствует")?.terminator,
+        IrTerminator::Return
+    ) {
         return Err("Return operation должен иметь Return terminator");
     }
 
-    // Остальные разрешённые узлы являются чистыми Data Nodes и не участвуют
-    // в Exec path. Они остаются Exit blocks, но клонируются как полноценные операции.
+    let mut execution_nodes = BTreeSet::<IrBlockId>::new();
+    let mut successors = BTreeMap::<IrBlockId, Vec<IrBlockId>>::new();
+
     for operation in &graph.operations {
-        if operation.source_node_id == entries[0].source_node_id
-            || operation.source_node_id == returns[0].source_node_id
-        {
-            continue;
-        }
         *budget = budget.saturating_sub(1);
         if *budget == 0 { return Err("исчерпан бюджет анализа CFG"); }
-        if operation.pins.iter().any(|pin| pin.data_type == IrType::Execution) {
-            return Err("Pure data node содержит Exec Pins");
-        }
-        let block = blocks.get(&IrBlockId {
+
+        let block_id = IrBlockId {
             graph_id: graph.id.clone(),
             node_id: operation.source_node_id.clone(),
-        }).ok_or("Data node не имеет CFG block")?;
-        if !matches!(&block.terminator, IrTerminator::Exit) {
-            return Err("Pure data node должен иметь Exit terminator");
+        };
+        let block = blocks.get(&block_id)
+            .ok_or("Operation не имеет Basic Block")?;
+        let outgoing = graph.edges.iter()
+            .filter(|edge| {
+                edge.kind == IrEdgeKind::Execution
+                    && edge.from_node == operation.source_node_id
+            })
+            .collect::<Vec<_>>();
+
+        let block_successors = match (&operation.opcode, &block.terminator) {
+            (IrOpcode::Entry, IrTerminator::Jump { target }) => {
+                let exec_outputs = operation.pins.iter().filter(|pin| {
+                    pin.direction == IrPinDirection::Output && pin.data_type == IrType::Execution
+                }).count();
+                if exec_outputs != 1 || outgoing.len() != 1 {
+                    return Err("Entry должен иметь один Exec Output и один Exec Edge");
+                }
+                vec![target.block_id.clone()]
+            }
+            (
+                IrOpcode::Branch,
+                IrTerminator::Branch {
+                    condition,
+                    then_target: Some(then_target),
+                    else_target: Some(else_target),
+                },
+            ) => {
+                let exec_inputs = operation.pins.iter().filter(|pin| {
+                    pin.direction == IrPinDirection::Input && pin.data_type == IrType::Execution
+                }).count();
+                let exec_outputs = operation.pins.iter().filter(|pin| {
+                    pin.direction == IrPinDirection::Output && pin.data_type == IrType::Execution
+                }).count();
+                if exec_inputs != 1 || exec_outputs != 2 || outgoing.len() != 2 {
+                    return Err("Branch должен иметь один Exec Input и два Exec Outputs");
+                }
+
+                let condition_type = match condition {
+                    IrExpressionOperand::Literal { data_type, .. }
+                    | IrExpressionOperand::Unbound { data_type } => *data_type,
+                    IrExpressionOperand::Value(value_id) => graph.expressions.expressions.iter()
+                        .find(|expression| expression.id == *value_id)
+                        .map(|expression| expression.data_type)
+                        .ok_or("Branch Condition ссылается на отсутствующий Expression")?,
+                };
+                if condition_type != IrType::Boolean {
+                    return Err("Branch Condition должен иметь Boolean-тип");
+                }
+                if then_target.source_pin_id == else_target.source_pin_id {
+                    return Err("Branch должен использовать два разных Exec Output Pins");
+                }
+
+                vec![
+                    then_target.block_id.clone(),
+                    else_target.block_id.clone(),
+                ]
+            }
+            (IrOpcode::Return, IrTerminator::Return) => {
+                if !outgoing.is_empty()
+                    || operation.pins.iter().any(|pin| {
+                        pin.direction == IrPinDirection::Output && pin.data_type == IrType::Execution
+                    })
+                {
+                    return Err("Return не должен иметь Exec Outputs");
+                }
+                Vec::new()
+            }
+            (_, IrTerminator::Exit) => {
+                if !outgoing.is_empty()
+                    || operation.pins.iter().any(|pin| pin.data_type == IrType::Execution)
+                {
+                    return Err("Pure Data Node не должен иметь Exec Pins или Exec Edges");
+                }
+                Vec::new()
+            }
+            (IrOpcode::Branch, _) => {
+                return Err("Branch должен иметь оба target: true и false");
+            }
+            (IrOpcode::Sequence, _) | (_, IrTerminator::Sequence { .. }) => {
+                return Err("Sequence CFG пока не поддерживается Safe Function Inlining");
+            }
+            (_, IrTerminator::Dispatch { .. }) => {
+                return Err("Dispatch CFG пока не поддерживается Safe Function Inlining");
+            }
+            _ => {
+                return Err("CFG содержит неподдерживаемый execution opcode или terminator");
+            }
+        };
+
+        if matches!(&operation.opcode, IrOpcode::Entry | IrOpcode::Branch | IrOpcode::Return) {
+            execution_nodes.insert(block_id.clone());
+            successors.insert(block_id, block_successors);
         }
     }
 
-    if graph.edges.iter().any(|edge| {
-        edge.kind == IrEdgeKind::Execution
-            && !(edge.from_node == entries[0].source_node_id
-                && edge.to_node == returns[0].source_node_id)
-    }) {
-        return Err("Function Graph содержит дополнительный Exec flow");
+    if !execution_nodes.contains(entry_id) || !execution_nodes.contains(&return_id) {
+        return Err("Execution CFG не содержит Entry или Return");
     }
+
+    // Проверяем точное соответствие target node + source Exec pin реальному Edge.
+    for (source_block, targets) in &successors {
+        *budget = budget.saturating_sub(targets.len().max(1));
+        if *budget == 0 { return Err("исчерпан бюджет анализа CFG"); }
+        let source_operation = operations.get(source_block.node_id.as_str())
+            .ok_or("Execution block ссылается на отсутствующую Operation")?;
+        let source_edges = graph.edges.iter().filter(|edge| {
+            edge.kind == IrEdgeKind::Execution
+                && edge.from_node == source_operation.source_node_id
+        }).collect::<Vec<_>>();
+        let source_block_ir = blocks.get(source_block)
+            .ok_or("Execution source block отсутствует")?;
+        let target_pairs = match &source_block_ir.terminator {
+            IrTerminator::Jump { target } => vec![target],
+            IrTerminator::Branch { then_target, else_target, .. } => {
+                vec![
+                    then_target.as_ref().ok_or("Branch не содержит true target")?,
+                    else_target.as_ref().ok_or("Branch не содержит false target")?,
+                ]
+            }
+            _ => Vec::new(),
+        };
+        if source_edges.len() != targets.len() || target_pairs.len() != targets.len() {
+            return Err("CFG targets не соответствуют количеству Exec Edges");
+        }
+
+        for (target, target_pair) in targets.iter().zip(target_pairs.iter()) {
+            if target != &target_pair.block_id
+                || target.graph_id != graph.id
+                || !execution_nodes.contains(target)
+            {
+                return Err("Branch/Entry target должен вести на Branch или Return того же графа");
+            }
+            let target_block = blocks.get(target)
+                .ok_or("Execution target отсутствует в CFG")?;
+            let target_operation = operations.get(target.node_id.as_str())
+                .ok_or("Execution target operation отсутствует")?;
+            let has_matching_edge = source_edges.iter().any(|edge| {
+                edge.from_pin == target_pair.source_pin_id
+                    && edge.to_node == target.node_id
+            });
+            if !has_matching_edge || target_block.id.node_id != target_operation.source_node_id {
+                return Err("CFG target не соответствует Execution Edge");
+            }
+        }
+    }
+
+    // Все Branch Nodes и Return должны быть достижимы из единственного Entry.
+    let mut reachable = BTreeSet::<IrBlockId>::new();
+    let mut pending = vec![entry_id.clone()];
+    while let Some(block_id) = pending.pop() {
+        *budget = budget.saturating_sub(1);
+        if *budget == 0 { return Err("исчерпан бюджет анализа CFG"); }
+        if !reachable.insert(block_id.clone()) {
+            continue;
+        }
+        if let Some(targets) = successors.get(&block_id) {
+            pending.extend(targets.iter().cloned());
+        }
+    }
+    if reachable != execution_nodes {
+        return Err("Execution CFG содержит недостижимый Branch или Return");
+    }
+
+    // В первой версии branching inlining поддерживается только для DAG CFG.
+    // Это гарантирует завершение каждого поддерживаемого execution path.
+    let mut indegree = execution_nodes.iter()
+        .cloned()
+        .map(|block| (block, 0usize))
+        .collect::<BTreeMap<_, _>>();
+    for targets in successors.values() {
+        for target in targets {
+            let degree = indegree.get_mut(target)
+                .ok_or("CFG target отсутствует в indegree map")?;
+            *degree = degree.saturating_add(1);
+        }
+    }
+    let mut ready = indegree.iter()
+        .filter_map(|(block, degree)| (*degree == 0).then_some(block.clone()))
+        .collect::<Vec<_>>();
+    let mut visited_count = 0usize;
+    while let Some(block) = ready.pop() {
+        *budget = budget.saturating_sub(1);
+        if *budget == 0 { return Err("исчерпан бюджет анализа CFG"); }
+        visited_count = visited_count.saturating_add(1);
+        if let Some(targets) = successors.get(&block) {
+            for target in targets {
+                let degree = indegree.get_mut(target)
+                    .ok_or("CFG target отсутствует в indegree map")?;
+                *degree = degree.saturating_sub(1);
+                if *degree == 0 {
+                    ready.push(target.clone());
+                }
+            }
+        }
+    }
+    if visited_count != execution_nodes.len() {
+        return Err("циклический Exec CFG пока не поддерживается Safe Function Inlining");
+    }
+
     Ok(())
 }
 
@@ -1030,6 +1222,7 @@ pub struct FunctionInliningApplyReport {
     pub cloned_operations: usize,
     pub cloned_expressions: usize,
     pub cloned_data_edges: usize,
+    pub cloned_execution_edges: usize,
     pub rewired_exec_predecessors: usize,
     pub rewired_data_consumers: usize,
 }
@@ -1253,17 +1446,102 @@ pub fn apply_function_inline_clone(
     let body_operations = clone.operations.iter()
         .filter(|operation| !matches!(&operation.opcode, IrOpcode::Entry | IrOpcode::Return))
         .cloned().collect::<Vec<_>>();
-    let body_ids = body_operations.iter().map(|operation| operation.id.clone()).collect::<BTreeSet<_>>();
-    let body_blocks = clone.blocks.iter()
+    let body_ids = body_operations.iter()
+        .map(|operation| operation.id.clone())
+        .collect::<BTreeSet<_>>();
+    let mut body_blocks = clone.blocks.iter()
         .filter(|block| body_ids.contains(&block.operation_id))
         .cloned().collect::<Vec<_>>();
-    if body_blocks.len() != body_operations.len()
-        || body_blocks.iter().any(|block| !matches!(&block.terminator, IrTerminator::Exit))
-        || body_operations.iter().any(|operation| {
-            operation.pins.iter().any(|pin| pin.data_type == IrType::Execution)
-        })
+    if body_blocks.len() != body_operations.len() {
+        return Err("Каждая cloned Operation должна иметь ровно один CFG block".to_string());
+    }
+
+    for block in &body_blocks {
+        let operation = body_operations.iter()
+            .find(|operation| operation.id == block.operation_id)
+            .ok_or_else(|| "Cloned CFG block ссылается на неизвестную operation".to_string())?;
+        match (&operation.opcode, &block.terminator) {
+            (
+                IrOpcode::Branch,
+                IrTerminator::Branch {
+                    then_target: Some(_),
+                    else_target: Some(_),
+                    ..
+                },
+            ) => {
+                let exec_inputs = operation.pins.iter().filter(|pin| {
+                    pin.direction == IrPinDirection::Input && pin.data_type == IrType::Execution
+                }).count();
+                let exec_outputs = operation.pins.iter().filter(|pin| {
+                    pin.direction == IrPinDirection::Output && pin.data_type == IrType::Execution
+                }).count();
+                if exec_inputs != 1 || exec_outputs != 2 {
+                    return Err("Cloned Branch должен иметь один Exec Input и два Exec Outputs".to_string());
+                }
+            }
+            (IrOpcode::Branch, _) => {
+                return Err("Cloned Branch должен иметь оба target: true и false".to_string());
+            }
+            (_, IrTerminator::Exit) => {
+                if operation.pins.iter().any(|pin| pin.data_type == IrType::Execution) {
+                    return Err("Pure Data Node не должен иметь Exec Pins".to_string());
+                }
+            }
+            _ => {
+                return Err("Cloned body содержит неподдерживаемый execution block".to_string());
+            }
+        }
+    }
+
+    let entry_block = clone.blocks.iter()
+        .find(|block| block.id.node_id == entry_clone_id)
+        .ok_or_else(|| "Detached clone не содержит Entry block".to_string())?;
+    let entry_target = match &entry_block.terminator {
+        IrTerminator::Jump { target } => target,
+        _ => return Err("Detached Entry должен иметь единственный Jump target".to_string()),
+    };
+    let mut entry_exec_edges = clone.edges.iter().filter(|edge| {
+        edge.kind == IrEdgeKind::Execution && edge.from_node == entry_clone_id
+    });
+    let entry_exec_edge = entry_exec_edges.next()
+        .ok_or_else(|| "Detached Entry не имеет Execution Edge".to_string())?;
+    if entry_exec_edges.next().is_some()
+        || entry_exec_edge.to_node != entry_target.block_id.node_id
+        || entry_exec_edge.from_pin != entry_target.source_pin_id
     {
-        return Err("Встроенные Pure Data Nodes должны иметь Exit blocks без Exec Pins".to_string());
+        return Err("Detached Entry CFG target не соответствует единственному Exec Edge".to_string());
+    }
+
+    let cloned_return_block_id = clone.return_blocks.first()
+        .cloned()
+        .ok_or_else(|| "Detached clone не содержит Return block".to_string())?;
+    if cloned_return_block_id.node_id != return_clone_id {
+        return Err("Detached Return block не соответствует Return operation".to_string());
+    }
+
+    let (first_inline_node, first_inline_pin) =
+        if entry_exec_edge.to_node == return_clone_id {
+            (continuation_node.clone(), continuation_pin.clone())
+        } else {
+            if !body_operations.iter().any(|operation| {
+                operation.source_node_id == entry_exec_edge.to_node
+                    && matches!(&operation.opcode, IrOpcode::Branch)
+            }) {
+                return Err("Entry должен вести непосредственно на Branch или Return".to_string());
+            }
+            (entry_exec_edge.to_node.clone(), entry_exec_edge.to_pin.clone())
+        };
+    let first_inline_block_id = IrBlockId {
+        graph_id: clone.call_graph_id.clone(),
+        node_id: first_inline_node.clone(),
+    };
+
+    for block in &mut body_blocks {
+        redirect_cfg_target(
+            &mut block.terminator,
+            &cloned_return_block_id,
+            &continuation_block,
+        );
     }
 
     for operation in &body_operations {
@@ -1279,13 +1557,34 @@ pub fn apply_function_inline_clone(
     }
 
     let mut cloned_data_edges = Vec::new();
+    let mut cloned_execution_edges = Vec::new();
     for edge in &clone.edges {
         match edge.kind {
             IrEdgeKind::Execution => {
-                if edge.from_node == entry_clone_id && edge.to_node == return_clone_id {
+                if edge.from_node == entry_clone_id {
+                    // Entry -> first cloned block заменяется входящими связями caller.
+                    if edge.id != entry_exec_edge.id {
+                        return Err("Detached Entry содержит лишний Execution Edge".to_string());
+                    }
                     continue;
                 }
-                return Err("Detached clone содержит дополнительный Exec flow".to_string());
+                if edge.to_node == entry_clone_id || edge.from_node == return_clone_id {
+                    return Err("Detached clone содержит некорректный Exec Edge около Entry/Return".to_string());
+                }
+
+                let mut mapped = edge.clone();
+                if mapped.to_node == return_clone_id {
+                    mapped.to_node = continuation_node.clone();
+                    mapped.to_pin = continuation_pin.clone();
+                }
+                let source_is_branch = body_operations.iter().any(|operation| {
+                    operation.source_node_id == mapped.from_node
+                        && matches!(&operation.opcode, IrOpcode::Branch)
+                });
+                if !source_is_branch {
+                    return Err("Встроенные Execution Edges должны исходить из Branch Nodes".to_string());
+                }
+                cloned_execution_edges.push(mapped);
             }
             IrEdgeKind::Data => {
                 if edge.to_node == return_clone_id {
@@ -1314,7 +1613,7 @@ pub fn apply_function_inline_clone(
     for block in &mut caller_graph.control_flow.blocks {
         if block.id != call_block_id {
             exec_predecessors = exec_predecessors.saturating_add(
-                redirect_cfg_target(&mut block.terminator, &call_block_id, &continuation_block)
+                redirect_cfg_target(&mut block.terminator, &call_block_id, &first_inline_block_id)
             );
         }
     }
@@ -1362,8 +1661,8 @@ pub fn apply_function_inline_clone(
     for mut edge in caller_graph.edges.into_iter() {
         if edge.kind == IrEdgeKind::Execution {
             if edge.to_node == clone.call_node_id {
-                edge.to_node = continuation_node.clone();
-                edge.to_pin = continuation_pin.clone();
+                edge.to_node = first_inline_node.clone();
+                edge.to_pin = first_inline_pin.clone();
                 rewritten_edges.push(edge);
             } else if edge.from_node != clone.call_node_id {
                 rewritten_edges.push(edge);
@@ -1391,9 +1690,12 @@ pub fn apply_function_inline_clone(
         }
     }
 
-    let mut edge_ids = rewritten_edges.iter().map(|edge| edge.id.clone()).collect::<BTreeSet<_>>();
+    let mut edge_ids = rewritten_edges.iter()
+        .map(|edge| edge.id.clone())
+        .collect::<BTreeSet<_>>();
     let cloned_edge_count = cloned_data_edges.len();
-    for edge in cloned_data_edges {
+    let cloned_execution_edge_count = cloned_execution_edges.len();
+    for edge in cloned_data_edges.into_iter().chain(cloned_execution_edges.into_iter()) {
         if !edge_ids.insert(edge.id.clone()) {
             return Err(format!("Edge ID '{}' конфликтует с caller graph", edge.id));
         }
@@ -1446,6 +1748,7 @@ pub fn apply_function_inline_clone(
         cloned_operations: body_operations.len(),
         cloned_expressions: clone.expressions.len(),
         cloned_data_edges: cloned_edge_count,
+        cloned_execution_edges: cloned_execution_edge_count,
         rewired_exec_predecessors: exec_predecessors,
         rewired_data_consumers: data_consumers,
     })
@@ -1472,6 +1775,7 @@ pub fn apply_safe_function_inlining(
         max_total_inlined_operations: config.max_total_inlined_operations,
         max_total_inlined_expressions: config.max_total_inlined_expressions,
         max_total_inlined_data_edges: config.max_total_inlined_data_edges,
+        max_total_inlined_execution_edges: config.max_total_inlined_execution_edges,
         ..FunctionInliningReport::default()
     };
 
@@ -1622,10 +1926,23 @@ pub fn apply_safe_function_inlining(
                 let estimated_data_edges = detached.edges.iter()
                     .filter(|edge| edge.kind == IrEdgeKind::Data)
                     .count();
+                // Entry -> first block заменяется входящими связями caller;
+                // остальные Execution Edges реально переносятся в caller graph.
+                let entry_clone_node_id = detached.operations.iter()
+                    .find(|operation| matches!(&operation.opcode, IrOpcode::Entry))
+                    .map(|operation| operation.source_node_id.as_str());
+                let estimated_execution_edges = detached.edges.iter()
+                    .filter(|edge| {
+                        edge.kind == IrEdgeKind::Execution
+                            && Some(edge.from_node.as_str()) != entry_clone_node_id
+                    })
+                    .count();
 
                 let operations_after = report.inlined_operations.saturating_add(clone_operations);
                 let expressions_after = report.inlined_expressions.saturating_add(clone_expressions);
                 let data_edges_after = report.inlined_data_edges.saturating_add(estimated_data_edges);
+                let execution_edges_after = report.inlined_execution_edges
+                    .saturating_add(estimated_execution_edges);
 
                 let budget_reason = if operations_after > config.max_total_inlined_operations {
                     Some("исчерпан project-wide лимит добавленных Data Operations")
@@ -1633,6 +1950,8 @@ pub fn apply_safe_function_inlining(
                     Some("исчерпан project-wide лимит Expression Values")
                 } else if data_edges_after > config.max_total_inlined_data_edges {
                     Some("исчерпан project-wide лимит Data Edges")
+                } else if execution_edges_after > config.max_total_inlined_execution_edges {
+                    Some("исчерпан project-wide лимит Execution Edges")
                 } else {
                     None
                 };
@@ -1659,6 +1978,8 @@ pub fn apply_safe_function_inlining(
                             .saturating_add(applied.cloned_expressions);
                         report.inlined_data_edges = report.inlined_data_edges
                             .saturating_add(applied.cloned_data_edges);
+                        report.inlined_execution_edges = report.inlined_execution_edges
+                            .saturating_add(applied.cloned_execution_edges);
                         report.rewired_exec_predecessors = report.rewired_exec_predecessors
                             .saturating_add(applied.rewired_exec_predecessors);
                         report.rewired_data_consumers = report.rewired_data_consumers
@@ -2555,6 +2876,114 @@ mod tests {
     }
 
     #[test]
+    fn applies_safe_inlining_to_branching_pure_function_cfg() {
+        let (mut ir, cross_graph, mut source_map) = branching_apply_fixture();
+        let analysis = analyze_function_inlining(
+            &ir,
+            &cross_graph,
+            FunctionInliningConfig::default(),
+        );
+        let candidate = analysis.candidates_detail.iter()
+            .find(|candidate| candidate.function_id == "fn_add")
+            .expect("Branching candidate должен существовать");
+        assert!(candidate.eligible, "Branching function rejected: {}", candidate.reason);
+
+        let report = apply_safe_function_inlining(
+            &mut ir,
+            &mut source_map,
+            &cross_graph,
+            FunctionInliningConfig::default(),
+        );
+        assert_eq!(report.inlined_calls, 1);
+        assert_eq!(report.inlined_execution_edges, 2);
+        assert_eq!(report.apply_failures, 0);
+
+        let caller = ir.graphs.iter()
+            .find(|graph| graph.id == "eventGraph")
+            .expect("Caller graph");
+        let cloned_branch = caller.operations.iter()
+            .find(|operation| {
+                operation.source_node_id.starts_with("__se_inline_")
+                    && matches!(&operation.opcode, IrOpcode::Branch)
+            })
+            .expect("Cloned Branch operation");
+        let branch_block = caller.control_flow.blocks.iter()
+            .find(|block| block.id.node_id == cloned_branch.source_node_id)
+            .expect("Cloned Branch CFG block");
+        assert!(matches!(
+            &branch_block.terminator,
+            IrTerminator::Branch {
+                then_target: Some(then_target),
+                else_target: Some(else_target),
+                ..
+            } if then_target.block_id.node_id == "after"
+                && else_target.block_id.node_id == "after"
+                && then_target.source_pin_id == "true"
+                && else_target.source_pin_id == "false"
+        ));
+
+        let event_block = caller.control_flow.blocks.iter()
+            .find(|block| block.id.node_id == "event")
+            .expect("Event block");
+        assert!(matches!(
+            &event_block.terminator,
+            IrTerminator::Jump { target }
+                if target.block_id.node_id == cloned_branch.source_node_id
+        ));
+
+        super::super::validation::validate_visual_ir(&ir, &source_map)
+            .expect("Branching inline result должен проходить Visual IR Validation");
+    }
+
+    #[test]
+    fn incomplete_branch_target_is_never_inline_eligible() {
+        let (mut ir, cross_graph, _) = branching_apply_fixture();
+        let graph = ir.graphs.iter_mut()
+            .find(|graph| graph.id == "function:fn_add")
+            .expect("Function graph");
+        let branch_block = graph.control_flow.blocks.iter_mut()
+            .find(|block| block.id.node_id == "branch")
+            .expect("Branch block");
+        let IrTerminator::Branch { else_target, .. } = &mut branch_block.terminator else {
+            panic!("Branch block must contain Branch terminator");
+        };
+        *else_target = None;
+
+        let report = analyze_function_inlining(
+            &ir,
+            &cross_graph,
+            FunctionInliningConfig::default(),
+        );
+        let candidate = report.candidates_detail.iter()
+            .find(|candidate| candidate.function_id == "fn_add")
+            .expect("Function candidate");
+        assert!(!candidate.eligible);
+        assert!(candidate.reason.contains("Branch должен иметь оба target"));
+    }
+
+    #[test]
+    fn execution_edge_growth_budget_preserves_branching_function_call() {
+        let (mut ir, cross_graph, mut source_map) = branching_apply_fixture();
+        let original_ir = ir.clone();
+        let report = apply_safe_function_inlining(
+            &mut ir,
+            &mut source_map,
+            &cross_graph,
+            FunctionInliningConfig {
+                max_total_inlined_execution_edges: 1,
+                ..FunctionInliningConfig::default()
+            },
+        );
+
+        assert_eq!(report.inlined_calls, 0);
+        assert_eq!(report.inlined_execution_edges, 0);
+        assert_eq!(report.budget_skipped_calls, 1);
+        assert!(report.growth_budget_exhausted);
+        assert!(report.budget_skip_details[0].reason.contains("Execution Edges"));
+        assert_eq!(ir.graphs, original_ir.graphs);
+    }
+
+    #[test]
     fn applies_inline_clone_and_rewires_exec_data_cfg_and_source_map_atomically() {
         use crate::visual::compiler::ir::{
             ArithmeticOperation, IrDataInput, IrDataInputSource, IrExpression,
@@ -2931,6 +3360,178 @@ mod tests {
         }
 
         let cross_graph = super::super::cross_graph::run_cross_graph_optimization(&mut ir);
+        (ir, cross_graph, source_map)
+    }
+
+    fn branching_apply_fixture() -> (VisualIr, CrossGraphOptimizationReport, SourceMap) {
+        use crate::visual::compiler::ir::{
+            IrBasicBlock, IrBlockId, IrBlockTarget, IrDataInput, IrDataInputSource,
+            IrEdge, IrEdgeKind, IrOpcode, IrPin, IrPinDirection, IrTerminator, IrType,
+        };
+        use crate::visual::compiler::source_map::SourceOrigin;
+
+        let (mut ir, cross_graph, mut source_map) = multi_call_site_apply_fixture(1);
+        let function_graph_index = ir.graphs.iter()
+            .position(|graph| graph.id == "function:fn_add")
+            .expect("Function Graph");
+        let graph_id = "function:fn_add".to_string();
+
+        {
+            let graph = &mut ir.graphs[function_graph_index];
+            let entry = graph.operations.iter()
+                .find(|operation| matches!(&operation.opcode, IrOpcode::Entry))
+                .expect("Entry operation")
+                .clone();
+            let add = graph.operations.iter()
+                .find(|operation| operation.source_node_id == "add")
+                .expect("Data operation")
+                .clone();
+            let ret = graph.operations.iter()
+                .find(|operation| matches!(&operation.opcode, IrOpcode::Return))
+                .expect("Return operation")
+                .clone();
+
+            let branch = IrOperation {
+                id: OperationId {
+                    graph_id: graph_id.clone(),
+                    node_id: "branch".into(),
+                    ordinal: 0,
+                },
+                source_node_id: "branch".into(),
+                opcode: IrOpcode::Branch,
+                title: "Branch".into(),
+                pins: vec![
+                    IrPin {
+                        id: "in".into(),
+                        name: "In".into(),
+                        data_type: IrType::Execution,
+                        direction: IrPinDirection::Input,
+                    },
+                    IrPin {
+                        id: "condition".into(),
+                        name: "Condition".into(),
+                        data_type: IrType::Boolean,
+                        direction: IrPinDirection::Input,
+                    },
+                    IrPin {
+                        id: "true".into(),
+                        name: "True".into(),
+                        data_type: IrType::Execution,
+                        direction: IrPinDirection::Output,
+                    },
+                    IrPin {
+                        id: "false".into(),
+                        name: "False".into(),
+                        data_type: IrType::Execution,
+                        direction: IrPinDirection::Output,
+                    },
+                ],
+                data_inputs: vec![IrDataInput {
+                    target_pin_id: "condition".into(),
+                    data_type: IrType::Boolean,
+                    source: IrDataInputSource::Literal { value: "true".into() },
+                }],
+                pin_values: Default::default(),
+                variable_id: None,
+                function_id: None,
+            };
+
+            graph.operations.push(branch.clone());
+            graph.edges.retain(|edge| edge.kind != IrEdgeKind::Execution);
+            graph.edges.extend([
+                IrEdge {
+                    id: "entry-branch".into(),
+                    from_node: entry.source_node_id.clone(),
+                    from_pin: "then".into(),
+                    to_node: "branch".into(),
+                    to_pin: "in".into(),
+                    kind: IrEdgeKind::Execution,
+                },
+                IrEdge {
+                    id: "branch-true-return".into(),
+                    from_node: "branch".into(),
+                    from_pin: "true".into(),
+                    to_node: ret.source_node_id.clone(),
+                    to_pin: "in".into(),
+                    kind: IrEdgeKind::Execution,
+                },
+                IrEdge {
+                    id: "branch-false-return".into(),
+                    from_node: "branch".into(),
+                    from_pin: "false".into(),
+                    to_node: ret.source_node_id.clone(),
+                    to_pin: "in".into(),
+                    kind: IrEdgeKind::Execution,
+                },
+            ]);
+
+            let entry_id = IrBlockId {
+                graph_id: graph_id.clone(),
+                node_id: entry.source_node_id.clone(),
+            };
+            let branch_id = IrBlockId {
+                graph_id: graph_id.clone(),
+                node_id: "branch".into(),
+            };
+            let add_id = IrBlockId {
+                graph_id: graph_id.clone(),
+                node_id: add.source_node_id.clone(),
+            };
+            let return_id = IrBlockId {
+                graph_id: graph_id.clone(),
+                node_id: ret.source_node_id.clone(),
+            };
+            graph.control_flow.blocks = vec![
+                IrBasicBlock {
+                    id: entry_id.clone(),
+                    operation_id: entry.id.clone(),
+                    terminator: IrTerminator::Jump {
+                        target: IrBlockTarget {
+                            block_id: branch_id.clone(),
+                            source_pin_id: "then".into(),
+                        },
+                    },
+                },
+                IrBasicBlock {
+                    id: branch_id,
+                    operation_id: branch.id.clone(),
+                    terminator: IrTerminator::Branch {
+                        condition: IrExpressionOperand::Literal {
+                            data_type: IrType::Boolean,
+                            value: "true".into(),
+                        },
+                        then_target: Some(IrBlockTarget {
+                            block_id: return_id.clone(),
+                            source_pin_id: "true".into(),
+                        }),
+                        else_target: Some(IrBlockTarget {
+                            block_id: return_id.clone(),
+                            source_pin_id: "false".into(),
+                        }),
+                    },
+                },
+                IrBasicBlock {
+                    id: add_id,
+                    operation_id: add.id.clone(),
+                    terminator: IrTerminator::Exit,
+                },
+                IrBasicBlock {
+                    id: return_id,
+                    operation_id: ret.id.clone(),
+                    terminator: IrTerminator::Return,
+                },
+            ];
+            source_map.insert(
+                branch.id.clone(),
+                SourceOrigin {
+                    graph_id: graph_id.clone(),
+                    node_id: "branch".into(),
+                },
+            );
+        }
+
+        super::super::validation::validate_visual_ir(&ir, &source_map)
+            .expect("Branch fixture должен проходить Visual IR Validation");
         (ir, cross_graph, source_map)
     }
 

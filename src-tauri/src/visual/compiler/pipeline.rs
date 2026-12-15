@@ -1034,6 +1034,10 @@ mod tests {
             report.function_inlining.inlined_data_edges
                 <= report.function_inlining.max_total_inlined_data_edges
         );
+        assert!(
+            report.function_inlining.inlined_execution_edges
+                <= report.function_inlining.max_total_inlined_execution_edges
+        );
         assert_eq!(
             report.function_inlining.budget_skipped_calls,
             report.function_inlining.budget_skip_details.len()
