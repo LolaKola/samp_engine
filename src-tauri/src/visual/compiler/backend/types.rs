@@ -46,8 +46,8 @@ impl PawnType {
         match self {
             Self::Cell => "",
             Self::Boolean => "bool:",
-            Self::Float => "Float:",
-            Self::String | Self::Vector3 | Self::Vector2 | Self::Rotator | Self::Transform => "",
+            Self::Float | Self::Vector3 | Self::Vector2 | Self::Rotator | Self::Transform => "Float:",
+            Self::String => "",
         }
     }
 

@@ -747,10 +747,18 @@ mod tests {
             }
         ]);
 
-        let lowered = lower_visual_project_json(&document.to_string())
-            .expect("Имя структуры проверяется на этапе Pawn ABI, а не JSON Lowering");
-        let result = PawnSourceGenerator::generate(&lowered.ir, &lowered.source_map);
-        assert!(result.is_err(), "Недопустимое Pawn имя не должно генерироваться");
+        let result = lower_visual_project_json(&document.to_string());
+
+        assert!(
+            result.is_err(),
+            "Недопустимый Pawn identifier должен отклоняться до генерации кода"
+        );
+        assert!(
+            result
+                .expect_err("Невалидное имя структуры должно быть отклонено")
+                .contains("Player-State"),
+            "Диагностика должна содержать исходное имя структуры"
+        );
     }
 
     // ------------------------------------------------------------------------
