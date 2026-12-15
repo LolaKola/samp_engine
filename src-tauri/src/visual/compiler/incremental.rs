@@ -165,6 +165,59 @@ pub fn analyze_incremental_changes(
     })
 }
 
+/// Причина решения для отдельного backend compilation unit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnitRebuildReason {
+    GraphAdded,
+    GraphRemoved,
+    FingerprintChanged,
+    CacheMiss,
+    Reused,
+}
+
+/// Объяснение incremental planner для одного unit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnitRebuildDecision {
+    pub unit_id: String,
+    pub previous_fingerprint: Option<String>,
+    pub current_fingerprint: Option<String>,
+    pub reason: UnitRebuildReason,
+}
+
+/// Сравнивает версии проекта с набором реально доступных cache fingerprints.
+pub fn analyze_unit_rebuilds(
+    previous_json: &str,
+    current_json: &str,
+    cached_fingerprints: &BTreeMap<String, String>,
+) -> Result<Vec<UnitRebuildDecision>, String> {
+    let previous = compilation_unit_fingerprints(previous_json)?;
+    let current = compilation_unit_fingerprints(current_json)?;
+    let all_ids = previous.keys().chain(current.keys()).cloned().collect::<BTreeSet<_>>();
+
+    Ok(all_ids.into_iter().map(|unit_id| {
+        let previous_fingerprint = previous.get(&unit_id).cloned();
+        let current_fingerprint = current.get(&unit_id).cloned();
+        let reason = match (&previous_fingerprint, &current_fingerprint) {
+            (None, Some(_)) => UnitRebuildReason::GraphAdded,
+            (Some(_), None) => UnitRebuildReason::GraphRemoved,
+            (Some(old), Some(new)) if old != new => UnitRebuildReason::FingerprintChanged,
+            (Some(_), Some(new)) if cached_fingerprints.get(&unit_id) == Some(new) => {
+                UnitRebuildReason::Reused
+            }
+            (Some(_), Some(_)) => UnitRebuildReason::CacheMiss,
+            (None, None) => UnitRebuildReason::CacheMiss,
+        };
+        UnitRebuildDecision {
+            unit_id,
+            previous_fingerprint,
+            current_fingerprint,
+            reason,
+        }
+    }).collect())
+}
+
 /// Возвращает стабильный ключ всего набора compilation semantics.
 ///
 /// Ключ не зависит от координат и подписей Blueprint Nodes, но включает
@@ -574,6 +627,71 @@ mod tests {
 
         let closure = super::transitive_dependency_closure(&graphs, "function:a");
         assert_eq!(closure, BTreeSet::from(["function:a".to_string(), "function:b".to_string()]));
+    }
+
+    #[test]
+    fn unit_rebuild_analysis_reports_reuse_and_fingerprint_changes() {
+        use super::{analyze_unit_rebuilds, UnitRebuildReason};
+        let mut current = project();
+        current["functions"][0]["nodes"][2]["pinValues"]["return_true_result"] =
+            Value::String("707".to_string());
+        let cached = super::compilation_unit_fingerprints(FIXTURE).expect("Cached fingerprints");
+        let decisions = analyze_unit_rebuilds(FIXTURE, &json(&current), &cached)
+            .expect("Incremental decisions");
+        let by_id = decisions.iter().map(|item| (item.unit_id.as_str(), item))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(by_id["project:shared"].reason, UnitRebuildReason::Reused);
+        assert_eq!(by_id["function:fn_calculate_score"].reason, UnitRebuildReason::FingerprintChanged);
+        assert_eq!(by_id["eventGraph"].reason, UnitRebuildReason::FingerprintChanged);
+        assert_eq!(by_id["project:entry-point"].reason, UnitRebuildReason::Reused);
+        let mut missing = cached;
+        missing.remove("eventGraph");
+        let decisions = analyze_unit_rebuilds(FIXTURE, FIXTURE, &missing).expect("Cache miss");
+        assert_eq!(
+            decisions.iter().find(|item| item.unit_id == "eventGraph").map(|item| item.reason),
+            Some(UnitRebuildReason::CacheMiss)
+        );
+    }
+
+    #[test]
+    fn unit_rebuild_analysis_reports_added_and_removed_graphs() {
+        use super::{analyze_unit_rebuilds, UnitRebuildReason};
+        let previous = project();
+        let mut current = project();
+        fn replace_function_reference(value: &mut Value, old_id: &str, new_id: &str) {
+            match value {
+                Value::String(text) if text == old_id => *text = new_id.to_string(),
+                Value::Array(items) => {
+                    for item in items {
+                        replace_function_reference(item, old_id, new_id);
+                    }
+                }
+                Value::Object(object) => {
+                    for item in object.values_mut() {
+                        replace_function_reference(item, old_id, new_id);
+                    }
+                }
+                _ => {}
+            }
+        }
+        replace_function_reference(
+            &mut current,
+            "fn_calculate_score",
+            "fn_replacement",
+        );
+        let decisions = analyze_unit_rebuilds(
+            &json(&previous),
+            &json(&current),
+            &std::collections::BTreeMap::new(),
+        ).expect("Graph lifecycle decisions");
+        assert_eq!(
+            decisions.iter().find(|item| item.unit_id == "function:fn_calculate_score").map(|item| item.reason),
+            Some(UnitRebuildReason::GraphRemoved)
+        );
+        assert_eq!(
+            decisions.iter().find(|item| item.unit_id == "function:fn_replacement").map(|item| item.reason),
+            Some(UnitRebuildReason::GraphAdded)
+        );
     }
 
     #[test]

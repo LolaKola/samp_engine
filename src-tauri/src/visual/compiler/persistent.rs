@@ -1,0 +1,413 @@
+//! Версионированный формат дискового кэша Rust Visual Compiler.
+//!
+//! Payload отделён от внутренних Rust-структур. Совместимость задаётся явными
+//! версиями generator/IR/SourceMap, а повреждение обнаруживается checksum.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use anyhow::{anyhow, Context, Result};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub const PERSISTENT_CACHE_FORMAT_VERSION: u32 = 1;
+pub const PERSISTENT_CACHE_GENERATOR_VERSION: u32 = 1;
+pub const PERSISTENT_CACHE_SOURCE_MAP_VERSION: u32 = 2;
+pub const PERSISTENT_CACHE_IR_SCHEMA_VERSION: u32 = 1;
+const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_CACHE_KEY_LENGTH: usize = 128;
+static TEMP_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistentCacheEnvelope {
+    pub format_version: u32,
+    pub generator_version: u32,
+    pub source_map_version: u32,
+    pub ir_schema_version: u32,
+    pub cache_key: String,
+    pub payload_checksum: String,
+    pub payload: Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistentCacheEntryMetadata {
+    pub unit_id: String,
+    pub fingerprint: String,
+    pub payload_bytes: u64,
+    pub checksum: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistentCacheManifest {
+    pub format_version: u32,
+    pub generator_version: u32,
+    pub source_map_version: u32,
+    pub ir_schema_version: u32,
+    pub fingerprint_version: u32,
+    pub entries: std::collections::BTreeMap<String, PersistentCacheEntryMetadata>,
+}
+
+impl Default for PersistentCacheManifest {
+    fn default() -> Self {
+        Self {
+            format_version: PERSISTENT_CACHE_FORMAT_VERSION,
+            generator_version: PERSISTENT_CACHE_GENERATOR_VERSION,
+            source_map_version: PERSISTENT_CACHE_SOURCE_MAP_VERSION,
+            ir_schema_version: PERSISTENT_CACHE_IR_SCHEMA_VERSION,
+            fingerprint_version: super::incremental::GRAPH_FINGERPRINT_VERSION,
+            entries: std::collections::BTreeMap::new(),
+        }
+    }
+}
+
+impl PersistentCacheManifest {
+    pub fn is_compatible(&self) -> bool {
+        self.format_version == PERSISTENT_CACHE_FORMAT_VERSION
+            && self.generator_version == PERSISTENT_CACHE_GENERATOR_VERSION
+            && self.source_map_version == PERSISTENT_CACHE_SOURCE_MAP_VERSION
+            && self.ir_schema_version == PERSISTENT_CACHE_IR_SCHEMA_VERSION
+            && self.fingerprint_version == super::incremental::GRAPH_FINGERPRINT_VERSION
+    }
+}
+
+pub fn validate_cache_key(cache_key: &str) -> Result<()> {
+    if cache_key.is_empty()
+        || cache_key.len() > MAX_CACHE_KEY_LENGTH
+        || !cache_key.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')
+        })
+        || cache_key == "."
+        || cache_key == ".."
+        || cache_key.ends_with(".json")
+    {
+        return Err(anyhow!("Недопустимый persistent cache key"));
+    }
+    Ok(())
+}
+
+pub fn encode_entry<T: Serialize>(cache_key: &str, payload: &T) -> Result<Vec<u8>> {
+    validate_cache_key(cache_key)?;
+    let payload = serde_json::to_value(payload).context("Сериализация cache payload")?;
+    let payload_bytes = serde_json::to_vec(&payload).context("Кодирование cache payload")?;
+    let envelope = PersistentCacheEnvelope {
+        format_version: PERSISTENT_CACHE_FORMAT_VERSION,
+        generator_version: PERSISTENT_CACHE_GENERATOR_VERSION,
+        source_map_version: PERSISTENT_CACHE_SOURCE_MAP_VERSION,
+        ir_schema_version: PERSISTENT_CACHE_IR_SCHEMA_VERSION,
+        cache_key: cache_key.to_string(),
+        payload_checksum: checksum(&payload_bytes),
+        payload,
+    };
+    serde_json::to_vec(&envelope).context("Сериализация cache envelope")
+}
+
+pub fn decode_entry<T: DeserializeOwned>(cache_key: &str, bytes: &[u8]) -> Result<T> {
+    validate_cache_key(cache_key)?;
+    if bytes.len() as u64 > MAX_ENTRY_BYTES {
+        return Err(anyhow!("Persistent cache entry превышает лимит размера"));
+    }
+    let envelope: PersistentCacheEnvelope =
+        serde_json::from_slice(bytes).context("Повреждённый cache envelope")?;
+    if envelope.format_version != PERSISTENT_CACHE_FORMAT_VERSION
+        || envelope.generator_version != PERSISTENT_CACHE_GENERATOR_VERSION
+        || envelope.source_map_version != PERSISTENT_CACHE_SOURCE_MAP_VERSION
+        || envelope.ir_schema_version != PERSISTENT_CACHE_IR_SCHEMA_VERSION
+    {
+        return Err(anyhow!("Версия persistent cache entry несовместима"));
+    }
+    if envelope.cache_key != cache_key {
+        return Err(anyhow!("Persistent cache key не совпадает с envelope"));
+    }
+    let payload_bytes =
+        serde_json::to_vec(&envelope.payload).context("Проверка cache payload")?;
+    if checksum(&payload_bytes) != envelope.payload_checksum {
+        return Err(anyhow!("Checksum persistent cache entry не совпадает"));
+    }
+    serde_json::from_value(envelope.payload).context("Десериализация cache payload")
+}
+
+/// Отсутствующая или повреждённая запись безопасно превращается в cache miss.
+pub fn read_entry<T: DeserializeOwned>(directory: &Path, cache_key: &str) -> Result<Option<T>> {
+    validate_cache_key(cache_key)?;
+    let path = entry_path(directory, cache_key);
+    let file_metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.file_type().is_file() => metadata,
+        Ok(_) => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).with_context(|| format!("Проверка {}", path.display())),
+    };
+    if file_metadata.len() > MAX_ENTRY_BYTES {
+        return Ok(None);
+    }
+    let mut file = match File::open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).with_context(|| format!("Чтение {}", path.display())),
+    };
+    let metadata = file.metadata().context("Получение размера cache entry")?;
+    if metadata.len() > MAX_ENTRY_BYTES {
+        return Ok(None);
+    }
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.read_to_end(&mut bytes).context("Чтение cache entry")?;
+    match decode_entry(cache_key, &bytes) {
+        Ok(value) => Ok(Some(value)),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Читает manifest и возвращает None при отсутствии, повреждении или несовместимой схеме.
+pub fn read_manifest(directory: &Path) -> Result<Option<PersistentCacheManifest>> {
+    let manifest = read_entry::<PersistentCacheManifest>(directory, "manifest")?;
+    Ok(manifest.filter(PersistentCacheManifest::is_compatible))
+}
+
+/// Сохраняет только manifest текущего формата.
+pub fn write_manifest(directory: &Path, manifest: &PersistentCacheManifest) -> Result<PathBuf> {
+    if !manifest.is_compatible() {
+        return Err(anyhow!("Нельзя сохранять несовместимый persistent cache manifest"));
+    }
+    write_entry(directory, "manifest", manifest)
+}
+
+/// Публикует immutable content-key entry через temp + fsync + rename.
+pub fn write_entry<T: Serialize>(directory: &Path, cache_key: &str, payload: &T) -> Result<PathBuf> {
+    validate_cache_key(cache_key)?;
+    let bytes = encode_entry(cache_key, payload)?;
+    if bytes.len() as u64 > MAX_ENTRY_BYTES {
+        return Err(anyhow!("Persistent cache entry превышает лимит размера"));
+    }
+    fs::create_dir_all(directory).with_context(|| {
+        format!("Создание persistent cache directory {}", directory.display())
+    })?;
+    let target = entry_path(directory, cache_key);
+    match fs::symlink_metadata(&target) {
+        Ok(metadata) if metadata.file_type().is_file() => {
+            if let Some(existing) = read_entry::<Value>(directory, cache_key)? {
+                let requested: PersistentCacheEnvelope = serde_json::from_slice(&bytes)
+                    .context("Проверка повторной записи cache entry")?;
+                if existing == requested.payload {
+                    return Ok(target);
+                }
+                return Err(anyhow!("Persistent cache key уже занят другим payload"));
+            }
+            fs::remove_file(&target).with_context(|| {
+                format!("Удаление повреждённой cache entry {}", target.display())
+            })?;
+        }
+        Ok(_) => return Err(anyhow!("Cache entry path не должен быть symlink или special file")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("Проверка существующей cache entry"),
+    }
+
+    let (temp_path, mut file) = create_temp_file(directory, cache_key)?;
+    let result = (|| -> Result<()> {
+        file.write_all(&bytes).context("Запись persistent cache entry")?;
+        file.sync_all().context("Синхронизация persistent cache entry")?;
+        drop(file);
+        fs::rename(&temp_path, &target).with_context(|| {
+            format!("Атомарная публикация cache entry {}", target.display())
+        })?;
+        sync_directory(directory)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp_path);
+    }
+    result?;
+    Ok(target)
+}
+
+pub fn cleanup_orphan_temp_files(directory: &Path) -> Result<usize> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error).context("Чтение persistent cache directory"),
+    };
+    let mut removed = 0usize;
+    for entry in entries {
+        let entry = entry.context("Чтение cache directory entry")?;
+        if !entry.file_type().context("Тип cache directory entry")?.is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(".samp-cache-") && name.ends_with(".tmp") {
+            fs::remove_file(entry.path()).context("Удаление orphan cache temp file")?;
+            removed = removed.saturating_add(1);
+        }
+    }
+    Ok(removed)
+}
+
+fn entry_path(directory: &Path, cache_key: &str) -> PathBuf {
+    directory.join(format!("{cache_key}.json"))
+}
+
+fn create_temp_file(directory: &Path, cache_key: &str) -> Result<(PathBuf, File)> {
+    for _ in 0..32 {
+        let sequence = TEMP_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let path = directory.join(format!(
+            ".samp-cache-{}-{sequence}-{cache_key}.tmp",
+            std::process::id()
+        ));
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error).context("Создание временного cache entry"),
+        }
+    }
+    Err(anyhow!("Не удалось выделить уникальный временный cache файл"))
+}
+
+fn sync_directory(directory: &Path) -> Result<()> {
+    #[cfg(unix)]
+    File::open(directory)
+        .and_then(|directory| directory.sync_all())
+        .context("Синхронизация persistent cache directory")?;
+    #[cfg(not(unix))]
+    let _ = directory;
+    Ok(())
+}
+
+fn checksum(bytes: &[u8]) -> String {
+    // FNV-1a обнаруживает случайное повреждение, но не является криптографической подписью.
+    let hash = bytes.iter().fold(0xcbf29ce484222325u64, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+    });
+    format!("fnv1a64-{hash:016x}")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::{
+        cleanup_orphan_temp_files, decode_entry, encode_entry, read_entry, validate_cache_key,
+        read_manifest, write_entry, write_manifest, PersistentCacheManifest,
+        PERSISTENT_CACHE_FORMAT_VERSION,
+    };
+
+    static TEST_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+    fn test_directory() -> PathBuf {
+        let sequence = TEST_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "samp-engine-persistent-cache-test-{}-{sequence}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn persistent_entry_round_trips_payload_and_rejects_wrong_key() {
+        let payload = vec!["function:sample".to_string(), "Pawn source".to_string()];
+        let bytes = encode_entry("unit-abc123", &payload).expect("Encode");
+        let decoded: Vec<String> = decode_entry("unit-abc123", &bytes).expect("Decode");
+        assert_eq!(decoded, payload);
+        assert!(decode_entry::<Vec<String>>("another-key", &bytes).is_err());
+    }
+
+    #[test]
+    fn persistent_entry_detects_payload_corruption() {
+        let bytes = encode_entry("unit-corrupt", &vec!["valid", "payload"]).expect("Encode");
+        let mut envelope: serde_json::Value =
+            serde_json::from_slice(&bytes).expect("Parse envelope");
+        envelope["payload"][0] = serde_json::Value::String("tampered".to_string());
+        let corrupted = serde_json::to_vec(&envelope).expect("Serialize corrupted envelope");
+        assert!(decode_entry::<Vec<String>>("unit-corrupt", &corrupted).is_err());
+    }
+
+    #[test]
+    fn cache_key_rejects_path_traversal_and_unsafe_characters() {
+        for key in ["", ".", "..", "../outside", "folder/unit", "unit key", "unit.json"] {
+            assert!(validate_cache_key(key).is_err(), "Rejected key: {key}");
+        }
+        assert!(validate_cache_key("function-fn_123.v1").is_ok());
+    }
+
+    #[test]
+    fn manifest_defaults_to_current_compatibility_contract() {
+        let manifest = PersistentCacheManifest::default();
+        assert!(manifest.is_compatible());
+        assert_eq!(manifest.format_version, PERSISTENT_CACHE_FORMAT_VERSION);
+        assert!(manifest.entries.is_empty());
+    }
+
+    #[test]
+    fn manifest_is_persisted_with_version_contract() {
+        let directory = test_directory();
+        let manifest = PersistentCacheManifest::default();
+        write_manifest(&directory, &manifest).expect("Write manifest");
+        assert_eq!(read_manifest(&directory).expect("Read manifest"), Some(manifest));
+        fs::remove_dir_all(directory).expect("Remove directory");
+    }
+
+    #[test]
+    fn incompatible_persisted_manifest_is_treated_as_cache_miss() {
+        let directory = test_directory();
+        fs::create_dir_all(&directory).expect("Create directory");
+        let mut manifest = PersistentCacheManifest::default();
+        manifest.fingerprint_version = manifest.fingerprint_version.saturating_add(1);
+        write_entry(&directory, "manifest", &manifest).expect("Write old manifest");
+        assert_eq!(read_manifest(&directory).expect("Read incompatible manifest"), None);
+        fs::remove_dir_all(directory).expect("Remove directory");
+    }
+
+    #[test]
+    fn incompatible_manifest_is_rejected_without_touching_entries() {
+        let mut manifest = PersistentCacheManifest::default();
+        manifest.source_map_version = manifest.source_map_version.saturating_add(1);
+        assert!(!manifest.is_compatible());
+    }
+
+    #[test]
+    fn persistent_store_writes_and_reads_entry() {
+        let directory = test_directory();
+        let payload = vec!["first".to_string(), "second".to_string()];
+        let path = write_entry(&directory, "unit-atomic", &payload).expect("Write entry");
+        assert!(path.is_file());
+        assert_eq!(
+            read_entry::<Vec<String>>(&directory, "unit-atomic").expect("Read entry"),
+            Some(payload)
+        );
+        fs::remove_dir_all(directory).expect("Remove directory");
+    }
+
+    #[test]
+    fn corrupt_or_missing_entries_fall_back_to_cache_miss() {
+        let directory = test_directory();
+        fs::create_dir_all(&directory).expect("Create directory");
+        fs::write(directory.join("unit-broken.json"), b"{ truncated").expect("Write corrupt");
+        assert_eq!(
+            read_entry::<serde_json::Value>(&directory, "unit-missing").expect("Missing"),
+            None
+        );
+        assert_eq!(
+            read_entry::<serde_json::Value>(&directory, "unit-broken").expect("Corrupt"),
+            None
+        );
+        fs::remove_dir_all(directory).expect("Remove directory");
+    }
+
+    #[test]
+    fn orphan_temp_cleanup_removes_only_owned_temp_files() {
+        let directory = test_directory();
+        fs::create_dir_all(&directory).expect("Create directory");
+        fs::write(directory.join(".samp-cache-abandoned.tmp"), b"partial").expect("Write orphan");
+        fs::write(directory.join("keep.json"), b"keep").expect("Write stable");
+        fs::write(directory.join("other.tmp"), b"keep").expect("Write unrelated");
+        assert_eq!(cleanup_orphan_temp_files(&directory).expect("Cleanup"), 1);
+        assert!(!directory.join(".samp-cache-abandoned.tmp").exists());
+        assert!(directory.join("keep.json").exists());
+        assert!(directory.join("other.tmp").exists());
+        fs::remove_dir_all(directory).expect("Remove directory");
+    }
+}

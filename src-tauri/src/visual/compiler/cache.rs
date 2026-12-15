@@ -403,4 +403,36 @@ mod tests {
         let state = cache_state().lock().expect("Кэш не должен быть poisoned");
         assert_eq!(state.entries.front().map(|entry| entry.input.as_str()), Some("first"));
     }
+    #[test]
+    fn unit_cache_enforces_entry_limit_and_evicts_least_recently_used() {
+        let _guard = TEST_LOCK.get_or_init(|| Mutex::new(())).lock().expect("Test lock");
+        reset_cache();
+        for index in 0..=super::MAX_UNIT_CACHE_ENTRIES {
+            cache_insert_unit(&format!("function:{index}"), &format!("fp-{index}"), generated("main() {}"));
+        }
+        let stats = super::cache_unit_stats();
+        assert_eq!(stats.entries, super::MAX_UNIT_CACHE_ENTRIES);
+        assert_eq!(stats.evictions, 1);
+        assert_eq!(cache_get_unit("function:0", "fp-0"), None);
+        assert!(cache_get_unit("function:1", "fp-1").is_some());
+    }
+
+    #[test]
+    fn unit_cache_refreshes_lru_position_before_eviction() {
+        let _guard = TEST_LOCK.get_or_init(|| Mutex::new(())).lock().expect("Test lock");
+        reset_cache();
+        for index in 0..super::MAX_UNIT_CACHE_ENTRIES {
+            cache_insert_unit(&format!("function:{index}"), &format!("fp-{index}"), generated("main() {}"));
+        }
+        assert!(cache_get_unit("function:0", "fp-0").is_some());
+        cache_insert_unit("function:new", "fp-new", generated("main() {}"));
+        assert!(cache_get_unit("function:0", "fp-0").is_some());
+        assert_eq!(cache_get_unit("function:1", "fp-1"), None);
+        assert!(cache_get_unit(
+            &format!("function:{}", super::MAX_UNIT_CACHE_ENTRIES - 1),
+            &format!("fp-{}", super::MAX_UNIT_CACHE_ENTRIES - 1),
+        ).is_some());
+        assert_eq!(super::cache_unit_stats().evictions, 1);
+    }
+
 }
