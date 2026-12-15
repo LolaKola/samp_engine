@@ -782,6 +782,7 @@ mod tests {
             project_id: None,
             project_name: "Optimization test".to_string(),
             globals: Vec::new(),
+            structs: Vec::new(),
             functions: Vec::new(),
             graphs: vec![IrGraph {
                 id: "eventGraph".to_string(),
@@ -880,6 +881,7 @@ mod tests {
             project_id: None,
             project_name: "Multi input dependency test".to_string(),
             globals: Vec::new(),
+            structs: Vec::new(),
             functions: Vec::new(),
             graphs: vec![IrGraph {
                 id: "eventGraph".to_string(),
@@ -953,6 +955,7 @@ mod tests {
             project_id: None,
             project_name: "CFG simplification test".to_string(),
             globals: Vec::new(),
+            structs: Vec::new(),
             functions: Vec::new(),
             graphs: vec![IrGraph {
                 id: "eventGraph".to_string(),
@@ -1051,6 +1054,7 @@ mod tests {
             project_id: None,
             project_name: "DCE test".to_string(),
             globals: Vec::new(),
+            structs: Vec::new(),
             functions: Vec::new(),
             graphs: vec![IrGraph {
                 id: "eventGraph".to_string(),

@@ -1988,6 +1988,7 @@ mod tests {
             project_id: Some("cross-graph-tests".to_string()),
             project_name: "CrossGraphTests".to_string(),
             globals: Vec::new(),
+            structs: Vec::new(),
             functions,
             graphs,
         }

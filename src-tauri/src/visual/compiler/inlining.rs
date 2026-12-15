@@ -2320,6 +2320,7 @@ mod tests {
             project_id: None,
             project_name: "Inlining test".to_string(),
             globals: Vec::new(),
+            structs: Vec::new(),
             functions: vec![IrFunction {
                 id: function_id.clone(),
                 name: "Add".to_string(),
@@ -2673,6 +2674,7 @@ mod tests {
             project_id: None,
             project_name: "Function inline clone".into(),
             globals: Vec::new(),
+            structs: Vec::new(),
             functions: vec![function_ir],
             graphs: vec![function_graph, caller_graph],
         };

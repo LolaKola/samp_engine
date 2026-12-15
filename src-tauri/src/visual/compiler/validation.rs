@@ -1465,7 +1465,7 @@ pub fn validate_visual_ir(ir: &VisualIr, source_map: &SourceMap) -> Result<(), S
             return fail_project("Blueprint Struct содержит пустой ID или имя");
         }
 
-        if !struct_ids.insert(structure.id.as_str()) {
+        if !struct_ids.insert(structure.id.clone()) {
             return fail_project(format!(
                 "повторяющийся Blueprint Struct ID {}",
                 structure.id
