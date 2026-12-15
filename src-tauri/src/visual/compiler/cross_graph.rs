@@ -68,6 +68,9 @@ pub struct CrossGraphOptimizationReport {
     /// Все функции сохранены из-за неизвестной цели вызова или лимита анализа.
     #[serde(default)]
     pub conservative_fallback: bool,
+    /// Сбор call graph остановлен по общему бюджету сканирования IR.
+    #[serde(default)]
+    pub call_collection_budget_exhausted: bool,
 }
 
 /// Жёсткие лимиты межграфового анализа.
@@ -109,7 +112,7 @@ fn resolve_function_id(
         .or_else(|| names.get(symbol).cloned().flatten())
 }
 
-fn collect_calls(ir: &VisualIr) -> Vec<ResolvedCall> {
+fn collect_calls(ir: &VisualIr, max_work_items: usize) -> (Vec<ResolvedCall>, usize, bool) {
     let functions = ir
         .functions
         .iter()
@@ -121,6 +124,7 @@ fn collect_calls(ir: &VisualIr) -> Vec<ResolvedCall> {
     }
 
     let mut calls = Vec::new();
+    let mut work_items = 0usize;
     for graph in &ir.graphs {
         let caller = match &graph.kind {
             IrGraphKind::Event => None,
@@ -128,6 +132,10 @@ fn collect_calls(ir: &VisualIr) -> Vec<ResolvedCall> {
         };
 
         for operation in &graph.operations {
+            work_items = work_items.saturating_add(1);
+            if work_items > max_work_items {
+                return (calls, work_items, true);
+            }
             if let IrOpcode::FunctionCall { function_id, symbol } = &operation.opcode {
                 let resolved = resolve_function_id(
                     function_id.as_deref(),
@@ -150,6 +158,10 @@ fn collect_calls(ir: &VisualIr) -> Vec<ResolvedCall> {
         // Обязательно анализируем Expression IR, иначе такой вызов потеряется
         // из call graph и функция может быть ошибочно удалена.
         for expression in &graph.expressions.expressions {
+            work_items = work_items.saturating_add(1);
+            if work_items > max_work_items {
+                return (calls, work_items, true);
+            }
             let IrExpressionKind::Operation {
                 opcode: IrOpcode::FunctionCall { function_id, symbol },
                 ..
@@ -184,7 +196,7 @@ fn collect_calls(ir: &VisualIr) -> Vec<ResolvedCall> {
             && left.graph_id == right.graph_id
             && left.node_id == right.node_id
     });
-    calls
+    (calls, work_items, false)
 }
 
 fn strongly_connected_components(
@@ -394,7 +406,8 @@ pub fn run_cross_graph_optimization_with_config(
     ir: &mut VisualIr,
     config: CrossGraphOptimizationConfig,
 ) -> CrossGraphOptimizationReport {
-    let calls = collect_calls(ir);
+    let (calls, collection_work_items, call_collection_budget_exhausted) =
+        collect_calls(ir, config.max_work_items);
     let function_ids = ir
         .functions
         .iter()
@@ -427,13 +440,16 @@ pub fn run_cross_graph_optimization_with_config(
 
     let exceeds_static_budget = function_ids.len() > config.max_functions
         || edges.len() > config.max_call_edges;
-    let (reachable, analysis_work_items, work_budget_exhausted) =
-        if exceeds_static_budget {
+    let remaining_work_items = config.max_work_items.saturating_sub(collection_work_items);
+    let (reachable, reachability_work_items, work_budget_exhausted) =
+        if exceeds_static_budget || call_collection_budget_exhausted {
             (function_ids.clone(), 0, true)
         } else {
-            collect_reachable_functions(&calls, &function_ids, config.max_work_items)
+            collect_reachable_functions(&calls, &function_ids, remaining_work_items)
         };
-    let analysis_budget_exhausted = exceeds_static_budget || work_budget_exhausted;
+    let analysis_work_items = collection_work_items.saturating_add(reachability_work_items);
+    let analysis_budget_exhausted =
+        exceeds_static_budget || call_collection_budget_exhausted || work_budget_exhausted;
 
     // Неизвестный внутренний вызов может ссылаться на любую функцию проекта.
     // Сохраняем всё, пока компилятор не сможет разрешить его однозначно.
@@ -504,6 +520,7 @@ pub fn run_cross_graph_optimization_with_config(
         analysis_work_items,
         analysis_budget_exhausted,
         conservative_fallback,
+        call_collection_budget_exhausted,
     }
 }
 
@@ -739,7 +756,8 @@ mod tests {
         let report = run_cross_graph_optimization(&mut ir);
 
         assert!(!report.analysis_budget_exhausted);
-        assert_eq!(report.analysis_work_items, 2);
+        assert!(report.analysis_work_items > 2);
+        assert!(!report.call_collection_budget_exhausted);
         assert_eq!(report.reachable_functions, 2);
     }
 
