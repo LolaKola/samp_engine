@@ -264,7 +264,7 @@
           <span
             class="pin"
             class:exec={pin.type === 'exec'}
-            class:array={pin.name.toLowerCase() === 'array'}
+            class:array={node.kind.startsWith('array_') && pin.name === 'Array'}
             data-pin={pin.id}
             style={`--pc: ${PIN_COLORS[pin.type]}`}
           ></span>
@@ -324,7 +324,7 @@
             <span
               class="pin"
               class:exec={pin.type === 'exec'}
-              class:array={pin.name.toLowerCase() === 'array'}
+              class:array={node.kind.startsWith('array_') && pin.name === 'Array'}
               class:connected={connectedPinIds.has(pin.id)}
               data-pin={pin.id}
               style={`--pc: ${PIN_COLORS[pin.type]}`}
@@ -457,7 +457,7 @@
             <span
               class="pin"
               class:exec={pin.type === 'exec'}
-              class:array={pin.name.toLowerCase() === 'array'}
+              class:array={node.kind.startsWith('array_') && pin.name === 'Array'}
               data-pin={pin.id}
               style={`--pc: ${PIN_COLORS[pin.type]}`}
               oncontextmenu={(e) => {

@@ -971,7 +971,6 @@
         {/if}
         <span class="array-subcategory-icon"><Box size={12} strokeWidth={2} /></span>
         <span>Array</span>
-        <span class="count">{visibleArrayOperations.length}</span>
       </button>
 
       {#if isOpen(arraySubKey)}
@@ -1218,7 +1217,10 @@
     width: 370px;
     min-width: 310px;
     max-width: min(420px, calc(100vw - 16px));
-    max-height: min(760px, calc(100dvh - 16px));
+    height: min(760px, calc(100dvh - 16px));
+    min-height: min(480px, calc(100dvh - 16px));
+    max-height: calc(100dvh - 16px);
+    box-sizing: border-box;
     padding: 10px;
     overflow: hidden;
     color: var(--ctx-text);
@@ -1570,13 +1572,13 @@
   /* Библиотека функций из активных Pawn Includes. */
   .include-library {
     display: flex;
-    flex: 0 1 210px;
+    flex: 0 0 min(190px, 26dvh);
     flex-direction: column;
     gap: 3px;
     min-height: 78px;
-    max-height: min(230px, 30dvh);
+    max-height: min(210px, 26dvh);
     padding: 8px 6px 6px;
-    margin: 8px 0 0;
+    margin: auto 0 0;
     overflow: auto;
     overscroll-behavior: contain;
     scrollbar-width: thin;
@@ -1777,10 +1779,15 @@
     .menu {
       width: calc(100vw - 16px);
       min-width: 0;
+      height: calc(100dvh - 16px);
+      min-height: min(420px, calc(100dvh - 16px));
       max-height: calc(100dvh - 16px);
     }
 
-    .include-library { max-height: min(190px, 27dvh); }
+    .include-library {
+      flex-basis: min(160px, 24dvh);
+      max-height: min(180px, 24dvh);
+    }
   }
 
   @media (prefers-reduced-motion: reduce) {
