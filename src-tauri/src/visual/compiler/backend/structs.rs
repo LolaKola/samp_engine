@@ -1,4 +1,4 @@
-use super::super::ir::{IrStruct, IrType};
+use super::super::ir::IrStruct;
 use super::types::{validate_pawn_identifier, PawnType};
 use super::backend_diagnostic;
 use crate::diagnostics::Diagnostic;

@@ -62,7 +62,7 @@ fn with_operation_context(diagnostic: Diagnostic, graph_id: &str, node_id: &str)
 /// Проверяет ABI Array Operation до начала генерации Pawn source.
 fn validate_array_operation(
     ir: &VisualIr,
-    operation: &super::super::ir::IrOperation,
+    operation: &super::ir::IrOperation,
 ) -> Result<(), Diagnostic> {
     let variable_id = operation.variable_id.as_deref().ok_or_else(|| {
         backend_diagnostic(
