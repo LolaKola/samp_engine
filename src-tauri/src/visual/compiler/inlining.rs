@@ -31,6 +31,29 @@ impl Default for FunctionInliningConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct FunctionInliningIdMapping {
+    pub source_id: String,
+    pub cloned_id: String,
+}
+
+/// Детерминированная карта идентификаторов для будущего CFG/Expression cloning.
+///
+/// Source IDs остаются исходным source ownership для SourceMap; cloned IDs
+/// живут в вызывающем графе и не конфликтуют с уже существующими узлами.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FunctionInliningSitePlan {
+    pub call_graph_id: String,
+    pub call_node_id: String,
+    pub clone_graph_id: String,
+    pub clone_namespace: String,
+    pub operation_mappings: Vec<FunctionInliningIdMapping>,
+    pub block_mappings: Vec<FunctionInliningIdMapping>,
+    pub value_mappings: Vec<FunctionInliningIdMapping>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FunctionInliningCandidate {
     pub function_id: String,
     pub graph_id: String,
@@ -39,6 +62,8 @@ pub struct FunctionInliningCandidate {
     pub expression_count: usize,
     pub eligible: bool,
     pub reason: String,
+    #[serde(default)]
+    pub planned_sites: Vec<FunctionInliningSitePlan>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -85,6 +110,29 @@ fn has_linear_cfg(graph: &IrGraph, budget: &mut usize) -> Result<(), &'static st
     if blocks.len() != graph.control_flow.blocks.len() {
         return Err("CFG содержит повторяющиеся block IDs");
     }
+    if graph.control_flow.entry_blocks[0].graph_id != graph.id {
+        return Err("CFG entry принадлежит другому графу");
+    }
+    let operations = graph.operations.iter()
+        .map(|operation| (operation.id.clone(), operation))
+        .collect::<BTreeMap<_, _>>();
+    if operations.len() != graph.operations.len() {
+        return Err("Function Graph содержит повторяющиеся OperationId");
+    }
+    if blocks.values().any(|block| {
+        block.operation_id.graph_id != graph.id
+            || operations.get(&block.operation_id).is_none()
+    }) {
+        return Err("CFG block не связан с уникальной Operation того же графа");
+    }
+    let expression_ids = graph.expressions.expressions.iter()
+        .map(|expression| expression.id.clone())
+        .collect::<BTreeSet<_>>();
+    if expression_ids.len() != graph.expressions.expressions.len()
+        || expression_ids.iter().any(|id| id.graph_id != graph.id)
+    {
+        return Err("Function Graph содержит повторяющиеся или чужие Expression Value IDs");
+    }
 
     let mut current = graph.control_flow.entry_blocks[0].clone();
     let mut visited = BTreeSet::new();
@@ -116,33 +164,169 @@ fn has_linear_cfg(graph: &IrGraph, budget: &mut usize) -> Result<(), &'static st
     Ok(())
 }
 
-fn count_call_sites(ir: &VisualIr, function_id: &str, budget: &mut usize) -> Result<usize, ()> {
-    let names = ir.functions.iter()
-        .map(|function| (function.name.as_str(), function.id.as_str()))
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct InlineCallSite {
+    graph_id: String,
+    node_id: String,
+}
+
+/// Собирает call sites одним проходом по IR.
+///
+/// Один визуальный узел может присутствовать в Operations и Expression IR
+/// одновременно. Пара graph_id + node_id является единственным call site,
+/// поэтому оба представления не должны увеличивать счётчик дважды.
+fn collect_call_sites(
+    ir: &VisualIr,
+    budget: &mut usize,
+) -> Result<BTreeMap<String, Vec<InlineCallSite>>, ()> {
+    let functions = ir.functions.iter()
+        .map(|function| (function.id.as_str(), function.id.as_str()))
         .collect::<BTreeMap<_, _>>();
-    let mut count = 0usize;
+    let mut names = BTreeMap::<&str, Option<&str>>::new();
+    for function in &ir.functions {
+        names.entry(function.name.as_str())
+            .and_modify(|id| *id = None)
+            .or_insert(Some(function.id.as_str()));
+    }
+
+    let mut sites = BTreeMap::<String, BTreeSet<InlineCallSite>>::new();
     for graph in &ir.graphs {
         for operation in &graph.operations {
             *budget = budget.saturating_sub(1);
             if *budget == 0 { return Err(()); }
-            if let IrOpcode::FunctionCall { function_id: target, symbol } = &operation.opcode {
-                let resolved = target.as_deref().or_else(|| names.get(symbol.as_str()).copied());
-                if resolved == Some(function_id) { count = count.saturating_add(1); }
+            if let IrOpcode::FunctionCall { function_id, symbol } = &operation.opcode {
+                let resolved = function_id.as_deref()
+                    .filter(|id| functions.contains_key(id))
+                    .or_else(|| names.get(symbol.as_str()).copied().flatten());
+                if let Some(callee_id) = resolved {
+                    sites.entry(callee_id.to_string()).or_default().insert(InlineCallSite {
+                        graph_id: graph.id.clone(),
+                        node_id: operation.source_node_id.clone(),
+                    });
+                }
             }
         }
+
         for expression in &graph.expressions.expressions {
             *budget = budget.saturating_sub(1);
             if *budget == 0 { return Err(()); }
             if let IrExpressionKind::Operation {
-                opcode: IrOpcode::FunctionCall { function_id: target, symbol },
+                opcode: IrOpcode::FunctionCall { function_id, symbol },
                 ..
             } = &expression.kind {
-                let resolved = target.as_deref().or_else(|| names.get(symbol.as_str()).copied());
-                if resolved == Some(function_id) { count = count.saturating_add(1); }
+                let resolved = function_id.as_deref()
+                    .filter(|id| functions.contains_key(id))
+                    .or_else(|| names.get(symbol.as_str()).copied().flatten());
+                if let Some(callee_id) = resolved {
+                    sites.entry(callee_id.to_string()).or_default().insert(InlineCallSite {
+                        graph_id: graph.id.clone(),
+                        node_id: expression.id.node_id.clone(),
+                    });
+                }
             }
         }
     }
-    Ok(count)
+
+    Ok(sites.into_iter()
+        .map(|(function_id, call_sites)| (function_id, call_sites.into_iter().collect()))
+        .collect())
+}
+
+/// Создаёт уникальное пространство ID для клонирования одной функции в call site.
+///
+/// Все новые имена детерминированы и резервируются в caller graph, поэтому
+/// несколько встраиваний одной функции не конфликтуют между собой.
+fn build_site_plan(
+    callee_graph: &IrGraph,
+    caller_graph_id: &str,
+    call_site: &InlineCallSite,
+    reserved_node_ids: &mut BTreeSet<String>,
+    budget: &mut usize,
+) -> Result<FunctionInliningSitePlan, ()> {
+    let mut namespace_index = 0usize;
+    let namespace = loop {
+        let candidate = format!(
+            "__se_inline_{}_{}_{}",
+            encode_id_component(&callee_graph.id),
+            encode_id_component(&call_site.node_id),
+            namespace_index,
+        );
+        let collides = callee_graph.operations.iter().enumerate().any(|(index, _)| {
+            reserved_node_ids.contains(&format!("{candidate}_op_{index}"))
+        }) || callee_graph.control_flow.blocks.iter().enumerate().any(|(index, _)| {
+            reserved_node_ids.contains(&format!("{candidate}_block_{index}"))
+        }) || callee_graph.expressions.expressions.iter().enumerate().any(|(index, _)| {
+            reserved_node_ids.contains(&format!("{candidate}_value_{index}"))
+        });
+
+        if !collides { break candidate; }
+        namespace_index = namespace_index.saturating_add(1);
+        if namespace_index == usize::MAX { return Err(()); }
+    };
+
+    let mut operation_mappings = Vec::with_capacity(callee_graph.operations.len());
+    for (index, operation) in callee_graph.operations.iter().enumerate() {
+        *budget = budget.saturating_sub(1);
+        if *budget == 0 { return Err(()); }
+        let cloned_node_id = format!("{namespace}_op_{index}");
+        reserved_node_ids.insert(cloned_node_id.clone());
+        operation_mappings.push(FunctionInliningIdMapping {
+            source_id: format!(
+                "{}::{}#{}",
+                operation.id.graph_id, operation.id.node_id, operation.id.ordinal
+            ),
+            cloned_id: format!("{caller_graph_id}::{cloned_node_id}#{}", operation.id.ordinal),
+        });
+    }
+
+    let mut block_mappings = Vec::with_capacity(callee_graph.control_flow.blocks.len());
+    for (index, block) in callee_graph.control_flow.blocks.iter().enumerate() {
+        *budget = budget.saturating_sub(1);
+        if *budget == 0 { return Err(()); }
+        let cloned_node_id = format!("{namespace}_block_{index}");
+        reserved_node_ids.insert(cloned_node_id.clone());
+        block_mappings.push(FunctionInliningIdMapping {
+            source_id: format!("{}::{}", block.id.graph_id, block.id.node_id),
+            cloned_id: format!("{caller_graph_id}::{cloned_node_id}"),
+        });
+    }
+
+    let mut value_mappings = Vec::with_capacity(callee_graph.expressions.expressions.len());
+    for (index, expression) in callee_graph.expressions.expressions.iter().enumerate() {
+        *budget = budget.saturating_sub(1);
+        if *budget == 0 { return Err(()); }
+        let cloned_node_id = format!("{namespace}_value_{index}");
+        reserved_node_ids.insert(cloned_node_id.clone());
+        value_mappings.push(FunctionInliningIdMapping {
+            source_id: format!(
+                "{}::{}::{}",
+                expression.id.graph_id, expression.id.node_id, expression.id.pin_id
+            ),
+            cloned_id: format!(
+                "{caller_graph_id}::{cloned_node_id}::{}",
+                expression.id.pin_id
+            ),
+        });
+    }
+
+    Ok(FunctionInliningSitePlan {
+        call_graph_id: call_site.graph_id.clone(),
+        call_node_id: call_site.node_id.clone(),
+        clone_graph_id: caller_graph_id.to_string(),
+        clone_namespace: namespace,
+        operation_mappings,
+        block_mappings,
+        value_mappings,
+    })
+}
+
+fn encode_id_component(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len().saturating_mul(2));
+    for byte in value.as_bytes() {
+        use std::fmt::Write as _;
+        let _ = write!(&mut encoded, "{byte:02x}");
+    }
+    encoded
 }
 
 fn rejection_reason(
@@ -211,6 +395,20 @@ pub fn analyze_function_inlining(
         ..FunctionInliningReport::default()
     };
     let mut budget = config.max_work_items;
+    let call_sites_by_function = match collect_call_sites(ir, &mut budget) {
+        Ok(sites) => sites,
+        Err(()) => {
+            report.budget_exhausted = true;
+            return report;
+        }
+    };
+    let mut reserved_by_graph = BTreeMap::<String, BTreeSet<String>>::new();
+    for graph in &ir.graphs {
+        let reserved = reserved_by_graph.entry(graph.id.clone()).or_default();
+        reserved.extend(graph.operations.iter().map(|operation| operation.source_node_id.clone()));
+        reserved.extend(graph.control_flow.blocks.iter().map(|block| block.id.node_id.clone()));
+        reserved.extend(graph.expressions.expressions.iter().map(|expression| expression.id.node_id.clone()));
+    }
 
     for function in &ir.functions {
         if budget == 0 {
@@ -232,17 +430,15 @@ pub fn analyze_function_inlining(
                 expression_count: 0,
                 eligible: false,
                 reason: "Function Graph отсутствует или имеет несовпадающий owner".to_string(),
+                planned_sites: Vec::new(),
             });
             continue;
         };
 
-        let call_sites = match count_call_sites(ir, &function.id, &mut budget) {
-            Ok(count) => count,
-            Err(()) => {
-                report.budget_exhausted = true;
-                break;
-            }
-        };
+        let function_call_sites = call_sites_by_function.get(&function.id)
+            .cloned()
+            .unwrap_or_default();
+        let call_sites = function_call_sites.len();
         report.call_sites_analyzed = report.call_sites_analyzed.saturating_add(call_sites);
 
         let reason = if cross_graph.analysis_budget_exhausted
@@ -261,6 +457,19 @@ pub fn analyze_function_inlining(
         if eligible { report.eligible_candidates += 1; }
         else { report.rejected_candidates += 1; }
         report.candidates += 1;
+        let mut planned_sites = Vec::new();
+        if eligible {
+            for call_site in &function_call_sites {
+                let reserved = reserved_by_graph.entry(call_site.graph_id.clone()).or_default();
+                match build_site_plan(graph, &call_site.graph_id, call_site, reserved, &mut budget) {
+                    Ok(plan) => planned_sites.push(plan),
+                    Err(()) => {
+                        report.budget_exhausted = true;
+                        break;
+                    }
+                }
+            }
+        }
         report.work_items = config.max_work_items.saturating_sub(budget);
         report.candidates_detail.push(FunctionInliningCandidate {
             function_id: function.id.clone(),
@@ -268,10 +477,15 @@ pub fn analyze_function_inlining(
             call_sites,
             operation_count: graph.operations.len(),
             expression_count: graph.expressions.expressions.len(),
-            eligible,
-            reason: reason.err().unwrap_or_else(|| {
-                "Pure scalar linear CFG; no recursion, side effects, locals or unknown operations".to_string()
-            }),
+            eligible: eligible && !report.budget_exhausted,
+            reason: if report.budget_exhausted {
+                "исчерпан бюджет подготовки remapping plan".to_string()
+            } else {
+                reason.err().unwrap_or_else(|| {
+                    "Pure scalar linear CFG; no recursion, side effects, locals or unknown operations".to_string()
+                })
+            },
+            planned_sites,
         });
     }
 
@@ -375,6 +589,85 @@ mod tests {
         assert_eq!(report.candidates, 1);
         assert_eq!(report.eligible_candidates, 1);
         assert!(report.candidates_detail[0].eligible);
+    }
+
+    #[test]
+    fn deduplicates_call_sites_mirrored_in_operations_and_expressions() {
+        use crate::visual::compiler::ir::{
+            IrExpression, IrExpressionKind, IrExpressionOperand, IrValueId,
+        };
+
+        let (mut ir, cross_graph) = fixture();
+        ir.graphs[1].expressions.expressions.push(IrExpression {
+            id: IrValueId {
+                graph_id: "eventGraph".to_string(),
+                node_id: "call_add".to_string(),
+                pin_id: "return".to_string(),
+            },
+            data_type: IrType::Integer,
+            kind: IrExpressionKind::Operation {
+                opcode: IrOpcode::FunctionCall {
+                    function_id: Some("fn_add".to_string()),
+                    symbol: "Add".to_string(),
+                },
+                operands: vec![
+                    IrExpressionOperand::Literal { data_type: IrType::Integer, value: "1".into() },
+                    IrExpressionOperand::Literal { data_type: IrType::Integer, value: "2".into() },
+                ],
+            },
+        });
+
+        let report = analyze_function_inlining(&ir, &cross_graph, FunctionInliningConfig::default());
+        assert_eq!(report.candidates_detail[0].call_sites, 1);
+    }
+
+    #[test]
+    fn plans_deterministic_unique_operation_block_and_value_ids_per_call_site() {
+        use crate::visual::compiler::ir::{
+            IrExpression, IrExpressionKind, IrPin, IrPinDirection, IrValueId,
+        };
+
+        let (mut ir, cross_graph) = fixture();
+        let function_graph = &mut ir.graphs[0];
+        function_graph.operations[0].pins.push(IrPin {
+            id: "result".into(), name: "result".into(),
+            data_type: IrType::Integer, direction: IrPinDirection::Output,
+        });
+        function_graph.expressions.expressions.push(IrExpression {
+            id: IrValueId {
+                graph_id: function_graph.id.clone(),
+                node_id: "entry".into(),
+                pin_id: "result".into(),
+            },
+            data_type: IrType::Integer,
+            kind: IrExpressionKind::EntryParameter {
+                function_id: "fn_add".into(), parameter_name: "a".into(),
+            },
+        });
+
+        let report = analyze_function_inlining(&ir, &cross_graph, FunctionInliningConfig::default());
+        assert_eq!(report.eligible_candidates, 1);
+        let candidate = &report.candidates_detail[0];
+        assert_eq!(candidate.planned_sites.len(), 1);
+        let plan = &candidate.planned_sites[0];
+        assert_eq!(plan.clone_graph_id, "eventGraph");
+        assert_eq!(plan.operation_mappings.len(), 2);
+        assert_eq!(plan.block_mappings.len(), 2);
+        assert_eq!(plan.value_mappings.len(), 1);
+
+        let cloned_ids = plan.operation_mappings.iter()
+            .map(|mapping| mapping.cloned_id.clone())
+            .chain(plan.block_mappings.iter().map(|mapping| mapping.cloned_id.clone()))
+            .chain(plan.value_mappings.iter().map(|mapping| mapping.cloned_id.clone()))
+            .collect::<BTreeSet<_>>();
+        let total_ids = plan.operation_mappings.len()
+            + plan.block_mappings.len()
+            + plan.value_mappings.len();
+        assert_eq!(cloned_ids.len(), total_ids);
+        assert!(cloned_ids.iter().all(|id| id.starts_with("eventGraph::")));
+
+        let repeated = analyze_function_inlining(&ir, &cross_graph, FunctionInliningConfig::default());
+        assert_eq!(candidate.planned_sites, repeated.candidates_detail[0].planned_sites);
     }
 
     #[test]
