@@ -172,6 +172,7 @@ pub enum UnitRebuildReason {
     GraphAdded,
     GraphRemoved,
     FingerprintChanged,
+    DependencyChanged,
     CacheMiss,
     Reused,
 }
@@ -194,6 +195,11 @@ pub fn analyze_unit_rebuilds(
 ) -> Result<Vec<UnitRebuildDecision>, String> {
     let previous = compilation_unit_fingerprints(previous_json)?;
     let current = compilation_unit_fingerprints(current_json)?;
+    let previous_snapshot = build_snapshot(previous_json)?;
+    let current_snapshot = build_snapshot(current_json)?;
+    let shared_contract_unchanged = previous_snapshot.metadata_fingerprint
+        == current_snapshot.metadata_fingerprint
+        && previous_snapshot.globals_fingerprint == current_snapshot.globals_fingerprint;
     let all_ids = previous.keys().chain(current.keys()).cloned().collect::<BTreeSet<_>>();
 
     Ok(all_ids.into_iter().map(|unit_id| {
@@ -202,7 +208,21 @@ pub fn analyze_unit_rebuilds(
         let reason = match (&previous_fingerprint, &current_fingerprint) {
             (None, Some(_)) => UnitRebuildReason::GraphAdded,
             (Some(_), None) => UnitRebuildReason::GraphRemoved,
-            (Some(old), Some(new)) if old != new => UnitRebuildReason::FingerprintChanged,
+            (Some(old), Some(new)) if old != new => {
+                // Когда локальная семантика графа не изменилась, но его dependency
+                // closure получила новый fingerprint, причина — изменение зависимости.
+                let dependency_only_change = shared_contract_unchanged
+                    && previous_snapshot.graphs.get(&unit_id)
+                        .zip(current_snapshot.graphs.get(&unit_id))
+                        .is_some_and(|(old_graph, new_graph)| {
+                            old_graph.fingerprint == new_graph.fingerprint
+                        });
+                if dependency_only_change {
+                    UnitRebuildReason::DependencyChanged
+                } else {
+                    UnitRebuildReason::FingerprintChanged
+                }
+            }
             (Some(_), Some(new)) if cached_fingerprints.get(&unit_id) == Some(new) => {
                 UnitRebuildReason::Reused
             }
@@ -642,7 +662,11 @@ mod tests {
             .collect::<std::collections::BTreeMap<_, _>>();
         assert_eq!(by_id["project:shared"].reason, UnitRebuildReason::Reused);
         assert_eq!(by_id["function:fn_calculate_score"].reason, UnitRebuildReason::FingerprintChanged);
-        assert_eq!(by_id["eventGraph"].reason, UnitRebuildReason::FingerprintChanged);
+        assert_eq!(
+            by_id["eventGraph"].reason,
+            UnitRebuildReason::DependencyChanged,
+            "Неизменённый caller должен явно классифицироваться как dependency invalidation"
+        );
         assert_eq!(by_id["project:entry-point"].reason, UnitRebuildReason::Reused);
         let mut missing = cached;
         missing.remove("eventGraph");
@@ -650,6 +674,38 @@ mod tests {
         assert_eq!(
             decisions.iter().find(|item| item.unit_id == "eventGraph").map(|item| item.reason),
             Some(UnitRebuildReason::CacheMiss)
+        );
+    }
+
+    #[test]
+    fn unit_rebuild_analysis_keeps_shared_contract_changes_as_full_fingerprint_changes() {
+        use super::{analyze_unit_rebuilds, UnitRebuildReason};
+
+        let previous = project();
+        let mut current = project();
+        current["globals"][0]["defaultValue"] = Value::String("812".to_string());
+
+        let cached = super::compilation_unit_fingerprints(FIXTURE)
+            .expect("Cached project fingerprints");
+        let decisions = analyze_unit_rebuilds(&json(&previous), &json(&current), &cached)
+            .expect("Global changes must produce explicit unit decisions");
+        let by_id = decisions
+            .iter()
+            .map(|decision| (decision.unit_id.as_str(), decision))
+            .collect::<std::collections::BTreeMap<_, _>>();
+
+        assert_eq!(
+            by_id["project:shared"].reason,
+            UnitRebuildReason::FingerprintChanged
+        );
+        assert_eq!(
+            by_id["eventGraph"].reason,
+            UnitRebuildReason::FingerprintChanged,
+            "Изменение shared contract нельзя маскировать как локальную dependency change"
+        );
+        assert_eq!(
+            by_id["project:entry-point"].reason,
+            UnitRebuildReason::FingerprintChanged
         );
     }
 

@@ -340,21 +340,32 @@ pub fn read_unit_entry(
         return Ok(None);
     };
     if metadata.unit_id != unit_id || metadata.fingerprint != fingerprint {
-        return Ok(None);
+        return Err(anyhow!(
+            "Persistent cache manifest содержит чужую identity для unit '{unit_id}'"
+        ));
     }
 
-    let Some(payload) = read_entry::<PersistentUnitCachePayload>(directory, &key)? else {
+    // Если entry физически существует, но не проходит декодирование,
+    // ошибку нужно показать в Recovery Diagnostics, а не скрывать как cache miss.
+    let Some(payload) =
+        read_entry_with_decode_policy::<PersistentUnitCachePayload>(directory, &key, true)?
+    else {
         return Ok(None);
     };
+
     if payload.unit_id != unit_id || payload.fingerprint != fingerprint {
-        return Ok(None);
+        return Err(anyhow!(
+            "Persistent cache payload содержит чужую identity для unit '{unit_id}'"
+        ));
     }
 
     let payload_bytes = serde_json::to_vec(&payload).context("Размер persistent unit payload")?;
     if metadata.payload_bytes != payload_bytes.len() as u64
         || metadata.checksum != checksum(&payload_bytes)
     {
-        return Ok(None);
+        return Err(anyhow!(
+            "Persistent cache payload checksum/size не совпадает для unit '{unit_id}'"
+        ));
     }
     Ok(Some(payload.generated))
 }
@@ -425,21 +436,55 @@ pub fn prune_cache_entries(
         }
     }
 
-    // Записи, потерявшие manifest, также не должны бесконтрольно накапливаться.
+    // Orphan unit entry может быть опубликован другим процессом до его manifest batch.
+    // Удаляем только записи старше того же безопасного окна, что и temp-файлы.
     let directory_entries = fs::read_dir(directory).context("Чтение persistent cache directory")?;
+    let now = SystemTime::now();
     for entry in directory_entries {
         let entry = entry.context("Чтение cache directory entry")?;
-        if !entry.file_type().context("Тип cache directory entry")?.is_file() {
-            continue;
-        }
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue; };
         let Some(key) = name.strip_suffix(".json") else { continue; };
-        if !key.starts_with("unit-") || manifest.entries.contains_key(key) {
+
+        if !key.starts_with("unit-")
+            || manifest.entries.contains_key(key)
+            || validate_cache_key(key).is_err()
+        {
             continue;
         }
-        fs::remove_file(entry.path()).context("Удаление orphan persistent unit entry")?;
-        removed = removed.saturating_add(1);
+
+        let path = entry.path();
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_file() => metadata,
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error).context("Проверка orphan persistent unit entry"),
+        };
+        let modified = match metadata.modified() {
+            Ok(modified) => modified,
+            Err(_) => continue,
+        };
+        let age = match now.duration_since(modified) {
+            Ok(age) => age,
+            Err(_) => continue,
+        };
+        if age < ORPHAN_TEMP_MAX_AGE {
+            continue;
+        }
+
+        // Повторно проверяем файл и его timestamp непосредственно перед удалением.
+        match fs::symlink_metadata(&path) {
+            Ok(current) if current.file_type().is_file() => {
+                if current.modified().ok() != Some(modified) {
+                    continue;
+                }
+                fs::remove_file(&path).context("Удаление старого orphan persistent unit entry")?;
+                removed = removed.saturating_add(1);
+            }
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error).context("Повторная проверка orphan unit entry"),
+        }
     }
     Ok(removed)
 }
@@ -703,7 +748,7 @@ mod tests {
     use super::{
         cleanup_orphan_temp_files, decode_entry, encode_entry, read_entry, validate_cache_key,
         read_manifest, read_unit_entry, stage_unit_entry, unit_entry_key, write_entry,
-        write_manifest, PersistentCacheManifest,
+        write_manifest, prune_cache_entries, PersistentCacheManifest,
         PERSISTENT_CACHE_FORMAT_VERSION,
     };
 
@@ -880,6 +925,87 @@ mod tests {
         assert_eq!(manifest.entries.len(), super::MAX_CACHE_ENTRIES);
         assert!(retained_keys.iter().all(|key| manifest.entries.contains_key(key)));
         assert!(manifest.is_compatible());
+
+        fs::remove_dir_all(directory).expect("Remove cache directory");
+    }
+
+    #[test]
+    fn corrupted_unit_entry_is_reported_as_recovery_error() {
+        let directory = test_directory();
+        fs::create_dir_all(&directory).expect("Create cache directory");
+
+        let unit_id = "function:corrupted-unit";
+        let fingerprint = "fp-corrupted-unit";
+        let generated = crate::visual::compiler::backend::PawnGeneratedSource {
+            source_map_version: 2,
+            code: "public OnGameModeInit() {}".to_string(),
+            source_map: Vec::new(),
+            diagnostics: Vec::new(),
+            optimization_report: Default::default(),
+        };
+        let mut manifest = PersistentCacheManifest::default();
+        stage_unit_entry(
+            &directory,
+            &mut manifest,
+            unit_id,
+            fingerprint,
+            &generated,
+        )
+        .expect("Stage valid unit");
+
+        let key = unit_entry_key(unit_id, fingerprint);
+        fs::write(directory.join(format!("{key}.json")), b"{ corrupted unit envelope")
+            .expect("Corrupt staged unit");
+
+        assert!(
+            read_unit_entry(&directory, &manifest, unit_id, fingerprint).is_err(),
+            "Corrupt unit entry must be visible to Recovery Diagnostics"
+        );
+
+        fs::remove_dir_all(directory).expect("Remove cache directory");
+    }
+
+    #[test]
+    fn pruning_preserves_recent_orphans_owned_by_concurrent_writers() {
+        use std::time::{Duration, SystemTime};
+
+        let directory = test_directory();
+        fs::create_dir_all(&directory).expect("Create cache directory");
+
+        let recent_key = unit_entry_key("function:recent-orphan", "fp-recent");
+        let stale_key = unit_entry_key("function:stale-orphan", "fp-stale");
+        write_entry(&directory, &recent_key, &"recent writer payload")
+            .expect("Write recent orphan");
+        write_entry(&directory, &stale_key, &"stale writer payload")
+            .expect("Write stale orphan");
+
+        let stale_path = directory.join(format!("{stale_key}.json"));
+        let stale_file = fs::OpenOptions::new()
+            .write(true)
+            .open(&stale_path)
+            .expect("Open stale orphan");
+        let old_time = SystemTime::now() - Duration::from_secs(3 * 24 * 60 * 60);
+        stale_file
+            .set_times(std::fs::FileTimes::new().set_modified(old_time))
+            .expect("Age stale orphan");
+
+        let mut manifest = PersistentCacheManifest::default();
+        let removed = prune_cache_entries(
+            &directory,
+            &mut manifest,
+            &std::collections::BTreeSet::new(),
+        )
+        .expect("Prune orphan cache entries");
+
+        assert_eq!(removed, 1);
+        assert!(
+            directory.join(format!("{recent_key}.json")).exists(),
+            "Свежий orphan может принадлежать параллельному writer и не удаляется"
+        );
+        assert!(
+            !stale_path.exists(),
+            "Старый orphan должен удаляться для ограничения роста кэша"
+        );
 
         fs::remove_dir_all(directory).expect("Remove cache directory");
     }
