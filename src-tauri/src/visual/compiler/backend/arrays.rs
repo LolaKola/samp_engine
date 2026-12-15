@@ -691,7 +691,22 @@ mod tests {
 
         let vector = PawnArrayLayout::new(IrType::Vector3, 8).unwrap();
         assert!(vector.emit_set_value("positions", "index", "candidate").is_err());
-        assert!(vector.emit_get_value("positions", "index", "position").is_err());
+
+        let get = vector.emit_get_value("positions", "index", "position").unwrap();
+        assert!(get.contains("position[__array_component]"));
+        assert!(get.contains("positions[index][__array_component]"));
+        assert!(get.contains("(index) < positions_count"));
+
+        let add = vector.emit_add_from_value("positions", "candidate").unwrap();
+        assert!(add.contains("positions[positions_count][__array_component]"));
+        assert!(add.contains("candidate[__array_component]"));
+        assert!(add.contains("positions_count < 8"));
+        assert!(add.contains("positions_count++;"));
+
+        let set = vector.emit_set_from_value("positions", "index", "candidate").unwrap();
+        assert!(set.contains("positions[index][__array_component]"));
+        assert!(set.contains("candidate[__array_component]"));
+        assert!(set.contains("(index) < positions_count"));
 
         let copy = vector
             .emit_set_from_array("positions", "target", "source", "source_index")
