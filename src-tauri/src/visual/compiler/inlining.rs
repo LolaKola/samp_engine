@@ -2633,8 +2633,13 @@ mod tests {
         for graph in &ir.graphs {
             for operation in &graph.operations {
                 let origin = source_map.get(&operation.id).expect("SourceMap entry");
-                assert_eq!(origin.graph_id, "function:fn_add");
-                assert!(source_map.contains_origin(&origin.graph_id, &origin.node_id));
+                if operation.source_node_id.starts_with("__se_inline_") {
+                    assert_eq!(origin.graph_id, "function:fn_add");
+                    assert!(source_map.contains_origin(&origin.graph_id, &origin.node_id));
+                } else {
+                    assert_eq!(origin.graph_id, graph.id);
+                    assert_eq!(origin.node_id, operation.source_node_id);
+                }
             }
         }
     }
@@ -2658,7 +2663,9 @@ mod tests {
         assert_eq!(report.inlined_calls, 1);
         assert_eq!(report.inlined_operations, 1);
         assert_eq!(report.inlined_expressions, 1);
-        assert_eq!(report.inlined_data_edges, 3);
+        // При literal call arguments все Entry -> Data edges заменяются
+        // значениями, поэтому в caller graph не добавляется новых Data Edges.
+        assert_eq!(report.inlined_data_edges, 0);
         assert_eq!(report.budget_skipped_calls, 2);
         assert!(report.growth_budget_exhausted);
         assert_eq!(report.budget_skip_details.len(), 2);
@@ -2691,6 +2698,52 @@ mod tests {
         assert_eq!(report.inlined_calls, 0);
         assert_eq!(report.budget_skipped_calls, 2);
         assert!(report.growth_budget_exhausted);
+        assert_eq!(ir.graphs, original_ir.graphs);
+    }
+
+    #[test]
+    fn project_wide_expression_budget_zero_disables_all_inline_mutations() {
+        let (mut ir, cross_graph, mut source_map) = multi_call_site_apply_fixture(2);
+        let original_ir = ir.clone();
+        let report = apply_safe_function_inlining(
+            &mut ir,
+            &mut source_map,
+            &cross_graph,
+            FunctionInliningConfig {
+                max_total_inlined_expressions: 0,
+                ..FunctionInliningConfig::default()
+            },
+        );
+
+        assert_eq!(report.inlined_calls, 0);
+        assert_eq!(report.budget_skipped_calls, 2);
+        assert!(report.growth_budget_exhausted);
+        assert!(report.budget_skip_details.iter().all(|skip| {
+            skip.reason.contains("Expression Values")
+        }));
+        assert_eq!(ir.graphs, original_ir.graphs);
+    }
+
+    #[test]
+    fn project_wide_data_edge_budget_zero_uses_conservative_clone_upper_bound() {
+        let (mut ir, cross_graph, mut source_map) = multi_call_site_apply_fixture(2);
+        let original_ir = ir.clone();
+        let report = apply_safe_function_inlining(
+            &mut ir,
+            &mut source_map,
+            &cross_graph,
+            FunctionInliningConfig {
+                max_total_inlined_data_edges: 0,
+                ..FunctionInliningConfig::default()
+            },
+        );
+
+        assert_eq!(report.inlined_calls, 0);
+        assert_eq!(report.budget_skipped_calls, 2);
+        assert!(report.growth_budget_exhausted);
+        assert!(report.budget_skip_details.iter().all(|skip| {
+            skip.reason.contains("Data Edges")
+        }));
         assert_eq!(ir.graphs, original_ir.graphs);
     }
 
