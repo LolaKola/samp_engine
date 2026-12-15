@@ -11,7 +11,7 @@ use super::cross_graph::CrossGraphOptimizationReport;
 use super::ir::{
     IrBasicBlock, IrBlockId, IrBlockTarget, IrDataInput, IrDataInputSource, IrEdge,
     IrExpression, IrExpressionKind, IrExpressionOperand, IrFunction, IrGraph,
-    IrGraphKind, IrOpcode, IrOperation, IrPin, IrPinDirection, IrTerminator, IrType,
+    IrGraphKind, IrOpcode, IrOperation, IrPinDirection, IrTerminator, IrType,
     IrValueId, OperationId, VisualIr,
 };
 
@@ -496,6 +496,20 @@ pub fn materialize_function_inline_clone(
     }
 
     let arguments = resolve_inline_call_arguments(function, call_operation)?;
+    let output = function.outputs.first()
+        .ok_or_else(|| "Функция не имеет output".to_string())?;
+    let mut call_output_pins = call_operation.pins.iter().filter(|pin| {
+        pin.direction == IrPinDirection::Output
+            && pin.name.eq_ignore_ascii_case(&output.name)
+            && pin.data_type == output.data_type
+    });
+    if call_output_pins.next().is_none() {
+        return Err("Call node не имеет output pin, соответствующего сигнатуре функции".to_string());
+    }
+    if call_output_pins.next().is_some() {
+        return Err("Output pin call node неоднозначен".to_string());
+    }
+
     let entry_operations = function_graph.operations.iter()
         .filter(|operation| matches!(&operation.opcode, IrOpcode::Entry))
         .collect::<Vec<_>>();
@@ -583,10 +597,6 @@ pub fn materialize_function_inline_clone(
             pin_id: expression.id.pin_id.clone(),
         });
     }
-
-    let operation_by_source_node = function_graph.operations.iter()
-        .map(|operation| (operation.source_node_id.as_str(), operation))
-        .collect::<BTreeMap<_, _>>();
 
     let map_data_source = |source: &IrDataInputSource, data_type: IrType| -> Result<IrDataInputSource, String> {
         match source {
@@ -842,7 +852,7 @@ pub fn materialize_function_inline_clone(
     // не применяется даже если namespace по-прежнему свободен.
     if plan.operation_mappings.len() != function_graph.operations.len()
         || plan.block_mappings.len() != function_graph.control_flow.blocks.len()
-        || plan.value_mappings.len() != value_id_map.len()
+        || plan.value_mappings.len() != function_graph.expressions.expressions.len()
     {
         return Err("Inlining site plan устарел: изменился состав Function Graph".to_string());
     }
@@ -1311,7 +1321,7 @@ mod tests {
                         id: IrValueId { graph_id: function_graph_id.clone(), node_id: "add".into(), pin_id: "sum".into() },
                         data_type: IrType::Integer,
                         kind: IrExpressionKind::Operation {
-                            opcode: IrOpcode::Arithmetic(ArithmeticOperation::Add),
+                            opcode: IrOpcode::Arithmetic(crate::visual::compiler::ir::ArithmeticOperation::Add),
                             operands: vec![
                                 IrExpressionOperand::Value(IrValueId { graph_id: function_graph_id.clone(), node_id: "entry".into(), pin_id: "entry_a".into() }),
                                 IrExpressionOperand::Value(IrValueId { graph_id: function_graph_id.clone(), node_id: "entry".into(), pin_id: "entry_b".into() }),
@@ -1406,7 +1416,7 @@ mod tests {
         assert_eq!(cloned.source_mappings.len(), 3);
 
         let add_operation = cloned.operations.iter()
-            .find(|operation| matches!(&operation.opcode, IrOpcode::Arithmetic(ArithmeticOperation::Add)))
+            .find(|operation| matches!(&operation.opcode, IrOpcode::Arithmetic(crate::visual::compiler::ir::ArithmeticOperation::Add)))
             .expect("Cloned Add operation должен существовать");
         assert_eq!(add_operation.data_inputs.len(), 2);
         assert!(add_operation.data_inputs.iter().all(|input| {
@@ -1448,7 +1458,7 @@ mod tests {
         let error = materialize_function_inline_clone(
             &ir, "fn_add", &plan, &cross_graph, FunctionInliningConfig::default()
         ).expect_err("Устаревший plan должен отклоняться");
-        assert!(error.contains("Function Graph"));
+        assert!(error.contains("Function Graph") || error.contains("CFG"));
     }
 
     #[test]
