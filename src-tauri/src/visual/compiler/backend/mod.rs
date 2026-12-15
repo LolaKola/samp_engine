@@ -92,7 +92,7 @@ fn validate_array_operation(
 
     let layout = PawnArrayLayout::new(variable.data_type, capacity)?;
 
-    match operation.opcode {
+    match &operation.opcode {
         IrOpcode::ArrayAdd => {
             // Add Value пока намеренно ограничен scalar/string ABI.
             // Составные значения требуют отдельного typed component input ABI.

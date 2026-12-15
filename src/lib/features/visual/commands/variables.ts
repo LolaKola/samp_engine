@@ -9,6 +9,7 @@ import {
 } from '../domain/types';
 import { project } from '../state/project';
 import {
+  currentView,
   detailsFocus,
   selectedVarId
 } from '../state/editor';
@@ -69,7 +70,7 @@ export function addArrayOperation(
   y: number
 ): string | null {
   const currentProject = get(project);
-  const view = get(detailsFocus) ?? 'event';
+  const view = get(currentView);
   const variable =
     currentProject.globals.find((item) => item.id === variableId) ??
     currentProject.functions

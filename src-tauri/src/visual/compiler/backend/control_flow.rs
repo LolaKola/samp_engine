@@ -451,7 +451,7 @@ impl PawnControlFlowEmitter {
                 Some(operation.source_node_id.clone()),
             ))?;
 
-        let generated = match operation.opcode {
+        let generated = match &operation.opcode {
             IrOpcode::ArrayAdd => {
                 let item = self.resolve_named_input(operation, "Item")?;
                 let value = self.write_expression_value(writer, operation, &item, indent)?;
