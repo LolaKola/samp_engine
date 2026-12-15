@@ -10,7 +10,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use serde::{Deserialize, Serialize};
 
 use super::ir::{
-    IrDataInputSource, IrExpressionKind, IrGraphKind, IrOpcode, IrTerminator, IrType, VisualIr,
+    IrDataInputSource, IrExpressionKind, IrGraphKind, IrOpcode, IrTerminator, IrType, IrValueId,
+    VisualIr,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
