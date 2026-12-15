@@ -1566,80 +1566,6 @@ pub fn apply_safe_function_inlining(
     report
 }
 
-/// Выполняет только доказанные Safe Function Inline sites.
-///
-/// Каждый call site материализуется и применяется независимо. API apply
-/// работает атомарно: при отказе IR и SourceMap не меняются, поэтому
-/// исходный FunctionCall остаётся доступен для обычной Pawn генерации.
-fn apply_safe_function_inlining(
-    ir: &mut VisualIr,
-    source_map: &mut super::source_map::SourceMap,
-    cross_graph_report: &CrossGraphOptimizationReport,
-    config: FunctionInliningConfig,
-) -> FunctionInliningReport {
-    let mut report = analyze_function_inlining(ir, cross_graph_report, config);
-    if report.budget_exhausted {
-        return report;
-    }
-
-    // Кандидаты копируются до мутации IR: успешное встраивание меняет caller graph,
-    // но не должно менять порядок уже подготовленных call-site plans.
-    let candidates = report.candidates_detail.clone();
-    for candidate in candidates {
-        if !candidate.eligible {
-            continue;
-        }
-
-        for plan in candidate.planned_sites {
-            let call_graph_id = plan.call_graph_id.clone();
-            let call_node_id = plan.call_node_id.clone();
-
-            let result = materialize_function_inline_clone(
-                ir,
-                &candidate.function_id,
-                &plan,
-                cross_graph_report,
-                config,
-            ).and_then(|clone| {
-                apply_function_inline_clone(ir, source_map, &clone)
-            });
-
-            match result {
-                Ok(applied) => {
-                    report.inlined_calls = report.inlined_calls.saturating_add(1);
-                    report.inlined_operations = report.inlined_operations
-                        .saturating_add(applied.cloned_operations);
-                    report.inlined_expressions = report.inlined_expressions
-                        .saturating_add(applied.cloned_expressions);
-                    report.inlined_data_edges = report.inlined_data_edges
-                        .saturating_add(applied.cloned_data_edges);
-                    report.rewired_exec_predecessors = report.rewired_exec_predecessors
-                        .saturating_add(applied.rewired_exec_predecessors);
-                    report.rewired_data_consumers = report.rewired_data_consumers
-                        .saturating_add(applied.rewired_data_consumers);
-                }
-                Err(reason) => {
-                    report.apply_failures = report.apply_failures.saturating_add(1);
-                    report.apply_failure_details.push(
-                        super::inlining::FunctionInliningApplyFailure {
-                            function_id: candidate.function_id.clone(),
-                            call_graph_id,
-                            call_node_id,
-                            reason,
-                        },
-                    );
-                }
-            }
-        }
-    }
-
-    report.apply_failure_details.sort_by(|left, right| {
-        (&left.function_id, &left.call_graph_id, &left.call_node_id)
-            .cmp(&(&right.function_id, &right.call_graph_id, &right.call_node_id))
-    });
-    report
-}
-
 fn rejection_reason(
     ir: &VisualIr,
     graph: &IrGraph,
@@ -2257,7 +2183,7 @@ mod tests {
         call_count: usize,
     ) -> (VisualIr, CrossGraphOptimizationReport, SourceMap) {
         use crate::visual::compiler::ir::{
-            ArithmeticOperation, IrBasicBlock, IrBlockId, IrBlockTarget,
+            IrBasicBlock, IrBlockId, IrBlockTarget,
             IrControlFlowGraph, IrDataInput, IrDataInputSource, IrEdge, IrEdgeKind,
             IrExpression, IrExpressionKind, IrExpressionOperand, IrOperation, IrPin,
             IrPinDirection, IrValueId,
@@ -2388,7 +2314,7 @@ mod tests {
             let consumer = IrOperation {
                 id: OperationId { graph_id: "eventGraph".into(), node_id: consumer_id.clone(), ordinal: 0 },
                 source_node_id: consumer_id.clone(),
-                opcode: IrOpcode::Arithmetic(ArithmeticOperation::Add),
+                opcode: IrOpcode::Arithmetic(crate::visual::compiler::ir::ArithmeticOperation::Add),
                 title: "Consumer".into(),
                 pins: vec![
                     IrPin { id: "a".into(), name: "A".into(), data_type: IrType::Integer, direction: IrPinDirection::Input },
@@ -2425,7 +2351,7 @@ mod tests {
                 id: IrValueId { graph_id: "eventGraph".into(), node_id: consumer_id.clone(), pin_id: "result".into() },
                 data_type: IrType::Integer,
                 kind: IrExpressionKind::Operation {
-                    opcode: IrOpcode::Arithmetic(ArithmeticOperation::Add),
+                    opcode: IrOpcode::Arithmetic(crate::visual::compiler::ir::ArithmeticOperation::Add),
                     operands: vec![
                         IrExpressionOperand::Value(IrValueId { graph_id: "eventGraph".into(), node_id: call_id, pin_id: "call_result".into() }),
                         IrExpressionOperand::Literal { data_type: IrType::Integer, value: "1".into() },
@@ -2538,7 +2464,7 @@ mod tests {
         let consumer = IrOperation {
             id: OperationId { graph_id: "eventGraph".into(), node_id: "consumer".into(), ordinal: 0 },
             source_node_id: "consumer".into(),
-            opcode: IrOpcode::Arithmetic(ArithmeticOperation::Add), title: "Consumer".into(),
+            opcode: IrOpcode::Arithmetic(crate::visual::compiler::ir::ArithmeticOperation::Add), title: "Consumer".into(),
             pins: vec![
                 IrPin { id: "a".into(), name: "A".into(), data_type: IrType::Integer, direction: IrPinDirection::Input },
                 IrPin { id: "b".into(), name: "B".into(), data_type: IrType::Integer, direction: IrPinDirection::Input },
@@ -2572,7 +2498,7 @@ mod tests {
                 id: IrValueId { graph_id: "eventGraph".into(), node_id: "consumer".into(), pin_id: "result".into() },
                 data_type: IrType::Integer,
                 kind: IrExpressionKind::Operation {
-                    opcode: IrOpcode::Arithmetic(ArithmeticOperation::Add),
+                    opcode: IrOpcode::Arithmetic(crate::visual::compiler::ir::ArithmeticOperation::Add),
                     operands: vec![
                         IrExpressionOperand::Value(IrValueId { graph_id: "eventGraph".into(), node_id: "call_add".into(), pin_id: "call_result".into() }),
                         IrExpressionOperand::Literal { data_type: IrType::Integer, value: "1".into() },
@@ -2684,7 +2610,7 @@ mod tests {
         }));
         assert_eq!(
             caller.operations.iter().filter(|operation| {
-                matches!(&operation.opcode, IrOpcode::Arithmetic(ArithmeticOperation::Add))
+                matches!(&operation.opcode, IrOpcode::Arithmetic(crate::visual::compiler::ir::ArithmeticOperation::Add))
                     && operation.source_node_id.starts_with("__se_inline_")
             }).count(),
             3

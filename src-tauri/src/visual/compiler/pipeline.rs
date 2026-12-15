@@ -1,7 +1,7 @@
 use super::analysis::{run_compiler_passes, CompilerPassExecution};
 use super::optimization::run_optimization_passes;
 use super::cross_graph::{
-    run_post_inlining_function_dce, CrossGraphOptimizationConfig, CrossGraphOptimizationReport,
+    run_post_inlining_function_dce, CrossGraphOptimizationConfig,
 };
 use super::inlining::{apply_safe_function_inlining, FunctionInliningConfig};
 use super::backend::{
