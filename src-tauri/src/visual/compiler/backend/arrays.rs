@@ -509,7 +509,7 @@ impl PawnArrayLayout {
                 "Временные имена Remove Item должны быть уникальными",
             ));
         }
-        let comparison = self.element_comparison(name, index_variable, value_expression)?;
+        let comparison = self.element_comparison(name, shift_variable, value_expression)?;
         let shift = self.emit_copy_element(
             name,
             index_variable,
