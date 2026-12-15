@@ -3,6 +3,7 @@ mod events;
 mod expressions;
 mod functions;
 mod source;
+mod structs;
 mod types;
 mod writer;
 
