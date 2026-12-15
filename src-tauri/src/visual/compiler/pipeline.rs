@@ -260,11 +260,36 @@ fn compile_visual_project_uncached_with_cache(
 
     // Persistent manifest принимается только при полном совпадении версий.
     // Ошибка чтения диска превращается в cache miss: генерация остаётся доступной.
-    let mut persistent_manifest = cache_directory
-        .and_then(|directory| persistent::read_manifest(directory).ok().flatten())
-        .unwrap_or_default();
+    let mut persistent_cache_issues = Vec::new();
+    let mut persistent_cache_suppressed = 0usize;
+
+    // Ошибка manifest не блокирует генерацию: используем пустой индекс и пересобираем units.
+    let mut persistent_manifest = match cache_directory {
+        Some(directory) => match persistent::read_manifest(directory) {
+            Ok(Some(manifest)) => manifest,
+            Ok(None) => persistent::PersistentCacheManifest::default(),
+            Err(error) => {
+                record_persistent_cache_issue(
+                    &mut persistent_cache_issues,
+                    &mut persistent_cache_suppressed,
+                    "чтение manifest",
+                    error,
+                );
+                persistent::PersistentCacheManifest::default()
+            }
+        },
+        None => persistent::PersistentCacheManifest::default(),
+    };
+
     if let Some(directory) = cache_directory {
-        let _ = persistent::cleanup_orphan_temp_files(directory);
+        if let Err(error) = persistent::cleanup_orphan_temp_files(directory) {
+            record_persistent_cache_issue(
+                &mut persistent_cache_issues,
+                &mut persistent_cache_suppressed,
+                "очистка временных файлов",
+                error,
+            );
+        }
     }
 
     let mut units = Vec::with_capacity(unit_ids.len());
@@ -311,7 +336,7 @@ fn compile_visual_project_uncached_with_cache(
                     cache_note_invalid_unit();
                 }
 
-                let disk_cached = cache_directory.and_then(|directory| {
+                let disk_cached = if let Some(directory) = cache_directory {
                     match persistent::read_unit_entry(
                         directory,
                         &persistent_manifest,
@@ -324,18 +349,32 @@ fn compile_visual_project_uncached_with_cache(
                         }
                         Ok(Some(_)) => {
                             cache_note_persistent_invalid();
+                            record_persistent_cache_issue(
+                                &mut persistent_cache_issues,
+                                &mut persistent_cache_suppressed,
+                                &format!("валидация unit {unit_id}"),
+                                "payload не прошёл проверку SourceMap",
+                            );
                             None
                         }
                         Ok(None) => {
                             cache_note_persistent_miss();
                             None
                         }
-                        Err(_) => {
+                        Err(error) => {
                             cache_note_persistent_invalid();
+                            record_persistent_cache_issue(
+                                &mut persistent_cache_issues,
+                                &mut persistent_cache_suppressed,
+                                &format!("чтение unit {unit_id}"),
+                                error,
+                            );
                             None
                         }
                     }
-                });
+                } else {
+                    None
+                };
 
                 if let Some(cached) = disk_cached {
                     cache_insert_unit(&unit_id, fingerprint, cached.clone());
@@ -371,23 +410,44 @@ fn compile_visual_project_uncached_with_cache(
     // Ошибка записи не ломает успешную компиляцию — следующий запуск пересоберёт miss.
     if let Some(directory) = cache_directory {
         for (unit_id, fingerprint, generated_unit) in pending_persistent_writes {
-            if persistent::stage_unit_entry(
+            match persistent::stage_unit_entry(
                 directory,
                 &mut persistent_manifest,
                 &unit_id,
                 &fingerprint,
                 &generated_unit,
-            ).is_ok() {
-                cache_note_persistent_write();
+            ) {
+                Ok(()) => cache_note_persistent_write(),
+                Err(error) => record_persistent_cache_issue(
+                    &mut persistent_cache_issues,
+                    &mut persistent_cache_suppressed,
+                    &format!("запись unit {unit_id}"),
+                    error,
+                ),
             }
         }
 
-        if persistent::prune_cache_entries(
+        match persistent::prune_cache_entries(
             directory,
             &mut persistent_manifest,
             &retained_persistent_keys,
-        ).is_ok() {
-            let _ = persistent::write_manifest(directory, &persistent_manifest);
+        ) {
+            Ok(_) => {
+                if let Err(error) = persistent::write_manifest(directory, &persistent_manifest) {
+                    record_persistent_cache_issue(
+                        &mut persistent_cache_issues,
+                        &mut persistent_cache_suppressed,
+                        "публикация manifest",
+                        error,
+                    );
+                }
+            }
+            Err(error) => record_persistent_cache_issue(
+                &mut persistent_cache_issues,
+                &mut persistent_cache_suppressed,
+                "очистка устаревших entries",
+                error,
+            ),
         }
     }
 
@@ -453,7 +513,49 @@ fn compile_visual_project_uncached_with_cache(
         }
     }
 
+    // Повреждение/недоступность дискового кэша не отменяет успешную генерацию Pawn,
+    // но становится видимым в Problems вместо бесшумного постоянного cache miss.
+    if !persistent_cache_issues.is_empty() || persistent_cache_suppressed > 0 {
+        let code = DiagnosticCode::new("COMPILER_PERSISTENT_CACHE_RECOVERY")
+            .map_err(|error| error.to_string())?;
+        let mut message = format!(
+            "Persistent compiler cache недоступен; компиляция завершена через безопасный fallback: {}.",
+            persistent_cache_issues.join(" | "),
+        );
+        if persistent_cache_suppressed > 0 {
+            message.push_str(&format!(
+                " Дополнительно скрыто сообщений: {}.",
+                persistent_cache_suppressed
+            ));
+        }
+        generated.diagnostics.push(
+            Diagnostic::new(
+                DiagnosticSeverity::Warning,
+                DiagnosticSource::Compiler,
+                code,
+                message,
+            )
+            .with_graph_context("VisualProject", None),
+        );
+    }
+
     Ok(generated)
+}
+
+/// Ограничивает число сообщений о проблемах дискового кэша в одном результате компиляции.
+fn record_persistent_cache_issue(
+    issues: &mut Vec<String>,
+    suppressed: &mut usize,
+    stage: &str,
+    error: impl std::fmt::Display,
+) {
+    const MAX_PERSISTENT_CACHE_ISSUES: usize = 8;
+
+    if issues.len() < MAX_PERSISTENT_CACHE_ISSUES {
+        issues.push(format!("{stage}: {error}"));
+    } else {
+        *suppressed = (*suppressed).saturating_add(1);
+    }
 }
 
 /// Проверяет целостность unit cache перед повторным использованием.
@@ -1571,5 +1673,42 @@ mod optimization_diagnostic_tests {
             "COMPILER_OPTIMIZATION_DIAGNOSTICS_TRUNCATED"
         );
         assert!(truncated.message.contains("44"));
+    }
+
+    #[test]
+    fn corrupted_persistent_manifest_is_reported_and_codegen_recovers() {
+        use std::fs;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        // Уникальный каталог не пересекается с другими параллельными тестами.
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("Системное время должно быть после UNIX epoch")
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "samp-engine-cache-recovery-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&directory).expect("Создание тестового cache directory");
+        fs::write(directory.join("manifest.json"), b"{ broken manifest")
+            .expect("Создание повреждённого manifest");
+
+        const FIXTURE: &str =
+            include_str!("../../../../tests/fixtures/visual-codegen-integration.json");
+
+        let generated = super::compile_visual_project_json_with_cache_dir(FIXTURE, &directory)
+            .expect("Повреждение cache manifest не должно блокировать генерацию Pawn");
+
+        assert!(generated.code.contains("public OnGameModeInit"));
+        let recovery = generated
+            .diagnostics
+            .iter()
+            .find(|diagnostic| {
+                diagnostic.code.as_str() == "COMPILER_PERSISTENT_CACHE_RECOVERY"
+            })
+            .expect("Повреждённый manifest должен дать диагностическое предупреждение");
+        assert_eq!(recovery.severity, DiagnosticSeverity::Warning);
+
+        fs::remove_dir_all(&directory).expect("Очистка тестового cache directory");
     }
 }
