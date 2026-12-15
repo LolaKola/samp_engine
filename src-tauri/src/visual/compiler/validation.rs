@@ -2017,7 +2017,8 @@ pub fn validate_visual_ir(ir: &VisualIr, source_map: &SourceMap) -> Result<(), S
             };
             let local = origin.graph_id == graph.id && origin.node_id == operation.source_node_id;
             let cloned = origin.graph_id != graph.id
-                && source_origins.contains(&(origin.graph_id.clone(), origin.node_id.clone()));
+                && (source_origins.contains(&(origin.graph_id.clone(), origin.node_id.clone()))
+                    || source_map.contains_origin(&origin.graph_id, &origin.node_id));
             if !local && !cloned {
                 return fail_project(format!(
                     "Source Map не соответствует Operation {} и не ссылается на реальный исходный узел",
@@ -2043,7 +2044,8 @@ pub fn validate_visual_ir(ir: &VisualIr, source_map: &SourceMap) -> Result<(), S
         };
         let local = origin.graph_id == graph.id && origin.node_id == operation.source_node_id;
         let cloned = origin.graph_id != graph.id
-            && source_origins.contains(&(origin.graph_id.clone(), origin.node_id.clone()));
+            && (source_origins.contains(&(origin.graph_id.clone(), origin.node_id.clone()))
+                || source_map.contains_origin(&origin.graph_id, &origin.node_id));
         if !local && !cloned {
             return fail_project(format!(
                 "Source Map содержит неизвестный Source Origin для {}",

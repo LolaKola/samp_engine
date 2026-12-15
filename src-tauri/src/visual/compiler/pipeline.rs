@@ -1,10 +1,9 @@
 use super::analysis::{run_compiler_passes, CompilerPassExecution};
 use super::optimization::run_optimization_passes;
-use super::cross_graph::CrossGraphOptimizationReport;
-use super::inlining::{
-    analyze_function_inlining, apply_function_inline_clone,
-    materialize_function_inline_clone, FunctionInliningConfig, FunctionInliningReport,
+use super::cross_graph::{
+    run_post_inlining_function_dce, CrossGraphOptimizationConfig, CrossGraphOptimizationReport,
 };
+use super::inlining::{apply_safe_function_inlining, FunctionInliningConfig};
 use super::backend::{
     PawnBackendCompilationUnit, PawnBackendCompilationUnitKind, PawnGeneratedSource,
     PawnSourceGenerator,
@@ -103,80 +102,6 @@ fn compile_visual_project_json_internal(
     Ok(generated)
 }
 
-/// Выполняет только доказанные Safe Function Inline sites.
-///
-/// Каждый call site материализуется и применяется независимо. API apply
-/// работает атомарно: при отказе IR и SourceMap не меняются, поэтому
-/// исходный FunctionCall остаётся доступен для обычной Pawn генерации.
-fn apply_safe_function_inlining(
-    ir: &mut VisualIr,
-    source_map: &mut super::source_map::SourceMap,
-    cross_graph_report: &CrossGraphOptimizationReport,
-    config: FunctionInliningConfig,
-) -> FunctionInliningReport {
-    let mut report = analyze_function_inlining(ir, cross_graph_report, config);
-    if report.budget_exhausted {
-        return report;
-    }
-
-    // Кандидаты копируются до мутации IR: успешное встраивание меняет caller graph,
-    // но не должно менять порядок уже подготовленных call-site plans.
-    let candidates = report.candidates_detail.clone();
-    for candidate in candidates {
-        if !candidate.eligible {
-            continue;
-        }
-
-        for plan in candidate.planned_sites {
-            let call_graph_id = plan.call_graph_id.clone();
-            let call_node_id = plan.call_node_id.clone();
-
-            let result = materialize_function_inline_clone(
-                ir,
-                &candidate.function_id,
-                &plan,
-                cross_graph_report,
-                config,
-            ).and_then(|clone| {
-                apply_function_inline_clone(ir, source_map, &clone)
-            });
-
-            match result {
-                Ok(applied) => {
-                    report.inlined_calls = report.inlined_calls.saturating_add(1);
-                    report.inlined_operations = report.inlined_operations
-                        .saturating_add(applied.cloned_operations);
-                    report.inlined_expressions = report.inlined_expressions
-                        .saturating_add(applied.cloned_expressions);
-                    report.inlined_data_edges = report.inlined_data_edges
-                        .saturating_add(applied.cloned_data_edges);
-                    report.rewired_exec_predecessors = report.rewired_exec_predecessors
-                        .saturating_add(applied.rewired_exec_predecessors);
-                    report.rewired_data_consumers = report.rewired_data_consumers
-                        .saturating_add(applied.rewired_data_consumers);
-                }
-                Err(reason) => {
-                    report.apply_failures = report.apply_failures.saturating_add(1);
-                    report.apply_failure_details.push(
-                        super::inlining::FunctionInliningApplyFailure {
-                            function_id: candidate.function_id.clone(),
-                            call_graph_id,
-                            call_node_id,
-                            reason,
-                        },
-                    );
-                }
-            }
-        }
-    }
-
-    report.apply_failure_details.sort_by(|left, right| {
-        (&left.function_id, &left.call_graph_id, &left.call_node_id)
-            .cmp(&(&right.function_id, &right.call_graph_id, &right.call_node_id))
-    });
-    report
-}
-
 /// Полный путь компиляции без кэша.
 ///
 /// Ошибки не сохраняются: исправленный граф всегда проходит повторную
@@ -213,12 +138,32 @@ fn compile_visual_project_uncached_with_cache(
     // Реальное production inlining выполняется до локальных Expression/CFG passes:
     // так новый Data Flow сразу участвует в Constant Folding и DCE.
     // Любой неподдерживаемый call site атомарно остаётся обычным FunctionCall.
-    let inlining_report = apply_safe_function_inlining(
+    let mut inlining_report = apply_safe_function_inlining(
         &mut optimized_ir,
         &mut optimized_source_map,
         &cross_graph_report,
         FunctionInliningConfig::default(),
     );
+
+    // После удаления последних call sites повторно доказываем reachability.
+    // Unknown calls или превышение бюджетов отключают DCE и сохраняют все функции.
+    let post_inline_dce = run_post_inlining_function_dce(
+        &mut optimized_ir,
+        CrossGraphOptimizationConfig::default(),
+    );
+    inlining_report.post_inline_functions_before = post_inline_dce.functions_before;
+    inlining_report.post_inline_functions_retained = post_inline_dce.functions_retained;
+    inlining_report.post_inline_functions_eliminated = post_inline_dce.functions_eliminated;
+    inlining_report.post_inline_dce_work_items = post_inline_dce.work_items;
+    inlining_report.post_inline_dce_budget_exhausted = post_inline_dce.budget_exhausted;
+    inlining_report.post_inline_dce_conservative_fallback = post_inline_dce.conservative_fallback;
+
+    // DCE может удалить Function Graph, который служит оригиналом SourceMap.
+    // SourceMap сохраняет зарегистрированные lineage locations живых cloned nodes.
+    let retained_after_post_inline_dce = optimized_ir.graphs.iter()
+        .flat_map(|graph| graph.operations.iter().map(|operation| operation.id.clone()))
+        .collect::<Vec<_>>();
+    optimized_source_map.retain_operations(&retained_after_post_inline_dce);
 
     let mut optimization_report = run_optimization_passes(&mut optimized_ir);
     optimization_report.cross_graph = cross_graph_report.clone();
@@ -244,6 +189,21 @@ fn compile_visual_project_uncached_with_cache(
             removed_items: inlining_report.inlined_calls,
             preserved_items: inlining_report.rejected_candidates
                 .saturating_add(inlining_report.apply_failures),
+        },
+    );
+    optimization_report.passes.insert(
+        2,
+        super::optimization::OptimizationPassReport {
+            name: "post-inlining-function-dce".to_string(),
+            graphs_processed: optimized_ir.graphs.len(),
+            iterations: post_inline_dce.work_items,
+            optimized_items: post_inline_dce.functions_eliminated,
+            removed_items: post_inline_dce.functions_eliminated,
+            preserved_items: if post_inline_dce.conservative_fallback {
+                post_inline_dce.functions_before
+            } else {
+                post_inline_dce.functions_retained
+            },
         },
     );
     optimization_report.decisions =
@@ -955,12 +915,26 @@ mod tests {
             .collect::<Vec<_>>();
         let mut source_map = lowered.source_map.clone();
         source_map.retain_operations(&retained_after_cross_graph);
-        let inlining_report = super::apply_safe_function_inlining(
+        let mut inlining_report = super::super::inlining::apply_safe_function_inlining(
             &mut optimized_ir,
             &mut source_map,
             &cross_graph_report,
             super::super::inlining::FunctionInliningConfig::default(),
         );
+        let post_inline_dce = super::super::cross_graph::run_post_inlining_function_dce(
+            &mut optimized_ir,
+            super::super::cross_graph::CrossGraphOptimizationConfig::default(),
+        );
+        inlining_report.post_inline_functions_before = post_inline_dce.functions_before;
+        inlining_report.post_inline_functions_retained = post_inline_dce.functions_retained;
+        inlining_report.post_inline_functions_eliminated = post_inline_dce.functions_eliminated;
+        inlining_report.post_inline_dce_work_items = post_inline_dce.work_items;
+        inlining_report.post_inline_dce_budget_exhausted = post_inline_dce.budget_exhausted;
+        inlining_report.post_inline_dce_conservative_fallback = post_inline_dce.conservative_fallback;
+        let retained_after_post_inline_dce = optimized_ir.graphs.iter()
+            .flat_map(|graph| graph.operations.iter().map(|operation| operation.id.clone()))
+            .collect::<Vec<_>>();
+        source_map.retain_operations(&retained_after_post_inline_dce);
         let mut optimization_report =
             super::super::optimization::run_optimization_passes(&mut optimized_ir);
         optimization_report.cross_graph = cross_graph_report.clone();
@@ -986,6 +960,21 @@ mod tests {
                 removed_items: inlining_report.inlined_calls,
                 preserved_items: inlining_report.rejected_candidates
                     .saturating_add(inlining_report.apply_failures),
+            },
+        );
+        optimization_report.passes.insert(
+            2,
+            super::super::optimization::OptimizationPassReport {
+                name: "post-inlining-function-dce".to_string(),
+                graphs_processed: optimized_ir.graphs.len(),
+                iterations: post_inline_dce.work_items,
+                optimized_items: post_inline_dce.functions_eliminated,
+                removed_items: post_inline_dce.functions_eliminated,
+                preserved_items: if post_inline_dce.conservative_fallback {
+                    post_inline_dce.functions_before
+                } else {
+                    post_inline_dce.functions_retained
+                },
             },
         );
         optimization_report.decisions =
@@ -1029,6 +1018,29 @@ mod tests {
             report.function_inlining.apply_failures,
             report.function_inlining.apply_failure_details.len()
         );
+        assert!(
+            report.function_inlining.inlined_calls
+                <= report.function_inlining.max_total_inlined_calls
+        );
+        assert!(
+            report.function_inlining.inlined_operations
+                <= report.function_inlining.max_total_inlined_operations
+        );
+        assert!(
+            report.function_inlining.inlined_expressions
+                <= report.function_inlining.max_total_inlined_expressions
+        );
+        assert!(
+            report.function_inlining.inlined_data_edges
+                <= report.function_inlining.max_total_inlined_data_edges
+        );
+        assert_eq!(
+            report.function_inlining.budget_skipped_calls,
+            report.function_inlining.budget_skip_details.len()
+        );
+        assert!(report.passes.iter().any(|pass| {
+            pass.name == "post-inlining-function-dce"
+        }));
 
         let inline_pass = report.passes.iter()
             .find(|pass| pass.name == "safe-function-inlining")

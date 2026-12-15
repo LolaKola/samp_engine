@@ -175,6 +175,24 @@ pub struct CrossGraphOptimizationReport {
     pub propagation_budget_exhausted: bool,
 }
 
+/// Результат повторного Function DCE после фактического inlining.
+///
+/// Сканирование повторно использует production call-graph resolver. Если
+/// неизвестный target или любой бюджет делает reachability недоказанной,
+/// все оставшиеся функции сохраняются.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostInliningFunctionDceReport {
+    pub functions_before: usize,
+    pub functions_retained: usize,
+    pub functions_eliminated: usize,
+    pub work_items: usize,
+    pub budget_exhausted: bool,
+    pub conservative_fallback: bool,
+    #[serde(default)]
+    pub removed_function_ids: Vec<String>,
+}
+
 /// Жёсткие лимиты межграфового анализа.
 /// Значения ограничивают CPU и память на проектах с огромными графами.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1492,6 +1510,75 @@ fn propagate_interprocedural_constants(
     (constant_count, parameter_count, expression_count, work_items, exhausted, decisions)
 }
 
+/// Удаляет функции, которые стали недостижимыми после Safe Function Inlining.
+///
+/// В отличие от полного Cross-Graph pass эта фаза не пересчитывает summaries
+/// и не запускает propagation повторно. Она только собирает актуальные
+/// FunctionCall targets и доказывает reachability от Event Graph roots.
+pub fn run_post_inlining_function_dce(
+    ir: &mut VisualIr,
+    config: CrossGraphOptimizationConfig,
+) -> PostInliningFunctionDceReport {
+    let functions_before = ir.functions.len();
+    let function_ids = ir.functions.iter()
+        .map(|function| function.id.clone())
+        .collect::<BTreeSet<_>>();
+
+    let (calls, collection_work_items, collection_budget_exhausted) =
+        collect_calls(ir, config.max_work_items);
+    let unresolved_calls = calls.iter().filter(|call| call.callee.is_none()).count();
+    let exceeds_static_budget = function_ids.len() > config.max_functions
+        || calls.len() > config.max_call_edges;
+
+    let remaining_work_items = config.max_work_items.saturating_sub(collection_work_items);
+    let (reachable, reachability_work_items, reachability_budget_exhausted) =
+        if collection_budget_exhausted || exceeds_static_budget {
+            (function_ids.clone(), 0, true)
+        } else {
+            collect_reachable_functions(&calls, &function_ids, remaining_work_items)
+        };
+
+    let work_items = collection_work_items.saturating_add(reachability_work_items);
+    let budget_exhausted = collection_budget_exhausted
+        || reachability_budget_exhausted
+        || exceeds_static_budget;
+    let conservative_fallback = budget_exhausted || unresolved_calls > 0;
+    let reachable = if conservative_fallback {
+        function_ids.clone()
+    } else {
+        reachable
+    };
+
+    let mut removed_function_ids = if conservative_fallback {
+        Vec::new()
+    } else {
+        ir.functions.iter()
+            .filter(|function| !reachable.contains(&function.id))
+            .map(|function| function.id.clone())
+            .collect::<Vec<_>>()
+    };
+    removed_function_ids.sort();
+
+    if !conservative_fallback {
+        ir.functions.retain(|function| reachable.contains(&function.id));
+        ir.graphs.retain(|graph| match &graph.kind {
+            IrGraphKind::Event => true,
+            IrGraphKind::Function { function_id } => reachable.contains(function_id),
+        });
+    }
+
+    let functions_retained = ir.functions.len();
+    PostInliningFunctionDceReport {
+        functions_before,
+        functions_retained,
+        functions_eliminated: functions_before.saturating_sub(functions_retained),
+        work_items,
+        budget_exhausted,
+        conservative_fallback,
+        removed_function_ids,
+    }
+}
+
 /// Использует безопасные лимиты по умолчанию для межграфового анализа.
 pub fn run_cross_graph_optimization(ir: &mut VisualIr) -> CrossGraphOptimizationReport {
     run_cross_graph_optimization_with_config(ir, CrossGraphOptimizationConfig::default())
@@ -1786,6 +1873,119 @@ mod tests {
             functions,
             graphs,
         }
+    }
+
+    #[test]
+    fn post_inlining_dce_removes_function_after_its_last_call_was_inlined() {
+        let dead_function = function("fn_dead", true);
+        let event_graph = graph("eventGraph", IrGraphKind::Event, Vec::new());
+        let function_graph = graph(
+            "function:fn_dead",
+            IrGraphKind::Function { function_id: "fn_dead".to_string() },
+            Vec::new(),
+        );
+        let mut ir = project(vec![dead_function], vec![event_graph, function_graph]);
+
+        let report = run_post_inlining_function_dce(
+            &mut ir,
+            CrossGraphOptimizationConfig::default(),
+        );
+
+        assert_eq!(report.functions_before, 1);
+        assert_eq!(report.functions_retained, 0);
+        assert_eq!(report.functions_eliminated, 1);
+        assert_eq!(report.removed_function_ids, vec!["fn_dead"]);
+        assert!(ir.functions.is_empty());
+        assert!(!ir.graphs.iter().any(|graph| graph.id == "function:fn_dead"));
+    }
+
+    #[test]
+    fn post_inlining_dce_keeps_transitive_function_dependencies() {
+        let root = function("fn_root", true);
+        let leaf = function("fn_leaf", true);
+        let event_graph = graph("eventGraph", IrGraphKind::Event, vec![
+            call("eventGraph", "event_call", "fn_root"),
+        ]);
+        let root_graph = graph(
+            "function:fn_root",
+            IrGraphKind::Function { function_id: "fn_root".to_string() },
+            vec![call("function:fn_root", "nested_call", "fn_leaf")],
+        );
+        let leaf_graph = graph(
+            "function:fn_leaf",
+            IrGraphKind::Function { function_id: "fn_leaf".to_string() },
+            Vec::new(),
+        );
+        let mut ir = project(vec![root, leaf], vec![event_graph, root_graph, leaf_graph]);
+
+        let report = run_post_inlining_function_dce(
+            &mut ir,
+            CrossGraphOptimizationConfig::default(),
+        );
+
+        assert_eq!(report.functions_eliminated, 0);
+        assert_eq!(ir.functions.len(), 2);
+    }
+
+    #[test]
+    fn post_inlining_dce_preserves_every_function_for_unresolved_calls() {
+        let unused = function("fn_unused", true);
+        let event_graph = graph(
+            "eventGraph",
+            IrGraphKind::Event,
+            vec![operation(
+                "eventGraph",
+                "unknown_call",
+                IrOpcode::FunctionCall {
+                    function_id: None,
+                    symbol: "UnknownInternal".to_string(),
+                },
+            )],
+        );
+        let unused_graph = graph(
+            "function:fn_unused",
+            IrGraphKind::Function { function_id: "fn_unused".to_string() },
+            Vec::new(),
+        );
+        let mut ir = project(vec![unused], vec![event_graph, unused_graph]);
+
+        let report = run_post_inlining_function_dce(
+            &mut ir,
+            CrossGraphOptimizationConfig::default(),
+        );
+
+        assert!(report.conservative_fallback);
+        assert_eq!(report.functions_eliminated, 0);
+        assert_eq!(ir.functions.len(), 1);
+    }
+
+    #[test]
+    fn post_inlining_dce_disables_removal_when_static_budget_is_exceeded() {
+        let unused = function("fn_unused", true);
+        let mut ir = project(
+            vec![unused],
+            vec![
+                graph("eventGraph", IrGraphKind::Event, Vec::new()),
+                graph(
+                    "function:fn_unused",
+                    IrGraphKind::Function { function_id: "fn_unused".to_string() },
+                    Vec::new(),
+                ),
+            ],
+        );
+
+        let report = run_post_inlining_function_dce(
+            &mut ir,
+            CrossGraphOptimizationConfig {
+                max_functions: 0,
+                ..CrossGraphOptimizationConfig::default()
+            },
+        );
+
+        assert!(report.budget_exhausted);
+        assert!(report.conservative_fallback);
+        assert_eq!(report.functions_eliminated, 0);
+        assert_eq!(ir.functions.len(), 1);
     }
 
     #[test]
