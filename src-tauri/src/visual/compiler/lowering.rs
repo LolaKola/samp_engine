@@ -633,7 +633,7 @@ pub fn lower_visual_project_json(content: &str) -> Result<LoweredVisualProject, 
 #[cfg(test)]
 mod tests {
     use super::lower_data_inputs;
-    use super::{lower_expression_graph, lower_visual_project_json};
+    use super::{lower_expression_graph, lower_pin, lower_visual_project_json};
 
     use crate::visual::model::{PinDirection, PinType, VisualNode, VisualPin};
 
