@@ -176,7 +176,11 @@ pub fn decode_entry<T: DeserializeOwned>(cache_key: &str, bytes: &[u8]) -> Resul
 ///
 /// Размер повторно проверяется после открытия и непосредственно во время чтения.
 /// Сверка file identity обнаруживает подмену проверенного файла symlink-ом.
-pub fn read_entry<T: DeserializeOwned>(directory: &Path, cache_key: &str) -> Result<Option<T>> {
+fn read_entry_with_decode_policy<T: DeserializeOwned>(
+    directory: &Path,
+    cache_key: &str,
+    strict_decode: bool,
+) -> Result<Option<T>> {
     validate_cache_key(cache_key)?;
 
     let directory_metadata = match fs::symlink_metadata(directory) {
@@ -222,13 +226,46 @@ pub fn read_entry<T: DeserializeOwned>(directory: &Path, cache_key: &str) -> Res
 
     match decode_entry(cache_key, &bytes) {
         Ok(value) => Ok(Some(value)),
+        Err(error) if strict_decode => Err(error)
+            .with_context(|| format!("Повреждённая persistent cache entry '{cache_key}'")),
         Err(_) => Ok(None),
     }
 }
 
-/// Читает manifest и возвращает None при отсутствии, повреждении или несовместимой схеме.
+pub fn read_entry<T: DeserializeOwned>(directory: &Path, cache_key: &str) -> Result<Option<T>> {
+    read_entry_with_decode_policy(directory, cache_key, false)
+}
+
+/// Читает manifest: отсутствие/несовместимая схема дают cache miss,
+/// повреждённый или подменённый файл возвращает ошибку для Recovery Diagnostics.
 pub fn read_manifest(directory: &Path) -> Result<Option<PersistentCacheManifest>> {
-    let manifest = read_entry::<PersistentCacheManifest>(directory, "manifest")?;
+    match fs::symlink_metadata(directory) {
+        Ok(metadata) if metadata.file_type().is_dir() => {}
+        Ok(_) => return Err(anyhow!("Persistent cache directory не является обычной директорией")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).context("Проверка persistent cache directory"),
+    }
+
+    let path = entry_path(directory, "manifest");
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.file_type().is_file() => {
+            if metadata.len() > MAX_MANIFEST_BYTES {
+                return Err(anyhow!("Persistent cache manifest превышает лимит размера"));
+            }
+        }
+        Ok(_) => return Err(anyhow!("Persistent cache manifest не является обычным файлом")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).context("Проверка persistent cache manifest"),
+    }
+
+    let manifest = read_entry_with_decode_policy::<PersistentCacheManifest>(
+        directory,
+        "manifest",
+        true,
+    )?;
+
+    // Старый fingerprint contract — штатный cache miss; некорректный envelope уже
+    // вернул ошибку выше и будет показан пользователю как восстановление кэша.
     Ok(manifest.filter(PersistentCacheManifest::is_compatible))
 }
 
@@ -792,9 +829,9 @@ mod tests {
             vec![b'x'; super::MAX_MANIFEST_BYTES as usize + 1],
         ).expect("Write oversized manifest");
 
-        assert_eq!(
-            read_manifest(&directory).expect("Read oversized manifest"),
-            None
+        assert!(
+            read_manifest(&directory).is_err(),
+            "Oversized manifest должен попадать в Recovery Diagnostics"
         );
         fs::remove_dir_all(directory).expect("Remove cache directory");
     }
@@ -862,6 +899,21 @@ mod tests {
         write_manifest(&directory, &manifest).expect("Write manifest");
         assert_eq!(read_manifest(&directory).expect("Read manifest"), Some(manifest));
         fs::remove_dir_all(directory).expect("Remove directory");
+    }
+
+    #[test]
+    fn corrupted_manifest_is_reported_instead_of_being_silently_treated_as_missing() {
+        let directory = test_directory();
+        fs::create_dir_all(&directory).expect("Create cache directory");
+        fs::write(directory.join("manifest.json"), b"{ broken manifest")
+            .expect("Write corrupted manifest");
+
+        assert!(
+            read_manifest(&directory).is_err(),
+            "Существующий повреждённый manifest должен сообщать о восстановлении"
+        );
+
+        fs::remove_dir_all(directory).expect("Remove cache directory");
     }
 
     #[test]

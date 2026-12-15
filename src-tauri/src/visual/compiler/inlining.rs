@@ -11,7 +11,7 @@ use super::cross_graph::CrossGraphOptimizationReport;
 use super::ir::{
     IrBasicBlock, IrBlockId, IrBlockTarget, IrDataInput, IrDataInputSource, IrEdge,
     IrEdgeKind, IrExpression, IrExpressionKind, IrExpressionOperand, IrFunction,
-    IrGraph, IrGraphKind, IrOpcode, IrOperation, IrPin, IrPinDirection,
+    IrGraph, IrGraphKind, IrOpcode, IrOperation, IrPinDirection,
     IrTerminator, IrType, IrValueId, OperationId, VisualIr,
 };
 use super::source_map::SourceMap;
@@ -2498,7 +2498,7 @@ mod tests {
 
     fn materializable_add_fixture() -> (VisualIr, CrossGraphOptimizationReport) {
         use crate::visual::compiler::ir::{
-            ArithmeticOperation, IrDataInput, IrDataInputSource, IrEdge, IrEdgeKind,
+            IrDataInput, IrDataInputSource, IrEdge, IrEdgeKind,
             IrExpression, IrExpressionKind, IrExpressionOperand, IrOperation, IrPin,
             IrPinDirection, IrValueId,
         };
@@ -3094,7 +3094,7 @@ mod tests {
     #[test]
     fn applies_inline_clone_and_rewires_exec_data_cfg_and_source_map_atomically() {
         use crate::visual::compiler::ir::{
-            ArithmeticOperation, IrDataInput, IrDataInputSource, IrExpression,
+            IrDataInput, IrDataInputSource, IrExpression,
             IrExpressionKind, IrExpressionOperand, IrOperation, IrPin, IrPinDirection,
             IrValueId,
         };
