@@ -327,7 +327,8 @@ impl PawnControlFlowEmitter {
             | IrOpcode::ArrayIsValidIndex
             | IrOpcode::ArrayContains
             | IrOpcode::ArrayGet
-            | IrOpcode::ArrayRandomIndex => Ok(()),
+            | IrOpcode::ArrayRandomIndex
+            | IrOpcode::ArrayFindIndex => Ok(()),
 
             IrOpcode::Print => {
                 let expression = self.resolve_named_input(operation, "Text")?;
@@ -391,7 +392,12 @@ impl PawnControlFlowEmitter {
             | IrOpcode::ArrayRemoveAt
             | IrOpcode::ArrayClear
             | IrOpcode::ArraySet
-            | IrOpcode::ArrayAddUnique => self.emit_array_operation(operation, writer, indent),
+            | IrOpcode::ArrayAddUnique
+            | IrOpcode::ArrayInsert
+            | IrOpcode::ArraySwap
+            | IrOpcode::ArrayReverse
+            | IrOpcode::ArrayRemoveValue
+            | IrOpcode::ArrayShuffle => self.emit_array_operation(operation, writer, indent),
 
             IrOpcode::NativeCall { .. }
             | IrOpcode::FunctionCall { .. }
@@ -526,28 +532,54 @@ impl PawnControlFlowEmitter {
                 }
             }
             IrOpcode::ArrayAddUnique => {
-                if !matches!(
-                    variable.data_type,
-                    IrType::Integer | IrType::Boolean | IrType::Float | IrType::String
-                ) {
-                    return Err(self.operation_diagnostic(
-                        operation,
-                        "VISUAL_BACKEND_ARRAY_UNIQUE_TYPE_UNSUPPORTED",
-                        "Array Add Unique пока поддерживает только Integer, Boolean, Float и String",
-                    ));
-                }
                 let item = self.resolve_named_input(operation, "Item")?;
                 if item.data_type != variable.data_type {
-                    return Err(self.operation_diagnostic(
-                        operation,
-                        "VISUAL_BACKEND_ARRAY_UNIQUE_VALUE_TYPE",
-                        "Тип Item должен совпадать с типом элемента массива",
-                    ));
+                    return Err(self.operation_diagnostic(operation, "VISUAL_BACKEND_ARRAY_UNIQUE_VALUE_TYPE", "Тип Item должен совпадать с типом элемента массива"));
                 }
                 let item_value = self.write_expression_value(writer, operation, &item, indent)?;
                 let index = self.allocate_array_temporary(operation, "unique_index");
                 let found = self.allocate_array_temporary(operation, "unique_found");
-                layout.emit_add_unique(&variable.name, &item_value, &index, &found)?
+                layout.emit_add_unique_value(&variable.name, &item_value, &index, &found)?
+            }
+            IrOpcode::ArrayInsert => {
+                let index = self.resolve_named_input(operation, "Index")?;
+                if index.data_type != IrType::Integer { return Err(self.operation_diagnostic(operation, "VISUAL_BACKEND_ARRAY_INSERT_INDEX_TYPE", "Array Insert Index должен иметь тип Integer")); }
+                let index_value = self.write_expression_value(writer, operation, &index, indent)?;
+                let item = self.resolve_named_input(operation, "Item")?;
+                if item.data_type != variable.data_type { return Err(self.operation_diagnostic(operation, "VISUAL_BACKEND_ARRAY_INSERT_VALUE_TYPE", "Тип Item должен совпадать с типом элемента массива")); }
+                let item_value = self.write_expression_value(writer, operation, &item, indent)?;
+                let shift = self.allocate_array_temporary(operation, "insert_shift");
+                layout.emit_insert_from_value(&variable.name, &index_value, &item_value, &shift)?
+            }
+            IrOpcode::ArraySwap => {
+                let first = self.resolve_named_input(operation, "First Index")?;
+                let second = self.resolve_named_input(operation, "Second Index")?;
+                if first.data_type != IrType::Integer || second.data_type != IrType::Integer { return Err(self.operation_diagnostic(operation, "VISUAL_BACKEND_ARRAY_SWAP_INDEX_TYPE", "Оба индекса Array Swap должны иметь тип Integer")); }
+                let first_value = self.write_expression_value(writer, operation, &first, indent)?;
+                let second_value = self.write_expression_value(writer, operation, &second, indent)?;
+                let temporary = self.allocate_array_temporary(operation, "swap_storage");
+                layout.emit_swap(&variable.name, &first_value, &second_value, &temporary)?
+            }
+            IrOpcode::ArrayReverse => {
+                let left = self.allocate_array_temporary(operation, "reverse_left");
+                let right = self.allocate_array_temporary(operation, "reverse_right");
+                let temporary = self.allocate_array_temporary(operation, "reverse_storage");
+                layout.emit_reverse(&variable.name, &left, &right, &temporary)?
+            }
+            IrOpcode::ArrayRemoveValue => {
+                let item = self.resolve_named_input(operation, "Value")?;
+                if item.data_type != variable.data_type { return Err(self.operation_diagnostic(operation, "VISUAL_BACKEND_ARRAY_REMOVE_VALUE_TYPE", "Тип Value должен совпадать с типом элемента массива")); }
+                let value = self.write_expression_value(writer, operation, &item, indent)?;
+                let found_index = self.allocate_array_temporary(operation, "remove_found_index");
+                let found = self.allocate_array_temporary(operation, "remove_found");
+                let scan = self.allocate_array_temporary(operation, "remove_scan");
+                layout.emit_remove_value(&variable.name, &value, &found_index, &found, &scan)?
+            }
+            IrOpcode::ArrayShuffle => {
+                let index = self.allocate_array_temporary(operation, "shuffle_index");
+                let other = self.allocate_array_temporary(operation, "shuffle_other");
+                let temporary = self.allocate_array_temporary(operation, "shuffle_storage");
+                layout.emit_shuffle(&variable.name, &index, &other, &temporary)?
             }
             _ => {
                 return Err(self.operation_diagnostic(

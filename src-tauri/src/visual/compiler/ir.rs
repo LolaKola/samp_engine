@@ -147,6 +147,18 @@ pub enum IrOpcode {
     ArrayAddUnique,
     /// Возвращает случайный логический индекс или -1 для пустого массива.
     ArrayRandomIndex,
+    /// Вставляет элемент по индексу с безопасным сдвигом.
+    ArrayInsert,
+    /// Меняет местами два логических элемента.
+    ArraySwap,
+    /// Разворачивает логическую часть массива.
+    ArrayReverse,
+    /// Возвращает индекс первого совпадения или -1.
+    ArrayFindIndex,
+    /// Удаляет первое совпадение значения.
+    ArrayRemoveValue,
+    /// Перемешивает логическую часть массива алгоритмом Fisher–Yates.
+    ArrayShuffle,
 
     Arithmetic(ArithmeticOperation),
     Compare(ComparisonOperation),
@@ -225,6 +237,12 @@ impl IrOpcode {
             "array_set" => Self::ArraySet,
             "array_add_unique" => Self::ArrayAddUnique,
             "array_random_index" => Self::ArrayRandomIndex,
+            "array_insert" => Self::ArrayInsert,
+            "array_swap" => Self::ArraySwap,
+            "array_reverse" => Self::ArrayReverse,
+            "array_find_index" => Self::ArrayFindIndex,
+            "array_remove_value" => Self::ArrayRemoveValue,
+            "array_shuffle" => Self::ArrayShuffle,
 
             // -----------------------------------------------------------------
             // INTEGER / FLOAT ARITHMETIC

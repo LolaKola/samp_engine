@@ -133,25 +133,15 @@ fn validate_array_operation(
             }
         },
         IrOpcode::ArrayAddUnique => {
-            if !matches!(
-                variable.data_type,
-                IrType::Integer | IrType::Boolean | IrType::Float | IrType::String
-            ) {
-                return Err(backend_diagnostic(
-                    "VISUAL_BACKEND_ARRAY_UNIQUE_TYPE_UNSUPPORTED",
-                    "Array Add Unique пока поддерживает только Integer, Boolean, Float и String",
-                ));
-            }
-            layout.emit_add_unique(
-                &variable.name,
-                "array_value",
-                "__se_array_unique_index",
-                "__se_array_unique_found",
-            )?;
+            layout.emit_add_unique_value(&variable.name, "array_value", "__se_array_unique_index", "__se_array_unique_found")?;
         }
-        IrOpcode::ArrayRandomIndex => {
-            layout.emit_random_index(&variable.name, "array_result")?;
-        }
+        IrOpcode::ArrayRandomIndex => { layout.emit_random_index(&variable.name, "array_result")?; }
+        IrOpcode::ArrayInsert => { layout.emit_insert_from_value(&variable.name, "array_index", "array_value", "__se_array_insert_shift")?; }
+        IrOpcode::ArraySwap => { layout.emit_swap(&variable.name, "array_first", "array_second", "__se_array_swap_storage")?; }
+        IrOpcode::ArrayReverse => { layout.emit_reverse(&variable.name, "__se_array_reverse_left", "__se_array_reverse_right", "__se_array_reverse_storage")?; }
+        IrOpcode::ArrayFindIndex => { layout.emit_find_index(&variable.name, "array_value", "array_result", "__se_array_find_scan")?; }
+        IrOpcode::ArrayRemoveValue => { layout.emit_remove_value(&variable.name, "array_value", "__se_array_remove_index", "__se_array_remove_found", "__se_array_remove_scan")?; }
+        IrOpcode::ArrayShuffle => { layout.emit_shuffle(&variable.name, "__se_array_shuffle_index", "__se_array_shuffle_other", "__se_array_shuffle_storage")?; }
         _ => {}
     }
 
@@ -237,7 +227,13 @@ pub fn validate_backend_input(
                 | IrOpcode::ArrayGet
                 | IrOpcode::ArraySet
                 | IrOpcode::ArrayAddUnique
-                | IrOpcode::ArrayRandomIndex => validate_array_operation(ir, operation).err(),
+                | IrOpcode::ArrayRandomIndex
+                | IrOpcode::ArrayInsert
+                | IrOpcode::ArraySwap
+                | IrOpcode::ArrayReverse
+                | IrOpcode::ArrayFindIndex
+                | IrOpcode::ArrayRemoveValue
+                | IrOpcode::ArrayShuffle => validate_array_operation(ir, operation).err(),
 
                 IrOpcode::Delay => Some(backend_diagnostic(
                     "VISUAL_BACKEND_UNSUPPORTED_OPERATION",

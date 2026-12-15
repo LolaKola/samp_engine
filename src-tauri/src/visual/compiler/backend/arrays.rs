@@ -214,6 +214,36 @@ impl PawnArrayLayout {
         }
     }
 
+    /// Копирует один элемент, используя отдельное имя временного индекса aggregate.
+    /// Это важно для Swap: Pawn не должен повторно объявлять один и тот же символ.
+    fn emit_copy_element_with_component(
+        self,
+        destination: &str,
+        destination_index: &str,
+        source: &str,
+        source_index: &str,
+        component_variable: &str,
+    ) -> Result<String, Diagnostic> {
+        validate_pawn_identifier(destination)?;
+        validate_pawn_identifier(source)?;
+        validate_expression(destination_index, "индекса назначения")?;
+        validate_expression(source_index, "индекса источника")?;
+        validate_pawn_identifier(component_variable)?;
+        let destination_element = format!("{}[{}]", destination, destination_index);
+        let source_element = format!("{}[{}]", source, source_index);
+        match self.element_type {
+            PawnType::Cell | PawnType::Boolean | PawnType::Float => Ok(format!("{} = {};", destination_element, source_element)),
+            PawnType::String => Ok(format!("format({}, {}, \"%s\", {});", destination_element, PAWN_STRING_CAPACITY, source_element)),
+            PawnType::Vector3 | PawnType::Rotator | PawnType::Vector2 | PawnType::Transform => {
+                let count = self.component_count().ok_or_else(|| backend_diagnostic(
+                    "VISUAL_BACKEND_ARRAY_COMPOSITE_COPY_TYPE",
+                    "Не удалось определить число компонентов aggregate",
+                ))?;
+                Ok(component_copy_loop_with_variable(&destination_element, &source_element, count, component_variable))
+            }
+        }
+    }
+
     /// Генерирует добавление scalar/string-значения с проверкой Capacity.
     ///
     /// Для Vector/Rotator/Transform используется emit_add_from_array, чтобы
@@ -406,6 +436,59 @@ impl PawnArrayLayout {
         ))
     }
 
+    /// Вставляет scalar, String или aggregate в логическую позицию.
+    /// Для aggregate копируются все Pawn cells, а не только первый компонент.
+    pub fn emit_insert_from_value(
+        self,
+        name: &str,
+        index_expression: &str,
+        value_expression: &str,
+        loop_variable: &str,
+    ) -> Result<String, Diagnostic> {
+        if self.component_count().is_none() {
+            return self.emit_insert_value(name, index_expression, value_expression, loop_variable);
+        }
+        validate_pawn_identifier(name)?;
+        validate_expression(index_expression, "индекса вставки")?;
+        validate_expression(value_expression, "вставляемого aggregate")?;
+        validate_pawn_identifier(loop_variable)?;
+        if loop_variable == name {
+            return Err(backend_diagnostic("VISUAL_BACKEND_ARRAY_TEMPORARY_COLLISION", "Временный индекс Insert не должен совпадать с именем массива"));
+        }
+        let shift = self.emit_copy_element(name, loop_variable, name, &format!("{} - 1", loop_variable))?;
+        let destination = format!("{}[{}]", name, index_expression);
+        let count = self.component_count().ok_or_else(|| backend_diagnostic("VISUAL_BACKEND_ARRAY_COMPOSITE_INSERT_TYPE", "Не удалось определить размер aggregate"))?;
+        let write = component_copy_loop(&destination, value_expression, count);
+        Ok(format!(
+            "if (({index}) >= 0 && ({index}) <= {name}_count && {name}_count < {capacity}) {{\n    for (new {loop_var} = {name}_count; {loop_var} > ({index}); {loop_var}--) {{\n        {shift}\n    }}\n    {write}\n    {name}_count++;\n}}",
+            index = index_expression, name = name, capacity = self.capacity,
+            loop_var = loop_variable, shift = shift, write = write
+        ))
+    }
+
+    /// Возвращает индекс первого совпадения или -1.
+    /// Сравнение учитывает scalar, String и каждый компонент aggregate.
+    pub fn emit_find_index(
+        self,
+        name: &str,
+        value_expression: &str,
+        index_variable: &str,
+        scan_variable: &str,
+    ) -> Result<String, Diagnostic> {
+        validate_pawn_identifier(name)?;
+        validate_expression(value_expression, "значения Find Index")?;
+        validate_pawn_identifier(index_variable)?;
+        validate_pawn_identifier(scan_variable)?;
+        if [index_variable, scan_variable].contains(&name) || index_variable == scan_variable {
+            return Err(backend_diagnostic("VISUAL_BACKEND_ARRAY_TEMPORARY_COLLISION", "Временные имена Find Index должны быть уникальными"));
+        }
+        let comparison = self.element_comparison(name, scan_variable, value_expression)?;
+        Ok(format!(
+            "new {index} = -1;\nfor (new {scan} = 0; {scan} < {name}_count; {scan}++) {{\n    if ({comparison}) {{\n        {index} = {scan};\n        break;\n    }}\n}}",
+            index = index_variable, scan = scan_variable, name = name, comparison = comparison
+        ))
+    }
+
     /// Меняет местами два существующих элемента с полной поддержкой ABI типа.
     pub fn emit_swap(
         self,
@@ -433,9 +516,15 @@ impl PawnArrayLayout {
             PawnType::Vector2 => format!("new Float:{temporary}[1][2];"),
             PawnType::Transform => format!("new Float:{temporary}[1][9];"),
         };
-        let save = self.emit_copy_element(&temporary.to_string(), "0", name, first_index)?;
-        let move_second = self.emit_copy_element(name, first_index, name, second_index)?;
-        let restore = self.emit_copy_element(name, second_index, &temporary.to_string(), "0")?;
+        let save = self.emit_copy_element_with_component(
+            temporary, "0", name, first_index, "__array_swap_save_component"
+        )?;
+        let move_second = self.emit_copy_element_with_component(
+            name, first_index, name, second_index, "__array_swap_move_component"
+        )?;
+        let restore = self.emit_copy_element_with_component(
+            name, second_index, temporary, "0", "__array_swap_restore_component"
+        )?;
         let (save, restore) = match self.element_type {
             PawnType::Cell | PawnType::Boolean | PawnType::Float => (
                 format!("{}[0] = {}[{}];", temporary, name, first_index),
@@ -824,8 +913,13 @@ fn validate_expression(expression: &str, description: &str) -> Result<(), Diagno
 }
 
 fn component_copy_loop(destination: &str, source: &str, component_count: usize) -> String {
+    component_copy_loop_with_variable(destination, source, component_count, "__array_component")
+}
+
+fn component_copy_loop_with_variable(destination: &str, source: &str, component_count: usize, component_variable: &str) -> String {
     format!(
-        "for (new __array_component = 0; __array_component < {count}; __array_component++) {{\n    {destination}[__array_component] = {source}[__array_component];\n}}",
+        "for (new {component} = 0; {component} < {count}; {component}++) {{\n    {destination}[{component}] = {source}[{component}];\n}}",
+        component = component_variable,
         count = component_count,
         destination = destination,
         source = source
@@ -990,6 +1084,27 @@ mod tests {
         assert!(copy.contains("(target) < positions_count"));
         assert!(copy.contains("(source_index) < source_count"));
         assert!(copy.contains("positions[target][__array_component]"));
+    }
+
+    #[test]
+    fn emits_composite_insert_and_find_index_for_all_array_layouts() {
+        let vector = PawnArrayLayout::new(IrType::Vector3, 8).unwrap();
+        let insert = vector.emit_insert_from_value("positions", "index", "candidate", "shift").unwrap();
+        assert!(insert.contains("positions[index][__array_component]"));
+        assert!(insert.contains("candidate[__array_component]"));
+        assert!(insert.contains("positions_count++"));
+        let transform = PawnArrayLayout::new(IrType::Transform, 8).unwrap();
+        assert!(transform.emit_insert_from_value("transforms", "index", "candidate", "shift").unwrap().contains("__array_component < 9"));
+        for element_type in [IrType::Integer, IrType::Boolean, IrType::Float, IrType::String, IrType::Vector3, IrType::Vector2, IrType::Rotator, IrType::Transform] {
+            let layout = PawnArrayLayout::new(element_type, 8).unwrap();
+            let generated = layout.emit_find_index("items", "candidate", "found_index", "scan_index").unwrap();
+            assert!(generated.contains("new found_index = -1;"));
+            assert!(generated.contains("scan_index < items_count"));
+        }
+        let composite_swap = vector.emit_swap("positions", "left", "right", "swap_tmp").unwrap();
+        assert!(composite_swap.contains("__array_swap_save_component"));
+        assert!(composite_swap.contains("__array_swap_move_component"));
+        assert!(composite_swap.contains("__array_swap_restore_component"));
     }
 
     #[test]

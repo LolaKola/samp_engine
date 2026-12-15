@@ -305,11 +305,15 @@
           <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'add_unique')}>
             Add Unique
           </button>
-          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'random_index')}>
-            Random Index
-          </button>
+          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'random_index')}>Random Index</button>
+          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'insert')}>Insert</button>
+          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'swap')}>Swap</button>
+          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'reverse')}>Reverse</button>
+          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'find_index')}>Find Index</button>
+          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'remove_value')}>Remove Item</button>
+          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'shuffle')}>Shuffle</button>
           {#if !['boolean', 'integer', 'float', 'string'].includes(selectedVar.type)}
-            <div class="hint">Add, Get и Set поддерживают Vector, Vector2D, Rotator и Transform с покомпонентным копированием. Contains и Add Unique пока доступны только для Boolean, Integer, Float и String.</div>
+            <div class="hint">Array Operations поддерживают Vector, Vector2D, Rotator и Transform с покомпонентным сравнением и копированием.</div>
           {/if}
         </div>
       {/if}

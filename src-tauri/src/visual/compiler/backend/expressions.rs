@@ -903,6 +903,17 @@ impl PawnExpressionEmitter {
                     ],
                 })
             }
+            IrOpcode::ArrayFindIndex => {
+                if output_type != IrType::Integer { return Err(self.operation_diagnostic(operation, "VISUAL_BACKEND_ARRAY_FIND_INDEX_OUTPUT_TYPE", "Array Find Index должен возвращать Integer")); }
+                let item = self.resolve_named_input(operation, "Value")?;
+                if item.data_type != variable.data_type { return Err(self.operation_diagnostic(operation, "VISUAL_BACKEND_ARRAY_FIND_INDEX_VALUE_TYPE", "Тип Value должен совпадать с типом элемента массива")); }
+                let mut prelude = item.prelude;
+                let result = self.allocate_temp_name();
+                let scan = self.allocate_temp_name();
+                let code = layout.emit_find_index(&variable.name, &item.value, &result, &scan)?;
+                prelude.push(self.statement(operation, code));
+                Ok(PawnExpression { value: result, data_type: IrType::Integer, prelude })
+            }
             IrOpcode::ArrayContains => {
                 if output_type != IrType::Boolean {
                     return Err(self.operation_diagnostic(
@@ -954,7 +965,8 @@ impl PawnExpressionEmitter {
             | IrOpcode::ArrayIsValidIndex
             | IrOpcode::ArrayContains
             | IrOpcode::ArrayGet
-            | IrOpcode::ArrayRandomIndex => {
+            | IrOpcode::ArrayRandomIndex
+            | IrOpcode::ArrayFindIndex => {
                 self.resolve_array_expression(operation, opcode, output_type)
             }
 
