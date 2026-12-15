@@ -26,7 +26,7 @@ pub use types::{
 
 pub use writer::{PawnGeneratedSource, PawnSourceMapping, PawnWriter};
 
-use super::ir::{IrOpcode, IrTerminator, VisualIr};
+use super::ir::{IrOpcode, IrTerminator, IrType, VisualIr};
 
 use super::source_map::SourceMap;
 
