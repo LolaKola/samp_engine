@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use serde::{Deserialize, Serialize};
 
 use super::ir::{
-    IrDataInputSource, IrExpressionKind, IrGraphKind, IrOpcode, IrTerminator, IrType, IrValueId,
-    VisualIr,
+    IrDataInputSource, IrExpression, IrExpressionKind, IrExpressionOperand, IrGraph,
+    IrGraphKind, IrOpcode, IrPinDirection, IrTerminator, IrType, IrValueId, VisualIr,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +59,41 @@ pub struct CrossGraphParameterReturnSummary {
     pub parameter_name: String,
     pub data_type: String,
     pub return_count: usize,
+}
+
+/// Безопасный шаблон scalar Return чистой функции.
+///
+/// Разрешены только literal значения, входные параметры текущей функции
+/// и вложенные Arithmetic / Compare / Logic операции. Native calls, чтение
+/// изменяемого состояния, неизвестные opcode, циклы и Unbound отклоняются.
+#[derive(Debug, Clone)]
+enum ConstantReturnTemplate {
+    Literal {
+        data_type: IrType,
+        value: String,
+    },
+    Parameter {
+        parameter_name: String,
+        data_type: IrType,
+    },
+    Operation {
+        data_type: IrType,
+        opcode: IrOpcode,
+        operands: Vec<ConstantReturnTemplate>,
+    },
+}
+
+impl ConstantReturnTemplate {
+    fn contains_operation(&self) -> bool {
+        matches!(self, Self::Operation { .. })
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CrossGraphExpressionReturnSummary {
+    function_id: String,
+    data_type: IrType,
+    template: ConstantReturnTemplate,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -114,6 +149,18 @@ pub struct CrossGraphOptimizationReport {
     /// Анализ зависимостей параметров остановлен по общему бюджету.
     #[serde(default)]
     pub parameter_analysis_budget_exhausted: bool,
+    /// Число чистых функций с доказанным expression-return template.
+    #[serde(default)]
+    pub expression_return_summaries: usize,
+    /// Work items построения expression-return templates.
+    #[serde(default)]
+    pub expression_return_analysis_work_items: usize,
+    /// Анализ expression-return templates остановлен по бюджету.
+    #[serde(default)]
+    pub expression_return_analysis_budget_exhausted: bool,
+    /// Число вызовов, свёрнутых вычислением expression-return template.
+    #[serde(default)]
+    pub expression_return_propagations: usize,
     /// Число вызовов, результат которых заменён доказанной константой.
     #[serde(default)]
     pub constant_return_propagations: usize,
@@ -753,6 +800,484 @@ fn collect_parameter_return_summaries(
     (summaries, work_items, false)
 }
 
+/// Рекурсивно строит безопасный шаблон выражения, возвращаемого Pure Function.
+///
+/// Каждое посещение expression и operand учитывается в общем work budget.
+/// Цикл, неизвестное значение, чужой EntryParameter или побочная операция
+/// приводит к отказу от summary целиком.
+fn build_constant_return_template(
+    graph: &IrGraph,
+    function: &super::ir::IrFunction,
+    value_id: &IrValueId,
+    expressions: &BTreeMap<IrValueId, &IrExpression>,
+    operations: &BTreeMap<&str, &super::ir::IrOperation>,
+    visiting: &mut BTreeSet<IrValueId>,
+    work_items: &mut usize,
+    max_work_items: usize,
+) -> (Option<ConstantReturnTemplate>, bool) {
+    *work_items = (*work_items).saturating_add(1);
+    if *work_items > max_work_items {
+        return (None, true);
+    }
+
+    if value_id.graph_id != graph.id || !visiting.insert(value_id.clone()) {
+        return (None, false);
+    }
+
+    let result = if let Some(expression) = expressions.get(value_id).copied() {
+        if expression.data_type == IrType::Execution {
+            None
+        } else {
+            match &expression.kind {
+                IrExpressionKind::Constant { value, .. } => {
+                    Some(ConstantReturnTemplate::Literal {
+                        data_type: expression.data_type,
+                        value: value.clone(),
+                    })
+                }
+                IrExpressionKind::EntryParameter {
+                    function_id,
+                    parameter_name,
+                } if function_id == &function.id => {
+                    let matching_inputs = function.inputs.iter().filter(|pin| {
+                        pin.direction == IrPinDirection::Input
+                            && pin.name.eq_ignore_ascii_case(parameter_name)
+                            && pin.data_type == expression.data_type
+                    }).count();
+
+                    (matching_inputs == 1).then(|| ConstantReturnTemplate::Parameter {
+                        parameter_name: parameter_name.clone(),
+                        data_type: expression.data_type,
+                    })
+                }
+                IrExpressionKind::Operation { opcode, operands }
+                    if matches!(
+                        opcode,
+                        IrOpcode::Arithmetic(_) | IrOpcode::Compare(_) | IrOpcode::Logic(_)
+                    ) =>
+                {
+                    let operation_is_valid = operations
+                        .get(value_id.node_id.as_str())
+                        .is_some_and(|operation| {
+                            &operation.opcode == opcode
+                                && operation.pins.iter().filter(|pin| {
+                                    pin.id == value_id.pin_id
+                                        && pin.direction == IrPinDirection::Output
+                                        && pin.data_type == expression.data_type
+                                }).count() == 1
+                                && operation.data_inputs.len() == operands.len()
+                        });
+
+                    if !operation_is_valid {
+                        None
+                    } else {
+                        let mut templates = Vec::with_capacity(operands.len());
+                        let mut valid = true;
+
+                        for operand in operands {
+                            *work_items = (*work_items).saturating_add(1);
+                            if *work_items > max_work_items {
+                                visiting.remove(value_id);
+                                return (None, true);
+                            }
+
+                            let template = match operand {
+                                IrExpressionOperand::Value(dependency_id) => {
+                                    let (template, dependency_exhausted) =
+                                        build_constant_return_template(
+                                            graph,
+                                            function,
+                                            dependency_id,
+                                            expressions,
+                                            operations,
+                                            visiting,
+                                            work_items,
+                                            max_work_items,
+                                        );
+                                    if dependency_exhausted {
+                                        visiting.remove(value_id);
+                                        return (None, true);
+                                    }
+                                    template
+                                }
+                                IrExpressionOperand::Literal { data_type, value }
+                                    if *data_type != IrType::Execution =>
+                                {
+                                    Some(ConstantReturnTemplate::Literal {
+                                        data_type: *data_type,
+                                        value: value.clone(),
+                                    })
+                                }
+                                IrExpressionOperand::Literal { .. }
+                                | IrExpressionOperand::Unbound { .. } => None,
+                            };
+
+                            match template {
+                                Some(template) => templates.push(template),
+                                None => {
+                                    valid = false;
+                                    break;
+                                }
+                            }
+                        }
+
+                        if valid {
+                            Some(ConstantReturnTemplate::Operation {
+                                data_type: expression.data_type,
+                                opcode: opcode.clone(),
+                                operands: templates,
+                            })
+                        } else {
+                            None
+                        }
+                    }
+                }
+                IrExpressionKind::EventParameter { .. }
+                | IrExpressionKind::EntryParameter { .. }
+                | IrExpressionKind::VariableRead { .. }
+                | IrExpressionKind::Operation { .. } => None,
+            }
+        }
+    } else {
+        None
+    };
+
+    visiting.remove(value_id);
+    (result, false)
+}
+
+/// Находит expression-return summaries для Pure Function с линейным CFG.
+///
+/// CFG принимается только при единственном Entry, цепочке Jump -> Return,
+/// уникальных Block/Operation/Expression IDs и достижимости всех блоков.
+/// Template дополнительно допускает только доказуемо чистое scalar expression tree.
+fn collect_expression_return_summaries(
+    ir: &VisualIr,
+    side_effects: &BTreeSet<String>,
+    max_work_items: usize,
+) -> (Vec<CrossGraphExpressionReturnSummary>, usize, bool) {
+    let functions = ir.functions
+        .iter()
+        .map(|function| (function.id.as_str(), function))
+        .collect::<BTreeMap<_, _>>();
+    let mut summaries = Vec::new();
+    let mut work_items = 0usize;
+
+    for graph in &ir.graphs {
+        let IrGraphKind::Function { function_id } = &graph.kind else {
+            continue;
+        };
+        let Some(function) = functions.get(function_id.as_str()).copied() else {
+            continue;
+        };
+        if !function.pure
+            || function.outputs.len() != 1
+            || side_effects.contains(function_id)
+            || !matches!(function.outputs[0].data_type, IrType::Boolean | IrType::Integer | IrType::Float)
+            || graph.control_flow.entry_blocks.len() != 1
+        {
+            continue;
+        }
+
+        let Some(entry) = graph.control_flow.entry_blocks.first() else {
+            continue;
+        };
+        let blocks = graph.control_flow.blocks.iter()
+            .map(|block| (block.id.node_id.as_str(), block))
+            .collect::<BTreeMap<_, _>>();
+        let operations = graph.operations.iter()
+            .map(|operation| (operation.source_node_id.as_str(), operation))
+            .collect::<BTreeMap<_, _>>();
+        let expressions = graph.expressions.expressions.iter()
+            .map(|expression| (expression.id.clone(), expression))
+            .collect::<BTreeMap<_, _>>();
+
+        if blocks.len() != graph.control_flow.blocks.len()
+            || operations.len() != graph.operations.len()
+            || expressions.len() != graph.expressions.expressions.len()
+            || entry.graph_id != graph.id
+        {
+            continue;
+        }
+
+        let Some(entry_operation) = operations.get(entry.node_id.as_str()).copied() else {
+            continue;
+        };
+        if !matches!(&entry_operation.opcode, IrOpcode::Entry) {
+            continue;
+        }
+
+        let mut current = entry.node_id.as_str();
+        let mut visited = BTreeSet::new();
+        let mut returned_template = None;
+        let mut valid = true;
+
+        loop {
+            work_items = work_items.saturating_add(1);
+            if work_items > max_work_items {
+                return (Vec::new(), work_items, true);
+            }
+            if !visited.insert(current.to_string()) {
+                valid = false;
+                break;
+            }
+            let Some(block) = blocks.get(current).copied() else {
+                valid = false;
+                break;
+            };
+            let Some(operation) = operations.get(current).copied() else {
+                valid = false;
+                break;
+            };
+
+            match &block.terminator {
+                IrTerminator::Jump { target } => {
+                    if target.block_id.graph_id != graph.id {
+                        valid = false;
+                        break;
+                    }
+                    current = target.block_id.node_id.as_str();
+                }
+                IrTerminator::Return => {
+                    if !matches!(&operation.opcode, IrOpcode::Return) {
+                        valid = false;
+                        break;
+                    }
+
+                    let output = &function.outputs[0];
+                    let Some(return_pin) = operation.pins.iter().find(|pin| {
+                        pin.direction == IrPinDirection::Input
+                            && pin.name.eq_ignore_ascii_case(&output.name)
+                            && pin.data_type == output.data_type
+                    }) else {
+                        valid = false;
+                        break;
+                    };
+                    let Some(input) = operation.data_inputs.iter()
+                        .find(|input| input.target_pin_id == return_pin.id) else {
+                        valid = false;
+                        break;
+                    };
+                    if input.data_type != output.data_type {
+                        valid = false;
+                        break;
+                    }
+
+                    let template = match &input.source {
+                        IrDataInputSource::Literal { value } => {
+                            Some(ConstantReturnTemplate::Literal {
+                                data_type: input.data_type,
+                                value: value.clone(),
+                            })
+                        }
+                        IrDataInputSource::Connection {
+                            source_node_id,
+                            source_pin_id,
+                        } => {
+                            let source_id = IrValueId {
+                                graph_id: graph.id.clone(),
+                                node_id: source_node_id.clone(),
+                                pin_id: source_pin_id.clone(),
+                            };
+                            let mut visiting = BTreeSet::new();
+                            let (template, exhausted) = build_constant_return_template(
+                                graph,
+                                function,
+                                &source_id,
+                                &expressions,
+                                &operations,
+                                &mut visiting,
+                                &mut work_items,
+                                max_work_items,
+                            );
+                            if exhausted {
+                                return (Vec::new(), work_items, true);
+                            }
+                            template
+                        }
+                        IrDataInputSource::Unbound => None,
+                    };
+
+                    returned_template = template;
+                    break;
+                }
+                IrTerminator::Branch { .. }
+                | IrTerminator::Sequence { .. }
+                | IrTerminator::Exit
+                | IrTerminator::Dispatch { .. } => {
+                    valid = false;
+                    break;
+                }
+            }
+        }
+
+        if !valid || visited.len() != blocks.len() {
+            continue;
+        }
+
+        if let Some(template) = returned_template {
+            // Literal и прямой Parameter уже обслуживаются более простыми
+            // summaries. Здесь сохраняем expression trees с вычислениями.
+            if template.contains_operation() {
+                summaries.push(CrossGraphExpressionReturnSummary {
+                    function_id: function_id.clone(),
+                    data_type: function.outputs[0].data_type,
+                    template,
+                });
+            }
+        }
+    }
+
+    summaries.sort_by(|left, right| left.function_id.cmp(&right.function_id));
+    (summaries, work_items, false)
+}
+
+/// Разрешает входные аргументы Pure Function только по литералам либо
+/// значениям, уже доказанным константами в вызывающем графе.
+fn resolve_constant_call_arguments(
+    callee: &super::ir::IrFunction,
+    call_operation: &super::ir::IrOperation,
+    graph_id: &str,
+    known_constants: &BTreeMap<IrValueId, (IrType, String)>,
+    work_items: &mut usize,
+    max_work_items: usize,
+) -> (Option<BTreeMap<String, (IrType, String)>>, bool) {
+    let call_input_pins = call_operation.pins.iter()
+        .filter(|pin| pin.direction == IrPinDirection::Input && pin.data_type != IrType::Execution)
+        .count();
+    if call_input_pins != callee.inputs.len() {
+        return (None, false);
+    }
+
+    let mut arguments = BTreeMap::new();
+    for parameter in &callee.inputs {
+        *work_items = (*work_items).saturating_add(1);
+        if *work_items > max_work_items {
+            return (None, true);
+        }
+        if parameter.direction != IrPinDirection::Input || parameter.data_type == IrType::Execution {
+            return (None, false);
+        }
+
+        let mut call_pins = call_operation.pins.iter().filter(|pin| {
+            pin.direction == IrPinDirection::Input
+                && pin.name.eq_ignore_ascii_case(&parameter.name)
+                && pin.data_type == parameter.data_type
+        });
+        let Some(call_pin) = call_pins.next() else {
+            return (None, false);
+        };
+        if call_pins.next().is_some() {
+            return (None, false);
+        }
+
+        let mut inputs = call_operation.data_inputs.iter().filter(|input| {
+            input.target_pin_id == call_pin.id && input.data_type == parameter.data_type
+        });
+        let Some(input) = inputs.next() else {
+            return (None, false);
+        };
+        if inputs.next().is_some() {
+            return (None, false);
+        }
+
+        let value = match &input.source {
+            IrDataInputSource::Literal { value } => value.clone(),
+            IrDataInputSource::Connection {
+                source_node_id,
+                source_pin_id,
+            } => {
+                let source_id = IrValueId {
+                    graph_id: graph_id.to_string(),
+                    node_id: source_node_id.clone(),
+                    pin_id: source_pin_id.clone(),
+                };
+                let Some((data_type, value)) = known_constants.get(&source_id) else {
+                    return (None, false);
+                };
+                if *data_type != parameter.data_type {
+                    return (None, false);
+                }
+                value.clone()
+            }
+            IrDataInputSource::Unbound => return (None, false),
+        };
+
+        let key = parameter.name.to_ascii_lowercase();
+        if arguments.insert(key, (parameter.data_type, value)).is_some() {
+            return (None, false);
+        }
+    }
+
+    (Some(arguments), false)
+}
+
+/// Вычисляет template по literal аргументам вызывающей стороны.
+fn evaluate_constant_return_template(
+    template: &ConstantReturnTemplate,
+    arguments: &BTreeMap<String, (IrType, String)>,
+    work_items: &mut usize,
+    max_work_items: usize,
+) -> (Option<(IrType, String)>, bool) {
+    *work_items = (*work_items).saturating_add(1);
+    if *work_items > max_work_items {
+        return (None, true);
+    }
+
+    match template {
+        ConstantReturnTemplate::Literal { data_type, value } => {
+            (Some((*data_type, value.clone())), false)
+        }
+        ConstantReturnTemplate::Parameter {
+            parameter_name,
+            data_type,
+        } => {
+            let Some((argument_type, value)) = arguments.get(&parameter_name.to_ascii_lowercase()) else {
+                return (None, false);
+            };
+            if argument_type != data_type {
+                return (None, false);
+            }
+            (Some((*data_type, value.clone())), false)
+        }
+        ConstantReturnTemplate::Operation {
+            data_type,
+            opcode,
+            operands,
+        } => {
+            let mut literal_operands = Vec::with_capacity(operands.len());
+            for operand in operands {
+                let (resolved, exhausted) = evaluate_constant_return_template(
+                    operand,
+                    arguments,
+                    work_items,
+                    max_work_items,
+                );
+                if exhausted {
+                    return (None, true);
+                }
+                let Some((operand_type, value)) = resolved else {
+                    return (None, false);
+                };
+                literal_operands.push(IrExpressionOperand::Literal {
+                    data_type: operand_type,
+                    value,
+                });
+            }
+
+            let Some(value) = super::optimization::evaluate_constant_operation(
+                *data_type,
+                opcode,
+                &literal_operands,
+            ) else {
+                return (None, false);
+            };
+
+            (Some((*data_type, value)), false)
+        }
+    }
+}
+
 /// Применяет только доказанные summaries к результатам FunctionCall.
 ///
 /// IrValueId, тип выражения, исходный opcode и operands сохраняются:
@@ -761,9 +1286,10 @@ fn propagate_interprocedural_constants(
     ir: &mut VisualIr,
     constant_summaries: &[CrossGraphConstantReturnSummary],
     parameter_summaries: &[CrossGraphParameterReturnSummary],
+    expression_summaries: &[CrossGraphExpressionReturnSummary],
     recursive_function_ids: &BTreeSet<String>,
     max_work_items: usize,
-) -> (usize, usize, usize, bool, Vec<CrossGraphFunctionDecision>) {
+) -> (usize, usize, usize, usize, bool, Vec<CrossGraphFunctionDecision>) {
     let functions = ir.functions.iter()
         .map(|function| (function.id.as_str(), function))
         .collect::<BTreeMap<_, _>>();
@@ -773,9 +1299,13 @@ fn propagate_interprocedural_constants(
     let parameters = parameter_summaries.iter()
         .map(|summary| (summary.function_id.as_str(), summary))
         .collect::<BTreeMap<_, _>>();
+    let expression_returns = expression_summaries.iter()
+        .map(|summary| (summary.function_id.as_str(), summary))
+        .collect::<BTreeMap<_, _>>();
 
     let mut constant_count = 0usize;
     let mut parameter_count = 0usize;
+    let mut expression_count = 0usize;
     let mut work_items = 0usize;
     let mut exhausted = false;
     let mut decisions = Vec::new();
@@ -841,16 +1371,16 @@ fn propagate_interprocedural_constants(
                     continue;
                 }
 
-                let (value, is_constant_summary) =
+                let (value, action) =
                     if let Some(summary) = constants.get(callee_id.as_str()) {
                         if summary.data_type == ir_type_name(expression.data_type) {
-                            (Some(summary.value.clone()), true)
+                            (Some(summary.value.clone()), Some("constant-return-propagated"))
                         } else {
-                            (None, true)
+                            (None, None)
                         }
                     } else if let Some(summary) = parameters.get(callee_id.as_str()) {
                         if summary.data_type != ir_type_name(expression.data_type) {
-                            (None, false)
+                            (None, None)
                         } else {
                             let parameter_pin = callee.inputs.iter().find(|pin| {
                                 pin.direction == super::ir::IrPinDirection::Input
@@ -880,13 +1410,52 @@ fn propagate_interprocedural_constants(
                                 }
                                 IrDataInputSource::Unbound => None,
                             });
-                            (value, false)
+                            (value, Some("parameter-return-propagated"))
+                        }
+                    } else if let Some(summary) = expression_returns.get(callee_id.as_str()) {
+                        if summary.data_type != expression.data_type {
+                            (None, None)
+                        } else {
+                            let (arguments, argument_budget_exhausted) =
+                                resolve_constant_call_arguments(
+                                    callee,
+                                    call_operation,
+                                    &graph.id,
+                                    &known_constants,
+                                    &mut work_items,
+                                    max_work_items,
+                                );
+                            if argument_budget_exhausted {
+                                exhausted = true;
+                                break;
+                            }
+                            let Some(arguments) = arguments else {
+                                continue;
+                            };
+
+                            let (resolved, evaluation_budget_exhausted) =
+                                evaluate_constant_return_template(
+                                    &summary.template,
+                                    &arguments,
+                                    &mut work_items,
+                                    max_work_items,
+                                );
+                            if evaluation_budget_exhausted {
+                                exhausted = true;
+                                break;
+                            }
+
+                            let value = resolved.and_then(|(data_type, value)| {
+                                (data_type == expression.data_type).then_some(value)
+                            });
+                            (value, Some("expression-return-propagated"))
                         }
                     } else {
-                        (None, false)
+                        (None, None)
                     };
 
                 let Some(value) = value else { continue; };
+                let Some(action) = action else { continue; };
                 let expression_id = expression.id.clone();
                 let expression_type = expression.data_type;
                 graph.expressions.expressions[index].kind = IrExpressionKind::Constant {
@@ -896,13 +1465,18 @@ fn propagate_interprocedural_constants(
                 };
                 known_constants.insert(expression_id.clone(), (expression_type, value));
 
-                let action = if is_constant_summary {
-                    constant_count = constant_count.saturating_add(1);
-                    "constant-return-propagated"
-                } else {
-                    parameter_count = parameter_count.saturating_add(1);
-                    "parameter-return-propagated"
-                };
+                match action {
+                    "constant-return-propagated" => {
+                        constant_count = constant_count.saturating_add(1);
+                    }
+                    "parameter-return-propagated" => {
+                        parameter_count = parameter_count.saturating_add(1);
+                    }
+                    "expression-return-propagated" => {
+                        expression_count = expression_count.saturating_add(1);
+                    }
+                    _ => {}
+                }
                 decisions.push(CrossGraphFunctionDecision {
                     function_id: callee_id.clone(),
                     action: action.to_string(),
@@ -915,7 +1489,7 @@ fn propagate_interprocedural_constants(
         if exhausted { break; }
     }
 
-    (constant_count, parameter_count, work_items, exhausted, decisions)
+    (constant_count, parameter_count, expression_count, work_items, exhausted, decisions)
 }
 
 /// Использует безопасные лимиты по умолчанию для межграфового анализа.
@@ -1023,6 +1597,28 @@ pub fn run_cross_graph_optimization_with_config(
                     .saturating_sub(return_analysis_work_items),
             )
         };
+    let (expression_return_summaries, expression_return_analysis_work_items, expression_return_analysis_budget_exhausted) =
+        if analysis_budget_exhausted
+            || return_analysis_budget_exhausted
+            || parameter_analysis_budget_exhausted
+        {
+            (
+                Vec::new(),
+                0,
+                analysis_budget_exhausted
+                    || return_analysis_budget_exhausted
+                    || parameter_analysis_budget_exhausted,
+            )
+        } else {
+            collect_expression_return_summaries(
+                ir,
+                &side_effects,
+                config.max_work_items
+                    .saturating_sub(analysis_work_items)
+                    .saturating_sub(return_analysis_work_items)
+                    .saturating_sub(parameter_analysis_work_items),
+            )
+        };
     // Рекурсивные SCC исключаются из подстановки: не скрываем циклическую семантику вызовов.
     let recursive_function_ids = components.iter()
         .filter(|component| component.recursive)
@@ -1033,20 +1629,27 @@ pub fn run_cross_graph_optimization_with_config(
     let propagation_budget = config.max_work_items
         .saturating_sub(analysis_work_items)
         .saturating_sub(return_analysis_work_items)
-        .saturating_sub(parameter_analysis_work_items);
+        .saturating_sub(parameter_analysis_work_items)
+        .saturating_sub(expression_return_analysis_work_items);
     let (
         constant_return_propagations,
         parameter_return_propagations,
+        expression_return_propagations,
         propagation_work_items,
         propagation_budget_exhausted,
         propagation_decisions,
-    ) = if analysis_budget_exhausted || return_analysis_budget_exhausted || parameter_analysis_budget_exhausted {
-        (0, 0, 0, false, Vec::new())
+    ) = if analysis_budget_exhausted
+        || return_analysis_budget_exhausted
+        || parameter_analysis_budget_exhausted
+        || expression_return_analysis_budget_exhausted
+    {
+        (0, 0, 0, 0, false, Vec::new())
     } else {
         propagate_interprocedural_constants(
             ir,
             &constant_return_summaries,
             &parameter_return_summaries,
+            &expression_return_summaries,
             &recursive_function_ids,
             propagation_budget,
         )
@@ -1104,6 +1707,10 @@ pub fn run_cross_graph_optimization_with_config(
         parameter_return_summaries,
         parameter_analysis_work_items,
         parameter_analysis_budget_exhausted,
+        expression_return_summaries: expression_return_summaries.len(),
+        expression_return_analysis_work_items,
+        expression_return_analysis_budget_exhausted,
+        expression_return_propagations,
         constant_return_propagations,
         parameter_return_propagations,
         propagation_work_items,
@@ -1463,6 +2070,359 @@ mod tests {
         assert!(!exhausted);
         assert!(matches!(&ir.graphs[0].expressions.expressions[0].kind,
             IrExpressionKind::Constant { value, .. } if value == "17"));
+    }
+
+    fn pure_sum_project(
+        right_source: crate::visual::compiler::ir::IrDataInputSource,
+    ) -> VisualIr {
+        use crate::visual::compiler::ir::{
+            ArithmeticOperation, IrBasicBlock, IrBlockId, IrBlockTarget, IrDataInput,
+            IrDataInputSource, IrExpression, IrExpressionOperand, IrPinDirection, IrType,
+            IrValueId,
+        };
+
+        let mut sum = function("sum", true);
+        sum.inputs = vec![
+            IrPin {
+                id: "input_left".to_string(),
+                name: "left".to_string(),
+                data_type: IrType::Integer,
+                direction: IrPinDirection::Input,
+            },
+            IrPin {
+                id: "input_right".to_string(),
+                name: "right".to_string(),
+                data_type: IrType::Integer,
+                direction: IrPinDirection::Input,
+            },
+        ];
+        sum.outputs.push(IrPin {
+            id: "output_result".to_string(),
+            name: "result".to_string(),
+            data_type: IrType::Integer,
+            direction: IrPinDirection::Output,
+        });
+
+        let graph_id = "function:sum";
+        let mut entry = operation(graph_id, "sum_entry", IrOpcode::Entry);
+        entry.pins = vec![
+            IrPin {
+                id: "entry_left".to_string(),
+                name: "left".to_string(),
+                data_type: IrType::Integer,
+                direction: IrPinDirection::Output,
+            },
+            IrPin {
+                id: "entry_right".to_string(),
+                name: "right".to_string(),
+                data_type: IrType::Integer,
+                direction: IrPinDirection::Output,
+            },
+        ];
+
+        let mut add = operation(
+            graph_id,
+            "sum_add",
+            IrOpcode::Arithmetic(ArithmeticOperation::Add),
+        );
+        add.pins = vec![
+            IrPin {
+                id: "add_a".to_string(),
+                name: "A".to_string(),
+                data_type: IrType::Integer,
+                direction: IrPinDirection::Input,
+            },
+            IrPin {
+                id: "add_b".to_string(),
+                name: "B".to_string(),
+                data_type: IrType::Integer,
+                direction: IrPinDirection::Input,
+            },
+            IrPin {
+                id: "add_result".to_string(),
+                name: "Result".to_string(),
+                data_type: IrType::Integer,
+                direction: IrPinDirection::Output,
+            },
+        ];
+        add.data_inputs = vec![
+            IrDataInput {
+                target_pin_id: "add_a".to_string(),
+                data_type: IrType::Integer,
+                source: IrDataInputSource::Connection {
+                    source_node_id: "sum_entry".to_string(),
+                    source_pin_id: "entry_left".to_string(),
+                },
+            },
+            IrDataInput {
+                target_pin_id: "add_b".to_string(),
+                data_type: IrType::Integer,
+                source: IrDataInputSource::Connection {
+                    source_node_id: "sum_entry".to_string(),
+                    source_pin_id: "entry_right".to_string(),
+                },
+            },
+        ];
+
+        let mut ret = operation(graph_id, "sum_return", IrOpcode::Return);
+        ret.pins.push(IrPin {
+            id: "return_result".to_string(),
+            name: "result".to_string(),
+            data_type: IrType::Integer,
+            direction: IrPinDirection::Input,
+        });
+        ret.data_inputs.push(IrDataInput {
+            target_pin_id: "return_result".to_string(),
+            data_type: IrType::Integer,
+            source: IrDataInputSource::Connection {
+                source_node_id: "sum_add".to_string(),
+                source_pin_id: "add_result".to_string(),
+            },
+        });
+
+        let entry_id = IrBlockId {
+            graph_id: graph_id.to_string(),
+            node_id: "sum_entry".to_string(),
+        };
+        let add_id = IrBlockId {
+            graph_id: graph_id.to_string(),
+            node_id: "sum_add".to_string(),
+        };
+        let return_id = IrBlockId {
+            graph_id: graph_id.to_string(),
+            node_id: "sum_return".to_string(),
+        };
+
+        let mut function_graph = graph(
+            graph_id,
+            IrGraphKind::Function {
+                function_id: "sum".to_string(),
+            },
+            vec![entry, add, ret],
+        );
+        function_graph.expressions.expressions = vec![
+            IrExpression {
+                id: IrValueId {
+                    graph_id: graph_id.to_string(),
+                    node_id: "sum_entry".to_string(),
+                    pin_id: "entry_left".to_string(),
+                },
+                data_type: IrType::Integer,
+                kind: IrExpressionKind::EntryParameter {
+                    function_id: "sum".to_string(),
+                    parameter_name: "left".to_string(),
+                },
+            },
+            IrExpression {
+                id: IrValueId {
+                    graph_id: graph_id.to_string(),
+                    node_id: "sum_entry".to_string(),
+                    pin_id: "entry_right".to_string(),
+                },
+                data_type: IrType::Integer,
+                kind: IrExpressionKind::EntryParameter {
+                    function_id: "sum".to_string(),
+                    parameter_name: "right".to_string(),
+                },
+            },
+            IrExpression {
+                id: IrValueId {
+                    graph_id: graph_id.to_string(),
+                    node_id: "sum_add".to_string(),
+                    pin_id: "add_result".to_string(),
+                },
+                data_type: IrType::Integer,
+                kind: IrExpressionKind::Operation {
+                    opcode: IrOpcode::Arithmetic(ArithmeticOperation::Add),
+                    operands: vec![
+                        IrExpressionOperand::Value(IrValueId {
+                            graph_id: graph_id.to_string(),
+                            node_id: "sum_entry".to_string(),
+                            pin_id: "entry_left".to_string(),
+                        }),
+                        IrExpressionOperand::Value(IrValueId {
+                            graph_id: graph_id.to_string(),
+                            node_id: "sum_entry".to_string(),
+                            pin_id: "entry_right".to_string(),
+                        }),
+                    ],
+                },
+            },
+        ];
+        function_graph.control_flow.entry_blocks.push(entry_id.clone());
+        function_graph.control_flow.blocks = vec![
+            IrBasicBlock {
+                id: entry_id,
+                operation_id: function_graph.operations[0].id.clone(),
+                terminator: IrTerminator::Jump {
+                    target: IrBlockTarget {
+                        block_id: add_id.clone(),
+                        source_pin_id: "exec_add".to_string(),
+                    },
+                },
+            },
+            IrBasicBlock {
+                id: add_id,
+                operation_id: function_graph.operations[1].id.clone(),
+                terminator: IrTerminator::Jump {
+                    target: IrBlockTarget {
+                        block_id: return_id.clone(),
+                        source_pin_id: "exec_return".to_string(),
+                    },
+                },
+            },
+            IrBasicBlock {
+                id: return_id,
+                operation_id: function_graph.operations[2].id.clone(),
+                terminator: IrTerminator::Return,
+            },
+        ];
+
+        let mut call_operation = call("eventGraph", "sum_call", "sum");
+        call_operation.pins = vec![
+            IrPin {
+                id: "call_left".to_string(),
+                name: "left".to_string(),
+                data_type: IrType::Integer,
+                direction: IrPinDirection::Input,
+            },
+            IrPin {
+                id: "call_right".to_string(),
+                name: "right".to_string(),
+                data_type: IrType::Integer,
+                direction: IrPinDirection::Input,
+            },
+            IrPin {
+                id: "call_result".to_string(),
+                name: "result".to_string(),
+                data_type: IrType::Integer,
+                direction: IrPinDirection::Output,
+            },
+        ];
+        call_operation.data_inputs = vec![
+            IrDataInput {
+                target_pin_id: "call_left".to_string(),
+                data_type: IrType::Integer,
+                source: IrDataInputSource::Literal {
+                    value: "19".to_string(),
+                },
+            },
+            IrDataInput {
+                target_pin_id: "call_right".to_string(),
+                data_type: IrType::Integer,
+                source: right_source,
+            },
+        ];
+
+        let mut event_graph = graph(
+            "eventGraph",
+            IrGraphKind::Event,
+            vec![call_operation],
+        );
+        event_graph.expressions.expressions.push(IrExpression {
+            id: IrValueId {
+                graph_id: "eventGraph".to_string(),
+                node_id: "sum_call".to_string(),
+                pin_id: "call_result".to_string(),
+            },
+            data_type: IrType::Integer,
+            kind: IrExpressionKind::Operation {
+                opcode: IrOpcode::FunctionCall {
+                    function_id: Some("sum".to_string()),
+                    symbol: "sum".to_string(),
+                },
+                operands: vec![
+                    IrExpressionOperand::Literal {
+                        data_type: IrType::Integer,
+                        value: "19".to_string(),
+                    },
+                    IrExpressionOperand::Literal {
+                        data_type: IrType::Integer,
+                        value: "23".to_string(),
+                    },
+                ],
+            },
+        });
+        event_graph.expressions.expressions.push(IrExpression {
+            id: IrValueId {
+                graph_id: "eventGraph".to_string(),
+                node_id: "event_value".to_string(),
+                pin_id: "right".to_string(),
+            },
+            data_type: IrType::Integer,
+            kind: IrExpressionKind::EventParameter {
+                event_kind: "event_connect".to_string(),
+                parameter_name: "right".to_string(),
+            },
+        });
+
+        project(vec![sum], vec![event_graph, function_graph])
+    }
+
+    #[test]
+    fn propagates_pure_expression_return_with_multiple_constant_arguments() {
+        use crate::visual::compiler::ir::{IrDataInputSource, IrExpressionKind, IrType};
+
+        let mut ir = pure_sum_project(IrDataInputSource::Literal {
+            value: "23".to_string(),
+        });
+        let original_id = ir.graphs[0].expressions.expressions[0].id.clone();
+
+        let report = run_cross_graph_optimization(&mut ir);
+
+        assert_eq!(report.expression_return_summaries, 1);
+        assert_eq!(report.expression_return_propagations, 1);
+        assert!(report.expression_return_analysis_work_items > 0);
+        assert!(!report.expression_return_analysis_budget_exhausted);
+        assert!(!report.propagation_budget_exhausted);
+
+        let expression = ir.graphs[0].expressions.expressions
+            .iter()
+            .find(|expression| expression.id == original_id)
+            .expect("Expression ID должен сохраниться");
+        assert_eq!(expression.data_type, IrType::Integer);
+        assert!(matches!(
+            &expression.kind,
+            IrExpressionKind::Constant {
+                value,
+                opcode: IrOpcode::FunctionCall { .. },
+                ..
+            } if value == "42"
+        ));
+    }
+
+    #[test]
+    fn does_not_propagate_expression_return_when_one_argument_is_dynamic() {
+        use crate::visual::compiler::ir::{IrDataInputSource, IrExpressionKind};
+
+        let mut ir = pure_sum_project(IrDataInputSource::Connection {
+            source_node_id: "event_value".to_string(),
+            source_pin_id: "right".to_string(),
+        });
+        let report = run_cross_graph_optimization(&mut ir);
+
+        assert_eq!(report.expression_return_summaries, 1);
+        assert_eq!(report.expression_return_propagations, 0);
+        let expression = ir.graphs[0].expressions.expressions
+            .iter()
+            .find(|expression| expression.id.node_id == "sum_call")
+            .expect("FunctionCall expression должен сохраниться");
+        assert!(matches!(&expression.kind, IrExpressionKind::Operation { .. }));
+    }
+
+    #[test]
+    fn expression_return_analysis_stops_at_its_work_budget() {
+        use crate::visual::compiler::ir::IrDataInputSource;
+
+        let ir = pure_sum_project(IrDataInputSource::Literal {
+            value: "23".to_string(),
+        });
+        let (summaries, work_items, exhausted) =
+            collect_expression_return_summaries(&ir, &BTreeSet::new(), 0);
+
+        assert!(summaries.is_empty());
+        assert_eq!(work_items, 1);
+        assert!(exhausted);
     }
 
     #[test]
