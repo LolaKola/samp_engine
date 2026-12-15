@@ -3198,7 +3198,7 @@ mod tests {
             FunctionInliningConfig::default(),
         );
         assert_eq!(report.eligible_candidates, 0);
-        assert!(report.candidates_detail[0].reason.contains("вложенные FunctionCall"));
+        assert!(report.candidates_detail[0].reason.contains("nested FunctionCall"));
     }
 
 
