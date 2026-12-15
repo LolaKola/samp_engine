@@ -232,7 +232,7 @@ pub fn compilation_fingerprint(json: &str) -> Result<String, String> {
         .collect::<BTreeMap<_, _>>();
 
     let cache_contract = serde_json::json!({
-        "generatorVersion": 1,
+        "generatorVersion": 2,
         "sourceMapVersion": 2,
         "fingerprintVersion": GRAPH_FINGERPRINT_VERSION,
         "metadata": snapshot.metadata_fingerprint,
@@ -248,7 +248,7 @@ pub fn compilation_fingerprint(json: &str) -> Result<String, String> {
 pub fn compilation_unit_fingerprints(json: &str) -> Result<BTreeMap<String, String>, String> {
     let snapshot = build_snapshot(json)?;
     let shared_contract = serde_json::json!({
-        "generatorVersion": 1,
+        "generatorVersion": 2,
         "sourceMapVersion": 2,
         "fingerprintVersion": GRAPH_FINGERPRINT_VERSION,
         "metadata": snapshot.metadata_fingerprint,
@@ -283,7 +283,7 @@ pub fn compilation_unit_fingerprints(json: &str) -> Result<BTreeMap<String, Stri
     }
 
     result.insert("project:entry-point".to_string(), fingerprint(&serde_json::json!({
-        "generatorVersion": 1,
+        "generatorVersion": 2,
         "sourceMapVersion": 2,
         "fingerprintVersion": GRAPH_FINGERPRINT_VERSION,
         "unit": "pawn-entry-point",

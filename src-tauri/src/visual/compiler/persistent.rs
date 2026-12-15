@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const PERSISTENT_CACHE_FORMAT_VERSION: u32 = 1;
-pub const PERSISTENT_CACHE_GENERATOR_VERSION: u32 = 1;
+pub const PERSISTENT_CACHE_GENERATOR_VERSION: u32 = 2;
 pub const PERSISTENT_CACHE_SOURCE_MAP_VERSION: u32 = 2;
 pub const PERSISTENT_CACHE_IR_SCHEMA_VERSION: u32 = 1;
 const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;

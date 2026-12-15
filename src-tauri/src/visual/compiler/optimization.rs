@@ -64,6 +64,9 @@ pub struct OptimizationReport {
     /// Объяснения изменений IR с привязкой к исходным Blueprint Nodes.
     #[serde(default)]
     pub decisions: Vec<OptimizationDecision>,
+    /// Межграфовый call graph, SCC, reachability и side-effect summary.
+    #[serde(default)]
+    pub cross_graph: super::cross_graph::CrossGraphOptimizationReport,
 }
 
 type ConstantMap = HashMap<IrValueId, (IrType, String)>;

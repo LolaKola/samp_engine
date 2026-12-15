@@ -115,7 +115,27 @@ fn compile_visual_project_uncached_with_cache(
     // Оптимизируем отдельную копию IR: исходная модель Lowering и SourceMap
     // остаются нетронутыми, а все Value ID сохраняются без переиндексации.
     let mut optimized_ir = lowered.ir.clone();
+
+    // Межграфовый проход строит полный Call Graph до локальных CFG/Expression
+    // оптимизаций. Недостижимые пользовательские функции удаляются вместе
+    // с Function Graph, а recursive SCC и side-effect summary сохраняются
+    // в отчёте компилятора.
+    let cross_graph_report =
+        super::cross_graph::run_cross_graph_optimization(&mut optimized_ir);
+
     let mut optimization_report = run_optimization_passes(&mut optimized_ir);
+    optimization_report.cross_graph = cross_graph_report.clone();
+    optimization_report.passes.insert(
+        0,
+        super::optimization::OptimizationPassReport {
+            name: "cross-graph-call-graph".to_string(),
+            graphs_processed: lowered.ir.graphs.len(),
+            iterations: cross_graph_report.functions_analyzed,
+            optimized_items: cross_graph_report.reachable_functions,
+            removed_items: cross_graph_report.eliminated_functions,
+            preserved_items: cross_graph_report.side_effecting_functions,
+        },
+    );
     optimization_report.decisions =
         collect_optimization_decisions(&lowered.ir, &optimized_ir);
 

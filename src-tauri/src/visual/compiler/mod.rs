@@ -1,5 +1,6 @@
 pub mod analysis;
 pub mod incremental;
+pub mod cross_graph;
 pub mod backend;
 mod cache;
 pub mod ir;
