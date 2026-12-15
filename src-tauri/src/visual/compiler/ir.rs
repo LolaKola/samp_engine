@@ -127,6 +127,13 @@ pub enum IrOpcode {
     GetVariable,
     SetVariable,
 
+    /// Добавляет scalar/string элемент в bounded Blueprint Array.
+    ArrayAdd,
+    /// Удаляет элемент по логическому индексу.
+    ArrayRemoveAt,
+    /// Сбрасывает runtime length без очистки физического хранилища.
+    ArrayClear,
+
     Arithmetic(ArithmeticOperation),
     Compare(ComparisonOperation),
     Logic(LogicOperation),
@@ -193,6 +200,10 @@ impl IrOpcode {
 
             "var_get" => Self::GetVariable,
             "var_set" => Self::SetVariable,
+
+            "array_add" => Self::ArrayAdd,
+            "array_remove_at" => Self::ArrayRemoveAt,
+            "array_clear" => Self::ArrayClear,
 
             // -----------------------------------------------------------------
             // INTEGER / FLOAT ARITHMETIC

@@ -450,7 +450,7 @@ export function syncVariableNodesInGraph(
   const nodes = graph.nodes.map((node) => {
     if (
       node.varId !== variable.id ||
-      (node.kind !== 'var_get' && node.kind !== 'var_set')
+      !['var_get', 'var_set', 'array_add', 'array_remove_at', 'array_clear'].includes(node.kind)
     ) {
       return node;
     }
@@ -459,6 +459,10 @@ export function syncVariableNodesInGraph(
       node.kind === 'var_get'
         ? 'output'
         : 'input';
+
+    if (node.kind === 'array_remove_at' || node.kind === 'array_clear') {
+      return { ...node, subtitle: variable.name };
+    }
 
     const pinIndex = node.pins.findIndex(
       (pin) =>

@@ -12,6 +12,7 @@ use super::expressions::{PawnExpressionEmitter, PawnExpressionStatement};
 use super::writer::PawnWriter;
 
 use super::backend_diagnostic;
+use super::arrays::PawnArrayLayout;
 
 use crate::diagnostics::Diagnostic;
 
@@ -381,6 +382,10 @@ impl PawnControlFlowEmitter {
 
             IrOpcode::SetVariable => self.emit_set_variable(operation, writer, indent),
 
+            IrOpcode::ArrayAdd | IrOpcode::ArrayRemoveAt | IrOpcode::ArrayClear => {
+                self.emit_array_operation(operation, writer, indent)
+            }
+
             IrOpcode::NativeCall { .. }
             | IrOpcode::FunctionCall { .. }
             | IrOpcode::GetPlayerName => {
@@ -407,6 +412,73 @@ impl PawnControlFlowEmitter {
                 format!("Операция {:?} не имеет Execution lowering", opcode),
             )),
         }
+    }
+
+    /// Генерирует bounded Array mutation с сохранением SourceMap.
+    fn emit_array_operation(
+        &mut self,
+        operation: &IrOperation,
+        writer: &mut PawnWriter,
+        indent: &str,
+    ) -> Result<(), Diagnostic> {
+        let variable_id = operation.variable_id.as_deref().ok_or_else(|| {
+            self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_ARRAY_VARIABLE_MISSING",
+                "Array Node не содержит Variable ID",
+            )
+        })?;
+
+        let variable = self.variables.get(variable_id).cloned().ok_or_else(|| {
+            self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_ARRAY_VARIABLE_NOT_FOUND",
+                format!("Array Variable '{}' не найдена", variable_id),
+            )
+        })?;
+
+        let capacity = variable.array_capacity.ok_or_else(|| {
+            self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_ARRAY_VARIABLE_REQUIRED",
+                format!("Переменная '{}' не является bounded Array", variable.name),
+            )
+        })?;
+
+        let layout = PawnArrayLayout::new(variable.data_type, capacity)
+            .map_err(|diagnostic| diagnostic.with_graph_context(
+                self.graph.id.clone(),
+                Some(operation.source_node_id.clone()),
+            ))?;
+
+        let generated = match operation.opcode {
+            IrOpcode::ArrayAdd => {
+                let item = self.resolve_named_input(operation, "Item")?;
+                let value = self.write_expression_value(writer, operation, &item, indent)?;
+                layout.emit_add_value(&variable.name, &value)?
+            }
+            IrOpcode::ArrayRemoveAt => {
+                let index = self.resolve_named_input(operation, "Index")?;
+                let value = self.write_expression_value(writer, operation, &index, indent)?;
+                let temporary = format!("__se_array_shift_{}", operation.id.ordinal);
+                layout.emit_remove_at(&variable.name, &value, &temporary)?
+            }
+            IrOpcode::ArrayClear => layout.emit_clear(&variable.name)?,
+            _ => {
+                return Err(self.operation_diagnostic(
+                    operation,
+                    "VISUAL_BACKEND_INVALID_ARRAY_OPCODE",
+                    "Передана неподдерживаемая Array Operation",
+                ));
+            }
+        };
+
+        // Каждая строка блока получает mapping исходного Array Node.
+        for line in generated.lines() {
+            self.write_operation_line(writer, operation, line.to_string(), indent)?;
+        }
+
+        Ok(())
     }
 
     /// Генерирует присваивание Visual Variable.

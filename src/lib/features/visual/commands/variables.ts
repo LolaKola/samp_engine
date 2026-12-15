@@ -3,6 +3,8 @@ import { get } from 'svelte/store';
 import type { GraphVariable, PinType } from '../domain/contracts';
 import {
   defaultValueFor,
+  makeDataPin,
+  makeExecPin,
   uid
 } from '../domain/types';
 import { project } from '../state/project';
@@ -56,6 +58,107 @@ export function addLocalVariable(fnId: string, name: string, type: PinType) {
   }));
 }
 
+/**
+ * Создаёт исполняемый Array Node, привязанный к конкретной переменной.
+ * Тип Item всегда берётся из типа элемента Array Variable.
+ */
+export function addArrayOperation(
+  variableId: string,
+  operation: 'add' | 'remove_at' | 'clear',
+  x: number,
+  y: number
+): string | null {
+  const currentProject = get(project);
+  const view = get(detailsFocus) ?? 'event';
+  const variable =
+    currentProject.globals.find((item) => item.id === variableId) ??
+    currentProject.functions
+      .flatMap((fn) => fn.localVariables)
+      .find((item) => item.id === variableId);
+
+  if (!variable || !variable.arrayCapacity || variable.arrayCapacity < 1) {
+    return null;
+  }
+
+  if (variable.scope === 'local' && variable.functionId !== view) {
+    return null;
+  }
+
+  // Scalar/String Add доступен сразу; составные типы подключим
+  // после введения typed component-value ABI для Array inputs.
+  if (
+    operation === 'add' &&
+    !['boolean', 'integer', 'float', 'string'].includes(variable.type)
+  ) {
+    return null;
+  }
+
+  const kind =
+    operation === 'add'
+      ? 'array_add'
+      : operation === 'remove_at'
+        ? 'array_remove_at'
+        : 'array_clear';
+
+  const title =
+    operation === 'add'
+      ? 'Add'
+      : operation === 'remove_at'
+        ? 'Remove At'
+        : 'Clear';
+
+  const pins = [
+    makeExecPin('input', 'In'),
+    ...(operation === 'add'
+      ? [makeDataPin('input', variable.type, 'Item')]
+      : operation === 'remove_at'
+        ? [makeDataPin('input', 'integer', 'Index')]
+        : []),
+    makeExecPin('output', 'Then')
+  ];
+
+  const node = {
+    id: uid('node'),
+    kind,
+    title,
+    subtitle: variable.name,
+    x,
+    y,
+    varId: variable.id,
+    pins,
+    pinValues: {}
+  };
+
+  const graph = view === 'event'
+    ? currentProject.eventGraph
+    : currentProject.functions.find((fn) => fn.id === view);
+
+  if (!graph) {
+    return null;
+  }
+
+  if (view === 'event') {
+    project.update((current) => ({
+      ...current,
+      eventGraph: {
+        ...current.eventGraph,
+        nodes: [...current.eventGraph.nodes, node]
+      }
+    }));
+  } else {
+    project.update((current) => ({
+      ...current,
+      functions: current.functions.map((fn) =>
+        fn.id === view
+          ? { ...fn, nodes: [...fn.nodes, node] }
+          : fn
+      )
+    }));
+  }
+
+  return node.id;
+}
+
 export function removeVariable(id: string) {
   let removedNodeIds = new Set<string>();
 
@@ -65,7 +168,7 @@ export function removeVariable(id: string) {
       p.eventGraph,
       (node) =>
         node.varId === id &&
-        (node.kind === 'var_get' || node.kind === 'var_set')
+        (node.kind === 'var_get' || node.kind === 'var_set' || node.kind.startsWith('array_'))
     );
 
     for (const nodeId of eventResult.removedNodeIds) {

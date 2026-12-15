@@ -59,6 +59,57 @@ fn with_operation_context(diagnostic: Diagnostic, graph_id: &str, node_id: &str)
     diagnostic.with_graph_context(graph_id.to_string(), Some(node_id.to_string()))
 }
 
+/// Проверяет ABI Array Operation до начала генерации Pawn source.
+fn validate_array_operation(
+    ir: &VisualIr,
+    operation: &super::super::ir::IrOperation,
+) -> Result<(), Diagnostic> {
+    let variable_id = operation.variable_id.as_deref().ok_or_else(|| {
+        backend_diagnostic(
+            "VISUAL_BACKEND_ARRAY_VARIABLE_MISSING",
+            "Array Node не содержит Variable ID",
+        )
+    })?;
+
+    let variable = ir
+        .globals
+        .iter()
+        .chain(ir.functions.iter().flat_map(|function| function.local_variables.iter()))
+        .find(|variable| variable.id == variable_id)
+        .ok_or_else(|| {
+            backend_diagnostic(
+                "VISUAL_BACKEND_ARRAY_VARIABLE_NOT_FOUND",
+                format!("Array Variable '{}' не найдена", variable_id),
+            )
+        })?;
+
+    let capacity = variable.array_capacity.ok_or_else(|| {
+        backend_diagnostic(
+            "VISUAL_BACKEND_ARRAY_VARIABLE_REQUIRED",
+            format!("Переменная '{}' не является bounded Array", variable.name),
+        )
+    })?;
+
+    let layout = PawnArrayLayout::new(variable.data_type, capacity)?;
+
+    match operation.opcode {
+        IrOpcode::ArrayAdd => {
+            // Add Value пока намеренно ограничен scalar/string ABI.
+            // Составные значения требуют отдельного typed component input ABI.
+            layout.emit_add_value(&variable.name, "array_value")?;
+        }
+        IrOpcode::ArrayRemoveAt => {
+            layout.emit_remove_at(&variable.name, "array_index", "__se_array_shift")?;
+        }
+        IrOpcode::ArrayClear => {
+            layout.emit_clear(&variable.name)?;
+        }
+        _ => {}
+    }
+
+    Ok(())
+}
+
 /// Выполняет предварительную проверку готовности Visual IR к Pawn Backend.
 ///
 /// Проверяет:
@@ -128,6 +179,10 @@ pub fn validate_backend_input(
                 IrOpcode::NativeCall { symbol } => validate_pawn_identifier(symbol).err(),
 
                 IrOpcode::FunctionCall { symbol, .. } => validate_pawn_identifier(symbol).err(),
+
+                IrOpcode::ArrayAdd | IrOpcode::ArrayRemoveAt | IrOpcode::ArrayClear => {
+                    validate_array_operation(ir, operation).err()
+                }
 
                 IrOpcode::Delay => Some(backend_diagnostic(
                     "VISUAL_BACKEND_UNSUPPORTED_OPERATION",
