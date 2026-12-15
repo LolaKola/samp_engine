@@ -118,6 +118,16 @@ export function addArrayOperation(
     makeExecPin('output', 'Then')
   ];
 
+  // Сначала разрешаем активный граф и проверяем его существование.
+  // Только после этого вычисляем свободную позицию для нового узла.
+  const graph = view === 'event'
+    ? currentProject.eventGraph
+    : currentProject.functions.find((fn) => fn.id === view);
+
+  if (!graph) {
+    return null;
+  }
+
   const activeNodes = graph.nodes;
   const placementX = x ?? (
     activeNodes.length > 0
@@ -141,14 +151,6 @@ export function addArrayOperation(
     pins,
     pinValues: {}
   };
-
-  const graph = view === 'event'
-    ? currentProject.eventGraph
-    : currentProject.functions.find((fn) => fn.id === view);
-
-  if (!graph) {
-    return null;
-  }
 
   if (view === 'event') {
     project.update((current) => ({
@@ -194,7 +196,7 @@ export function removeVariable(id: string) {
         fn,
         (node) =>
           node.varId === id &&
-          (node.kind === 'var_get' || node.kind === 'var_set')
+          (node.kind === 'var_get' || node.kind === 'var_set' || node.kind.startsWith('array_'))
       );
 
       for (const nodeId of result.removedNodeIds) {
