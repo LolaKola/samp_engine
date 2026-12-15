@@ -299,6 +299,184 @@ impl PawnArrayLayout {
             copy = copy
         ))
     }
+
+    /// Возвращает выражение фактической длины массива.
+    pub fn emit_length_expression(self, name: &str) -> Result<String, Diagnostic> {
+        validate_pawn_identifier(name)?;
+        Ok(format!("{}_count", name))
+    }
+
+    /// Генерирует безопасную проверку логического индекса.
+    pub fn emit_is_valid_index(self, name: &str, index_expression: &str) -> Result<String, Diagnostic> {
+        self.emit_valid_index_guard(name, index_expression)
+    }
+
+    /// Генерирует Set для scalar и String с проверкой логической длины.
+    pub fn emit_set_value(
+        self,
+        name: &str,
+        index_expression: &str,
+        value_expression: &str,
+    ) -> Result<String, Diagnostic> {
+        validate_pawn_identifier(name)?;
+        validate_expression(index_expression, "индекса записи")?;
+        validate_expression(value_expression, "записываемого значения")?;
+
+        let destination = format!("{}[{}]", name, index_expression);
+        let write = match self.element_type {
+            PawnType::Cell | PawnType::Boolean | PawnType::Float => {
+                format!("{} = {};", destination, value_expression)
+            }
+            PawnType::String => format!(
+                "format({}, {}, \"%s\", {});",
+                destination, PAWN_STRING_CAPACITY, value_expression
+            ),
+            PawnType::Vector3 | PawnType::Vector2 | PawnType::Rotator | PawnType::Transform => {
+                return Err(backend_diagnostic(
+                    "VISUAL_BACKEND_ARRAY_COMPOSITE_SET_REQUIRES_SOURCE",
+                    "Для записи Vector, Rotator или Transform требуется Set из другого массива",
+                ));
+            }
+        };
+
+        Ok(format!(
+            "if ({}) {{\n    {}\n}}",
+            self.emit_valid_index_guard(name, index_expression)?,
+            write
+        ))
+    }
+
+    /// Генерирует Get в scalar/String destination с проверкой логической длины.
+    pub fn emit_get_value(
+        self,
+        name: &str,
+        index_expression: &str,
+        destination: &str,
+    ) -> Result<String, Diagnostic> {
+        validate_pawn_identifier(name)?;
+        validate_pawn_identifier(destination)?;
+        validate_expression(index_expression, "индекса чтения")?;
+
+        let source = format!("{}[{}]", name, index_expression);
+        let read = match self.element_type {
+            PawnType::Cell | PawnType::Boolean | PawnType::Float => {
+                format!("{} = {};", destination, source)
+            }
+            PawnType::String => format!(
+                "format({}, {}, \"%s\", {});",
+                destination, PAWN_STRING_CAPACITY, source
+            ),
+            PawnType::Vector3 | PawnType::Vector2 | PawnType::Rotator | PawnType::Transform => {
+                return Err(backend_diagnostic(
+                    "VISUAL_BACKEND_ARRAY_COMPOSITE_GET_REQUIRES_DESTINATION",
+                    "Для чтения составного элемента требуется структурированное destination-хранилище",
+                ));
+            }
+        };
+
+        Ok(format!(
+            "if ({}) {{\n    {}\n}}",
+            self.emit_valid_index_guard(name, index_expression)?,
+            read
+        ))
+    }
+
+    /// Копирует элемент из другого массива в заданный индекс, включая составные типы.
+    pub fn emit_set_from_array(
+        self,
+        destination: &str,
+        destination_index: &str,
+        source: &str,
+        source_index: &str,
+    ) -> Result<String, Diagnostic> {
+        validate_pawn_identifier(destination)?;
+        validate_pawn_identifier(source)?;
+        validate_expression(destination_index, "индекса назначения")?;
+        validate_expression(source_index, "индекса источника")?;
+
+        let copy = self.emit_copy_element(
+            destination,
+            destination_index,
+            source,
+            source_index,
+        )?;
+
+        Ok(format!(
+            "if ((({dst_index}) >= 0 && ({dst_index}) < {dst}_count) && (({src_index}) >= 0 && ({src_index}) < {src}_count)) {{\n    {copy}\n}}",
+            dst_index = destination_index,
+            dst = destination,
+            src_index = source_index,
+            src = source,
+            copy = copy
+        ))
+    }
+
+    /// Генерирует Contains для scalar и String.
+    pub fn emit_contains(
+        self,
+        name: &str,
+        value_expression: &str,
+        loop_variable: &str,
+        result_variable: &str,
+    ) -> Result<String, Diagnostic> {
+        validate_pawn_identifier(name)?;
+        validate_expression(value_expression, "значения поиска")?;
+        validate_pawn_identifier(loop_variable)?;
+        validate_pawn_identifier(result_variable)?;
+
+        if loop_variable == name || result_variable == name || loop_variable == result_variable {
+            return Err(backend_diagnostic(
+                "VISUAL_BACKEND_ARRAY_TEMPORARY_COLLISION",
+                "Имена массива, результата и временного индекса должны различаться",
+            ));
+        }
+
+        let comparison = match self.element_type {
+            PawnType::Cell | PawnType::Boolean | PawnType::Float => {
+                format!("{}[{}] == ({})", name, loop_variable, value_expression)
+            }
+            PawnType::String => format!(
+                "strcmp({}[{}], {}, true) == 0",
+                name, loop_variable, value_expression
+            ),
+            PawnType::Vector3 | PawnType::Vector2 | PawnType::Rotator | PawnType::Transform => {
+                return Err(backend_diagnostic(
+                    "VISUAL_BACKEND_ARRAY_CONTAINS_COMPOSITE_UNSUPPORTED",
+                    "Contains для составных элементов требует покомпонентного сравнения",
+                ));
+            }
+        };
+
+        Ok(format!(
+            "new bool:{result} = false;\nfor (new {index} = 0; {index} < {name}_count; {index}++) {{\n    if ({comparison}) {{\n        {result} = true;\n        break;\n    }}\n}}",
+            result = result_variable,
+            index = loop_variable,
+            name = name,
+            comparison = comparison
+        ))
+    }
+
+    /// Выбирает случайный индекс; пустой массив не приводит к random(0).
+    pub fn emit_random_index(
+        self,
+        name: &str,
+        destination: &str,
+    ) -> Result<String, Diagnostic> {
+        validate_pawn_identifier(name)?;
+        validate_pawn_identifier(destination)?;
+        if name == destination {
+            return Err(backend_diagnostic(
+                "VISUAL_BACKEND_ARRAY_TEMPORARY_COLLISION",
+                "Переменная случайного индекса не должна совпадать с именем массива",
+            ));
+        }
+
+        Ok(format!(
+            "if ({}_count > 0) {{\n    {} = random({}_count);\n}}",
+            name, destination, name
+        ))
+    }
+
 }
 
 fn validate_expression(expression: &str, description: &str) -> Result<(), Diagnostic> {
@@ -415,6 +593,62 @@ mod tests {
         assert!(remove.contains("shift_index < values_count - 1"));
         assert!(remove.contains("values[shift_index] = values[shift_index + 1]"));
         assert!(remove.contains("values_count--;"));
+    }
+
+    #[test]
+    fn emits_array_get_set_length_contains_and_random_index() {
+        let layout = PawnArrayLayout::new(IrType::Integer, 12).unwrap();
+
+        assert_eq!(layout.emit_length_expression("items").unwrap(), "items_count");
+        assert_eq!(
+            layout.emit_is_valid_index("items", "index").unwrap(),
+            "((index) >= 0 && (index) < items_count)"
+        );
+        assert_eq!(
+            layout.emit_set_value("items", "index", "health").unwrap(),
+            "if (((index) >= 0 && (index) < items_count)) {\n    items[index] = health;\n}"
+        );
+        assert_eq!(
+            layout.emit_get_value("items", "index", "health").unwrap(),
+            "if (((index) >= 0 && (index) < items_count)) {\n    health = items[index];\n}"
+        );
+
+        let contains = layout
+            .emit_contains("items", "candidate", "search_index", "found")
+            .unwrap();
+        assert!(contains.contains("new bool:found = false;"));
+        assert!(contains.contains("items[search_index] == (candidate)"));
+        assert!(contains.contains("search_index < items_count"));
+
+        let random = layout.emit_random_index("items", "random_index").unwrap();
+        assert!(random.contains("if (items_count > 0)"));
+        assert!(random.contains("random_index = random(items_count);"));
+    }
+
+    #[test]
+    fn emits_string_and_composite_array_mutation_with_explicit_abi() {
+        let strings = PawnArrayLayout::new(IrType::String, 8).unwrap();
+        let set_string = strings.emit_set_value("names", "index", "candidate").unwrap();
+        assert!(set_string.contains("format(names[index], 144, \"%s\", candidate);"));
+
+        let vector = PawnArrayLayout::new(IrType::Vector3, 8).unwrap();
+        assert!(vector.emit_set_value("positions", "index", "candidate").is_err());
+        assert!(vector.emit_get_value("positions", "index", "position").is_err());
+
+        let copy = vector
+            .emit_set_from_array("positions", "target", "source", "source_index")
+            .unwrap();
+        assert!(copy.contains("target < positions_count"));
+        assert!(copy.contains("source_index < source_count"));
+        assert!(copy.contains("positions[target][__array_component]"));
+    }
+
+    #[test]
+    fn rejects_array_temporary_identifier_collisions() {
+        let layout = PawnArrayLayout::new(IrType::Integer, 8).unwrap();
+        assert!(layout.emit_contains("items", "value", "items", "found").is_err());
+        assert!(layout.emit_contains("items", "value", "index", "index").is_err());
+        assert!(layout.emit_random_index("items", "items").is_err());
     }
 
     #[test]
