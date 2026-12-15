@@ -4,5 +4,17 @@
   "requiredCodeFragments": [
     "stock CalculateScore",
     "public OnGameModeInit"
+  ],
+  "requiredSourceMappings": [
+    {
+      "graphId": "eventGraph",
+      "nodeId": "print_0",
+      "requiredCodeFragment": "print(\"Sequence output 0\");"
+    },
+    {
+      "graphId": "function:fn_calculate_score",
+      "nodeId": "function_return_true",
+      "requiredCodeFragment": "return 10;"
+    }
   ]
 }

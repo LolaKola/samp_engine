@@ -620,14 +620,43 @@ mod tests {
             .expect("Golden contract должен задавать минимальное число SourceMap ranges");
         assert!(generated.source_map.len() >= minimum_mappings as usize);
 
-        // Проверяем UTF-16 LSP columns на реальном тексте, включая диапазоны
-        // из нескольких строк: конец mapping должен совпадать с длиной последней строки.
+        // SourceMap должен ссылаться только на реальные операции исходного Visual IR.
+        // Это защищает связь между Blueprint Node, OperationId и Pawn backend mapping
+        // после Cross-Graph Optimization, CFG DCE и incremental unit assembly.
+        let lowered = super::super::lowering::lower_visual_project_json(FIXTURE)
+            .expect("Golden fixture должен проходить исходный Lowering");
+        let original_operation_ids = lowered.ir.graphs.iter()
+            .flat_map(|graph| graph.operations.iter().map(|operation| operation.id.clone()))
+            .collect::<std::collections::BTreeSet<_>>();
+
+        // Проверяем UTF-16 LSP columns, границы каждой карты и отсутствие mappings,
+        // которые указывают на чужой graph/node или удалённую/несуществующую operation.
         let generated_lines = generated.code.split('\n').collect::<Vec<_>>();
         for mapping in &generated.source_map {
+            assert!(mapping.generated_line_start >= 1);
+            assert!(mapping.generated_line_end >= mapping.generated_line_start);
+            assert!(mapping.generated_line_end <= generated_lines.len());
             assert_eq!(mapping.generated_column_start, 0);
+
+            assert_eq!(mapping.source_graph_id, mapping.operation_id.graph_id);
+            assert_eq!(mapping.source_node_id, mapping.operation_id.node_id);
+            assert!(
+                original_operation_ids.contains(&mapping.operation_id),
+                "SourceMap содержит неизвестный OperationId: {:?}",
+                mapping.operation_id
+            );
+
+            let start_line = generated_lines
+                .get(mapping.generated_line_start - 1)
+                .expect("SourceMap start line должен находиться внутри Pawn source");
             let end_line = generated_lines
-                .get(mapping.generated_line_end.saturating_sub(1))
+                .get(mapping.generated_line_end - 1)
                 .expect("SourceMap end line должен находиться внутри Pawn source");
+            assert!(
+                mapping.generated_column_start <= start_line.encode_utf16().count(),
+                "UTF-16 start column выходит за границы generated Pawn line {}",
+                mapping.generated_line_start
+            );
             assert_eq!(
                 mapping.generated_column_end,
                 end_line.encode_utf16().count(),
@@ -635,6 +664,56 @@ mod tests {
                 mapping.generated_line_end
             );
         }
+
+        // Golden mappings фиксируют ownership важных event/function nodes,
+        // а также доказывают, что mapping range покрывает ожидаемую Pawn-инструкцию.
+        let required_mappings = contract["requiredSourceMappings"]
+            .as_array()
+            .expect("Golden contract должен содержать requiredSourceMappings");
+        for expected in required_mappings {
+            let graph_id = expected["graphId"]
+                .as_str()
+                .expect("Golden mapping должен содержать graphId");
+            let node_id = expected["nodeId"]
+                .as_str()
+                .expect("Golden mapping должен содержать nodeId");
+            let code_fragment = expected["requiredCodeFragment"]
+                .as_str()
+                .expect("Golden mapping должен содержать requiredCodeFragment");
+
+            let node_mappings = generated.source_map.iter()
+                .filter(|mapping| {
+                    mapping.source_graph_id == graph_id
+                        && mapping.source_node_id == node_id
+                        && mapping.operation_id.graph_id == graph_id
+                        && mapping.operation_id.node_id == node_id
+                })
+                .collect::<Vec<_>>();
+            assert!(
+                !node_mappings.is_empty(),
+                "SourceMap потерял ownership для Visual Node {graph_id}::{node_id}"
+            );
+
+            let mapping_contains_code = node_mappings.iter().any(|mapping| {
+                let Some(lines) = generated_lines.get(
+                    mapping.generated_line_start.saturating_sub(1)
+                        ..mapping.generated_line_end
+                ) else {
+                    return false;
+                };
+                lines.join("\n").contains(code_fragment)
+            });
+            assert!(
+                mapping_contains_code,
+                "SourceMap mapping {graph_id}::{node_id} не покрывает Pawn fragment: {code_fragment}"
+            );
+        }
+
+        // Повторная production сборка обязана выдавать byte-for-byte стабильную карту.
+        let repeated = compile_visual_project_uncached(FIXTURE)
+            .expect("Повторная golden сборка должна проходить");
+        assert_eq!(generated.code, repeated.code);
+        assert_eq!(generated.source_map, repeated.source_map);
 
         // Трасса оптимизации должна быть детерминированно отсортирована.
         let decisions = &generated.optimization_report.decisions;
