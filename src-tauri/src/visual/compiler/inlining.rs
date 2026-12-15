@@ -202,6 +202,7 @@ fn is_inline_opcode(opcode: &IrOpcode) -> bool {
         IrOpcode::Entry
             | IrOpcode::Return
             | IrOpcode::Branch
+            | IrOpcode::Sequence
             | IrOpcode::Arithmetic(_)
             | IrOpcode::Compare(_)
             | IrOpcode::Logic(_)
@@ -210,7 +211,69 @@ fn is_inline_opcode(opcode: &IrOpcode) -> bool {
     )
 }
 
-fn has_linear_cfg(graph: &IrGraph, budget: &mut usize) -> Result<(), &'static str> {
+/// Проверяет безопасные Sequence-переходы по реальным Exec Pins и Edges.
+fn sequence_successors(
+    graph_id: &str,
+    operation: &IrOperation,
+    targets: &[IrBlockTarget],
+    outgoing_edges: &[&IrEdge],
+) -> Result<Vec<IrBlockId>, &'static str> {
+    let exec_inputs = operation.pins.iter().filter(|pin| {
+        pin.direction == IrPinDirection::Input && pin.data_type == IrType::Execution
+    }).count();
+    let exec_outputs = operation.pins.iter().filter(|pin| {
+        pin.direction == IrPinDirection::Output && pin.data_type == IrType::Execution
+    }).count();
+
+    if exec_inputs != 1 || exec_outputs < 2 {
+        return Err("Sequence должен иметь один Exec Input и минимум два Exec Output");
+    }
+    if targets.len() < 2 || targets.len() != outgoing_edges.len() || targets.len() > exec_outputs {
+        return Err("Sequence должен сохранять минимум два подключённых Exec Output");
+    }
+
+    let mut previous_pin_index = None;
+    let mut target_pin_ids = BTreeSet::new();
+    let mut successors = Vec::with_capacity(targets.len());
+
+    for target in targets {
+        if target.block_id.graph_id != graph_id {
+            return Err("Sequence target принадлежит другому Graph ID");
+        }
+        if !target_pin_ids.insert(target.source_pin_id.as_str()) {
+            return Err("Sequence повторно использует Exec Output");
+        }
+
+        let Some(pin_index) = operation.pins.iter().position(|pin| {
+            pin.id == target.source_pin_id
+                && pin.direction == IrPinDirection::Output
+                && pin.data_type == IrType::Execution
+        }) else {
+            return Err("Sequence target ссылается на отсутствующий Exec Output");
+        };
+
+        if let Some(previous) = previous_pin_index {
+            if pin_index <= previous {
+                return Err("Sequence targets должны следовать порядку Exec Outputs");
+            }
+        }
+        previous_pin_index = Some(pin_index);
+
+        let matching_edges = outgoing_edges.iter().filter(|edge| {
+            edge.from_pin == target.source_pin_id
+                && edge.to_node == target.block_id.node_id
+        }).count();
+        if matching_edges != 1 {
+            return Err("Sequence target должен точно соответствовать одному Exec Edge");
+        }
+
+        successors.push(target.block_id.clone());
+    }
+
+    Ok(successors)
+}
+
+fn has_inlineable_cfg(graph: &IrGraph, budget: &mut usize) -> Result<(), &'static str> {
     if graph.control_flow.entry_blocks.len() != 1 {
         return Err("CFG должен иметь ровно одну точку входа");
     }
@@ -341,6 +404,10 @@ fn has_linear_cfg(graph: &IrGraph, budget: &mut usize) -> Result<(), &'static st
                     else_target.block_id.clone(),
                 ]
             }
+            (
+                IrOpcode::Sequence,
+                IrTerminator::Sequence { targets },
+            ) => sequence_successors(&graph.id, operation, targets, &outgoing)?,
             (IrOpcode::Return, IrTerminator::Return) => {
                 if !outgoing.is_empty()
                     || operation.pins.iter().any(|pin| {
@@ -363,7 +430,7 @@ fn has_linear_cfg(graph: &IrGraph, budget: &mut usize) -> Result<(), &'static st
                 return Err("Branch должен иметь оба target: true и false");
             }
             (IrOpcode::Sequence, _) | (_, IrTerminator::Sequence { .. }) => {
-                return Err("Sequence CFG пока не поддерживается Safe Function Inlining");
+                return Err("Sequence Opcode и Terminator должны использоваться совместно");
             }
             (_, IrTerminator::Dispatch { .. }) => {
                 return Err("Dispatch CFG пока не поддерживается Safe Function Inlining");
@@ -373,7 +440,10 @@ fn has_linear_cfg(graph: &IrGraph, budget: &mut usize) -> Result<(), &'static st
             }
         };
 
-        if matches!(&operation.opcode, IrOpcode::Entry | IrOpcode::Branch | IrOpcode::Return) {
+        if matches!(
+            &operation.opcode,
+            IrOpcode::Entry | IrOpcode::Branch | IrOpcode::Sequence | IrOpcode::Return
+        ) {
             execution_nodes.insert(block_id.clone());
             successors.insert(block_id, block_successors);
         }
@@ -403,6 +473,7 @@ fn has_linear_cfg(graph: &IrGraph, budget: &mut usize) -> Result<(), &'static st
                     else_target.as_ref().ok_or("Branch не содержит false target")?,
                 ]
             }
+            IrTerminator::Sequence { targets } => targets.iter().collect(),
             _ => Vec::new(),
         };
         if source_edges.len() != targets.len() || target_pairs.len() != targets.len() {
@@ -414,7 +485,7 @@ fn has_linear_cfg(graph: &IrGraph, budget: &mut usize) -> Result<(), &'static st
                 || target.graph_id != graph.id
                 || !execution_nodes.contains(target)
             {
-                return Err("Branch/Entry target должен вести на Branch или Return того же графа");
+                return Err("Execution target должен вести на Branch, Sequence или Return того же графа");
             }
             let target_block = blocks.get(target)
                 .ok_or("Execution target отсутствует в CFG")?;
@@ -430,7 +501,7 @@ fn has_linear_cfg(graph: &IrGraph, budget: &mut usize) -> Result<(), &'static st
         }
     }
 
-    // Все Branch Nodes и Return должны быть достижимы из единственного Entry.
+    // Все Branch/Sequence Nodes и Return должны быть достижимы из единственного Entry.
     let mut reachable = BTreeSet::<IrBlockId>::new();
     let mut pending = vec![entry_id.clone()];
     while let Some(block_id) = pending.pop() {
@@ -1101,7 +1172,7 @@ pub fn materialize_function_inline_clone(
     }
 
     if return_blocks.len() != 1 {
-        return Err("Поддерживаемое линейное inlining тело должно иметь ровно один Return block".to_string());
+        return Err("Поддерживаемое ациклическое inlining тело должно иметь ровно один Return block".to_string());
     }
 
     let return_block = function_graph.control_flow.blocks.iter()
@@ -1297,9 +1368,9 @@ fn entry_edge_source(
 
 /// Атомарно применяет detached clone к caller graph.
 ///
-/// Exec path Pure Function ограничен Entry -> Return. Все остальные узлы —
-/// pure Data Nodes. Поэтому incoming Exec edges перенаправляются на исходную
-/// continuation, а Data Nodes добавляются вместе с remapped values и SourceMap.
+/// Exec path Pure Function поддерживает ациклические Branch/Sequence CFG с единственным Return.
+/// Incoming Exec edges перенаправляются на первую клонированную операцию,
+/// а Data Nodes добавляются вместе с remapped values и SourceMap.
 pub fn apply_function_inline_clone(
     ir: &mut VisualIr,
     source_map: &mut SourceMap,
@@ -1482,6 +1553,21 @@ pub fn apply_function_inline_clone(
             (IrOpcode::Branch, _) => {
                 return Err("Cloned Branch должен иметь оба target: true и false".to_string());
             }
+            (IrOpcode::Sequence, IrTerminator::Sequence { targets }) => {
+                let sequence_edges = clone.edges.iter().filter(|edge| {
+                    edge.kind == IrEdgeKind::Execution
+                        && edge.from_node == operation.source_node_id
+                }).collect::<Vec<_>>();
+                sequence_successors(
+                    &clone.call_graph_id,
+                    operation,
+                    targets,
+                    &sequence_edges,
+                ).map_err(str::to_string)?;
+            }
+            (IrOpcode::Sequence, _) => {
+                return Err("Cloned Sequence должен иметь корректный Sequence terminator".to_string());
+            }
             (_, IrTerminator::Exit) => {
                 if operation.pins.iter().any(|pin| pin.data_type == IrType::Execution) {
                     return Err("Pure Data Node не должен иметь Exec Pins".to_string());
@@ -1525,9 +1611,9 @@ pub fn apply_function_inline_clone(
         } else {
             if !body_operations.iter().any(|operation| {
                 operation.source_node_id == entry_exec_edge.to_node
-                    && matches!(&operation.opcode, IrOpcode::Branch)
+                    && matches!(&operation.opcode, IrOpcode::Branch | IrOpcode::Sequence)
             }) {
-                return Err("Entry должен вести непосредственно на Branch или Return".to_string());
+                return Err("Entry должен вести непосредственно на Branch, Sequence или Return".to_string());
             }
             (entry_exec_edge.to_node.clone(), entry_exec_edge.to_pin.clone())
         };
@@ -1577,12 +1663,12 @@ pub fn apply_function_inline_clone(
                     mapped.to_node = continuation_node.clone();
                     mapped.to_pin = continuation_pin.clone();
                 }
-                let source_is_branch = body_operations.iter().any(|operation| {
+                let source_is_supported_flow = body_operations.iter().any(|operation| {
                     operation.source_node_id == mapped.from_node
-                        && matches!(&operation.opcode, IrOpcode::Branch)
+                        && matches!(&operation.opcode, IrOpcode::Branch | IrOpcode::Sequence)
                 });
-                if !source_is_branch {
-                    return Err("Встроенные Execution Edges должны исходить из Branch Nodes".to_string());
+                if !source_is_supported_flow {
+                    return Err("Встроенные Execution Edges должны исходить из Branch или Sequence Nodes".to_string());
                 }
                 cloned_execution_edges.push(mapped);
             }
@@ -2097,7 +2183,7 @@ fn rejection_reason(
             _ => return Err("Expression IR содержит состояние или неподдерживаемый opcode".to_string()),
         }
     }
-    has_linear_cfg(graph, budget).map_err(str::to_string)
+    has_inlineable_cfg(graph, budget).map_err(str::to_string)
 }
 
 /// Строит детерминированный список потенциально встраиваемых функций.
@@ -2204,7 +2290,7 @@ pub fn analyze_function_inlining(
                 "исчерпан бюджет подготовки remapping plan".to_string()
             } else {
                 reason.err().unwrap_or_else(|| {
-                    "Pure scalar linear CFG; no recursion, side effects, locals or unknown operations".to_string()
+                    "Pure scalar acyclic CFG; no recursion, side effects, locals or unknown operations".to_string()
                 })
             },
             planned_sites,
@@ -3555,6 +3641,195 @@ mod tests {
         super::super::validation::validate_visual_ir(&ir, &source_map)
             .expect("Branch fixture должен проходить Visual IR Validation");
         (ir, cross_graph, source_map)
+    }
+
+    fn sequence_apply_fixture() -> (VisualIr, CrossGraphOptimizationReport, SourceMap) {
+        use crate::visual::compiler::ir::{
+            IrBlockId, IrBlockTarget, IrEdgeKind, IrOpcode, IrPin, IrPinDirection,
+            IrTerminator, IrType,
+        };
+
+        let (mut ir, cross_graph, source_map) = branching_apply_fixture();
+        let graph = ir.graphs.iter_mut()
+            .find(|graph| graph.id == "function:fn_add")
+            .expect("Function Graph");
+
+        let sequence = graph.operations.iter_mut()
+            .find(|operation| operation.source_node_id == "branch")
+            .expect("Sequence operation");
+        sequence.opcode = IrOpcode::Sequence;
+        sequence.title = "Sequence".into();
+        sequence.data_inputs.clear();
+        sequence.pins = vec![
+            IrPin {
+                id: "in".into(),
+                name: "In".into(),
+                data_type: IrType::Execution,
+                direction: IrPinDirection::Input,
+            },
+            IrPin {
+                id: "then_0".into(),
+                name: "Then 0".into(),
+                data_type: IrType::Execution,
+                direction: IrPinDirection::Output,
+            },
+            IrPin {
+                id: "then_1".into(),
+                name: "Then 1".into(),
+                data_type: IrType::Execution,
+                direction: IrPinDirection::Output,
+            },
+        ];
+
+        for edge in graph.edges.iter_mut().filter(|edge| {
+            edge.kind == IrEdgeKind::Execution && edge.from_node == "branch"
+        }) {
+            edge.from_pin = match edge.id.as_str() {
+                "branch-true-return" => "then_0".into(),
+                "branch-false-return" => "then_1".into(),
+                _ => panic!("Неизвестный Sequence Edge ID: {}", edge.id),
+            };
+        }
+
+        let sequence_block = graph.control_flow.blocks.iter_mut()
+            .find(|block| block.id.node_id == "branch")
+            .expect("Sequence CFG block");
+        sequence_block.terminator = IrTerminator::Sequence {
+            targets: vec![
+                IrBlockTarget {
+                    block_id: IrBlockId {
+                        graph_id: graph.id.clone(),
+                        node_id: "return".into(),
+                    },
+                    source_pin_id: "then_0".into(),
+                },
+                IrBlockTarget {
+                    block_id: IrBlockId {
+                        graph_id: graph.id.clone(),
+                        node_id: "return".into(),
+                    },
+                    source_pin_id: "then_1".into(),
+                },
+            ],
+        };
+
+        super::super::validation::validate_visual_ir(&ir, &source_map)
+            .expect("Sequence fixture должен проходить Visual IR Validation");
+        (ir, cross_graph, source_map)
+    }
+
+    #[test]
+    fn applies_safe_inlining_to_sequence_pure_function_cfg() {
+        let (mut ir, cross_graph, mut source_map) = sequence_apply_fixture();
+        let analysis = analyze_function_inlining(
+            &ir,
+            &cross_graph,
+            FunctionInliningConfig::default(),
+        );
+        let candidate = analysis.candidates_detail.iter()
+            .find(|candidate| candidate.function_id == "fn_add")
+            .expect("Sequence candidate должен существовать");
+        assert!(
+            candidate.eligible,
+            "Sequence function rejected: {}",
+            candidate.reason
+        );
+
+        let report = apply_safe_function_inlining(
+            &mut ir,
+            &mut source_map,
+            &cross_graph,
+            FunctionInliningConfig::default(),
+        );
+        assert_eq!(report.inlined_calls, 1);
+        assert_eq!(report.inlined_execution_edges, 2);
+        assert_eq!(report.apply_failures, 0);
+
+        let caller = ir.graphs.iter()
+            .find(|graph| graph.id == "eventGraph")
+            .expect("Caller graph");
+        let cloned_sequence = caller.operations.iter()
+            .find(|operation| {
+                operation.source_node_id.starts_with("__se_inline_")
+                    && matches!(&operation.opcode, IrOpcode::Sequence)
+            })
+            .expect("Cloned Sequence operation");
+        let sequence_block = caller.control_flow.blocks.iter()
+            .find(|block| block.id.node_id == cloned_sequence.source_node_id)
+            .expect("Cloned Sequence CFG block");
+
+        let IrTerminator::Sequence { targets } = &sequence_block.terminator else {
+            panic!("Cloned Sequence должен сохранить Sequence terminator");
+        };
+        assert_eq!(targets.len(), 2);
+        assert!(targets.iter().all(|target| target.block_id.node_id == "after"));
+        assert_eq!(targets[0].source_pin_id, "then_0");
+        assert_eq!(targets[1].source_pin_id, "then_1");
+
+        let cloned_edges = caller.edges.iter().filter(|edge| {
+            edge.kind == IrEdgeKind::Execution
+                && edge.from_node == cloned_sequence.source_node_id
+        }).collect::<Vec<_>>();
+        assert_eq!(cloned_edges.len(), 2);
+
+        let event_block = caller.control_flow.blocks.iter()
+            .find(|block| block.id.node_id == "event")
+            .expect("Event block");
+        assert!(matches!(
+            &event_block.terminator,
+            IrTerminator::Jump { target }
+                if target.block_id.node_id == cloned_sequence.source_node_id
+        ));
+
+        super::super::validation::validate_visual_ir(&ir, &source_map)
+            .expect("Sequence inline result должен проходить Visual IR Validation");
+    }
+
+    #[test]
+    fn rejects_sequence_inline_plans_with_reordered_exec_targets() {
+        let (mut ir, cross_graph, _) = sequence_apply_fixture();
+        let graph = ir.graphs.iter_mut()
+            .find(|graph| graph.id == "function:fn_add")
+            .expect("Function Graph");
+        let sequence_block = graph.control_flow.blocks.iter_mut()
+            .find(|block| block.id.node_id == "branch")
+            .expect("Sequence block");
+        let IrTerminator::Sequence { targets } = &mut sequence_block.terminator else {
+            panic!("Sequence terminator expected");
+        };
+        targets.swap(0, 1);
+
+        let report = analyze_function_inlining(
+            &ir,
+            &cross_graph,
+            FunctionInliningConfig::default(),
+        );
+        let candidate = report.candidates_detail.iter()
+            .find(|candidate| candidate.function_id == "fn_add")
+            .expect("Sequence candidate должен существовать");
+        assert!(!candidate.eligible);
+        assert!(candidate.reason.contains("Sequence targets должны следовать порядку Exec Outputs"));
+    }
+
+    #[test]
+    fn sequence_execution_edge_growth_budget_preserves_function_call() {
+        let (mut ir, cross_graph, mut source_map) = sequence_apply_fixture();
+        let original_ir = ir.clone();
+        let report = apply_safe_function_inlining(
+            &mut ir,
+            &mut source_map,
+            &cross_graph,
+            FunctionInliningConfig {
+                max_total_inlined_execution_edges: 1,
+                ..FunctionInliningConfig::default()
+            },
+        );
+
+        assert_eq!(report.inlined_calls, 0);
+        assert_eq!(report.inlined_execution_edges, 0);
+        assert_eq!(report.budget_skipped_calls, 1);
+        assert!(report.growth_budget_exhausted);
+        assert_eq!(ir.graphs, original_ir.graphs);
     }
 
     #[test]

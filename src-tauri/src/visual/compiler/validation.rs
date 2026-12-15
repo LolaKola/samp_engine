@@ -1695,8 +1695,10 @@ pub fn validate_visual_ir(ir: &VisualIr, source_map: &SourceMap) -> Result<(), S
 
             if current_function.is_some_and(|function| function.pure) {
                 match &operation.opcode {
-                    // Entry и Return остаются структурными узлами.
-                    IrOpcode::Entry | IrOpcode::Return => {}
+                    // Управляющий поток не нарушает Pure-контракт:
+                    // Branch выбирает чистую ветвь, Sequence задаёт её порядок.
+                    // Проверки side effects выполняются отдельно ниже и в межграфовом анализе.
+                    IrOpcode::Entry | IrOpcode::Return | IrOpcode::Branch | IrOpcode::Sequence => {}
 
                     // Pure разрешает вызовы только других Pure.
                     IrOpcode::FunctionCall { function_id, .. } => {
