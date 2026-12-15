@@ -7,6 +7,7 @@
     detailsFocus,
     updateVariable,
     updateFunctionMeta,
+    addArrayOperation,
     currentView
   } from './store';
   import { PIN_LABELS, PIN_COLORS, type PinType, type Pin, makeDataPin } from './types';
@@ -243,6 +244,53 @@
         <div class="hint">Rotator = 3× Float (Pitch, Yaw, Roll; градусы)</div>
       {:else if selectedVar.type === 'transform'}
         <div class="hint">Transform = Location[3] + Rotation[3] + Scale[3] Float components</div>
+      {/if}
+      <label class="array-setting">
+        <span class="array-setting-title">Bounded Array</span>
+        <input
+          type="checkbox"
+          checked={!!selectedVar.arrayCapacity}
+          onchange={(event) => {
+            const enabled = (event.currentTarget as HTMLInputElement).checked;
+            updateVariable(selectedVar.id, {
+              arrayCapacity: enabled ? 16 : undefined
+            });
+          }}
+        />
+      </label>
+      {#if selectedVar.arrayCapacity}
+        <label class="field">
+          <span>Capacity (1–4096)</span>
+          <input
+            type="number"
+            min="1"
+            max="4096"
+            step="1"
+            value={selectedVar.arrayCapacity}
+            oninput={(event) => {
+              const raw = (event.currentTarget as HTMLInputElement).value;
+              const capacity = Number(raw);
+              if (Number.isInteger(capacity) && capacity >= 1 && capacity <= 4096) {
+                updateVariable(selectedVar.id, { arrayCapacity: capacity });
+              }
+            }}
+          />
+        </label>
+        <div class="array-actions">
+          <div class="subhead">Array Operations</div>
+          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'add')}>
+            Add
+          </button>
+          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'remove_at')}>
+            Remove At
+          </button>
+          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'clear')}>
+            Clear
+          </button>
+          {#if !['boolean', 'integer', 'float', 'string'].includes(selectedVar.type)}
+            <div class="hint">Add пока доступен только для Boolean, Integer, Float и String.</div>
+          {/if}
+        </div>
       {/if}
       <div class="meta">Scope: {selectedVar.scope}</div>
     </div>
@@ -597,6 +645,32 @@
     flex-shrink: 0;
   }
   .icon:hover { color: var(--danger); background: var(--bg-hover); }
+  .array-setting {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 9px;
+    margin: 10px 0 7px;
+    border: 1px solid var(--border-soft);
+    border-radius: 7px;
+    background: var(--bg-secondary);
+    color: var(--text);
+    font-size: 11px;
+  }
+  .array-setting-title { font-weight: 650; }
+  .array-setting input { width: 15px; height: 15px; accent-color: var(--accent); }
+  .array-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 8px;
+    margin: 6px 0 10px;
+    border: 1px solid var(--border-soft);
+    border-radius: 7px;
+    background: var(--bg-secondary);
+  }
+  .array-actions .subhead { width: 100%; margin: 0 0 3px; }
   .meta { font-size: 11.5px; color: var(--text-muted); margin-top: 4px; }
   .hint { font-size: 11px; color: var(--accent); margin-bottom: 6px; }
   .empty { font-size: 12px; color: var(--text-muted); padding: 8px 0; }

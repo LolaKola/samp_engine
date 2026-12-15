@@ -66,8 +66,8 @@ export function addLocalVariable(fnId: string, name: string, type: PinType) {
 export function addArrayOperation(
   variableId: string,
   operation: 'add' | 'remove_at' | 'clear',
-  x: number,
-  y: number
+  x?: number,
+  y?: number
 ): string | null {
   const currentProject = get(project);
   const view = get(currentView);
@@ -118,13 +118,25 @@ export function addArrayOperation(
     makeExecPin('output', 'Then')
   ];
 
+  const activeNodes = graph.nodes;
+  const placementX = x ?? (
+    activeNodes.length > 0
+      ? Math.max(...activeNodes.map((item) => item.x + 280)) + 80
+      : 160
+  );
+  const placementY = y ?? (
+    activeNodes.length > 0
+      ? Math.min(...activeNodes.map((item) => item.y))
+      : 120
+  );
+
   const node = {
     id: uid('node'),
     kind,
     title,
     subtitle: variable.name,
-    x,
-    y,
+    x: placementX,
+    y: placementY,
     varId: variable.id,
     pins,
     pinValues: {}
