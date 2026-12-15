@@ -411,7 +411,8 @@ mod tests {
         assert!(add_unique.contains("values_count < 16"));
 
         let remove = layout.emit_remove_at("values", "remove_index", "shift_index").unwrap();
-        assert!(remove.contains("remove_index < values_count"));
+        assert!(remove.contains("if ((remove_index) >= 0 && (remove_index) < values_count)"));
+        assert!(remove.contains("shift_index < values_count - 1"));
         assert!(remove.contains("values[shift_index] = values[shift_index + 1]"));
         assert!(remove.contains("values_count--;"));
     }
