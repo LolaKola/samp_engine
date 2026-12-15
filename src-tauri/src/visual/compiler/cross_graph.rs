@@ -56,6 +56,37 @@ pub struct CrossGraphOptimizationReport {
     pub components: Vec<CrossGraphComponent>,
     #[serde(default)]
     pub decisions: Vec<CrossGraphFunctionDecision>,
+    /// Количество неразрешённых внутренних FunctionCall.
+    #[serde(default)]
+    pub unresolved_internal_calls: usize,
+    /// Количество worklist-элементов, обработанных анализатором.
+    #[serde(default)]
+    pub analysis_work_items: usize,
+    /// Оптимизация остановлена по бюджету; DCE в этом случае отключается.
+    #[serde(default)]
+    pub analysis_budget_exhausted: bool,
+    /// Все функции сохранены из-за неизвестной цели вызова или лимита анализа.
+    #[serde(default)]
+    pub conservative_fallback: bool,
+}
+
+/// Жёсткие лимиты межграфового анализа.
+/// Значения ограничивают CPU и память на проектах с огромными графами.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CrossGraphOptimizationConfig {
+    pub max_functions: usize,
+    pub max_call_edges: usize,
+    pub max_work_items: usize,
+}
+
+impl Default for CrossGraphOptimizationConfig {
+    fn default() -> Self {
+        Self {
+            max_functions: 100_000,
+            max_call_edges: 1_000_000,
+            max_work_items: 1_000_000,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -236,7 +267,8 @@ fn strongly_connected_components(
 fn collect_reachable_functions(
     calls: &[ResolvedCall],
     function_ids: &BTreeSet<String>,
-) -> BTreeSet<String> {
+    max_work_items: usize,
+) -> (BTreeSet<String>, usize, bool) {
     let mut reachable = BTreeSet::new();
     let mut pending = VecDeque::new();
 
@@ -257,7 +289,14 @@ fn collect_reachable_functions(
         }
     }
 
+    let mut work_items = 0usize;
     while let Some(caller) = pending.pop_front() {
+        work_items = work_items.saturating_add(1);
+        if work_items > max_work_items {
+            // При превышении лимита запрещаем DCE: неполный обход
+            // не имеет права доказывать недостижимость функции.
+            return (function_ids.clone(), work_items, true);
+        }
         if let Some(callees) = outgoing.get(&caller) {
             for callee in callees {
                 if reachable.insert(callee.clone()) {
@@ -267,7 +306,7 @@ fn collect_reachable_functions(
         }
     }
 
-    reachable
+    (reachable, work_items, false)
 }
 
 fn has_direct_side_effect(opcode: &IrOpcode) -> bool {
@@ -345,8 +384,16 @@ fn collect_side_effect_summaries(
     effectful
 }
 
-/// Строит interprocedural summaries и удаляет функции, недостижимые от событий.
+/// Использует безопасные лимиты по умолчанию для межграфового анализа.
 pub fn run_cross_graph_optimization(ir: &mut VisualIr) -> CrossGraphOptimizationReport {
+    run_cross_graph_optimization_with_config(ir, CrossGraphOptimizationConfig::default())
+}
+
+/// Строит interprocedural summaries и удаляет функции только при полном анализе.
+pub fn run_cross_graph_optimization_with_config(
+    ir: &mut VisualIr,
+    config: CrossGraphOptimizationConfig,
+) -> CrossGraphOptimizationReport {
     let calls = collect_calls(ir);
     let function_ids = ir
         .functions
@@ -366,17 +413,7 @@ pub fn run_cross_graph_optimization(ir: &mut VisualIr) -> CrossGraphOptimization
         }
     }
 
-    let components = strongly_connected_components(&adjacency);
-    let reachable = collect_reachable_functions(&calls, &function_ids);
-    let side_effects = collect_side_effect_summaries(ir, &calls);
-    let declared_pure_violations = ir
-        .functions
-        .iter()
-        .filter(|function| function.pure && side_effects.contains(&function.id))
-        .map(|function| function.id.clone())
-        .collect::<Vec<_>>();
-    let recursive_components = components.iter().filter(|component| component.recursive).count();
-
+    let unresolved_internal_calls = calls.iter().filter(|call| call.callee.is_none()).count();
     let edges = calls
         .iter()
         .map(|call| CrossGraphCallEdge {
@@ -388,6 +425,41 @@ pub fn run_cross_graph_optimization(ir: &mut VisualIr) -> CrossGraphOptimization
         })
         .collect::<Vec<_>>();
 
+    let exceeds_static_budget = function_ids.len() > config.max_functions
+        || edges.len() > config.max_call_edges;
+    let (reachable, analysis_work_items, work_budget_exhausted) =
+        if exceeds_static_budget {
+            (function_ids.clone(), 0, true)
+        } else {
+            collect_reachable_functions(&calls, &function_ids, config.max_work_items)
+        };
+    let analysis_budget_exhausted = exceeds_static_budget || work_budget_exhausted;
+
+    // Неизвестный внутренний вызов может ссылаться на любую функцию проекта.
+    // Сохраняем всё, пока компилятор не сможет разрешить его однозначно.
+    let conservative_fallback = analysis_budget_exhausted || unresolved_internal_calls > 0;
+    let reachable = if conservative_fallback {
+        function_ids.clone()
+    } else {
+        reachable
+    };
+
+    let (components, side_effects, declared_pure_violations) =
+        if analysis_budget_exhausted {
+            (Vec::new(), BTreeSet::new(), Vec::new())
+        } else {
+            let components = strongly_connected_components(&adjacency);
+            let side_effects = collect_side_effect_summaries(ir, &calls);
+            let violations = ir
+                .functions
+                .iter()
+                .filter(|function| function.pure && side_effects.contains(&function.id))
+                .map(|function| function.id.clone())
+                .collect::<Vec<_>>();
+            (components, side_effects, violations)
+        };
+
+    let recursive_components = components.iter().filter(|component| component.recursive).count();
     let mut decisions = Vec::new();
     for function in &ir.functions {
         if !reachable.contains(&function.id) {
@@ -395,6 +467,16 @@ pub fn run_cross_graph_optimization(ir: &mut VisualIr) -> CrossGraphOptimization
                 function_id: function.id.clone(),
                 action: "function-eliminated".to_string(),
                 reason: "Функция не достижима ни из одного Event Graph и не вызывается достижимой функцией.".to_string(),
+            });
+        } else if conservative_fallback {
+            decisions.push(CrossGraphFunctionDecision {
+                function_id: function.id.clone(),
+                action: "function-preserved".to_string(),
+                reason: if analysis_budget_exhausted {
+                    "Функция сохранена: межграфовый анализ достиг безопасного лимита.".to_string()
+                } else {
+                    "Функция сохранена: в проекте присутствует неразрешённый внутренний вызов.".to_string()
+                },
             });
         }
     }
@@ -418,6 +500,10 @@ pub fn run_cross_graph_optimization(ir: &mut VisualIr) -> CrossGraphOptimization
         edges,
         components,
         decisions,
+        unresolved_internal_calls,
+        analysis_work_items,
+        analysis_budget_exhausted,
+        conservative_fallback,
     }
 }
 
@@ -514,6 +600,147 @@ mod tests {
             vec!["a", "b"]
         );
         assert!(!ir.graphs.iter().any(|graph| graph.id == "function:unused"));
+    }
+
+    #[test]
+    fn preserves_all_functions_when_an_internal_call_is_unresolved() {
+        let mut ir = project(
+            vec![function("known", true), function("possibly_dynamic", true)],
+            vec![
+                graph(
+                    "eventGraph",
+                    IrGraphKind::Event,
+                    vec![operation(
+                        "eventGraph",
+                        "dynamic_call",
+                        IrOpcode::FunctionCall {
+                            function_id: None,
+                            symbol: "RuntimeResolvedName".to_string(),
+                        },
+                    )],
+                ),
+                graph(
+                    "function:known",
+                    IrGraphKind::Function { function_id: "known".to_string() },
+                    Vec::new(),
+                ),
+                graph(
+                    "function:possibly_dynamic",
+                    IrGraphKind::Function { function_id: "possibly_dynamic".to_string() },
+                    Vec::new(),
+                ),
+            ],
+        );
+
+        let report = run_cross_graph_optimization(&mut ir);
+
+        assert_eq!(report.unresolved_internal_calls, 1);
+        assert!(report.conservative_fallback);
+        assert_eq!(report.eliminated_functions, 0);
+        assert_eq!(ir.functions.len(), 2);
+    }
+
+    #[test]
+    fn disables_dead_function_elimination_when_analysis_budget_is_exceeded() {
+        let mut ir = project(
+            vec![function("reachable", true), function("unreachable", true)],
+            vec![
+                graph(
+                    "eventGraph",
+                    IrGraphKind::Event,
+                    vec![call("eventGraph", "event_call", "reachable")],
+                ),
+                graph(
+                    "function:reachable",
+                    IrGraphKind::Function { function_id: "reachable".to_string() },
+                    Vec::new(),
+                ),
+                graph(
+                    "function:unreachable",
+                    IrGraphKind::Function { function_id: "unreachable".to_string() },
+                    Vec::new(),
+                ),
+            ],
+        );
+
+        let report = run_cross_graph_optimization_with_config(
+            &mut ir,
+            CrossGraphOptimizationConfig {
+                max_functions: 1,
+                max_call_edges: 10,
+                max_work_items: 10,
+            },
+        );
+
+        assert!(report.analysis_budget_exhausted);
+        assert!(report.conservative_fallback);
+        assert_eq!(report.eliminated_functions, 0);
+        assert_eq!(ir.functions.len(), 2);
+    }
+
+    #[test]
+    fn preserves_all_functions_when_worklist_budget_is_exceeded() {
+        let mut ir = project(
+            vec![function("entry", true), function("unreachable", true)],
+            vec![
+                graph(
+                    "eventGraph",
+                    IrGraphKind::Event,
+                    vec![call("eventGraph", "root", "entry")],
+                ),
+                graph(
+                    "function:entry",
+                    IrGraphKind::Function { function_id: "entry".to_string() },
+                    Vec::new(),
+                ),
+                graph(
+                    "function:unreachable",
+                    IrGraphKind::Function { function_id: "unreachable".to_string() },
+                    Vec::new(),
+                ),
+            ],
+        );
+
+        let report = run_cross_graph_optimization_with_config(
+            &mut ir,
+            CrossGraphOptimizationConfig {
+                max_functions: 10,
+                max_call_edges: 10,
+                max_work_items: 0,
+            },
+        );
+
+        assert!(report.analysis_budget_exhausted);
+        assert!(report.conservative_fallback);
+        assert_eq!(report.analysis_work_items, 1);
+        assert_eq!(report.eliminated_functions, 0);
+        assert_eq!(ir.functions.len(), 2);
+    }
+
+    #[test]
+    fn reports_reachability_work_items_within_budget() {
+        let mut ir = project(
+            vec![function("entry", true), function("worker", true)],
+            vec![
+                graph("eventGraph", IrGraphKind::Event, vec![call("eventGraph", "root", "entry")]),
+                graph(
+                    "function:entry",
+                    IrGraphKind::Function { function_id: "entry".to_string() },
+                    vec![call("function:entry", "worker_call", "worker")],
+                ),
+                graph(
+                    "function:worker",
+                    IrGraphKind::Function { function_id: "worker".to_string() },
+                    Vec::new(),
+                ),
+            ],
+        );
+
+        let report = run_cross_graph_optimization(&mut ir);
+
+        assert!(!report.analysis_budget_exhausted);
+        assert_eq!(report.analysis_work_items, 2);
+        assert_eq!(report.reachable_functions, 2);
     }
 
     #[test]
