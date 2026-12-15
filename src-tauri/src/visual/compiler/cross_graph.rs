@@ -72,7 +72,6 @@ fn collect_acyclic_function_return_cfg<'a>(
 
     if blocks.len() != graph.control_flow.blocks.len()
         || operations.len() != graph.operations.len()
-        || blocks.len() != operations.len()
     {
         return Ok(None);
     }
@@ -2916,6 +2915,41 @@ mod tests {
                 },
             ],
         };
+    }
+
+    #[test]
+    fn summarizes_expression_returns_with_data_only_operation_outside_cfg() {
+        use crate::visual::compiler::ir::{
+            IrBlockId, IrBlockTarget, IrDataInputSource, IrTerminator,
+        };
+
+        let mut ir = pure_sum_project(IrDataInputSource::Literal { value: "23".into() });
+        let graph = ir.graphs.iter_mut()
+            .find(|graph| graph.id == "function:sum")
+            .expect("Function Graph");
+        let return_id = IrBlockId {
+            graph_id: graph.id.clone(),
+            node_id: "sum_return".into(),
+        };
+        let Some(entry_block) = graph.control_flow.blocks.iter_mut()
+            .find(|block| block.id.node_id == "sum_entry") else {
+            panic!("Entry BasicBlock");
+        };
+        entry_block.terminator = IrTerminator::Jump {
+            target: IrBlockTarget {
+                block_id: return_id,
+                source_pin_id: "exec_return".into(),
+            },
+        };
+        graph.control_flow.blocks.retain(|block| block.id.node_id != "sum_add");
+
+        let (summaries, _, exhausted) =
+            collect_expression_return_summaries(&ir, &BTreeSet::new(), 100);
+
+        assert!(!exhausted);
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].function_id, "sum");
+        assert!(summaries[0].template.contains_operation());
     }
 
     #[test]
