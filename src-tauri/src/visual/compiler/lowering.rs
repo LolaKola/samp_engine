@@ -43,6 +43,8 @@ fn default_data_pin_value(pin_type: PinType) -> Option<&'static str> {
         PinType::String => Some(""),
         PinType::Vector => Some("0.0, 0.0, 0.0"),
         PinType::Vector2d => Some("0.0, 0.0"),
+        PinType::Rotator => Some("0.0, 0.0, 0.0"),
+        PinType::Transform => Some("0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0"),
         PinType::Wildcard => Some(""),
         PinType::Exec => None,
     }
@@ -1027,6 +1029,8 @@ mod tests {
             ("string", PinType::String, ""),
             ("vector", PinType::Vector, "0.0, 0.0, 0.0"),
             ("vector2d", PinType::Vector2d, "0.0, 0.0"),
+            ("rotator", PinType::Rotator, "0.0, 0.0, 0.0"),
+            ("transform", PinType::Transform, "0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0"),
         ];
 
         let pins = cases

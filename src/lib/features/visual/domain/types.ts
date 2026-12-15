@@ -30,6 +30,8 @@ export const PIN_COLORS: Record<PinType, string> = {
   string: '#c586c0',
   vector: '#e8c547',
   vector2d: '#d4a84b',
+  rotator: '#d4a84b',
+  transform: '#9b8bd4',
   wildcard: '#c4a7e7'
 };
 
@@ -41,12 +43,16 @@ export const PIN_LABELS: Record<PinType, string> = {
   string: 'String',
   vector: 'Vector (3× float)',
   vector2d: 'Vector2D (2× float)',
+  rotator: 'Rotator (Pitch, Yaw, Roll)',
+  transform: 'Transform (Location, Rotation, Scale)',
   wildcard: 'Wildcard (type inferred from connection)'
 };
 
 export function typeComponents(t: PinType): number {
   if (t === 'vector') return 3;
   if (t === 'vector2d') return 2;
+  if (t === 'rotator') return 3;
+  if (t === 'transform') return 9;
   return 1;
 }
 
@@ -79,6 +85,8 @@ export interface NodeTemplate {
   subcategory: string;
   color?: string;
   pins: () => Pin[];
+  /** Начальные значения специальных входов, индексируемые по имени пина. */
+  defaultPinValues?: Record<string, string>;
   subtitle?: string;
 }
 
@@ -644,6 +652,63 @@ export const NODE_LIBRARY: NodeTemplate[] = [
       makeDataPin('output', 'float', 'X'),
       makeDataPin('output', 'float', 'Y')
     ]
+  },
+  {
+    kind: 'make_rotator',
+    title: 'Make Rotator',
+    category: 'Samp Engine',
+    subcategory: 'Math',
+    subtitle: 'Pitch / Yaw / Roll',
+    color: '#3d8a7a',
+    pins: () => [
+      makeDataPin('input', 'float', 'Pitch'),
+      makeDataPin('input', 'float', 'Yaw'),
+      makeDataPin('input', 'float', 'Roll'),
+      makeDataPin('output', 'rotator', 'Rotation')
+    ]
+  },
+  {
+    kind: 'break_rotator',
+    title: 'Break Rotator',
+    category: 'Samp Engine',
+    subcategory: 'Math',
+    subtitle: 'Pitch / Yaw / Roll',
+    color: '#3d8a7a',
+    pins: () => [
+      makeDataPin('input', 'rotator', 'Rotation'),
+      makeDataPin('output', 'float', 'Pitch'),
+      makeDataPin('output', 'float', 'Yaw'),
+      makeDataPin('output', 'float', 'Roll')
+    ]
+  },
+  {
+    kind: 'make_transform',
+    title: 'Make Transform',
+    category: 'Samp Engine',
+    subcategory: 'Math',
+    subtitle: 'Location / Rotation / Scale',
+    color: '#8b77c7',
+    defaultPinValues: { Scale: '1.0, 1.0, 1.0' },
+    pins: () => [
+      makeDataPin('input', 'vector', 'Location'),
+      makeDataPin('input', 'rotator', 'Rotation'),
+      makeDataPin('input', 'vector', 'Scale'),
+      makeDataPin('output', 'transform', 'Transform')
+    ]
+  },
+  {
+    kind: 'break_transform',
+    title: 'Break Transform',
+    category: 'Samp Engine',
+    subcategory: 'Math',
+    subtitle: 'Location / Rotation / Scale',
+    color: '#8b77c7',
+    pins: () => [
+      makeDataPin('input', 'transform', 'Transform'),
+      makeDataPin('output', 'vector', 'Location'),
+      makeDataPin('output', 'rotator', 'Rotation'),
+      makeDataPin('output', 'vector', 'Scale')
+    ]
   }
 ];
 
@@ -752,6 +817,10 @@ export function defaultValueFor(type: PinType): string {
       return '0.0, 0.0, 0.0';
     case 'vector2d':
       return '0.0, 0.0';
+    case 'rotator':
+      return '0.0, 0.0, 0.0';
+    case 'transform':
+      return '0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0';
     default:
       return '';
   }

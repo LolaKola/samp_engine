@@ -19,6 +19,8 @@ pub enum PawnType {
     String,
     Vector3,
     Vector2,
+    Rotator,
+    Transform,
 }
 
 impl PawnType {
@@ -34,6 +36,8 @@ impl PawnType {
             IrType::String => Some(Self::String),
             IrType::Vector3 => Some(Self::Vector3),
             IrType::Vector2 => Some(Self::Vector2),
+            IrType::Rotator => Some(Self::Rotator),
+            IrType::Transform => Some(Self::Transform),
         }
     }
 
@@ -43,13 +47,13 @@ impl PawnType {
             Self::Cell => "",
             Self::Boolean => "bool:",
             Self::Float => "Float:",
-            Self::String | Self::Vector3 | Self::Vector2 => "",
+            Self::String | Self::Vector3 | Self::Vector2 | Self::Rotator | Self::Transform => "",
         }
     }
 
     /// Является ли тип массивом в Pawn.
     pub fn is_array(self) -> bool {
-        matches!(self, Self::String | Self::Vector3 | Self::Vector2)
+        matches!(self, Self::String | Self::Vector3 | Self::Vector2 | Self::Rotator | Self::Transform)
     }
 
     /// Длина массива, если тип является массивом.
@@ -58,6 +62,8 @@ impl PawnType {
             Self::String => Some(PAWN_STRING_CAPACITY),
             Self::Vector3 => Some(3),
             Self::Vector2 => Some(2),
+            Self::Rotator => Some(3),
+            Self::Transform => Some(9),
             _ => None,
         }
     }
@@ -361,6 +367,8 @@ pub fn format_pawn_literal(data_type: IrType, raw: &str) -> Result<String, Diagn
         IrType::Vector3 => format_vector_literal(raw, 3),
 
         IrType::Vector2 => format_vector_literal(raw, 2),
+        IrType::Rotator => format_vector_literal(raw, 3),
+        IrType::Transform => format_vector_literal(raw, 9),
     }
 }
 
@@ -390,6 +398,14 @@ fn pawn_parameter_declaration(pin: &IrPin, by_reference: bool) -> Result<String,
 
         PawnType::Vector2 => {
             format!("Float:{}[2]", pin.name)
+        }
+
+        PawnType::Rotator => {
+            format!("Float:{}[3]", pin.name)
+        }
+
+        PawnType::Transform => {
+            format!("Float:{}[9]", pin.name)
         }
 
         PawnType::Cell | PawnType::Boolean | PawnType::Float => {
@@ -507,8 +523,9 @@ pub fn emit_variable_declaration(variable: &IrVariable) -> Result<String, Diagno
             PawnType::Boolean => "false",
             PawnType::Float => "0.0",
             PawnType::String => "",
-            PawnType::Vector3 => "0.0, 0.0, 0.0",
+            PawnType::Vector3 | PawnType::Rotator => "0.0, 0.0, 0.0",
             PawnType::Vector2 => "0.0, 0.0",
+            PawnType::Transform => "0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0",
         });
 
     let initializer = format_pawn_literal(variable.data_type, default_value)?;
@@ -539,6 +556,14 @@ pub fn emit_variable_declaration(variable: &IrVariable) -> Result<String, Diagno
 
         PawnType::Vector2 => {
             format!("new Float:{}[2] = {};", variable.name, initializer)
+        }
+
+        PawnType::Rotator => {
+            format!("new Float:{}[3] = {};", variable.name, initializer)
+        }
+
+        PawnType::Transform => {
+            format!("new Float:{}[9] = {};", variable.name, initializer)
         }
     };
 
@@ -571,6 +596,8 @@ mod tests {
             "string" => IrType::String,
             "vector" => IrType::Vector3,
             "vector2d" => IrType::Vector2,
+            "rotator" => IrType::Rotator,
+            "transform" => IrType::Transform,
 
             unknown => {
                 panic!("Неизвестный тип в Pawn literal fixture: {}", unknown);
@@ -1000,4 +1027,55 @@ mod tests {
             "Pawn не должен возвращать массив как scalar return value"
         );
     }
+
+    #[test]
+    fn formats_rotator_and_transform_literals() {
+        assert_eq!(
+            format_pawn_literal(IrType::Rotator, "10, 20, 30").unwrap(),
+            "{10.0, 20.0, 30.0}"
+        );
+
+        assert_eq!(
+            format_pawn_literal(
+                IrType::Transform,
+                "1, 2, 3, 10, 20, 30, 1, 1, 1"
+            ).unwrap(),
+            "{1.0, 2.0, 3.0, 10.0, 20.0, 30.0, 1.0, 1.0, 1.0}"
+        );
+
+        assert!(format_pawn_literal(IrType::Rotator, "1, 2, 3, 4").is_err());
+        assert!(format_pawn_literal(IrType::Transform, "1, 2, 3").is_ok());
+    }
+
+    #[test]
+    fn emits_rotator_and_transform_variable_storage() {
+        let rotator = IrVariable {
+            id: "var_rotation".to_string(),
+            name: "rotation".to_string(),
+            data_type: IrType::Rotator,
+            scope: IrVariableScope::Global,
+            owner_function_id: None,
+            default_value: None,
+        };
+
+        assert_eq!(
+            emit_variable_declaration(&rotator).unwrap(),
+            "new Float:rotation[3] = {0.0, 0.0, 0.0};"
+        );
+
+        let transform = IrVariable {
+            id: "var_transform".to_string(),
+            name: "transform".to_string(),
+            data_type: IrType::Transform,
+            scope: IrVariableScope::Global,
+            owner_function_id: None,
+            default_value: None,
+        };
+
+        assert_eq!(
+            emit_variable_declaration(&transform).unwrap(),
+            "new Float:transform[9] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0};"
+        );
+    }
+
 }

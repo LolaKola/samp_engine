@@ -28,6 +28,8 @@ pub enum IrType {
     String,
     Vector3,
     Vector2,
+    Rotator,
+    Transform,
 }
 
 impl From<PinType> for IrType {
@@ -40,6 +42,8 @@ impl From<PinType> for IrType {
             PinType::String => Self::String,
             PinType::Vector => Self::Vector3,
             PinType::Vector2d => Self::Vector2,
+            PinType::Rotator => Self::Rotator,
+            PinType::Transform => Self::Transform,
             // Lowering ниже заменяет Wildcard типом подключённого Output.
             PinType::Wildcard => Self::String,
         }
@@ -137,6 +141,10 @@ pub enum IrOpcode {
     BreakVector3,
     MakeVector2,
     BreakVector2,
+    MakeRotator,
+    BreakRotator,
+    MakeTransform,
+    BreakTransform,
 
     Delay,
 
@@ -233,6 +241,10 @@ impl IrOpcode {
 
             "make_vector2d" => Self::MakeVector2,
             "break_vector2d" => Self::BreakVector2,
+            "make_rotator" => Self::MakeRotator,
+            "break_rotator" => Self::BreakRotator,
+            "make_transform" => Self::MakeTransform,
+            "break_transform" => Self::BreakTransform,
 
             "delay" => Self::Delay,
 

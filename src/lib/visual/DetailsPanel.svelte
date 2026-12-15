@@ -13,7 +13,7 @@
   import Plus from '@lucide/svelte/icons/plus';
   import Trash2 from '@lucide/svelte/icons/trash-2';
 
-  const DATA_TYPES: PinType[] = ['boolean', 'integer', 'float', 'string', 'vector', 'vector2d'];
+  const DATA_TYPES: PinType[] = ['boolean', 'integer', 'float', 'string', 'vector', 'vector2d', 'rotator', 'transform'];
 
   const selectedVar = $derived(
     (() => {
@@ -228,7 +228,7 @@
         <span>По умолчанию</span>
         <input
           value={selectedVar.defaultValue ?? ''}
-          placeholder={selectedVar.type === 'vector' ? '0.0, 0.0, 0.0' : selectedVar.type === 'vector2d' ? '0.0, 0.0' : ''}
+          placeholder={selectedVar.type === 'vector' || selectedVar.type === 'rotator' ? '0.0, 0.0, 0.0' : selectedVar.type === 'vector2d' ? '0.0, 0.0' : selectedVar.type === 'transform' ? 'Location XYZ, Rotation PYR, Scale XYZ' : ''}
           oninput={(e) =>
             updateVariable(selectedVar.id, {
               defaultValue: (e.target as HTMLInputElement).value
@@ -239,6 +239,10 @@
         <div class="hint">Vector = 3× float (X, Y, Z)</div>
       {:else if selectedVar.type === 'vector2d'}
         <div class="hint">Vector2D = 2× float (X, Y)</div>
+      {:else if selectedVar.type === 'rotator'}
+        <div class="hint">Rotator = 3× Float (Pitch, Yaw, Roll; градусы)</div>
+      {:else if selectedVar.type === 'transform'}
+        <div class="hint">Transform = Location[3] + Rotation[3] + Scale[3] Float components</div>
       {/if}
       <div class="meta">Scope: {selectedVar.scope}</div>
     </div>

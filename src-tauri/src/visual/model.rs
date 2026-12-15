@@ -13,6 +13,8 @@ pub enum PinType {
 
     #[serde(rename = "vector2d")]
     Vector2d,
+    Rotator,
+    Transform,
     Wildcard,
 }
 

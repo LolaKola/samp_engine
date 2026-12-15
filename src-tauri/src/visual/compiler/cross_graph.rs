@@ -742,6 +742,8 @@ fn ir_type_name(data_type: IrType) -> &'static str {
         IrType::String => "string",
         IrType::Vector3 => "vector3",
         IrType::Vector2 => "vector2",
+        IrType::Rotator => "rotator",
+        IrType::Transform => "transform",
     }
 }
 

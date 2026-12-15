@@ -400,7 +400,11 @@
                       ? 'x, y, z'
                       : pin.type === 'vector2d'
                         ? 'x, y'
-                        : ''
+                        : pin.type === 'rotator'
+                          ? 'pitch, yaw, roll'
+                          : pin.type === 'transform'
+                            ? 'location xyz, rotation pyr, scale xyz'
+                            : ''
                   }
                   oninput={(e) =>
                     onVal(

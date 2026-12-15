@@ -812,6 +812,29 @@ impl PawnExpressionEmitter {
                 "Vector2D",
             ),
 
+            IrOpcode::MakeRotator => {
+                self.resolve_make_vector(
+                    operation,
+                    output_type,
+                    &["Pitch", "Yaw", "Roll"],
+                    IrType::Rotator,
+                )
+            }
+
+            IrOpcode::BreakRotator => self.resolve_break_vector(
+                operation,
+                value_id,
+                output_type,
+                IrType::Rotator,
+                "Rotation",
+            ),
+
+            IrOpcode::MakeTransform => self.resolve_make_transform(operation, output_type),
+
+            IrOpcode::BreakTransform => {
+                self.resolve_break_transform(operation, value_id, output_type)
+            }
+
             // Native, внутренние Blueprint-функции и внешние Pawn-функции
             // могут использоваться как источники Data Expression.
             IrOpcode::NativeCall { .. }
@@ -1480,7 +1503,200 @@ impl PawnExpressionEmitter {
         })
     }
 
-    /// Генерирует BreakVector через индексирование Pawn array.
+    /// Читает компонент Pawn-массива или агрегатного литерала.
+    ///
+    /// Значения в фигурных скобках читаются как literal, имя массива — через индекс.
+    fn array_component_value(
+        &self,
+        operation: &IrOperation,
+        value: &str,
+        index: usize,
+    ) -> Result<String, Diagnostic> {
+        let value = value.trim();
+
+        if let Some(inner) = value
+            .strip_prefix('{')
+            .and_then(|value| value.strip_suffix('}'))
+        {
+            let components = inner.split(',').map(str::trim).collect::<Vec<_>>();
+
+            return components
+                .get(index)
+                .filter(|component| !component.is_empty())
+                .map(|component| component.to_string())
+                .ok_or_else(|| {
+                    self.operation_diagnostic(
+                        operation,
+                        "VISUAL_BACKEND_INVALID_AGGREGATE_LITERAL",
+                        format!("В агрегатном literal отсутствует компонент {}", index),
+                    )
+                });
+        }
+
+        if value.is_empty() {
+            return Err(self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_INVALID_AGGREGATE_VALUE",
+                "Aggregate Expression вернул пустое значение",
+            ));
+        }
+
+        Ok(format!("{}[{}]", value, index))
+    }
+
+    /// Собирает Transform как Pawn-массив из девяти Float-компонентов:
+    /// Location[0..3], Rotation[3..6], Scale[6..9].
+    fn resolve_make_transform(
+        &mut self,
+        operation: &IrOperation,
+        output_type: IrType,
+    ) -> Result<PawnExpression, Diagnostic> {
+        if output_type != IrType::Transform {
+            return Err(self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_INVALID_TRANSFORM_OUTPUT",
+                "Make Transform должен возвращать Transform",
+            ));
+        }
+
+        let inputs = [
+            ("Location", IrType::Vector3, 0usize),
+            ("Rotation", IrType::Rotator, 3usize),
+            ("Scale", IrType::Vector3, 6usize),
+        ];
+
+        let mut resolved = Vec::with_capacity(inputs.len());
+        let mut prelude = Vec::new();
+
+        for (name, expected_type, offset) in inputs {
+            let expression = self.resolve_named_input(operation, name)?;
+
+            if expression.data_type != expected_type {
+                return Err(self.operation_diagnostic(
+                    operation,
+                    "VISUAL_BACKEND_INVALID_TRANSFORM_COMPONENT",
+                    format!(
+                        "Вход {} должен иметь тип {:?}, получен {:?}",
+                        name, expected_type, expression.data_type
+                    ),
+                ));
+            }
+
+            prelude.extend(expression.prelude.clone());
+            resolved.push((expression.value, offset));
+        }
+
+        let transform_name = self.allocate_temp_name();
+        let declaration =
+            self.temporary_declaration(operation, &transform_name, IrType::Transform)?;
+        prelude.push(self.statement(operation, declaration));
+
+        for (source, offset) in resolved {
+            for component_index in 0..3 {
+                let component =
+                    self.array_component_value(operation, &source, component_index)?;
+                prelude.push(self.statement(
+                    operation,
+                    format!(
+                        "{}[{}] = {};",
+                        transform_name,
+                        offset + component_index,
+                        component
+                    ),
+                ));
+            }
+        }
+
+        Ok(PawnExpression {
+            value: transform_name,
+            data_type: IrType::Transform,
+            prelude,
+        })
+    }
+
+    /// Разбирает Transform обратно на три типизированных Pawn-массива.
+    fn resolve_break_transform(
+        &mut self,
+        operation: &IrOperation,
+        value_id: &IrValueId,
+        output_type: IrType,
+    ) -> Result<PawnExpression, Diagnostic> {
+        let transform = self.resolve_named_input(operation, "Transform")?;
+
+        if transform.data_type != IrType::Transform {
+            return Err(self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_INVALID_TRANSFORM_INPUT",
+                "Вход Transform должен иметь Transform-тип",
+            ));
+        }
+
+        let output_pin = operation
+            .pins
+            .iter()
+            .find(|pin| pin.id == value_id.pin_id && pin.direction == IrPinDirection::Output)
+            .ok_or_else(|| {
+                self.operation_diagnostic(
+                    operation,
+                    "VISUAL_BACKEND_OUTPUT_PIN_NOT_FOUND",
+                    "Не найден выходной пин Break Transform",
+                )
+            })?;
+
+        let (expected_type, offset) = match output_pin.name.to_ascii_lowercase().as_str() {
+            "location" => (IrType::Vector3, 0usize),
+            "rotation" => (IrType::Rotator, 3usize),
+            "scale" => (IrType::Vector3, 6usize),
+            _ => {
+                return Err(self.operation_diagnostic(
+                    operation,
+                    "VISUAL_BACKEND_INVALID_TRANSFORM_COMPONENT",
+                    format!("Неизвестный компонент Transform: {}", output_pin.name),
+                ));
+            }
+        };
+
+        if output_type != expected_type {
+            return Err(self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_INVALID_TRANSFORM_COMPONENT_TYPE",
+                format!(
+                    "Выход {} должен иметь тип {:?}",
+                    output_pin.name, expected_type
+                ),
+            ));
+        }
+
+        let component_name = self.allocate_temp_name();
+        let declaration = self.temporary_declaration(operation, &component_name, output_type)?;
+        let mut prelude = transform.prelude;
+
+        prelude.push(self.statement(operation, declaration));
+
+        for component_index in 0..3 {
+            let component = self.array_component_value(
+                operation,
+                &transform.value,
+                offset + component_index,
+            )?;
+
+            prelude.push(self.statement(
+                operation,
+                format!(
+                    "{}[{}] = {};",
+                    component_name, component_index, component
+                ),
+            ));
+        }
+
+        Ok(PawnExpression {
+            value: component_name,
+            data_type: output_type,
+            prelude,
+        })
+    }
+
+    /// Генерирует BreakVector / BreakRotator через индексирование Pawn array.
     fn resolve_break_vector(
         &mut self,
         operation: &IrOperation,
@@ -1522,10 +1738,16 @@ impl PawnExpressionEmitter {
                 )
             })?;
 
-        let index = match output_pin.name.to_ascii_lowercase().as_str() {
-            "x" => 0,
-            "y" => 1,
-            "z" if expected_vector_type == IrType::Vector3 => 2,
+        let index = match (
+            expected_vector_type,
+            output_pin.name.to_ascii_lowercase().as_str(),
+        ) {
+            (IrType::Vector3 | IrType::Vector2, "x") => 0,
+            (IrType::Vector3 | IrType::Vector2, "y") => 1,
+            (IrType::Vector3, "z") => 2,
+            (IrType::Rotator, "pitch") => 0,
+            (IrType::Rotator, "yaw") => 1,
+            (IrType::Rotator, "roll") => 2,
 
             _ => {
                 return Err(self.operation_diagnostic(
@@ -1582,6 +1804,12 @@ impl PawnExpressionEmitter {
             }
             PawnType::Vector2 => {
                 format!("new Float:{}[2];", name)
+            }
+            PawnType::Rotator => {
+                format!("new Float:{}[3];", name)
+            }
+            PawnType::Transform => {
+                format!("new Float:{}[9];", name)
             }
         })
     }
@@ -2123,7 +2351,7 @@ mod tests {
 
     use crate::visual::compiler::backend::PawnSourceGenerator;
 
-    use crate::visual::compiler::ir::{IrExpressionKind, IrExpressionOperand, IrOpcode};
+    use crate::visual::compiler::ir::{IrExpressionKind, IrExpressionOperand, IrOpcode, IrValueId};
 
     use crate::visual::compiler::lowering::lower_visual_project_json;
 
@@ -2771,6 +2999,212 @@ mod tests {
 
         assert!(generated.code.contains("Score: %d"));
         assert!(generated.code.contains("%s%s"));
+    }
+
+
+    #[test]
+    fn pawn_emitter_builds_and_breaks_rotator_and_transform_arrays() {
+        let mut project: serde_json::Value =
+            serde_json::from_str(FIXTURE).expect("Fixture должен быть корректным JSON");
+
+        project["eventGraph"]["nodes"]
+            .as_array_mut()
+            .expect("Event Graph должен содержать nodes")
+            .extend([
+                serde_json::json!({
+                    "id": "geometry_location_test",
+                    "kind": "make_vector",
+                    "title": "Make Vector",
+                    "x": 1900,
+                    "y": 120,
+                    "pins": [
+                        {"id":"geometry_location_x","name":"X","type":"float","direction":"input"},
+                        {"id":"geometry_location_y","name":"Y","type":"float","direction":"input"},
+                        {"id":"geometry_location_z","name":"Z","type":"float","direction":"input"},
+                        {"id":"geometry_location_out","name":"Vector","type":"vector","direction":"output"}
+                    ],
+                    "pinValues": {
+                        "geometry_location_x":"10.0",
+                        "geometry_location_y":"20.0",
+                        "geometry_location_z":"30.0"
+                    }
+                }),
+                serde_json::json!({
+                    "id": "geometry_rotation_test",
+                    "kind": "make_rotator",
+                    "title": "Make Rotator",
+                    "x": 1900,
+                    "y": 300,
+                    "pins": [
+                        {"id":"geometry_rotation_pitch","name":"Pitch","type":"float","direction":"input"},
+                        {"id":"geometry_rotation_yaw","name":"Yaw","type":"float","direction":"input"},
+                        {"id":"geometry_rotation_roll","name":"Roll","type":"float","direction":"input"},
+                        {"id":"geometry_rotation_out","name":"Rotation","type":"rotator","direction":"output"}
+                    ],
+                    "pinValues": {
+                        "geometry_rotation_pitch":"1.0",
+                        "geometry_rotation_yaw":"2.0",
+                        "geometry_rotation_roll":"3.0"
+                    }
+                }),
+                serde_json::json!({
+                    "id": "geometry_scale_test",
+                    "kind": "make_vector",
+                    "title": "Make Vector",
+                    "x": 1900,
+                    "y": 480,
+                    "pins": [
+                        {"id":"geometry_scale_x","name":"X","type":"float","direction":"input"},
+                        {"id":"geometry_scale_y","name":"Y","type":"float","direction":"input"},
+                        {"id":"geometry_scale_z","name":"Z","type":"float","direction":"input"},
+                        {"id":"geometry_scale_out","name":"Vector","type":"vector","direction":"output"}
+                    ],
+                    "pinValues": {
+                        "geometry_scale_x":"1.0",
+                        "geometry_scale_y":"1.0",
+                        "geometry_scale_z":"1.0"
+                    }
+                }),
+                serde_json::json!({
+                    "id": "geometry_transform_test",
+                    "kind": "make_transform",
+                    "title": "Make Transform",
+                    "x": 2180,
+                    "y": 260,
+                    "pins": [
+                        {"id":"geometry_transform_location","name":"Location","type":"vector","direction":"input"},
+                        {"id":"geometry_transform_rotation","name":"Rotation","type":"rotator","direction":"input"},
+                        {"id":"geometry_transform_scale","name":"Scale","type":"vector","direction":"input"},
+                        {"id":"geometry_transform_out","name":"Transform","type":"transform","direction":"output"}
+                    ],
+                    "pinValues": {}
+                }),
+                serde_json::json!({
+                    "id": "geometry_break_transform_test",
+                    "kind": "break_transform",
+                    "title": "Break Transform",
+                    "x": 2440,
+                    "y": 260,
+                    "pins": [
+                        {"id":"geometry_break_transform_in","name":"Transform","type":"transform","direction":"input"},
+                        {"id":"geometry_break_transform_location","name":"Location","type":"vector","direction":"output"},
+                        {"id":"geometry_break_transform_rotation","name":"Rotation","type":"rotator","direction":"output"},
+                        {"id":"geometry_break_transform_scale","name":"Scale","type":"vector","direction":"output"}
+                    ],
+                    "pinValues": {}
+                }),
+                serde_json::json!({
+                    "id": "geometry_break_rotator_test",
+                    "kind": "break_rotator",
+                    "title": "Break Rotator",
+                    "x": 2180,
+                    "y": 500,
+                    "pins": [
+                        {"id":"geometry_break_rotator_in","name":"Rotation","type":"rotator","direction":"input"},
+                        {"id":"geometry_break_rotator_pitch","name":"Pitch","type":"float","direction":"output"},
+                        {"id":"geometry_break_rotator_yaw","name":"Yaw","type":"float","direction":"output"},
+                        {"id":"geometry_break_rotator_roll","name":"Roll","type":"float","direction":"output"}
+                    ],
+                    "pinValues": {}
+                })
+            ]);
+
+        project["eventGraph"]["connections"]
+            .as_array_mut()
+            .expect("Event Graph должен содержать connections")
+            .extend([
+                serde_json::json!({
+                    "id":"geometry_location_to_transform",
+                    "fromNode":"geometry_location_test",
+                    "fromPin":"geometry_location_out",
+                    "toNode":"geometry_transform_test",
+                    "toPin":"geometry_transform_location"
+                }),
+                serde_json::json!({
+                    "id":"geometry_rotation_to_transform",
+                    "fromNode":"geometry_rotation_test",
+                    "fromPin":"geometry_rotation_out",
+                    "toNode":"geometry_transform_test",
+                    "toPin":"geometry_transform_rotation"
+                }),
+                serde_json::json!({
+                    "id":"geometry_scale_to_transform",
+                    "fromNode":"geometry_scale_test",
+                    "fromPin":"geometry_scale_out",
+                    "toNode":"geometry_transform_test",
+                    "toPin":"geometry_transform_scale"
+                }),
+                serde_json::json!({
+                    "id":"geometry_transform_to_break",
+                    "fromNode":"geometry_transform_test",
+                    "fromPin":"geometry_transform_out",
+                    "toNode":"geometry_break_transform_test",
+                    "toPin":"geometry_break_transform_in"
+                }),
+                serde_json::json!({
+                    "id":"geometry_rotation_to_break",
+                    "fromNode":"geometry_rotation_test",
+                    "fromPin":"geometry_rotation_out",
+                    "toNode":"geometry_break_rotator_test",
+                    "toPin":"geometry_break_rotator_in"
+                })
+            ]);
+
+        let json = serde_json::to_string(&project)
+            .expect("Geometry Visual Project должен сериализоваться");
+        let lowered = lower_visual_project_json(&json)
+            .expect("Rotator / Transform должны проходить IR Lowering");
+        let graph = lowered.ir.graphs.iter()
+            .find(|graph| graph.id == "eventGraph")
+            .expect("Event Graph должен существовать");
+        let break_transform = graph.operations.iter()
+            .find(|operation| operation.source_node_id == "geometry_break_transform_test")
+            .expect("Break Transform должен быть в IR")
+            .clone();
+
+        for (pin_name, expected_type) in [
+            ("Location", IrType::Vector3),
+            ("Rotation", IrType::Rotator),
+            ("Scale", IrType::Vector3),
+        ] {
+            // Каждый выход тестируем независимым emitter, чтобы проверить полный prelude.
+            let mut emitter = PawnExpressionEmitter::new(&lowered.ir, "eventGraph")
+                .expect("Expression Emitter должен создаваться");
+            let pin = break_transform.pins.iter()
+                .find(|pin| pin.name == pin_name && pin.direction == IrPinDirection::Output)
+                .expect("Break Transform должен содержать все три выхода");
+            let expression = emitter.resolve_value(&IrValueId {
+                graph_id: "eventGraph".to_string(),
+                node_id: "geometry_break_transform_test".to_string(),
+                pin_id: pin.id.clone(),
+            }).expect("Break Transform должен генерировать значение");
+
+            assert_eq!(expression.data_type, expected_type);
+            assert!(
+                expression.prelude.iter().any(|statement| statement.code.contains("[8]")),
+                "Make Transform должен заполнить девятый компонент: {:?}",
+                expression.prelude
+            );
+        }
+
+        let break_rotator = graph.operations.iter()
+            .find(|operation| operation.source_node_id == "geometry_break_rotator_test")
+            .expect("Break Rotator должен быть в IR")
+            .clone();
+
+        for (pin_name, expected_index) in [("Pitch", 0), ("Yaw", 1), ("Roll", 2)] {
+            let pin = break_rotator.pins.iter()
+                .find(|pin| pin.name == pin_name && pin.direction == IrPinDirection::Output)
+                .expect("Break Rotator должен содержать все три выхода");
+            let expression = emitter.resolve_value(&IrValueId {
+                graph_id: "eventGraph".to_string(),
+                node_id: "geometry_break_rotator_test".to_string(),
+                pin_id: pin.id.clone(),
+            }).expect("Break Rotator должен генерировать значение");
+
+            assert_eq!(expression.data_type, IrType::Float);
+            assert!(expression.value.ends_with(&format!("[{expected_index}]")));
+        }
     }
 
 }

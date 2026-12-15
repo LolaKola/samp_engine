@@ -493,8 +493,13 @@ impl PawnControlFlowEmitter {
                 indent,
             ),
 
-            IrType::Vector3 | IrType::Vector2 => {
-                let component_count = if data_type == IrType::Vector3 { 3 } else { 2 };
+            IrType::Vector3 | IrType::Vector2 | IrType::Rotator | IrType::Transform => {
+                let component_count = match data_type {
+                    IrType::Vector2 => 2,
+                    IrType::Transform => 9,
+                    IrType::Vector3 | IrType::Rotator => 3,
+                    _ => 0,
+                };
 
                 for index in 0..component_count {
                     let component = self.vector_component(operation, value, index)?;

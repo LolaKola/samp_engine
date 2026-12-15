@@ -255,7 +255,12 @@ impl PawnFunctionModuleEmitter {
             IrType::Integer => "0",
             IrType::Float => "0.0",
 
-            IrType::String | IrType::Vector3 | IrType::Vector2 | IrType::Execution => {
+            IrType::String
+            | IrType::Vector3
+            | IrType::Vector2
+            | IrType::Rotator
+            | IrType::Transform
+            | IrType::Execution => {
                 return Err(backend_diagnostic(
                     "VISUAL_BACKEND_INVALID_RETURN_ABI",
                     format!(

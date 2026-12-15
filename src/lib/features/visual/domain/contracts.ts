@@ -11,6 +11,8 @@ export type PinType =
   | 'string'
   | 'vector'
   | 'vector2d'
+  | 'rotator'
+  | 'transform'
   | 'wildcard';
 
 export type PinDirection = 'input' | 'output';

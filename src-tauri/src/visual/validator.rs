@@ -157,7 +157,7 @@ fn validate_visual_graph_pin(
 
     if !matches!(
         pin_type,
-        "exec" | "boolean" | "integer" | "float" | "string" | "vector" | "vector2d" | "wildcard"
+        "exec" | "boolean" | "integer" | "float" | "string" | "vector" | "vector2d" | "rotator" | "transform" | "wildcard"
     ) {
         return Err(format!("Неизвестный тип пина: {context}"));
     }
@@ -2582,6 +2582,46 @@ fn validate_visual_flow_node_layouts(
                     expected_visual_node_pin("Y", "float", "output"),
                 ];
 
+                validate_visual_node_pin_layout(node, &node_context, &expected)?;
+            }
+
+            "make_rotator" => {
+                let expected = vec![
+                    expected_visual_node_pin("Pitch", "float", "input"),
+                    expected_visual_node_pin("Yaw", "float", "input"),
+                    expected_visual_node_pin("Roll", "float", "input"),
+                    expected_visual_node_pin("Rotation", "rotator", "output"),
+                ];
+                validate_visual_node_pin_layout(node, &node_context, &expected)?;
+            }
+
+            "break_rotator" => {
+                let expected = vec![
+                    expected_visual_node_pin("Rotation", "rotator", "input"),
+                    expected_visual_node_pin("Pitch", "float", "output"),
+                    expected_visual_node_pin("Yaw", "float", "output"),
+                    expected_visual_node_pin("Roll", "float", "output"),
+                ];
+                validate_visual_node_pin_layout(node, &node_context, &expected)?;
+            }
+
+            "make_transform" => {
+                let expected = vec![
+                    expected_visual_node_pin("Location", "vector", "input"),
+                    expected_visual_node_pin("Rotation", "rotator", "input"),
+                    expected_visual_node_pin("Scale", "vector", "input"),
+                    expected_visual_node_pin("Transform", "transform", "output"),
+                ];
+                validate_visual_node_pin_layout(node, &node_context, &expected)?;
+            }
+
+            "break_transform" => {
+                let expected = vec![
+                    expected_visual_node_pin("Transform", "transform", "input"),
+                    expected_visual_node_pin("Location", "vector", "output"),
+                    expected_visual_node_pin("Rotation", "rotator", "output"),
+                    expected_visual_node_pin("Scale", "vector", "output"),
+                ];
                 validate_visual_node_pin_layout(node, &node_context, &expected)?;
             }
 

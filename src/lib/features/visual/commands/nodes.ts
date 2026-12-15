@@ -48,6 +48,18 @@ export function addNodeFromTemplate(
   let pins = template.pins();
   let subtitle = template.subtitle;
 
+  // Сохраняем специальные значения шаблона по стабильным Pin ID.
+  // Например, Scale в Make Transform начинается с единичного масштаба.
+  const pinValues: Record<string, string> = {};
+
+  for (const pin of pins) {
+    const defaultValue = template.defaultPinValues?.[pin.name];
+
+    if (defaultValue !== undefined) {
+      pinValues[pin.id] = defaultValue;
+    }
+  }
+
   // Return Node получает актуальные Output Parameters функции.
   if (kind === 'return') {
     const currentProject = get(project);
@@ -82,7 +94,7 @@ export function addNodeFromTemplate(
     x,
     y,
     pins,
-    pinValues: {}
+    pinValues
   };
 
   updateActiveGraph((nodes, connections) => ({

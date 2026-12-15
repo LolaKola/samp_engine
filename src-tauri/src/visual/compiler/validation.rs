@@ -1327,7 +1327,11 @@ fn validate_ir_external_function_call_layout(operation: &IrOperation) -> Result<
 
         if matches!(
             return_pin.data_type,
-            IrType::String | IrType::Vector3 | IrType::Vector2
+            IrType::String
+                | IrType::Vector3
+                | IrType::Vector2
+                | IrType::Rotator
+                | IrType::Transform
         ) {
             return Err(format!(
                 "External Function {} имеет недопустимый массивный ReturnValue",
