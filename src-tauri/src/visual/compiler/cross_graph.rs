@@ -113,6 +113,18 @@ pub struct CrossGraphOptimizationReport {
     /// Анализ зависимостей параметров остановлен по общему бюджету.
     #[serde(default)]
     pub parameter_analysis_budget_exhausted: bool,
+    /// Число вызовов, результат которых заменён доказанной константой.
+    #[serde(default)]
+    pub constant_return_propagations: usize,
+    /// Число identity-вызовов, свёрнутых по константному аргументу.
+    #[serde(default)]
+    pub parameter_return_propagations: usize,
+    /// Число expression work items, обработанных propagation pass.
+    #[serde(default)]
+    pub propagation_work_items: usize,
+    /// Propagation остановлен по общему CPU-бюджету.
+    #[serde(default)]
+    pub propagation_budget_exhausted: bool,
 }
 
 /// Жёсткие лимиты межграфового анализа.
@@ -740,6 +752,168 @@ fn collect_parameter_return_summaries(
     (summaries, work_items, false)
 }
 
+/// Применяет только доказанные summaries к результатам FunctionCall.
+///
+/// IrValueId, тип выражения, исходный opcode и operands сохраняются:
+/// меняется только семантика результата, поэтому SourceMap ownership стабилен.
+fn propagate_interprocedural_constants(
+    ir: &mut VisualIr,
+    constant_summaries: &[CrossGraphConstantReturnSummary],
+    parameter_summaries: &[CrossGraphParameterReturnSummary],
+    recursive_function_ids: &BTreeSet<String>,
+    max_work_items: usize,
+) -> (usize, usize, usize, bool, Vec<CrossGraphFunctionDecision>) {
+    let functions = ir.functions.iter()
+        .map(|function| (function.id.as_str(), function))
+        .collect::<BTreeMap<_, _>>();
+    let constants = constant_summaries.iter()
+        .map(|summary| (summary.function_id.as_str(), summary))
+        .collect::<BTreeMap<_, _>>();
+    let parameters = parameter_summaries.iter()
+        .map(|summary| (summary.function_id.as_str(), summary))
+        .collect::<BTreeMap<_, _>>();
+
+    let mut constant_count = 0usize;
+    let mut parameter_count = 0usize;
+    let mut work_items = 0usize;
+    let mut exhausted = false;
+    let mut decisions = Vec::new();
+
+    for graph in &mut ir.graphs {
+        let mut known_constants = graph.expressions.expressions.iter()
+            .filter_map(|expression| match &expression.kind {
+                IrExpressionKind::Constant { value, .. } =>
+                    Some((expression.id.clone(), (expression.data_type, value.clone()))),
+                _ => None,
+            })
+            .collect::<BTreeMap<_, _>>();
+
+        // Повторяем проход, чтобы цепочки вызовов сворачивались независимо
+        // от порядка expressions в графе.
+        loop {
+            let mut changed = false;
+            for index in 0..graph.expressions.expressions.len() {
+                work_items = work_items.saturating_add(1);
+                if work_items > max_work_items {
+                    exhausted = true;
+                    break;
+                }
+
+                let expression = &graph.expressions.expressions[index];
+                let (opcode, operands) = match &expression.kind {
+                    IrExpressionKind::Operation { opcode, operands } =>
+                        (opcode.clone(), operands.clone()),
+                    _ => continue,
+                };
+                let IrOpcode::FunctionCall { function_id: Some(callee_id), .. } = &opcode else {
+                    continue;
+                };
+                if recursive_function_ids.contains(callee_id) {
+                    continue;
+                }
+                let Some(callee) = functions.get(callee_id.as_str()).copied() else {
+                    continue;
+                };
+                if !callee.pure || callee.outputs.len() != 1 {
+                    continue;
+                }
+                let Some(call_operation) = graph.operations.iter().find(|operation| {
+                    operation.source_node_id == expression.id.node_id
+                        && matches!(&operation.opcode,
+                            IrOpcode::FunctionCall { function_id: Some(target), .. } if target == callee_id)
+                }) else {
+                    continue;
+                };
+                let output = &callee.outputs[0];
+                let Some(output_pin) = call_operation.pins.iter().find(|pin| {
+                    pin.id == expression.id.pin_id
+                        && pin.direction == super::ir::IrPinDirection::Output
+                        && pin.name.eq_ignore_ascii_case(&output.name)
+                        && pin.data_type == output.data_type
+                }) else {
+                    continue;
+                };
+                if output_pin.data_type != expression.data_type {
+                    continue;
+                }
+
+                let (value, is_constant_summary) =
+                    if let Some(summary) = constants.get(callee_id.as_str()) {
+                        if summary.data_type == ir_type_name(expression.data_type) {
+                            (Some(summary.value.clone()), true)
+                        } else {
+                            (None, true)
+                        }
+                    } else if let Some(summary) = parameters.get(callee_id.as_str()) {
+                        if summary.data_type != ir_type_name(expression.data_type) {
+                            (None, false)
+                        } else {
+                            let parameter_pin = callee.inputs.iter().find(|pin| {
+                                pin.direction == super::ir::IrPinDirection::Input
+                                    && pin.name.eq_ignore_ascii_case(&summary.parameter_name)
+                                    && pin.data_type == output.data_type
+                            });
+                            let argument = parameter_pin.and_then(|parameter_pin| {
+                                let call_pin = call_operation.pins.iter().find(|pin| {
+                                    pin.direction == super::ir::IrPinDirection::Input
+                                        && pin.name.eq_ignore_ascii_case(&parameter_pin.name)
+                                        && pin.data_type == parameter_pin.data_type
+                                })?;
+                                call_operation.data_inputs.iter().find(|input| {
+                                    input.target_pin_id == call_pin.id
+                                        && input.data_type == parameter_pin.data_type
+                                })
+                            });
+                            let value = argument.and_then(|input| match &input.source {
+                                IrDataInputSource::Literal { value } => Some(value.clone()),
+                                IrDataInputSource::Connection { source_node_id, source_pin_id } => {
+                                    known_constants.get(&IrValueId {
+                                        graph_id: graph.id.clone(),
+                                        node_id: source_node_id.clone(),
+                                        pin_id: source_pin_id.clone(),
+                                    }).filter(|(ty, _)| *ty == input.data_type)
+                                        .map(|(_, value)| value.clone())
+                                }
+                                IrDataInputSource::Unbound => None,
+                            });
+                            (value, false)
+                        }
+                    } else {
+                        (None, false)
+                    };
+
+                let Some(value) = value else { continue; };
+                let expression_id = expression.id.clone();
+                let expression_type = expression.data_type;
+                graph.expressions.expressions[index].kind = IrExpressionKind::Constant {
+                    value: value.clone(),
+                    opcode,
+                    operands,
+                };
+                known_constants.insert(expression_id.clone(), (expression_type, value));
+
+                let action = if is_constant_summary {
+                    constant_count = constant_count.saturating_add(1);
+                    "constant-return-propagated"
+                } else {
+                    parameter_count = parameter_count.saturating_add(1);
+                    "parameter-return-propagated"
+                };
+                decisions.push(CrossGraphFunctionDecision {
+                    function_id: callee_id.clone(),
+                    action: action.to_string(),
+                    reason: format!("Вызов {}::{} свёрнут по доказанному summary.", graph.id, expression_id.node_id),
+                });
+                changed = true;
+            }
+            if exhausted || !changed { break; }
+        }
+        if exhausted { break; }
+    }
+
+    (constant_count, parameter_count, work_items, exhausted, decisions)
+}
+
 /// Использует безопасные лимиты по умолчанию для межграфового анализа.
 pub fn run_cross_graph_optimization(ir: &mut VisualIr) -> CrossGraphOptimizationReport {
     run_cross_graph_optimization_with_config(ir, CrossGraphOptimizationConfig::default())
@@ -845,8 +1019,37 @@ pub fn run_cross_graph_optimization_with_config(
                     .saturating_sub(return_analysis_work_items),
             )
         };
+    // Рекурсивные SCC исключаются из подстановки: не скрываем циклическую семантику вызовов.
+    let recursive_function_ids = components.iter()
+        .filter(|component| component.recursive)
+        .flat_map(|component| component.function_ids.iter().cloned())
+        .collect::<BTreeSet<_>>();
+
+    // Межпроцедурная подстановка использует только summaries, доказанные выше.
+    let propagation_budget = config.max_work_items
+        .saturating_sub(analysis_work_items)
+        .saturating_sub(return_analysis_work_items)
+        .saturating_sub(parameter_analysis_work_items);
+    let (
+        constant_return_propagations,
+        parameter_return_propagations,
+        propagation_work_items,
+        propagation_budget_exhausted,
+        propagation_decisions,
+    ) = if analysis_budget_exhausted || return_analysis_budget_exhausted || parameter_analysis_budget_exhausted {
+        (0, 0, 0, false, Vec::new())
+    } else {
+        propagate_interprocedural_constants(
+            ir,
+            &constant_return_summaries,
+            &parameter_return_summaries,
+            &recursive_function_ids,
+            propagation_budget,
+        )
+    };
+
     let recursive_components = components.iter().filter(|component| component.recursive).count();
-    let mut decisions = Vec::new();
+    let mut decisions = propagation_decisions;
     for function in &ir.functions {
         if !reachable.contains(&function.id) {
             decisions.push(CrossGraphFunctionDecision {
@@ -897,6 +1100,10 @@ pub fn run_cross_graph_optimization_with_config(
         parameter_return_summaries,
         parameter_analysis_work_items,
         parameter_analysis_budget_exhausted,
+        constant_return_propagations,
+        parameter_return_propagations,
+        propagation_work_items,
+        propagation_budget_exhausted,
     }
 }
 
@@ -1166,6 +1373,163 @@ mod tests {
         assert!(!exhausted);
         assert_eq!(work_items, 0);
         assert!(summaries.is_empty());
+    }
+
+    #[test]
+    fn propagates_constant_return_and_preserves_expression_identity() {
+        use crate::visual::compiler::ir::{IrExpression, IrPinDirection, IrType, IrValueId};
+
+        let mut callee = function("constant", true);
+        callee.outputs.push(IrPin {
+            id: "result".into(), name: "Result".into(), data_type: IrType::Integer,
+            direction: IrPinDirection::Output,
+        });
+        let mut call_operation = call("eventGraph", "constant_call", "constant");
+        call_operation.pins.push(IrPin {
+            id: "result".into(), name: "Result".into(), data_type: IrType::Integer,
+            direction: IrPinDirection::Output,
+        });
+        let mut event = graph("eventGraph", IrGraphKind::Event, vec![call_operation]);
+        let id = IrValueId { graph_id: "eventGraph".into(), node_id: "constant_call".into(), pin_id: "result".into() };
+        event.expressions.expressions.push(IrExpression {
+            id: id.clone(), data_type: IrType::Integer,
+            kind: IrExpressionKind::Operation {
+                opcode: IrOpcode::FunctionCall { function_id: Some("constant".into()), symbol: "constant".into() },
+                operands: Vec::new(),
+            },
+        });
+        let mut ir = project(vec![callee], vec![event]);
+        let (constants, parameters, _, exhausted, _) = propagate_interprocedural_constants(
+            &mut ir,
+            &[CrossGraphConstantReturnSummary {
+                function_id: "constant".into(), data_type: "integer".into(), value: "42".into(), return_count: 1,
+            }],
+            &[], &BTreeSet::new(), 100,
+        );
+        assert_eq!(constants, 1);
+        assert_eq!(parameters, 0);
+        assert!(!exhausted);
+        let expression = &ir.graphs[0].expressions.expressions[0];
+        assert_eq!(expression.id, id);
+        assert!(matches!(&expression.kind,
+            IrExpressionKind::Constant { value, opcode: IrOpcode::FunctionCall { .. }, .. } if value == "42"));
+    }
+
+    #[test]
+    fn propagates_identity_return_from_literal_argument_by_pin_name() {
+        use crate::visual::compiler::ir::{IrDataInputSource, IrExpression, IrExpressionOperand, IrPinDirection, IrType, IrValueId};
+
+        let mut callee = function("identity", true);
+        callee.inputs.push(IrPin {
+            id: "value".into(), name: "Value".into(), data_type: IrType::Integer,
+            direction: IrPinDirection::Input,
+        });
+        callee.outputs.push(IrPin {
+            id: "result".into(), name: "Result".into(), data_type: IrType::Integer,
+            direction: IrPinDirection::Output,
+        });
+        let mut call_operation = call("eventGraph", "identity_call", "identity");
+        call_operation.pins = vec![
+            IrPin { id: "argument".into(), name: "Value".into(), data_type: IrType::Integer, direction: IrPinDirection::Input },
+            IrPin { id: "result".into(), name: "Result".into(), data_type: IrType::Integer, direction: IrPinDirection::Output },
+        ];
+        call_operation.data_inputs.push(IrDataInput {
+            target_pin_id: "argument".into(), data_type: IrType::Integer,
+            source: IrDataInputSource::Literal { value: "17".into() },
+        });
+        let mut event = graph("eventGraph", IrGraphKind::Event, vec![call_operation]);
+        event.expressions.expressions.push(IrExpression {
+            id: IrValueId { graph_id: "eventGraph".into(), node_id: "identity_call".into(), pin_id: "result".into() },
+            data_type: IrType::Integer,
+            kind: IrExpressionKind::Operation {
+                opcode: IrOpcode::FunctionCall { function_id: Some("identity".into()), symbol: "identity".into() },
+                operands: vec![IrExpressionOperand::Literal { data_type: IrType::Integer, value: "17".into() }],
+            },
+        });
+        let mut ir = project(vec![callee], vec![event]);
+        let (_, propagated, _, exhausted, _) = propagate_interprocedural_constants(
+            &mut ir, &[],
+            &[CrossGraphParameterReturnSummary {
+                function_id: "identity".into(), parameter_name: "Value".into(),
+                data_type: "integer".into(), return_count: 1,
+            }],
+            &BTreeSet::new(), 100,
+        );
+        assert_eq!(propagated, 1);
+        assert!(!exhausted);
+        assert!(matches!(&ir.graphs[0].expressions.expressions[0].kind,
+            IrExpressionKind::Constant { value, .. } if value == "17"));
+    }
+
+    #[test]
+    fn does_not_propagate_recursive_function_summaries() {
+        use crate::visual::compiler::ir::{IrExpression, IrPinDirection, IrType, IrValueId};
+
+        let mut callee = function("recursive", true);
+        callee.outputs.push(IrPin {
+            id: "result".into(), name: "Result".into(), data_type: IrType::Integer,
+            direction: IrPinDirection::Output,
+        });
+        let mut call_operation = call("eventGraph", "recursive_call", "recursive");
+        call_operation.pins.push(IrPin {
+            id: "result".into(), name: "Result".into(), data_type: IrType::Integer,
+            direction: IrPinDirection::Output,
+        });
+        let mut event = graph("eventGraph", IrGraphKind::Event, vec![call_operation]);
+        event.expressions.expressions.push(IrExpression {
+            id: IrValueId { graph_id: "eventGraph".into(), node_id: "recursive_call".into(), pin_id: "result".into() },
+            data_type: IrType::Integer,
+            kind: IrExpressionKind::Operation {
+                opcode: IrOpcode::FunctionCall { function_id: Some("recursive".into()), symbol: "recursive".into() },
+                operands: Vec::new(),
+            },
+        });
+        let mut ir = project(vec![callee], vec![event]);
+        let (count, _, _, _, _) = propagate_interprocedural_constants(
+            &mut ir,
+            &[CrossGraphConstantReturnSummary {
+                function_id: "recursive".into(), data_type: "integer".into(), value: "1".into(), return_count: 1,
+            }],
+            &[], &BTreeSet::from(["recursive".to_string()]), 100,
+        );
+        assert_eq!(count, 0);
+        assert!(matches!(&ir.graphs[0].expressions.expressions[0].kind, IrExpressionKind::Operation { .. }));
+    }
+
+    #[test]
+    fn bounds_interprocedural_propagation_work_items() {
+        use crate::visual::compiler::ir::{IrExpression, IrPinDirection, IrType, IrValueId};
+
+        let mut callee = function("constant", true);
+        callee.outputs.push(IrPin {
+            id: "result".into(), name: "Result".into(), data_type: IrType::Integer,
+            direction: IrPinDirection::Output,
+        });
+        let mut call_operation = call("eventGraph", "budget_call", "constant");
+        call_operation.pins.push(IrPin {
+            id: "result".into(), name: "Result".into(), data_type: IrType::Integer,
+            direction: IrPinDirection::Output,
+        });
+        let mut event = graph("eventGraph", IrGraphKind::Event, vec![call_operation]);
+        event.expressions.expressions.push(IrExpression {
+            id: IrValueId { graph_id: "eventGraph".into(), node_id: "budget_call".into(), pin_id: "result".into() },
+            data_type: IrType::Integer,
+            kind: IrExpressionKind::Operation {
+                opcode: IrOpcode::FunctionCall { function_id: Some("constant".into()), symbol: "constant".into() },
+                operands: Vec::new(),
+            },
+        });
+        let mut ir = project(vec![callee], vec![event]);
+        let (count, _, work, exhausted, _) = propagate_interprocedural_constants(
+            &mut ir,
+            &[CrossGraphConstantReturnSummary {
+                function_id: "constant".into(), data_type: "integer".into(), value: "42".into(), return_count: 1,
+            }],
+            &[], &BTreeSet::new(), 0,
+        );
+        assert_eq!(count, 0);
+        assert_eq!(work, 1);
+        assert!(exhausted);
     }
 
     #[test]
