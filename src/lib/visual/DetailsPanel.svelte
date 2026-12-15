@@ -309,7 +309,7 @@
             Random Index
           </button>
           {#if !['boolean', 'integer', 'float', 'string'].includes(selectedVar.type)}
-            <div class="hint">Add, Contains, Get, Set и Add Unique поддерживают Boolean, Integer, Float и String. Length, Is Valid Index, Remove At и Clear работают с составными типами.</div>
+            <div class="hint">Add, Get и Set поддерживают Vector, Vector2D, Rotator и Transform с покомпонентным копированием. Contains и Add Unique пока доступны только для Boolean, Integer, Float и String.</div>
           {/if}
         </div>
       {/if}

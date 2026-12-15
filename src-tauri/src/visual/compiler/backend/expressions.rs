@@ -838,16 +838,11 @@ impl PawnExpressionEmitter {
                 })
             }
             IrOpcode::ArrayGet => {
-                if output_type != variable.data_type
-                    || !matches!(
-                        variable.data_type,
-                        IrType::Integer | IrType::Boolean | IrType::Float | IrType::String
-                    )
-                {
+                if output_type != variable.data_type {
                     return Err(self.operation_diagnostic(
                         operation,
-                        "VISUAL_BACKEND_ARRAY_GET_TYPE_UNSUPPORTED",
-                        "Array Get пока поддерживает только Integer, Boolean, Float и String с совпадающим Result type",
+                        "VISUAL_BACKEND_ARRAY_GET_TYPE_MISMATCH",
+                        "Тип Value должен совпадать с типом элемента массива",
                     ));
                 }
 

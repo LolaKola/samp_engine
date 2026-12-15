@@ -95,16 +95,10 @@ export function addArrayOperation(
     return null;
   }
 
-  // Add и Contains используют scalar/string ABI. Составные значения
-  // пока доступны для Length, Is Valid Index, Remove At и Clear.
+  // Add / Get / Set поддерживают агрегаты: их компоненты копируются
+  // в Pawn cell arrays. Поиск и уникальность пока остаются scalar/String.
   if (
-    (
-      operation === 'add' ||
-      operation === 'contains' ||
-      operation === 'get' ||
-      operation === 'set' ||
-      operation === 'add_unique'
-    ) &&
+    (operation === 'contains' || operation === 'add_unique') &&
     !['boolean', 'integer', 'float', 'string'].includes(variable.type)
   ) {
     return null;

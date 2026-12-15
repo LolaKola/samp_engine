@@ -48,6 +48,63 @@ impl PawnArrayLayout {
         self.capacity
     }
 
+    /// Возвращает число Pawn cells, занимаемых одним составным элементом.
+    fn component_count(self) -> Option<usize> {
+        match self.element_type {
+            PawnType::Vector3 | PawnType::Rotator => Some(3),
+            PawnType::Vector2 => Some(2),
+            PawnType::Transform => Some(9),
+            PawnType::Cell | PawnType::Boolean | PawnType::Float | PawnType::String => None,
+        }
+    }
+
+    /// Добавляет вычисленное составное значение покомпонентно.
+    pub fn emit_add_from_value(
+        self,
+        name: &str,
+        value_expression: &str,
+    ) -> Result<String, Diagnostic> {
+        validate_pawn_identifier(name)?;
+        validate_expression(value_expression, "составного значения")?;
+        let count = self.component_count().ok_or_else(|| {
+            backend_diagnostic(
+                "VISUAL_BACKEND_ARRAY_COMPOSITE_ADD_TYPE",
+                "Add From Value предназначен только для составных элементов",
+            )
+        })?;
+        let destination = format!("{}[{}_count]", name, name);
+        let copy = component_copy_loop(&destination, value_expression, count);
+        Ok(format!(
+            "if ({}_count < {}) {{\n    {}\n    {}_count++;\n}}",
+            name, self.capacity, copy, name
+        ))
+    }
+
+    /// Записывает вычисленное составное значение в существующий элемент.
+    pub fn emit_set_from_value(
+        self,
+        name: &str,
+        index_expression: &str,
+        value_expression: &str,
+    ) -> Result<String, Diagnostic> {
+        validate_pawn_identifier(name)?;
+        validate_expression(index_expression, "индекса записи")?;
+        validate_expression(value_expression, "составного значения")?;
+        let count = self.component_count().ok_or_else(|| {
+            backend_diagnostic(
+                "VISUAL_BACKEND_ARRAY_COMPOSITE_SET_TYPE",
+                "Set From Value предназначен только для составных элементов",
+            )
+        })?;
+        let destination = format!("{}[{}]", name, index_expression);
+        let copy = component_copy_loop(&destination, value_expression, count);
+        Ok(format!(
+            "if ({}) {{\n    {}\n}}",
+            self.emit_valid_index_guard(name, index_expression)?,
+            copy
+        ))
+    }
+
     /// Генерирует Pawn declaration для статического массива.
     pub fn emit_declaration(self, name: &str) -> Result<String, Diagnostic> {
         validate_pawn_identifier(name)?;
@@ -332,7 +389,7 @@ impl PawnArrayLayout {
             PawnType::Vector3 | PawnType::Vector2 | PawnType::Rotator | PawnType::Transform => {
                 return Err(backend_diagnostic(
                     "VISUAL_BACKEND_ARRAY_COMPOSITE_SET_REQUIRES_SOURCE",
-                    "Для записи Vector, Rotator или Transform требуется Set из другого массива",
+                    "Для записи составного значения используйте emit_set_from_value",
                 ));
             }
         };
@@ -365,10 +422,13 @@ impl PawnArrayLayout {
                 destination, PAWN_STRING_CAPACITY, source
             ),
             PawnType::Vector3 | PawnType::Vector2 | PawnType::Rotator | PawnType::Transform => {
-                return Err(backend_diagnostic(
-                    "VISUAL_BACKEND_ARRAY_COMPOSITE_GET_REQUIRES_DESTINATION",
-                    "Для чтения составного элемента требуется структурированное destination-хранилище",
-                ));
+                let count = self.component_count().ok_or_else(|| {
+                    backend_diagnostic(
+                        "VISUAL_BACKEND_ARRAY_COMPOSITE_GET_TYPE",
+                        "Не удалось определить размер составного элемента",
+                    )
+                })?;
+                component_copy_loop(destination, &source, count)
             }
         };
 

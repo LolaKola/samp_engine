@@ -470,8 +470,20 @@ impl PawnControlFlowEmitter {
         let generated = match &operation.opcode {
             IrOpcode::ArrayAdd => {
                 let item = self.resolve_named_input(operation, "Item")?;
+                if item.data_type != variable.data_type {
+                    return Err(self.operation_diagnostic(
+                        operation,
+                        "VISUAL_BACKEND_ARRAY_ADD_VALUE_TYPE",
+                        "Тип Item должен совпадать с типом элемента массива",
+                    ));
+                }
                 let value = self.write_expression_value(writer, operation, &item, indent)?;
-                layout.emit_add_value(&variable.name, &value)?
+                match variable.data_type {
+                    IrType::Vector3 | IrType::Vector2 | IrType::Rotator | IrType::Transform => {
+                        layout.emit_add_from_value(&variable.name, &value)?
+                    }
+                    _ => layout.emit_add_value(&variable.name, &value)?,
+                }
             }
             IrOpcode::ArrayRemoveAt => {
                 let index = self.resolve_named_input(operation, "Index")?;
@@ -488,16 +500,6 @@ impl PawnControlFlowEmitter {
             }
             IrOpcode::ArrayClear => layout.emit_clear(&variable.name)?,
             IrOpcode::ArraySet => {
-                if !matches!(
-                    variable.data_type,
-                    IrType::Integer | IrType::Boolean | IrType::Float | IrType::String
-                ) {
-                    return Err(self.operation_diagnostic(
-                        operation,
-                        "VISUAL_BACKEND_ARRAY_SET_TYPE_UNSUPPORTED",
-                        "Array Set пока поддерживает только Integer, Boolean, Float и String",
-                    ));
-                }
                 let index = self.resolve_named_input(operation, "Index")?;
                 if index.data_type != IrType::Integer {
                     return Err(self.operation_diagnostic(
@@ -516,7 +518,12 @@ impl PawnControlFlowEmitter {
                     ));
                 }
                 let item_value = self.write_expression_value(writer, operation, &item, indent)?;
-                layout.emit_set_value(&variable.name, &index_value, &item_value)?
+                match variable.data_type {
+                    IrType::Vector3 | IrType::Vector2 | IrType::Rotator | IrType::Transform => {
+                        layout.emit_set_from_value(&variable.name, &index_value, &item_value)?
+                    }
+                    _ => layout.emit_set_value(&variable.name, &index_value, &item_value)?,
+                }
             }
             IrOpcode::ArrayAddUnique => {
                 if !matches!(

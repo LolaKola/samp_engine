@@ -93,11 +93,14 @@ fn validate_array_operation(
     let layout = PawnArrayLayout::new(variable.data_type, capacity)?;
 
     match &operation.opcode {
-        IrOpcode::ArrayAdd => {
-            // Add Value пока намеренно ограничен scalar/string ABI.
-            // Составные значения требуют отдельного typed component input ABI.
-            layout.emit_add_value(&variable.name, "array_value")?;
-        }
+        IrOpcode::ArrayAdd => match variable.data_type {
+            IrType::Vector3 | IrType::Vector2 | IrType::Rotator | IrType::Transform => {
+                layout.emit_add_from_value(&variable.name, "array_value")?;
+            }
+            _ => {
+                layout.emit_add_value(&variable.name, "array_value")?;
+            }
+        },
         IrOpcode::ArrayRemoveAt => {
             layout.emit_remove_at(&variable.name, "array_index", "__se_array_shift")?;
         }
@@ -119,29 +122,16 @@ fn validate_array_operation(
             )?;
         }
         IrOpcode::ArrayGet => {
-            if !matches!(
-                variable.data_type,
-                IrType::Integer | IrType::Boolean | IrType::Float | IrType::String
-            ) {
-                return Err(backend_diagnostic(
-                    "VISUAL_BACKEND_ARRAY_GET_TYPE_UNSUPPORTED",
-                    "Array Get пока поддерживает только Integer, Boolean, Float и String",
-                ));
-            }
             layout.emit_get_value(&variable.name, "array_index", "array_result")?;
         }
-        IrOpcode::ArraySet => {
-            if !matches!(
-                variable.data_type,
-                IrType::Integer | IrType::Boolean | IrType::Float | IrType::String
-            ) {
-                return Err(backend_diagnostic(
-                    "VISUAL_BACKEND_ARRAY_SET_TYPE_UNSUPPORTED",
-                    "Array Set пока поддерживает только Integer, Boolean, Float и String",
-                ));
+        IrOpcode::ArraySet => match variable.data_type {
+            IrType::Vector3 | IrType::Vector2 | IrType::Rotator | IrType::Transform => {
+                layout.emit_set_from_value(&variable.name, "array_index", "array_value")?;
             }
-            layout.emit_set_value(&variable.name, "array_index", "array_value")?;
-        }
+            _ => {
+                layout.emit_set_value(&variable.name, "array_index", "array_value")?;
+            }
+        },
         IrOpcode::ArrayAddUnique => {
             if !matches!(
                 variable.data_type,
