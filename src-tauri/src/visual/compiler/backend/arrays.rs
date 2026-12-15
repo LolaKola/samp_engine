@@ -255,7 +255,7 @@ impl PawnArrayLayout {
         let add = self.emit_add_value(name, value_expression)?;
         Ok(format!(
             "new bool:{}_found = false;\nfor (new {} = 0; {} < {}_count; {}++) {{\n    if ({}) {{\n        {}_found = true;\n        break;\n    }}\n}}\nif (!{}_found) {{\n    {}\n}}",
-            loop_variable,
+            name,
             loop_variable,
             loop_variable,
             name,
@@ -286,9 +286,9 @@ impl PawnArrayLayout {
 
         let copy = self.emit_copy_element(
             name,
-            &format!("{} - 1", loop_variable),
-            name,
             loop_variable,
+            name,
+            &format!("{} + 1", loop_variable),
         )?;
 
         Ok(format!(
@@ -412,7 +412,7 @@ mod tests {
 
         let remove = layout.emit_remove_at("values", "remove_index", "shift_index").unwrap();
         assert!(remove.contains("remove_index < values_count"));
-        assert!(remove.contains("values[shift_index - 1] = values[shift_index]"));
+        assert!(remove.contains("values[shift_index] = values[shift_index + 1]"));
         assert!(remove.contains("values_count--;"));
     }
 
