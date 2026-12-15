@@ -6,8 +6,11 @@ use super::backend::{
 };
 use super::cache::{
     cache_get, cache_get_semantic, cache_get_unit, cache_insert, cache_insert_unit,
-    cache_note_invalid_unit, cache_unit_stats,
+    cache_note_invalid_unit, cache_note_persistent_hit, cache_note_persistent_invalid,
+    cache_note_persistent_miss, cache_note_persistent_write, cache_unit_stats,
 };
+use super::persistent::{self, PersistentCacheManifest};
+use std::path::Path;
 use super::lowering::lower_visual_project_json;
 use super::ir::{IrExpressionKind, IrTerminator, IrType, VisualIr};
 use super::optimization::OptimizationDecision;
@@ -25,6 +28,10 @@ pub struct CompilerUnitCacheStats {
     pub insertions: u64,
     pub evictions: u64,
     pub invalid_entries: u64,
+    pub persistent_hits: u64,
+    pub persistent_misses: u64,
+    pub persistent_writes: u64,
+    pub persistent_invalid_entries: u64,
     pub entries: usize,
     pub bytes: usize,
 }
@@ -38,6 +45,10 @@ pub fn compiler_unit_cache_stats() -> CompilerUnitCacheStats {
         insertions: stats.insertions,
         evictions: stats.evictions,
         invalid_entries: stats.invalid_entries,
+        persistent_hits: stats.persistent_hits,
+        persistent_misses: stats.persistent_misses,
+        persistent_writes: stats.persistent_writes,
+        persistent_invalid_entries: stats.persistent_invalid_entries,
         entries: stats.entries,
         bytes: stats.bytes,
     }
@@ -51,22 +62,39 @@ pub fn compiler_unit_cache_stats() -> CompilerUnitCacheStats {
 /// Повторная компиляция идентичного JSON обслуживается ограниченным LRU-кэшем.
 /// Ключом является точное содержимое JSON, а не только хеш.
 pub fn compile_visual_project_json(json: &str) -> Result<PawnGeneratedSource, String> {
-    // Сначала проверяем точное совпадение JSON, затем семантический ключ:
-    // перемещение нод и изменение UI-подписей не требуют повторного codegen.
-    if let Some(cached) = cache_get(json) {
-        return Ok(cached);
+    compile_visual_project_json_internal(json, None)
+}
+
+/// Компилирует проект с межсессионным unit cache в служебном каталоге проекта.
+pub fn compile_visual_project_json_with_cache_dir(
+    json: &str,
+    cache_directory: &Path,
+) -> Result<PawnGeneratedSource, String> {
+    compile_visual_project_json_internal(json, Some(cache_directory))
+}
+
+fn compile_visual_project_json_internal(
+    json: &str,
+    cache_directory: Option<&Path>,
+) -> Result<PawnGeneratedSource, String> {
+    // Без project cache используем быстрые full-result caches.
+    // При включённом дисковом cache обязательно проходим unit pipeline:
+    // так каждый проект получает собственный набор persistent entries.
+    if cache_directory.is_none() {
+        if let Some(cached) = cache_get(json) {
+            return Ok(cached);
+        }
     }
 
-    let semantic_fingerprint =
-        super::incremental::compilation_fingerprint(json)?;
-
-    if let Some(cached) = cache_get_semantic(&semantic_fingerprint) {
-        return Ok(cached);
+    let semantic_fingerprint = super::incremental::compilation_fingerprint(json)?;
+    if cache_directory.is_none() {
+        if let Some(cached) = cache_get_semantic(&semantic_fingerprint) {
+            return Ok(cached);
+        }
     }
 
-    let generated = compile_visual_project_uncached(json)?;
+    let generated = compile_visual_project_uncached_with_cache(json, cache_directory)?;
     cache_insert(json, &semantic_fingerprint, generated.clone());
-
     Ok(generated)
 }
 
@@ -75,6 +103,13 @@ pub fn compile_visual_project_json(json: &str) -> Result<PawnGeneratedSource, St
 /// Ошибки не сохраняются: исправленный граф всегда проходит повторную
 /// валидацию и не может получить старую неудачную диагностику.
 fn compile_visual_project_uncached(json: &str) -> Result<PawnGeneratedSource, String> {
+    compile_visual_project_uncached_with_cache(json, None)
+}
+
+fn compile_visual_project_uncached_with_cache(
+    json: &str,
+    cache_directory: Option<&Path>,
+) -> Result<PawnGeneratedSource, String> {
     let lowered = lower_visual_project_json(json)?;
 
     // Оптимизируем отдельную копию IR: исходная модель Lowering и SourceMap
@@ -134,7 +169,19 @@ fn compile_visual_project_uncached(json: &str) -> Result<PawnGeneratedSource, St
     PawnSourceGenerator::validate_input(&optimized_ir, &optimized_source_map)
         .map_err(format_backend_diagnostics)?;
 
+    // Persistent manifest принимается только при полном совпадении версий.
+    // Ошибка чтения диска превращается в cache miss: генерация остаётся доступной.
+    let mut persistent_manifest = cache_directory
+        .and_then(|directory| persistent::read_manifest(directory).ok().flatten())
+        .unwrap_or_default();
+    if let Some(directory) = cache_directory {
+        let _ = persistent::cleanup_orphan_temp_files(directory);
+    }
+
     let mut units = Vec::with_capacity(unit_ids.len());
+    let mut pending_persistent_writes = Vec::new();
+    let mut retained_persistent_keys = std::collections::BTreeSet::new();
+
     for unit_id in unit_ids {
         let fingerprint = unit_fingerprints.get(&unit_id).ok_or_else(|| {
             format!("Отсутствует compilation fingerprint для backend unit '{}'", unit_id)
@@ -151,29 +198,76 @@ fn compile_visual_project_uncached(json: &str) -> Result<PawnGeneratedSource, St
             return Err(format!("Неизвестный backend unit '{}'", unit_id));
         };
 
-        let generated_unit = match cache_get_unit(&unit_id, fingerprint) {
-            Some(cached) if is_valid_cached_unit(&cached) => cached,
-            Some(_) => {
-                // Запись с правильным ключом, но повреждённой SourceMap нельзя использовать.
-                cache_note_invalid_unit();
-                let unit = PawnSourceGenerator::generate_unit_validated(
-                    &optimized_ir,
-                    &optimized_source_map,
-                    &unit_id,
-                )
-                .map_err(format_backend_diagnostics)?;
-                cache_insert_unit(&unit_id, fingerprint, unit.generated.clone());
-                unit.generated
-            }
-            None => {
-                let unit = PawnSourceGenerator::generate_unit_validated(
-                    &optimized_ir,
-                    &optimized_source_map,
-                    &unit_id,
-                )
-                .map_err(format_backend_diagnostics)?;
-                cache_insert_unit(&unit_id, fingerprint, unit.generated.clone());
-                unit.generated
+        let persistent_key = persistent::unit_entry_key(&unit_id, fingerprint);
+        retained_persistent_keys.insert(persistent_key);
+
+        let memory_cached = cache_get_unit(&unit_id, fingerprint);
+        let generated_unit = match memory_cached {
+            Some(cached) if is_valid_cached_unit(&cached) => {
+                // Unit cache общий для процесса; при первом использовании в другом
+                // проекте переносим готовый unit и в его собственное дисковое хранилище.
+                if cache_directory.is_some()
+                    && !persistent_manifest.entries.contains_key(&persistent_key)
+                {
+                    pending_persistent_writes.push((
+                        unit_id.clone(),
+                        fingerprint.to_string(),
+                        cached.clone(),
+                    ));
+                }
+                cached
+            },
+            memory_entry => {
+                if memory_entry.is_some() {
+                    cache_note_invalid_unit();
+                }
+
+                let disk_cached = cache_directory.and_then(|directory| {
+                    match persistent::read_unit_entry(
+                        directory,
+                        &persistent_manifest,
+                        &unit_id,
+                        fingerprint,
+                    ) {
+                        Ok(Some(cached)) if is_valid_cached_unit(&cached) => {
+                            cache_note_persistent_hit();
+                            Some(cached)
+                        }
+                        Ok(Some(_)) => {
+                            cache_note_persistent_invalid();
+                            None
+                        }
+                        Ok(None) => {
+                            cache_note_persistent_miss();
+                            None
+                        }
+                        Err(_) => {
+                            cache_note_persistent_invalid();
+                            None
+                        }
+                    }
+                });
+
+                if let Some(cached) = disk_cached {
+                    cache_insert_unit(&unit_id, fingerprint, cached.clone());
+                    cached
+                } else {
+                    let unit = PawnSourceGenerator::generate_unit_validated(
+                        &optimized_ir,
+                        &optimized_source_map,
+                        &unit_id,
+                    )
+                    .map_err(format_backend_diagnostics)?;
+                    cache_insert_unit(&unit_id, fingerprint, unit.generated.clone());
+                    if cache_directory.is_some() {
+                        pending_persistent_writes.push((
+                            unit_id.clone(),
+                            fingerprint.to_string(),
+                            unit.generated.clone(),
+                        ));
+                    }
+                    unit.generated
+                }
             }
         };
 
@@ -182,6 +276,30 @@ fn compile_visual_project_uncached(json: &str) -> Result<PawnGeneratedSource, St
             kind,
             generated: generated_unit,
         });
+    }
+
+    // Сначала атомарно публикуем immutable units, затем единый manifest batch-а.
+    // Ошибка записи не ломает успешную компиляцию — следующий запуск пересоберёт miss.
+    if let Some(directory) = cache_directory {
+        for (unit_id, fingerprint, generated_unit) in pending_persistent_writes {
+            if persistent::stage_unit_entry(
+                directory,
+                &mut persistent_manifest,
+                &unit_id,
+                &fingerprint,
+                &generated_unit,
+            ).is_ok() {
+                cache_note_persistent_write();
+            }
+        }
+
+        if persistent::prune_cache_entries(
+            directory,
+            &mut persistent_manifest,
+            &retained_persistent_keys,
+        ).is_ok() {
+            let _ = persistent::write_manifest(directory, &persistent_manifest);
+        }
     }
 
     // Сборщик сдвигает локальные SourceMap ranges в координаты полного .pwn.

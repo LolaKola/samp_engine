@@ -39,6 +39,10 @@ pub(super) struct UnitCacheStats {
     pub(super) insertions: u64,
     pub(super) evictions: u64,
     pub(super) invalid_entries: u64,
+    pub(super) persistent_hits: u64,
+    pub(super) persistent_misses: u64,
+    pub(super) persistent_writes: u64,
+    pub(super) persistent_invalid_entries: u64,
     pub(super) entries: usize,
     pub(super) bytes: usize,
 }
@@ -135,6 +139,34 @@ pub(super) fn cache_get_unit(unit_id: &str, fingerprint: &str) -> Option<PawnGen
 pub(super) fn cache_note_invalid_unit() {
     if let Ok(mut state) = cache_state().lock() {
         state.unit_stats.invalid_entries = state.unit_stats.invalid_entries.saturating_add(1);
+    }
+}
+
+/// Учитывает попадание в persistent cache.
+pub(super) fn cache_note_persistent_hit() {
+    if let Ok(mut state) = cache_state().lock() {
+        state.unit_stats.persistent_hits = state.unit_stats.persistent_hits.saturating_add(1);
+    }
+}
+
+/// Учитывает отсутствие persistent cache entry.
+pub(super) fn cache_note_persistent_miss() {
+    if let Ok(mut state) = cache_state().lock() {
+        state.unit_stats.persistent_misses = state.unit_stats.persistent_misses.saturating_add(1);
+    }
+}
+
+/// Учитывает успешную запись на диск.
+pub(super) fn cache_note_persistent_write() {
+    if let Ok(mut state) = cache_state().lock() {
+        state.unit_stats.persistent_writes = state.unit_stats.persistent_writes.saturating_add(1);
+    }
+}
+
+/// Учитывает повреждённую или несовместимую persistent entry.
+pub(super) fn cache_note_persistent_invalid() {
+    if let Ok(mut state) = cache_state().lock() {
+        state.unit_stats.persistent_invalid_entries = state.unit_stats.persistent_invalid_entries.saturating_add(1);
     }
 }
 

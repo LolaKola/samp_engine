@@ -1,11 +1,14 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
 
-use crate::codegen_rs;
-use crate::visual::compiler::pipeline::compile_visual_project_json;
+use crate::{codegen_rs, AppState};
+use crate::visual::compiler::persistent::prepare_project_cache_directory;
+use crate::visual::compiler::pipeline::{
+    compile_visual_project_json, compile_visual_project_json_with_cache_dir,
+};
 use crate::visual::compiler::incremental::{
     analyze_incremental_changes, IncrementalCompilationPlan,
 };
@@ -141,12 +144,32 @@ pub fn generate_pawn_from_json(json: String) -> Result<String, String> {
 /// поэтому Tauri adapter не дублирует lowering и Backend diagnostics.
 #[tauri::command]
 pub fn generate_pawn_with_source_map_from_json(
+    app: AppHandle,
     json: String,
 ) -> Result<PawnGeneratedSource, String> {
-    compile_visual_project_json(&json)
+    let state = app.state::<AppState>();
+    let snapshot = state.project_session_snapshot()?;
+
+    // Дисковый cache включается только для активной Project Session.
+    // Вне проекта команда сохраняет прежнее поведение с process-local cache.
+    let Some(project_root) = snapshot.root else {
+        return compile_visual_project_json(&json);
+    };
+
+    let cache_directory = prepare_project_cache_directory(Path::new(&project_root))
+        .map_err(|error| format!("Не удалось подготовить compiler cache: {error:#}"))?;
+    compile_visual_project_json_with_cache_dir(&json, &cache_directory)
 }
 
 use crate::visual::compiler::backend::PawnGeneratedSource;
+#[cfg(test)]
+fn generate_pawn_with_source_map_for_test(
+    json: &str,
+) -> Result<PawnGeneratedSource, String> {
+    compile_visual_project_json(json)
+}
+
+
 
 // ============================================================================
 // RUST VISUAL CODEGEN COMMAND TESTS
@@ -154,13 +177,13 @@ use crate::visual::compiler::backend::PawnGeneratedSource;
 
 #[cfg(test)]
 mod tests {
-    use super::generate_pawn_with_source_map_from_json;
+    use super::generate_pawn_with_source_map_for_test;
 
     const FIXTURE: &str = include_str!("../../../tests/fixtures/visual-codegen-integration.json");
 
     #[test]
     fn rust_codegen_command_returns_source_and_source_map() {
-        let generated = generate_pawn_with_source_map_from_json(FIXTURE.to_string())
+        let generated = generate_pawn_with_source_map_for_test(FIXTURE)
             .expect("Rust Codegen Command должен генерировать Pawn Source");
 
         assert!(

@@ -73,7 +73,23 @@ impl PersistentCacheManifest {
             && self.source_map_version == PERSISTENT_CACHE_SOURCE_MAP_VERSION
             && self.ir_schema_version == PERSISTENT_CACHE_IR_SCHEMA_VERSION
             && self.fingerprint_version == super::incremental::GRAPH_FINGERPRINT_VERSION
+            && self.entries.iter().all(|(key, metadata)| {
+                validate_cache_key(key).is_ok()
+                    && key == &unit_entry_key(&metadata.unit_id, &metadata.fingerprint)
+                    && !metadata.unit_id.is_empty()
+                    && !metadata.fingerprint.is_empty()
+                    && metadata.payload_bytes <= MAX_ENTRY_BYTES
+            })
     }
+}
+
+/// Сериализуемая единица Rust Pawn Backend для межсессионного кэша.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PersistentUnitCachePayload {
+    pub unit_id: String,
+    pub fingerprint: String,
+    pub generated: crate::visual::compiler::backend::PawnGeneratedSource,
 }
 
 pub fn validate_cache_key(cache_key: &str) -> Result<()> {
@@ -176,6 +192,180 @@ pub fn write_manifest(directory: &Path, manifest: &PersistentCacheManifest) -> R
     write_entry(directory, "manifest", manifest)
 }
 
+/// Готовит изолированный кэш внутри служебного каталога проекта.
+pub fn prepare_project_cache_directory(project_root: &Path) -> Result<PathBuf> {
+    let root = project_root.canonicalize().context("Канонизация root проекта для compiler cache")?;
+    if !root.is_dir() {
+        return Err(anyhow!("Root проекта для compiler cache не является директорией"));
+    }
+
+    let engine_dir = root.join(".samp_engine");
+    ensure_real_directory(&engine_dir, "служебного каталога проекта")?;
+    let canonical_engine_dir = engine_dir.canonicalize().context("Канонизация .samp_engine")?;
+    if !canonical_engine_dir.starts_with(&root) {
+        return Err(anyhow!("Compiler cache directory выходит за пределы проекта"));
+    }
+
+    let cache_dir = canonical_engine_dir.join("compiler-cache");
+    ensure_real_directory(&cache_dir, "каталога compiler cache")?;
+    let canonical_cache_dir = cache_dir.canonicalize().context("Канонизация compiler cache")?;
+    if !canonical_cache_dir.starts_with(&canonical_engine_dir) {
+        return Err(anyhow!("Compiler cache directory содержит небезопасный путь"));
+    }
+    Ok(canonical_cache_dir)
+}
+
+fn ensure_real_directory(path: &Path, description: &str) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_dir() => Ok(()),
+        Ok(_) => Err(anyhow!("{description} не должен быть symlink или special file")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            match fs::create_dir(path) {
+                Ok(()) => {}
+                Err(create_error) if create_error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(create_error) => {
+                    return Err(create_error).with_context(|| format!("Создание {description}"));
+                }
+            }
+            let metadata = fs::symlink_metadata(path).context("Повторная проверка каталога")?;
+            if !metadata.file_type().is_dir() {
+                return Err(anyhow!("{description} был подменён во время создания"));
+            }
+            Ok(())
+        }
+        Err(error) => Err(error).with_context(|| format!("Проверка {description}")),
+    }
+}
+
+/// Стабильный ключ entry, не содержащий пользовательские ID и разделители путей.
+pub fn unit_entry_key(unit_id: &str, fingerprint: &str) -> String {
+    let input = format!("{unit_id}\0{fingerprint}");
+    format!("unit-{:016x}", fnv1a64(input.as_bytes()))
+}
+
+/// Загружает unit только если manifest, envelope и compilation identity совпадают.
+pub fn read_unit_entry(
+    directory: &Path,
+    manifest: &PersistentCacheManifest,
+    unit_id: &str,
+    fingerprint: &str,
+) -> Result<Option<crate::visual::compiler::backend::PawnGeneratedSource>> {
+    let key = unit_entry_key(unit_id, fingerprint);
+    let Some(metadata) = manifest.entries.get(&key) else {
+        return Ok(None);
+    };
+    if metadata.unit_id != unit_id || metadata.fingerprint != fingerprint {
+        return Ok(None);
+    }
+
+    let Some(payload) = read_entry::<PersistentUnitCachePayload>(directory, &key)? else {
+        return Ok(None);
+    };
+    if payload.unit_id != unit_id || payload.fingerprint != fingerprint {
+        return Ok(None);
+    }
+
+    let payload_bytes = serde_json::to_vec(&payload).context("Размер persistent unit payload")?;
+    if metadata.payload_bytes != payload_bytes.len() as u64
+        || metadata.checksum != checksum(&payload_bytes)
+    {
+        return Ok(None);
+    }
+    Ok(Some(payload.generated))
+}
+
+/// Записывает unit и обновляет in-memory manifest; manifest публикуется отдельно batch-ом.
+pub fn stage_unit_entry(
+    directory: &Path,
+    manifest: &mut PersistentCacheManifest,
+    unit_id: &str,
+    fingerprint: &str,
+    generated: &crate::visual::compiler::backend::PawnGeneratedSource,
+) -> Result<()> {
+    let key = unit_entry_key(unit_id, fingerprint);
+    let payload = PersistentUnitCachePayload {
+        unit_id: unit_id.to_string(),
+        fingerprint: fingerprint.to_string(),
+        generated: generated.clone(),
+    };
+    let payload_bytes = serde_json::to_vec(&payload).context("Сериализация persistent unit metadata")?;
+    write_entry(directory, &key, &payload)?;
+
+    manifest.entries.insert(key, PersistentCacheEntryMetadata {
+        unit_id: unit_id.to_string(),
+        fingerprint: fingerprint.to_string(),
+        payload_bytes: payload_bytes.len() as u64,
+        checksum: checksum(&payload_bytes),
+    });
+    Ok(())
+}
+
+/// Удаляет устаревшие entries и соблюдает общий лимит дискового кэша.
+pub fn prune_cache_entries(
+    directory: &Path,
+    manifest: &mut PersistentCacheManifest,
+    retained_keys: &std::collections::BTreeSet<String>,
+) -> Result<usize> {
+    const MAX_ENTRIES: usize = 512;
+    const MAX_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
+
+    let mut removed = 0usize;
+    let mut total_bytes = manifest.entries.values()
+        .map(|entry| entry.payload_bytes)
+        .fold(0u64, u64::saturating_add);
+
+    let mut candidates = manifest.entries.keys()
+        .filter(|key| !retained_keys.contains(*key))
+        .cloned()
+        .collect::<Vec<_>>();
+    candidates.extend(manifest.entries.keys()
+        .filter(|key| retained_keys.contains(*key))
+        .cloned());
+
+    for key in candidates {
+        validate_cache_key(&key).context("Недопустимый ключ в persistent cache manifest")?;
+        if manifest.entries.len() <= MAX_ENTRIES && total_bytes <= MAX_TOTAL_BYTES {
+            break;
+        }
+        let Some(metadata) = manifest.entries.remove(&key) else { continue; };
+        total_bytes = total_bytes.saturating_sub(metadata.payload_bytes);
+        let path = entry_path(directory, &key);
+        match fs::symlink_metadata(&path) {
+            Ok(file) if file.file_type().is_file() => {
+                fs::remove_file(&path).with_context(|| format!("Удаление устаревшего cache entry {}", path.display()))?;
+                removed = removed.saturating_add(1);
+            }
+            Ok(_) => return Err(anyhow!("Cache entry path не должен быть symlink или special file")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error).context("Проверка устаревшего cache entry"),
+        }
+    }
+
+    // Записи, потерявшие manifest, также не должны бесконтрольно накапливаться.
+    let directory_entries = fs::read_dir(directory).context("Чтение persistent cache directory")?;
+    for entry in directory_entries {
+        let entry = entry.context("Чтение cache directory entry")?;
+        if !entry.file_type().context("Тип cache directory entry")?.is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue; };
+        let Some(key) = name.strip_suffix(".json") else { continue; };
+        if !key.starts_with("unit-") || manifest.entries.contains_key(key) {
+            continue;
+        }
+        fs::remove_file(entry.path()).context("Удаление orphan persistent unit entry")?;
+        removed = removed.saturating_add(1);
+    }
+    Ok(removed)
+}
+
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf29ce484222325u64, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+    })
+}
+
 /// Публикует immutable content-key entry через temp + fsync + rename.
 pub fn write_entry<T: Serialize>(directory: &Path, cache_key: &str, payload: &T) -> Result<PathBuf> {
     validate_cache_key(cache_key)?;
@@ -189,17 +379,20 @@ pub fn write_entry<T: Serialize>(directory: &Path, cache_key: &str, payload: &T)
     let target = entry_path(directory, cache_key);
     match fs::symlink_metadata(&target) {
         Ok(metadata) if metadata.file_type().is_file() => {
-            if let Some(existing) = read_entry::<Value>(directory, cache_key)? {
+            if cache_key == "manifest" {
+                // Manifest является изменяемым индексом; unit entries остаются immutable.
+            } else if let Some(existing) = read_entry::<Value>(directory, cache_key)? {
                 let requested: PersistentCacheEnvelope = serde_json::from_slice(&bytes)
                     .context("Проверка повторной записи cache entry")?;
                 if existing == requested.payload {
                     return Ok(target);
                 }
                 return Err(anyhow!("Persistent cache key уже занят другим payload"));
+            } else {
+                fs::remove_file(&target).with_context(|| {
+                    format!("Удаление повреждённой cache entry {}", target.display())
+                })?;
             }
-            fs::remove_file(&target).with_context(|| {
-                format!("Удаление повреждённой cache entry {}", target.display())
-            })?;
         }
         Ok(_) => return Err(anyhow!("Cache entry path не должен быть symlink или special file")),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -211,6 +404,7 @@ pub fn write_entry<T: Serialize>(directory: &Path, cache_key: &str, payload: &T)
         file.write_all(&bytes).context("Запись persistent cache entry")?;
         file.sync_all().context("Синхронизация persistent cache entry")?;
         drop(file);
+        // std::fs::rename публикует полностью записанный файл поверх manifest.
         fs::rename(&temp_path, &target).with_context(|| {
             format!("Атомарная публикация cache entry {}", target.display())
         })?;
@@ -292,7 +486,8 @@ mod tests {
 
     use super::{
         cleanup_orphan_temp_files, decode_entry, encode_entry, read_entry, validate_cache_key,
-        read_manifest, write_entry, write_manifest, PersistentCacheManifest,
+        read_manifest, read_unit_entry, stage_unit_entry, unit_entry_key, write_entry,
+        write_manifest, PersistentCacheManifest,
         PERSISTENT_CACHE_FORMAT_VERSION,
     };
 
@@ -334,6 +529,82 @@ mod tests {
     }
 
     #[test]
+    fn persistent_backend_unit_round_trips_through_manifest() {
+        let directory = test_directory();
+        let mut manifest = PersistentCacheManifest::default();
+        let generated = crate::visual::compiler::backend::PawnGeneratedSource {
+            source_map_version: 2,
+            code: "stock PersistentUnit() {}".to_string(),
+            source_map: Vec::new(),
+            diagnostics: Vec::new(),
+            optimization_report: crate::visual::compiler::optimization::OptimizationReport::default(),
+        };
+
+        stage_unit_entry(
+            &directory,
+            &mut manifest,
+            "function:persistent",
+            "fp-persistent",
+            &generated,
+        ).expect("Stage backend unit");
+        write_manifest(&directory, &manifest).expect("Publish manifest");
+
+        let loaded = read_manifest(&directory)
+            .expect("Read manifest")
+            .expect("Compatible manifest");
+        assert_eq!(
+            read_unit_entry(&directory, &loaded, "function:persistent", "fp-persistent")
+                .expect("Read persistent unit"),
+            Some(generated)
+        );
+        assert_eq!(
+            read_unit_entry(&directory, &loaded, "function:persistent", "different-fingerprint")
+                .expect("Fingerprint mismatch"),
+            None
+        );
+        let expected_key = unit_entry_key("function:persistent", "fp-persistent");
+        assert_eq!(loaded.entries.keys().next().map(String::as_str), Some(expected_key.as_str()));
+
+        fs::remove_dir_all(directory).expect("Remove directory");
+    }
+
+    #[test]
+    fn persistent_cache_directory_rejects_symlinked_internal_directory() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let root = test_directory();
+            let outside = test_directory();
+            fs::create_dir_all(&root).expect("Create project root");
+            fs::create_dir_all(&outside).expect("Create outside directory");
+            symlink(&outside, root.join(".samp_engine")).expect("Create symlink");
+            assert!(super::prepare_project_cache_directory(&root).is_err());
+            fs::remove_dir_all(root).expect("Remove project root");
+            fs::remove_dir_all(outside).expect("Remove outside directory");
+        }
+    }
+
+    #[test]
+    fn manifest_replacement_publishes_the_latest_index() {
+        let directory = test_directory();
+        let mut manifest = PersistentCacheManifest::default();
+        write_manifest(&directory, &manifest).expect("Write initial manifest");
+        let entry_key = unit_entry_key("function:first", "fp-first");
+        manifest.entries.insert(
+            entry_key,
+            super::PersistentCacheEntryMetadata {
+                unit_id: "function:first".to_string(),
+                fingerprint: "fp-first".to_string(),
+                payload_bytes: 12,
+                checksum: "fnv1a64-0000000000000000".to_string(),
+            },
+        );
+        write_manifest(&directory, &manifest).expect("Replace manifest");
+        assert_eq!(read_manifest(&directory).expect("Read latest manifest"), Some(manifest));
+        fs::remove_dir_all(directory).expect("Remove directory");
+    }
+
+    #[test]
     fn manifest_defaults_to_current_compatibility_contract() {
         let manifest = PersistentCacheManifest::default();
         assert!(manifest.is_compatible());
@@ -359,6 +630,21 @@ mod tests {
         write_entry(&directory, "manifest", &manifest).expect("Write old manifest");
         assert_eq!(read_manifest(&directory).expect("Read incompatible manifest"), None);
         fs::remove_dir_all(directory).expect("Remove directory");
+    }
+
+    #[test]
+    fn manifest_rejects_untrusted_entry_keys_before_path_resolution() {
+        let mut manifest = PersistentCacheManifest::default();
+        manifest.entries.insert(
+            "../outside".to_string(),
+            super::PersistentCacheEntryMetadata {
+                unit_id: "function:outside".to_string(),
+                fingerprint: "fp-outside".to_string(),
+                payload_bytes: 1,
+                checksum: "fnv1a64-0000000000000000".to_string(),
+            },
+        );
+        assert!(!manifest.is_compatible());
     }
 
     #[test]
