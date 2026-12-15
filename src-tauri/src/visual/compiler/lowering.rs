@@ -9,8 +9,9 @@ use crate::visual::validator::parse_and_validate_visual_graph;
 use super::ir::{
     IrBasicBlock, IrBlockId, IrBlockTarget, IrControlFlowGraph, IrDataInput, IrDataInputSource,
     IrEdge, IrEdgeKind, IrExpression, IrExpressionGraph, IrExpressionKind, IrExpressionOperand,
-    IrFunction, IrGraph, IrGraphKind, IrOpcode, IrOperation, IrPin, IrPinDirection, IrTerminator,
-    IrType, IrValueId, IrVariable, IrVariableScope, OperationId, VisualIr,
+    IrFunction, IrGraph, IrGraphKind, IrOpcode, IrOperation, IrPin, IrPinDirection, IrStruct,
+    IrStructField, IrTerminator, IrType, IrValueId, IrVariable, IrVariableScope, OperationId,
+    VisualIr,
 };
 
 use super::source_map::{SourceMap, SourceOrigin};
@@ -620,6 +621,26 @@ pub fn lower_visual_project_json(content: &str) -> Result<LoweredVisualProject, 
 
         globals: project.globals.iter().map(lower_variable).collect(),
 
+        // Не теряем декларации Struct между JSON-моделью и Rust Backend.
+        // Поля переводятся в тот же типизированный слой, что и обычные Pins.
+        structs: project
+            .structs
+            .iter()
+            .map(|structure| IrStruct {
+                id: structure.id.clone(),
+                name: structure.name.clone(),
+                fields: structure
+                    .fields
+                    .iter()
+                    .map(|field| IrStructField {
+                        id: field.id.clone(),
+                        name: field.name.clone(),
+                        data_type: IrType::from(field.field_type),
+                    })
+                    .collect(),
+            })
+            .collect(),
+
         functions: project.functions.iter().map(lower_function).collect(),
 
         graphs,
@@ -695,6 +716,36 @@ mod tests {
             !lowered.source_map.is_empty(),
             "Для операций должен существовать Source Map"
         );
+    }
+
+    #[test]
+    fn lowers_blueprint_struct_definitions_into_typed_ir() {
+        let mut document: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../tests/fixtures/visual-codegen-integration.json"))
+                .expect("Integration fixture должен быть валидным JSON");
+
+        document["structs"] = serde_json::json!([
+            {
+                "id": "struct_player_state",
+                "name": "PlayerState",
+                "fields": [
+                    { "id": "field_health", "name": "Health", "type": "integer" },
+                    { "id": "field_position", "name": "Position", "type": "vector" },
+                    { "id": "field_rotation", "name": "Rotation", "type": "rotator" }
+                ]
+            }
+        ]);
+
+        let lowered = lower_visual_project_json(&document.to_string())
+            .expect("Blueprint Struct должен проходить Lowering");
+
+        assert_eq!(lowered.ir.structs.len(), 1);
+        assert_eq!(lowered.ir.structs[0].id, "struct_player_state");
+        assert_eq!(lowered.ir.structs[0].name, "PlayerState");
+        assert_eq!(lowered.ir.structs[0].fields.len(), 3);
+        assert_eq!(lowered.ir.structs[0].fields[0].data_type, IrType::Integer);
+        assert_eq!(lowered.ir.structs[0].fields[1].data_type, IrType::Vector3);
+        assert_eq!(lowered.ir.structs[0].fields[2].data_type, IrType::Rotator);
     }
 
     #[test]

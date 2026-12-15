@@ -508,6 +508,22 @@ pub struct IrFunction {
     pub local_variables: Vec<IrVariable>,
 }
 
+/// Типизированное поле пользовательской Blueprint Struct в IR.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IrStructField {
+    pub id: String,
+    pub name: String,
+    pub data_type: IrType,
+}
+
+/// Определение Blueprint Struct, сохранённое в промежуточном представлении.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IrStruct {
+    pub id: String,
+    pub name: String,
+    pub fields: Vec<IrStructField>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct VisualIr {
     pub source_version: u32,
@@ -515,6 +531,7 @@ pub struct VisualIr {
     pub project_name: String,
 
     pub globals: Vec<IrVariable>,
+    pub structs: Vec<IrStruct>,
     pub functions: Vec<IrFunction>,
     pub graphs: Vec<IrGraph>,
 }

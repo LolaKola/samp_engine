@@ -1454,12 +1454,70 @@ pub fn validate_visual_ir(ir: &VisualIr, source_map: &SourceMap) -> Result<(), S
     }
 
     // ---------------------------------------------------------------------
+    // BLUEPRINT STRUCT DEFINITIONS
+    // ---------------------------------------------------------------------
+
+    let mut struct_ids = HashSet::<String>::new();
+    let mut global_symbol_names = HashSet::<String>::new();
+
+    for structure in &ir.structs {
+        if structure.id.trim().is_empty() || structure.name.trim().is_empty() {
+            return fail_project("Blueprint Struct содержит пустой ID или имя");
+        }
+
+        if !struct_ids.insert(structure.id.as_str()) {
+            return fail_project(format!(
+                "повторяющийся Blueprint Struct ID {}",
+                structure.id
+            ));
+        }
+
+        if !global_symbol_names.insert(structure.name.to_ascii_lowercase()) {
+            return fail_project(format!(
+                "имя Blueprint Struct {} конфликтует с другим глобальным символом",
+                structure.name
+            ));
+        }
+
+        let mut field_ids = HashSet::<&str>::new();
+        let mut field_names = HashSet::<String>::new();
+
+        for field in &structure.fields {
+            if field.id.trim().is_empty() || field.name.trim().is_empty() {
+                return fail_project(format!(
+                    "Blueprint Struct {} содержит поле без ID или имени",
+                    structure.name
+                ));
+            }
+
+            if !field_ids.insert(field.id.as_str()) {
+                return fail_project(format!(
+                    "Blueprint Struct {} содержит повторяющийся Field ID {}",
+                    structure.name, field.id
+                ));
+            }
+
+            if !field_names.insert(field.name.to_ascii_lowercase()) {
+                return fail_project(format!(
+                    "Blueprint Struct {} содержит повторяющееся поле {}",
+                    structure.name, field.name
+                ));
+            }
+
+            if field.data_type == IrType::Execution {
+                return fail_project(format!(
+                    "Поле {} Blueprint Struct {} не может иметь тип Execution",
+                    field.name, structure.name
+                ));
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------
     // GLOBAL VARIABLES
     // ---------------------------------------------------------------------
 
     let mut variables_by_id = HashMap::<String, (&IrVariable, Option<String>)>::new();
-
-    let mut global_symbol_names = HashSet::<String>::new();
 
     for variable in &ir.globals {
         if variable.id.trim().is_empty() || variable.name.trim().is_empty() {
@@ -2084,6 +2142,47 @@ mod tests {
         for graph in &lowered.ir.graphs {
             validate_ir_graph(graph).expect("Все графы fixture должны проходить IR Validation");
         }
+    }
+
+    #[test]
+    fn rejects_blueprint_struct_name_conflicting_with_global_variable() {
+        let mut lowered = lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
+        lowered.ir.structs.push(crate::visual::compiler::ir::IrStruct {
+            id: "struct_conflict".to_string(),
+            name: lowered.ir.globals[0].name.clone(),
+            fields: Vec::new(),
+        });
+
+        assert!(
+            validate_visual_ir(&lowered.ir, &lowered.source_map).is_err(),
+            "IR Validation должен запрещать конфликт Struct с глобальной переменной"
+        );
+    }
+
+    #[test]
+    fn rejects_duplicate_blueprint_struct_field_ids() {
+        let mut lowered = lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
+        lowered.ir.structs.push(crate::visual::compiler::ir::IrStruct {
+            id: "struct_duplicate_fields".to_string(),
+            name: "StructWithDuplicateFields".to_string(),
+            fields: vec![
+                crate::visual::compiler::ir::IrStructField {
+                    id: "field_same".to_string(),
+                    name: "First".to_string(),
+                    data_type: IrType::Integer,
+                },
+                crate::visual::compiler::ir::IrStructField {
+                    id: "field_same".to_string(),
+                    name: "Second".to_string(),
+                    data_type: IrType::Float,
+                },
+            ],
+        });
+
+        assert!(
+            validate_visual_ir(&lowered.ir, &lowered.source_map).is_err(),
+            "IR Validation должен запрещать повторяющиеся Struct Field ID"
+        );
     }
 
     #[test]
