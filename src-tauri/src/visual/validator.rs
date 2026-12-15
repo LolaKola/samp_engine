@@ -233,6 +233,89 @@ fn validate_visual_graph_variable(
     Ok(())
 }
 
+/// Проверяет декларации пользовательских Blueprint Struct.
+fn validate_visual_graph_structs(
+    structs: &[serde_json::Value],
+) -> Result<(), String> {
+    if structs.len() > MAX_VISUAL_GRAPH_VARIABLES {
+        return Err("Превышено количество Blueprint Struct".into());
+    }
+
+    let mut struct_ids = std::collections::HashSet::<String>::new();
+    let mut struct_names = std::collections::HashSet::<String>::new();
+
+    for (index, structure) in structs.iter().enumerate() {
+        let context = format!("project.structs[{index}]");
+        let id = visual_graph_string_field(
+            structure,
+            "id",
+            &context,
+            MAX_VISUAL_GRAPH_ID_BYTES,
+            false,
+        )?;
+        let name = visual_graph_string_field(structure, "name", &context, 256, false)?;
+
+        if !struct_ids.insert(id.to_string()) {
+            return Err(format!("Повторяющийся ID Blueprint Struct: {context}"));
+        }
+
+        insert_visual_symbol_name(
+            &mut struct_names,
+            name,
+            &context,
+            "Blueprint Struct",
+        )?;
+
+        let fields = visual_graph_array_field(
+            structure,
+            "fields",
+            &context,
+            MAX_VISUAL_GRAPH_PINS,
+        )?;
+
+        let mut field_ids = std::collections::HashSet::<String>::new();
+        let mut field_names = std::collections::HashSet::<String>::new();
+
+        for (field_index, field) in fields.iter().enumerate() {
+            let field_context = format!("{context}.fields[{field_index}]");
+            let field_id = visual_graph_string_field(
+                field,
+                "id",
+                &field_context,
+                MAX_VISUAL_GRAPH_ID_BYTES,
+                false,
+            )?;
+            let field_name =
+                visual_graph_string_field(field, "name", &field_context, 256, false)?;
+            let field_type =
+                visual_graph_string_field(field, "type", &field_context, 32, false)?;
+
+            if !field_ids.insert(field_id.to_string()) {
+                return Err(format!("Повторяющийся ID поля Blueprint Struct: {field_context}"));
+            }
+
+            insert_visual_symbol_name(
+                &mut field_names,
+                field_name,
+                &field_context,
+                "поля Blueprint Struct",
+            )?;
+
+            if !matches!(
+                field_type,
+                "boolean" | "integer" | "float" | "string" | "vector"
+                    | "vector2d" | "rotator" | "transform"
+            ) {
+                return Err(format!(
+                    "Недопустимый тип поля Blueprint Struct {field_type}: {field_context}"
+                ));
+            }
+        }
+    }
+
+    Ok(())
+}
+
 fn validate_visual_graph_graph(
     graph: &serde_json::Value,
     context: &str,
@@ -1635,6 +1718,7 @@ fn insert_visual_symbol_name(
 fn validate_visual_symbol_names(
     globals: &[serde_json::Value],
     functions: &[serde_json::Value],
+    structs: &[serde_json::Value],
 ) -> Result<(), String> {
     let mut global_names = std::collections::HashSet::<String>::new();
 
@@ -1660,6 +1744,21 @@ fn validate_visual_symbol_names(
         let name = visual_graph_string_field(function, "name", &context, 256, false)?;
 
         insert_visual_symbol_name(&mut global_names, name, &context, "глобального символа")?;
+    }
+
+    // ------------------------------------------------------------------------
+    // BLUEPRINT STRUCT NAMES
+    // ------------------------------------------------------------------------
+
+    for (index, structure) in structs.iter().enumerate() {
+        let context = format!("project.structs[{index}]");
+        let name = visual_graph_string_field(structure, "name", &context, 256, false)?;
+        insert_visual_symbol_name(
+            &mut global_names,
+            name,
+            &context,
+            "глобального символа",
+        )?;
     }
 
     // ------------------------------------------------------------------------
@@ -2706,6 +2805,17 @@ fn validate_visual_graph_value(value: &serde_json::Value) -> Result<(), String> 
     let mut variable_ids = std::collections::HashSet::new();
     let mut function_ids = std::collections::HashSet::new();
 
+    // Structs являются необязательным расширением схемы v1:
+    // старые проекты без этого поля остаются совместимыми.
+    let empty_structs = Vec::<serde_json::Value>::new();
+    let structs = match value.get("structs") {
+        Some(value) => value
+            .as_array()
+            .ok_or_else(|| "project.structs должен быть массивом".to_string())?,
+        None => &empty_structs,
+    };
+    validate_visual_graph_structs(structs)?;
+
     let mut total_variables = 0usize;
 
     let globals =
@@ -2898,7 +3008,7 @@ fn validate_visual_graph_value(value: &serde_json::Value) -> Result<(), String> 
     // - уникальность параметров функций;
     // - уникальность локальных переменных;
     // - конфликты параметров и локальных переменных.
-    validate_visual_symbol_names(globals, functions)?;
+    validate_visual_symbol_names(globals, functions, structs)?;
 
     // ------------------------------------------------------------------------
     // 11. VALIDATE FUNCTION INTERFACES
@@ -3683,6 +3793,63 @@ mod visual_graph_io_tests {
     #[test]
     fn accepts_supported_visual_graph_version() {
         assert!(validate_visual_graph_content(&valid_visual_graph()).is_ok());
+    }
+
+    #[test]
+    fn accepts_valid_blueprint_struct_definitions() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).expect("валидный тестовый проект");
+
+        value["structs"] = serde_json::json!([
+            {
+                "id": "struct_player_stats",
+                "name": "PlayerStats",
+                "fields": [
+                    { "id": "field_health", "name": "Health", "type": "integer" },
+                    { "id": "field_position", "name": "Position", "type": "vector" },
+                    { "id": "field_rotation", "name": "Rotation", "type": "rotator" }
+                ]
+            }
+        ]);
+
+        assert!(validate_visual_graph_content(&value.to_string()).is_ok());
+    }
+
+    #[test]
+    fn rejects_duplicate_blueprint_struct_field_names() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).expect("валидный тестовый проект");
+
+        value["structs"] = serde_json::json!([
+            {
+                "id": "struct_player_stats",
+                "name": "PlayerStats",
+                "fields": [
+                    { "id": "field_a", "name": "Health", "type": "integer" },
+                    { "id": "field_b", "name": "health", "type": "float" }
+                ]
+            }
+        ]);
+
+        assert!(validate_visual_graph_content(&value.to_string()).is_err());
+    }
+
+    #[test]
+    fn rejects_unsupported_blueprint_struct_field_types() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).expect("валидный тестовый проект");
+
+        value["structs"] = serde_json::json!([
+            {
+                "id": "struct_invalid",
+                "name": "InvalidStruct",
+                "fields": [
+                    { "id": "field_exec", "name": "Execute", "type": "exec" }
+                ]
+            }
+        ]);
+
+        assert!(validate_visual_graph_content(&value.to_string()).is_err());
     }
 
     #[test]

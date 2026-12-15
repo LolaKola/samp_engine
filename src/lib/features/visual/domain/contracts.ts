@@ -70,6 +70,20 @@ export interface GraphVariable {
   defaultValue?: string;
 }
 
+/** Поле пользовательской Blueprint Struct. */
+export interface GraphStructField {
+  id: string;
+  name: string;
+  type: Exclude<PinType, 'exec' | 'wildcard'>;
+}
+
+/** Типизированная структура проекта; хранится в VisualProject JSON. */
+export interface GraphStruct {
+  id: string;
+  name: string;
+  fields: GraphStructField[];
+}
+
 export interface GraphAnnotation {
   id: string;
   kind: 'comment' | 'region';
@@ -114,6 +128,9 @@ export interface VisualProject {
   version: 1;
   name: string;
   globals: GraphVariable[];
+
+  /** Отсутствующее поле поддерживается для старых проектов. */
+  structs?: GraphStruct[];
 
   eventGraph: {
     nodes: GraphNode[];

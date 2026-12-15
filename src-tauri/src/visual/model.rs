@@ -125,6 +125,29 @@ pub struct VisualFunction {
     pub local_variables: Vec<VisualVariable>,
 }
 
+/// Описание поля пользовательской Blueprint Struct.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisualStructField {
+    pub id: String,
+    pub name: String,
+
+    #[serde(rename = "type")]
+    pub field_type: PinType,
+}
+
+/// Типизированная структура проекта Blueprint.
+///
+/// Пока хранит только декларацию и метаданные полей.
+/// Make/Break Struct и генерация Pawn ABI подключаются следующим этапом.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisualStruct {
+    pub id: String,
+    pub name: String,
+    pub fields: Vec<VisualStructField>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VisualProject {
@@ -135,6 +158,12 @@ pub struct VisualProject {
     pub name: String,
 
     pub globals: Vec<VisualVariable>,
+
+    /// Пользовательские Blueprint Structs.
+    /// Отсутствующее поле в старых проектах трактуется как пустой список.
+    #[serde(default)]
+    pub structs: Vec<VisualStruct>,
+
     pub event_graph: VisualGraph,
     pub functions: Vec<VisualFunction>,
 }
