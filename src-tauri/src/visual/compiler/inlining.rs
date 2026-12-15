@@ -2220,8 +2220,8 @@ pub fn analyze_function_inlining(
 mod tests {
     use super::*;
     use crate::visual::compiler::ir::{
-        IrBasicBlock, IrBlockId, IrBlockTarget, IrControlFlowGraph, IrFunction,
-        IrPin, IrPinDirection, IrGraph, IrGraphKind, IrType,
+        IrBasicBlock, IrBlockId, IrBlockTarget, IrControlFlowGraph, IrEdge, IrEdgeKind,
+        IrFunction, IrPin, IrPinDirection, IrGraph, IrGraphKind, IrType,
     };
 
     fn fixture() -> (VisualIr, CrossGraphOptimizationReport) {
@@ -2255,7 +2255,13 @@ mod tests {
                             source_node_id: "entry".to_string(),
                             opcode: IrOpcode::Entry,
                             title: "Entry".to_string(),
-                            pins: Vec::new(), data_inputs: Vec::new(),
+                            // Сначала Exec Then, затем параметры функции — как требует Visual IR contract.
+                            pins: vec![
+                                IrPin { id: "then".to_string(), name: "Then".to_string(), data_type: IrType::Execution, direction: IrPinDirection::Output },
+                                IrPin { id: "a".to_string(), name: "a".to_string(), data_type: IrType::Integer, direction: IrPinDirection::Output },
+                                IrPin { id: "b".to_string(), name: "b".to_string(), data_type: IrType::Integer, direction: IrPinDirection::Output },
+                            ],
+                            data_inputs: Vec::new(),
                             pin_values: Default::default(), variable_id: None, function_id: None,
                         },
                         crate::visual::compiler::ir::IrOperation {
@@ -2263,11 +2269,23 @@ mod tests {
                             source_node_id: "return".to_string(),
                             opcode: IrOpcode::Return,
                             title: "Return".to_string(),
-                            pins: Vec::new(), data_inputs: Vec::new(),
+                            // Exec In должен предшествовать выходным значениям функции.
+                            pins: vec![
+                                IrPin { id: "in".to_string(), name: "In".to_string(), data_type: IrType::Execution, direction: IrPinDirection::Input },
+                                IrPin { id: "result".to_string(), name: "result".to_string(), data_type: IrType::Integer, direction: IrPinDirection::Input },
+                            ],
+                            data_inputs: Vec::new(),
                             pin_values: Default::default(), variable_id: None, function_id: None,
                         },
                     ],
-                    edges: Vec::new(),
+                    edges: vec![IrEdge {
+                        id: "entry-return".to_string(),
+                        from_node: "entry".to_string(),
+                        from_pin: "then".to_string(),
+                        to_node: "return".to_string(),
+                        to_pin: "in".to_string(),
+                        kind: IrEdgeKind::Execution,
+                    }],
                     expressions: Default::default(),
                     control_flow: IrControlFlowGraph {
                         entry_blocks: vec![entry.clone()],
@@ -2421,9 +2439,10 @@ mod tests {
             opcode: IrOpcode::Entry,
             title: "Entry".into(),
             pins: vec![
+                // Exec-пин идёт первым, за ним — параметры сигнатуры.
+                IrPin { id: "then".into(), name: "Then".into(), data_type: IrType::Execution, direction: IrPinDirection::Output },
                 IrPin { id: "entry_a".into(), name: "a".into(), data_type: IrType::Integer, direction: IrPinDirection::Output },
                 IrPin { id: "entry_b".into(), name: "b".into(), data_type: IrType::Integer, direction: IrPinDirection::Output },
-                IrPin { id: "then".into(), name: "Then".into(), data_type: IrType::Execution, direction: IrPinDirection::Output },
             ],
             data_inputs: Vec::new(),
             pin_values: Default::default(),
@@ -2460,8 +2479,9 @@ mod tests {
             opcode: IrOpcode::Return,
             title: "Return".into(),
             pins: vec![
-                IrPin { id: "return_result".into(), name: "result".into(), data_type: IrType::Integer, direction: IrPinDirection::Input },
+                // Exec-пин Return располагается перед возвращаемыми значениями.
                 IrPin { id: "in".into(), name: "In".into(), data_type: IrType::Execution, direction: IrPinDirection::Input },
+                IrPin { id: "return_result".into(), name: "result".into(), data_type: IrType::Integer, direction: IrPinDirection::Input },
             ],
             data_inputs: vec![
                 IrDataInput {
@@ -3229,9 +3249,10 @@ mod tests {
             opcode: IrOpcode::Entry,
             title: "Entry".into(),
             pins: vec![
+                // Exec-пин идёт первым, за ним — параметры сигнатуры.
+                IrPin { id: "then".into(), name: "Then".into(), data_type: IrType::Execution, direction: IrPinDirection::Output },
                 IrPin { id: "entry_a".into(), name: "a".into(), data_type: IrType::Integer, direction: IrPinDirection::Output },
                 IrPin { id: "entry_b".into(), name: "b".into(), data_type: IrType::Integer, direction: IrPinDirection::Output },
-                IrPin { id: "then".into(), name: "Then".into(), data_type: IrType::Execution, direction: IrPinDirection::Output },
             ],
             data_inputs: Vec::new(),
             pin_values: Default::default(),
@@ -3268,8 +3289,9 @@ mod tests {
             opcode: IrOpcode::Return,
             title: "Return".into(),
             pins: vec![
-                IrPin { id: "return_result".into(), name: "result".into(), data_type: IrType::Integer, direction: IrPinDirection::Input },
+                // Exec-пин Return располагается перед возвращаемыми значениями.
                 IrPin { id: "in".into(), name: "In".into(), data_type: IrType::Execution, direction: IrPinDirection::Input },
+                IrPin { id: "return_result".into(), name: "result".into(), data_type: IrType::Integer, direction: IrPinDirection::Input },
             ],
             data_inputs: vec![
                 IrDataInput {
