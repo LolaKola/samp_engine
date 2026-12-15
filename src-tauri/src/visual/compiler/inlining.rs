@@ -320,12 +320,19 @@ fn build_site_plan(
         });
     }
 
+    let operation_node_ids = callee_graph.operations.iter()
+        .enumerate()
+        .map(|(index, operation)| (
+            operation.source_node_id.as_str(),
+            format!("{namespace}_op_{index}"),
+        ))
+        .collect::<BTreeMap<_, _>>();
     let mut value_mappings = Vec::with_capacity(callee_graph.expressions.expressions.len());
-    for (index, expression) in callee_graph.expressions.expressions.iter().enumerate() {
+    for expression in &callee_graph.expressions.expressions {
         *budget = budget.saturating_sub(1);
         if *budget == 0 { return Err(()); }
-        let cloned_node_id = format!("{namespace}_value_{index}");
-        reserved_node_ids.insert(cloned_node_id.clone());
+        let cloned_node_id = operation_node_ids.get(expression.id.node_id.as_str())
+            .ok_or(())?;
         value_mappings.push(FunctionInliningIdMapping {
             source_id: format!(
                 "{}::{}::{}",
@@ -610,16 +617,22 @@ pub fn materialize_function_inline_clone(
     }
 
     let mut value_id_map = BTreeMap::<IrValueId, IrValueId>::new();
-    let mut value_node_map = BTreeMap::<IrValueId, String>::new();
-    for (index, expression) in function_graph.expressions.expressions.iter().enumerate() {
+    for expression in &function_graph.expressions.expressions {
         if matches!(&expression.kind, IrExpressionKind::EntryParameter { .. }) {
             continue;
         }
-        let clone_node_id = format!("{}_value_{index}", plan.clone_namespace);
-        value_node_map.insert(expression.id.clone(), clone_node_id.clone());
+        // Value ID принадлежит output pin исходной Operation.
+        // Клонированный Expression обязан использовать тот же новый node ID,
+        // что и клонированная Operation, иначе Data Edge будет ссылаться
+        // на несуществующий узел caller graph.
+        let clone_node_id = operation_node_map.get(&expression.id.node_id)
+            .ok_or_else(|| format!(
+                "Expression '{}' не имеет соответствующей cloned Operation",
+                expression.id.node_id
+            ))?;
         value_id_map.insert(expression.id.clone(), IrValueId {
             graph_id: caller_graph.id.clone(),
-            node_id: clone_node_id,
+            node_id: clone_node_id.clone(),
             pin_id: expression.id.pin_id.clone(),
         });
     }
@@ -1905,6 +1918,11 @@ mod tests {
         assert!(cloned.blocks.iter().all(|block| block.id.graph_id == "eventGraph"));
         assert!(cloned.blocks.iter().all(|block| block.operation_id.graph_id == "eventGraph"));
         assert!(cloned.expressions.iter().all(|value| value.id.graph_id == "eventGraph"));
+        assert!(cloned.expressions.iter().all(|expression| {
+            cloned.operations.iter().any(|operation| {
+                operation.source_node_id == expression.id.node_id
+            })
+        }), "Expression Value ID должен принадлежать клонированной Operation");
         assert!(cloned.operations.iter().all(|operation| operation.id.graph_id == "eventGraph"));
         assert!(cloned.edges.iter().all(|edge| edge.id.starts_with("__se_inline_")));
     }
