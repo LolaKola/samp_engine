@@ -830,6 +830,70 @@ impl PawnExpressionEmitter {
                     prelude: std::mem::take(&mut prelude),
                 })
             }
+            IrOpcode::ArrayGet => {
+                if output_type != variable.data_type
+                    || !matches!(
+                        variable.data_type,
+                        IrType::Integer | IrType::Boolean | IrType::Float | IrType::String
+                    )
+                {
+                    return Err(self.operation_diagnostic(
+                        operation,
+                        "VISUAL_BACKEND_ARRAY_GET_TYPE_UNSUPPORTED",
+                        "Array Get пока поддерживает только Integer, Boolean, Float и String с совпадающим Result type",
+                    ));
+                }
+
+                let index = self.resolve_named_input(operation, "Index")?;
+                let mut prelude = index.prelude;
+                let result = self.allocate_temp_name();
+                let declaration = self.temporary_declaration(
+                    operation,
+                    &result,
+                    variable.data_type,
+                )?;
+                let read = layout.emit_get_value(
+                    &variable.name,
+                    &index.value,
+                    &result,
+                )?;
+
+                prelude.push(self.statement(operation, declaration));
+                prelude.push(self.statement(operation, read));
+
+                Ok(PawnExpression {
+                    value: result,
+                    data_type: output_type,
+                    prelude,
+                })
+            }
+            IrOpcode::ArrayRandomIndex => {
+                if output_type != IrType::Integer {
+                    return Err(self.operation_diagnostic(
+                        operation,
+                        "VISUAL_BACKEND_ARRAY_RANDOM_INDEX_OUTPUT_TYPE",
+                        "Array Random Index должен возвращать Integer",
+                    ));
+                }
+
+                let result = self.allocate_temp_name();
+                let declaration = self.temporary_declaration(
+                    operation,
+                    &result,
+                    IrType::Integer,
+                )?;
+                let randomize = layout.emit_random_index(&variable.name, &result)?;
+
+                Ok(PawnExpression {
+                    value: result.clone(),
+                    data_type: IrType::Integer,
+                    prelude: vec![
+                        self.statement(operation, declaration),
+                        self.statement(operation, format!("{} = -1;", result)),
+                        self.statement(operation, randomize),
+                    ],
+                })
+            }
             IrOpcode::ArrayContains => {
                 if output_type != IrType::Boolean {
                     return Err(self.operation_diagnostic(
@@ -877,7 +941,11 @@ impl PawnExpressionEmitter {
         output_type: IrType,
     ) -> Result<PawnExpression, Diagnostic> {
         match opcode {
-            IrOpcode::ArrayLength | IrOpcode::ArrayIsValidIndex | IrOpcode::ArrayContains => {
+            IrOpcode::ArrayLength
+            | IrOpcode::ArrayIsValidIndex
+            | IrOpcode::ArrayContains
+            | IrOpcode::ArrayGet
+            | IrOpcode::ArrayRandomIndex => {
                 self.resolve_array_expression(operation, opcode, output_type)
             }
 

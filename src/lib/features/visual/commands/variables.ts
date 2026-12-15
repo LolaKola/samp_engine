@@ -71,7 +71,11 @@ export function addArrayOperation(
     | 'clear'
     | 'length'
     | 'is_valid_index'
-    | 'contains',
+    | 'contains'
+    | 'get'
+    | 'set'
+    | 'add_unique'
+    | 'random_index',
   x?: number,
   y?: number
 ): string | null {
@@ -94,7 +98,13 @@ export function addArrayOperation(
   // Add и Contains используют scalar/string ABI. Составные значения
   // пока доступны для Length, Is Valid Index, Remove At и Clear.
   if (
-    (operation === 'add' || operation === 'contains') &&
+    (
+      operation === 'add' ||
+      operation === 'contains' ||
+      operation === 'get' ||
+      operation === 'set' ||
+      operation === 'add_unique'
+    ) &&
     !['boolean', 'integer', 'float', 'string'].includes(variable.type)
   ) {
     return null;
@@ -106,7 +116,11 @@ export function addArrayOperation(
     clear: 'array_clear',
     length: 'array_length',
     is_valid_index: 'array_is_valid_index',
-    contains: 'array_contains'
+    contains: 'array_contains',
+    get: 'array_get',
+    set: 'array_set',
+    add_unique: 'array_add_unique',
+    random_index: 'array_random_index'
   } as const;
 
   const titleByOperation = {
@@ -115,14 +129,20 @@ export function addArrayOperation(
     clear: 'Clear',
     length: 'Length',
     is_valid_index: 'Is Valid Index',
-    contains: 'Contains'
+    contains: 'Contains',
+    get: 'Get',
+    set: 'Set',
+    add_unique: 'Add Unique',
+    random_index: 'Random Index'
   } as const;
 
   const kind = kindByOperation[operation];
   const title = titleByOperation[operation];
   const pure = operation === 'length'
     || operation === 'is_valid_index'
-    || operation === 'contains';
+    || operation === 'contains'
+    || operation === 'get'
+    || operation === 'random_index';
 
   const pins = pure
     ? operation === 'length'
@@ -132,16 +152,28 @@ export function addArrayOperation(
             makeDataPin('input', 'integer', 'Index'),
             makeDataPin('output', 'boolean', 'Valid')
           ]
-        : [
-            makeDataPin('input', variable.type, 'Value'),
-            makeDataPin('output', 'boolean', 'Contains')
-          ]
+        : operation === 'contains'
+          ? [
+              makeDataPin('input', variable.type, 'Value'),
+              makeDataPin('output', 'boolean', 'Contains')
+            ]
+          : operation === 'get'
+            ? [
+                makeDataPin('input', 'integer', 'Index'),
+                makeDataPin('output', variable.type, 'Value')
+              ]
+            : [makeDataPin('output', 'integer', 'Index')]
     : [
         makeExecPin('input', 'In'),
-        ...(operation === 'add'
+        ...(operation === 'add' || operation === 'add_unique'
           ? [makeDataPin('input', variable.type, 'Item')]
-          : operation === 'remove_at'
-            ? [makeDataPin('input', 'integer', 'Index')]
+          : operation === 'remove_at' || operation === 'set'
+            ? [
+                makeDataPin('input', 'integer', 'Index'),
+                ...(operation === 'set'
+                  ? [makeDataPin('input', variable.type, 'Value')]
+                  : [])
+              ]
             : []),
         makeExecPin('output', 'Then')
       ];

@@ -624,10 +624,12 @@ fn validate_graph_node_references(
                     return Err(format!("{node_context}.varId не может быть пустым"));
                 }
 
-                if !matches!(kind, "var_get" | "var_set") {
+                if !matches!(kind, "var_get" | "var_set")
+                    && !kind.starts_with("array_")
+                {
                     return Err(format!(
                         "Узел {node_context} содержит varId, \
-                         но не является Get/Set Variable"
+                         но не является Variable или Array Node"
                     ));
                 }
 
@@ -649,7 +651,7 @@ fn validate_graph_node_references(
                 }
             }
 
-            None if matches!(kind, "var_get" | "var_set") => {
+            None if matches!(kind, "var_get" | "var_set") || kind.starts_with("array_") => {
                 return Err(format!(
                     "Узел {node_context} не содержит обязательный varId"
                 ));

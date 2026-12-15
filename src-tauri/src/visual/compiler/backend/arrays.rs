@@ -225,14 +225,16 @@ impl PawnArrayLayout {
         name: &str,
         value_expression: &str,
         loop_variable: &str,
+        found_variable: &str,
     ) -> Result<String, Diagnostic> {
         validate_pawn_identifier(name)?;
         validate_expression(value_expression, "добавляемого значения")?;
         validate_pawn_identifier(loop_variable)?;
-        if loop_variable == name {
+        validate_pawn_identifier(found_variable)?;
+        if loop_variable == name || found_variable == name || loop_variable == found_variable {
             return Err(backend_diagnostic(
-                "VISUAL_BACKEND_ARRAY_LOOP_VARIABLE_COLLISION",
-                "Имя временной переменной не должно совпадать с именем массива",
+                "VISUAL_BACKEND_ARRAY_TEMPORARY_COLLISION",
+                "Имена массива и временных переменных Add Unique должны различаться",
             ));
         }
 
@@ -254,16 +256,12 @@ impl PawnArrayLayout {
 
         let add = self.emit_add_value(name, value_expression)?;
         Ok(format!(
-            "new bool:{}_found = false;\nfor (new {} = 0; {} < {}_count; {}++) {{\n    if ({}) {{\n        {}_found = true;\n        break;\n    }}\n}}\nif (!{}_found) {{\n    {}\n}}",
-            name,
-            loop_variable,
-            loop_variable,
-            name,
-            loop_variable,
-            comparison,
-            name,
-            name,
-            add.replace('\n', "\n    ")
+            "new bool:{found} = false;\nfor (new {index} = 0; {index} < {name}_count; {index}++) {{\n    if ({comparison}) {{\n        {found} = true;\n        break;\n    }}\n}}\nif (!{found}) {{\n    {add}\n}}",
+            found = found_variable,
+            index = loop_variable,
+            name = name,
+            comparison = comparison,
+            add = add.replace('\n', "\n    ")
         ))
     }
 

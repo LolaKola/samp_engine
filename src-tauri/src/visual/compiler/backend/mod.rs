@@ -118,6 +118,32 @@ fn validate_array_operation(
                 "__se_array_contains",
             )?;
         }
+        IrOpcode::ArrayGet => {
+            if !matches!(
+                variable.data_type,
+                IrType::Integer | IrType::Boolean | IrType::Float | IrType::String
+            ) {
+                return Err(backend_diagnostic(
+                    "VISUAL_BACKEND_ARRAY_GET_TYPE_UNSUPPORTED",
+                    "Array Get пока поддерживает только Integer, Boolean, Float и String",
+                ));
+            }
+            layout.emit_get_value(&variable.name, "array_index", "array_result")?;
+        }
+        IrOpcode::ArraySet => {
+            layout.emit_set_value(&variable.name, "array_index", "array_value")?;
+        }
+        IrOpcode::ArrayAddUnique => {
+            layout.emit_add_unique(
+                &variable.name,
+                "array_value",
+                "__se_array_unique_index",
+                "__se_array_unique_found",
+            )?;
+        }
+        IrOpcode::ArrayRandomIndex => {
+            layout.emit_random_index(&variable.name, "array_result")?;
+        }
         _ => {}
     }
 
@@ -199,7 +225,11 @@ pub fn validate_backend_input(
                 | IrOpcode::ArrayClear
                 | IrOpcode::ArrayLength
                 | IrOpcode::ArrayIsValidIndex
-                | IrOpcode::ArrayContains => validate_array_operation(ir, operation).err(),
+                | IrOpcode::ArrayContains
+                | IrOpcode::ArrayGet
+                | IrOpcode::ArraySet
+                | IrOpcode::ArrayAddUnique
+                | IrOpcode::ArrayRandomIndex => validate_array_operation(ir, operation).err(),
 
                 IrOpcode::Delay => Some(backend_diagnostic(
                     "VISUAL_BACKEND_UNSUPPORTED_OPERATION",

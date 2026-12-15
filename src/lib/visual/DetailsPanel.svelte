@@ -296,8 +296,20 @@
           <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'contains')}>
             Contains
           </button>
+          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'get')}>
+            Get
+          </button>
+          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'set')}>
+            Set
+          </button>
+          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'add_unique')}>
+            Add Unique
+          </button>
+          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'random_index')}>
+            Random Index
+          </button>
           {#if !['boolean', 'integer', 'float', 'string'].includes(selectedVar.type)}
-            <div class="hint">Add и Contains поддерживают Boolean, Integer, Float и String. Остальные операции работают с составными типами.</div>
+            <div class="hint">Add, Contains, Get, Set и Add Unique поддерживают Boolean, Integer, Float и String. Length, Is Valid Index, Remove At и Clear работают с составными типами.</div>
           {/if}
         </div>
       {/if}

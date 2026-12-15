@@ -325,7 +325,9 @@ impl PawnControlFlowEmitter {
             | IrOpcode::Return
             | IrOpcode::ArrayLength
             | IrOpcode::ArrayIsValidIndex
-            | IrOpcode::ArrayContains => Ok(()),
+            | IrOpcode::ArrayContains
+            | IrOpcode::ArrayGet
+            | IrOpcode::ArrayRandomIndex => Ok(()),
 
             IrOpcode::Print => {
                 let expression = self.resolve_named_input(operation, "Text")?;
@@ -385,9 +387,11 @@ impl PawnControlFlowEmitter {
 
             IrOpcode::SetVariable => self.emit_set_variable(operation, writer, indent),
 
-            IrOpcode::ArrayAdd | IrOpcode::ArrayRemoveAt | IrOpcode::ArrayClear => {
-                self.emit_array_operation(operation, writer, indent)
-            }
+            IrOpcode::ArrayAdd
+            | IrOpcode::ArrayRemoveAt
+            | IrOpcode::ArrayClear
+            | IrOpcode::ArraySet
+            | IrOpcode::ArrayAddUnique => self.emit_array_operation(operation, writer, indent),
 
             IrOpcode::NativeCall { .. }
             | IrOpcode::FunctionCall { .. }
@@ -415,6 +419,15 @@ impl PawnControlFlowEmitter {
                 format!("Операция {:?} не имеет Execution lowering", opcode),
             )),
         }
+    }
+
+    /// Создаёт уникальное имя временной переменной для Array-кода.
+    fn allocate_array_temporary(
+        &mut self,
+        operation: &IrOperation,
+        suffix: &str,
+    ) -> String {
+        format!("__se_array_{}_{}_{}", suffix, operation.id.ordinal, operation.source_node_id.len())
     }
 
     /// Генерирует bounded Array mutation с сохранением SourceMap.
@@ -467,6 +480,40 @@ impl PawnControlFlowEmitter {
                 layout.emit_remove_at(&variable.name, &value, &temporary)?
             }
             IrOpcode::ArrayClear => layout.emit_clear(&variable.name)?,
+            IrOpcode::ArraySet => {
+                if !matches!(
+                    variable.data_type,
+                    IrType::Integer | IrType::Boolean | IrType::Float | IrType::String
+                ) {
+                    return Err(self.operation_diagnostic(
+                        operation,
+                        "VISUAL_BACKEND_ARRAY_SET_TYPE_UNSUPPORTED",
+                        "Array Set пока поддерживает только Integer, Boolean, Float и String",
+                    ));
+                }
+                let index = self.resolve_named_input(operation, "Index")?;
+                let index_value = self.write_expression_value(writer, operation, &index, indent)?;
+                let item = self.resolve_named_input(operation, "Value")?;
+                let item_value = self.write_expression_value(writer, operation, &item, indent)?;
+                layout.emit_set_value(&variable.name, &index_value, &item_value)?
+            }
+            IrOpcode::ArrayAddUnique => {
+                if !matches!(
+                    variable.data_type,
+                    IrType::Integer | IrType::Boolean | IrType::Float | IrType::String
+                ) {
+                    return Err(self.operation_diagnostic(
+                        operation,
+                        "VISUAL_BACKEND_ARRAY_UNIQUE_TYPE_UNSUPPORTED",
+                        "Array Add Unique пока поддерживает только Integer, Boolean, Float и String",
+                    ));
+                }
+                let item = self.resolve_named_input(operation, "Item")?;
+                let item_value = self.write_expression_value(writer, operation, &item, indent)?;
+                let index = self.allocate_array_temporary(operation, "unique_index");
+                let found = self.allocate_array_temporary(operation, "unique_found");
+                layout.emit_add_unique(&variable.name, &item_value, &index, &found)?
+            }
             _ => {
                 return Err(self.operation_diagnostic(
                     operation,

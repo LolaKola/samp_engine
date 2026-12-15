@@ -458,7 +458,11 @@ export function syncVariableNodesInGraph(
         'array_clear',
         'array_length',
         'array_is_valid_index',
-        'array_contains'
+        'array_contains',
+        'array_get',
+        'array_set',
+        'array_add_unique',
+        'array_random_index'
       ].includes(node.kind)
     ) {
       return node;
@@ -473,17 +477,36 @@ export function syncVariableNodesInGraph(
       node.kind === 'array_remove_at' ||
       node.kind === 'array_clear' ||
       node.kind === 'array_length' ||
-      node.kind === 'array_is_valid_index'
+      node.kind === 'array_is_valid_index' ||
+      node.kind === 'array_random_index'
     ) {
       return { ...node, subtitle: variable.name };
     }
 
-    if (node.kind === 'array_contains') {
-      const pins = node.pins.map((pin) =>
-        pin.direction === 'input' && pin.name === 'Value'
-          ? { ...pin, type: dataType }
-          : pin
-      );
+    if (
+      node.kind === 'array_contains' ||
+      node.kind === 'array_get' ||
+      node.kind === 'array_set' ||
+      node.kind === 'array_add_unique'
+    ) {
+      const pins = node.pins.map((pin) => {
+        if (
+          pin.direction === 'input' &&
+          (pin.name === 'Value' || pin.name === 'Item')
+        ) {
+          return { ...pin, type: dataType };
+        }
+
+        if (
+          node.kind === 'array_get' &&
+          pin.direction === 'output' &&
+          pin.name === 'Value'
+        ) {
+          return { ...pin, type: dataType };
+        }
+
+        return pin;
+      });
 
       return { ...node, subtitle: variable.name, pins };
     }

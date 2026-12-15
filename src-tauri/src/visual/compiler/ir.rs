@@ -139,6 +139,14 @@ pub enum IrOpcode {
     ArrayIsValidIndex,
     /// Ищет scalar/string значение в логической части массива.
     ArrayContains,
+    /// Читает scalar/string элемент по логическому индексу.
+    ArrayGet,
+    /// Записывает scalar/string элемент по логическому индексу.
+    ArraySet,
+    /// Добавляет scalar/string значение, только если его ещё нет.
+    ArrayAddUnique,
+    /// Возвращает случайный логический индекс или -1 для пустого массива.
+    ArrayRandomIndex,
 
     Arithmetic(ArithmeticOperation),
     Compare(ComparisonOperation),
@@ -213,6 +221,10 @@ impl IrOpcode {
             "array_length" => Self::ArrayLength,
             "array_is_valid_index" => Self::ArrayIsValidIndex,
             "array_contains" => Self::ArrayContains,
+            "array_get" => Self::ArrayGet,
+            "array_set" => Self::ArraySet,
+            "array_add_unique" => Self::ArrayAddUnique,
+            "array_random_index" => Self::ArrayRandomIndex,
 
             // -----------------------------------------------------------------
             // INTEGER / FLOAT ARITHMETIC
