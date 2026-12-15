@@ -9,7 +9,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
-use super::ir::{IrExpressionKind, IrGraphKind, IrOpcode, VisualIr};
+use super::ir::{
+    IrDataInputSource, IrExpressionKind, IrGraphKind, IrOpcode, IrTerminator, IrType, VisualIr,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -34,6 +36,18 @@ pub struct CrossGraphFunctionDecision {
     pub function_id: String,
     pub action: String,
     pub reason: String,
+}
+
+/// Доказанный константный scalar return функции.
+/// Summary создаётся только для pure-функций с линейным CFG и одним
+/// одинаковым literal Return; неоднозначные функции намеренно пропускаются.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrossGraphConstantReturnSummary {
+    pub function_id: String,
+    pub data_type: String,
+    pub value: String,
+    pub return_count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -71,6 +85,15 @@ pub struct CrossGraphOptimizationReport {
     /// Сбор call graph остановлен по общему бюджету сканирования IR.
     #[serde(default)]
     pub call_collection_budget_exhausted: bool,
+    /// Межпроцедурные summaries доказанных константных Return.
+    #[serde(default)]
+    pub constant_return_summaries: Vec<CrossGraphConstantReturnSummary>,
+    /// Количество проверенных блоков/операций при анализе Return.
+    #[serde(default)]
+    pub return_analysis_work_items: usize,
+    /// Анализ Return остановлен по общему бюджету.
+    #[serde(default)]
+    pub return_analysis_budget_exhausted: bool,
 }
 
 /// Жёсткие лимиты межграфового анализа.
@@ -396,6 +419,147 @@ fn collect_side_effect_summaries(
     effectful
 }
 
+/// Преобразует тип IR в стабильное имя для сериализуемого summary.
+fn ir_type_name(data_type: IrType) -> &'static str {
+    match data_type {
+        IrType::Execution => "execution",
+        IrType::Boolean => "boolean",
+        IrType::Integer => "integer",
+        IrType::Float => "float",
+        IrType::String => "string",
+        IrType::Vector3 => "vector3",
+        IrType::Vector2 => "vector2",
+    }
+}
+
+/// Ищет константный Return только в доказуемо простом случае.
+///
+/// Допускается линейная цепочка Jump -> Return. Любая ветка, цикл,
+/// Dispatch, ref/out ABI, не-literal значение или дополнительный выход
+/// отменяет summary. Это первый безопасный слой interprocedural analysis:
+/// он ничего не переписывает и не меняет Pawn semantics.
+fn collect_constant_return_summaries(
+    ir: &VisualIr,
+    side_effects: &BTreeSet<String>,
+    max_work_items: usize,
+) -> (Vec<CrossGraphConstantReturnSummary>, usize, bool) {
+    let functions = ir.functions.iter().map(|function| (function.id.as_str(), function)).collect::<BTreeMap<_, _>>();
+    let mut summaries = Vec::new();
+    let mut work_items = 0usize;
+
+    for graph in &ir.graphs {
+        let IrGraphKind::Function { function_id } = &graph.kind else {
+            continue;
+        };
+        let Some(function) = functions.get(function_id.as_str()).copied() else {
+            continue;
+        };
+        if !function.pure || function.outputs.len() != 1 || side_effects.contains(function_id) {
+            continue;
+        }
+        let Some(entry) = graph.control_flow.entry_blocks.first() else {
+            continue;
+        };
+        if graph.control_flow.entry_blocks.len() != 1 {
+            continue;
+        }
+
+        let blocks = graph.control_flow.blocks.iter()
+            .map(|block| (block.id.node_id.as_str(), block))
+            .collect::<BTreeMap<_, _>>();
+        let operations = graph.operations.iter()
+            .map(|operation| (operation.source_node_id.as_str(), operation))
+            .collect::<BTreeMap<_, _>>();
+
+        let mut current = entry.node_id.as_str();
+        let mut visited = BTreeSet::new();
+        let mut return_value: Option<String> = None;
+        let mut valid = true;
+
+        loop {
+            work_items = work_items.saturating_add(1);
+            if work_items > max_work_items {
+                return (Vec::new(), work_items, true);
+            }
+            if !visited.insert(current.to_string()) {
+                valid = false;
+                break;
+            }
+            let Some(block) = blocks.get(current).copied() else {
+                valid = false;
+                break;
+            };
+            let Some(operation) = operations.get(current).copied() else {
+                valid = false;
+                break;
+            };
+
+            match &block.terminator {
+                IrTerminator::Jump { target } => {
+                    if target.block_id.graph_id != graph.id {
+                        valid = false;
+                        break;
+                    }
+                    current = target.block_id.node_id.as_str();
+                }
+                IrTerminator::Return => {
+                    if !matches!(operation.opcode, IrOpcode::Return) {
+                        valid = false;
+                        break;
+                    }
+                    let output = &function.outputs[0];
+                    let Some(input_pin) = operation.pins.iter().find(|pin| {
+                        pin.direction == super::ir::IrPinDirection::Input
+                            && pin.data_type == output.data_type
+                            && pin.name.eq_ignore_ascii_case(&output.name)
+                    }) else {
+                        valid = false;
+                        break;
+                    };
+                    let Some(input) = operation.data_inputs.iter()
+                        .find(|input| input.target_pin_id == input_pin.id) else {
+                        valid = false;
+                        break;
+                    };
+                    if input.data_type != output.data_type {
+                        valid = false;
+                        break;
+                    }
+                    let IrDataInputSource::Literal { value } = &input.source else {
+                        valid = false;
+                        break;
+                    };
+                    return_value = Some(value.clone());
+                    break;
+                }
+                // Пока не доказываем эквивалентность значений между ветками.
+                IrTerminator::Branch { .. }
+                | IrTerminator::Sequence { .. }
+                | IrTerminator::Exit
+                | IrTerminator::Dispatch { .. } => {
+                    valid = false;
+                    break;
+                }
+            }
+        }
+
+        if !valid || visited.len() != graph.control_flow.blocks.len() {
+            continue;
+        }
+        if let Some(value) = return_value {
+            summaries.push(CrossGraphConstantReturnSummary {
+                function_id: function_id.clone(),
+                data_type: ir_type_name(function.outputs[0].data_type).to_string(),
+                value,
+                return_count: 1,
+            });
+        }
+    }
+
+    summaries.sort_by(|left, right| left.function_id.cmp(&right.function_id));
+    (summaries, work_items, false)
+}
+
 /// Использует безопасные лимиты по умолчанию для межграфового анализа.
 pub fn run_cross_graph_optimization(ir: &mut VisualIr) -> CrossGraphOptimizationReport {
     run_cross_graph_optimization_with_config(ir, CrossGraphOptimizationConfig::default())
@@ -475,6 +639,16 @@ pub fn run_cross_graph_optimization_with_config(
             (components, side_effects, violations)
         };
 
+    let (constant_return_summaries, return_analysis_work_items, return_analysis_budget_exhausted) =
+        if analysis_budget_exhausted {
+            (Vec::new(), 0, false)
+        } else {
+            collect_constant_return_summaries(
+                ir,
+                &side_effects,
+                config.max_work_items.saturating_sub(analysis_work_items),
+            )
+        };
     let recursive_components = components.iter().filter(|component| component.recursive).count();
     let mut decisions = Vec::new();
     for function in &ir.functions {
@@ -521,6 +695,9 @@ pub fn run_cross_graph_optimization_with_config(
         analysis_budget_exhausted,
         conservative_fallback,
         call_collection_budget_exhausted,
+        constant_return_summaries,
+        return_analysis_work_items,
+        return_analysis_budget_exhausted,
     }
 }
 
@@ -592,6 +769,107 @@ mod tests {
             functions,
             graphs,
         }
+    }
+
+    #[test]
+    fn summarizes_literal_return_for_pure_linear_function() {
+        use crate::visual::compiler::ir::{
+            IrDataInput, IrDataInputSource, IrPinDirection, IrType, IrBlockId,
+            IrBasicBlock, IrBlockTarget,
+        };
+
+        let mut pure_function = function("constant", true);
+        pure_function.outputs.push(IrPin {
+            id: "return_value".to_string(),
+            name: "Value".to_string(),
+            data_type: IrType::Integer,
+            direction: IrPinDirection::Output,
+        });
+        let mut entry = operation("function:constant", "entry", IrOpcode::Entry);
+        let mut ret = operation("function:constant", "return", IrOpcode::Return);
+        ret.pins.push(IrPin {
+            id: "return_value".to_string(),
+            name: "Value".to_string(),
+            data_type: IrType::Integer,
+            direction: IrPinDirection::Input,
+        });
+        ret.data_inputs.push(IrDataInput {
+            target_pin_id: "return_value".to_string(),
+            data_type: IrType::Integer,
+            source: IrDataInputSource::Literal { value: "42".to_string() },
+        });
+        entry.id.graph_id = "function:constant".to_string();
+        let entry_id = IrBlockId { graph_id: "function:constant".to_string(), node_id: "entry".to_string() };
+        let return_id = IrBlockId { graph_id: "function:constant".to_string(), node_id: "return".to_string() };
+        let mut function_graph = graph(
+            "function:constant",
+            IrGraphKind::Function { function_id: "constant".to_string() },
+            vec![entry, ret],
+        );
+        function_graph.control_flow.entry_blocks.push(entry_id.clone());
+        function_graph.control_flow.blocks = vec![
+            IrBasicBlock {
+                id: entry_id,
+                operation_id: function_graph.operations[0].id.clone(),
+                terminator: IrTerminator::Jump {
+                    target: IrBlockTarget { block_id: return_id.clone(), source_pin_id: "then".to_string() },
+                },
+            },
+            IrBasicBlock {
+                id: return_id,
+                operation_id: function_graph.operations[1].id.clone(),
+                terminator: IrTerminator::Return,
+            },
+        ];
+        let ir = project(vec![pure_function], vec![function_graph]);
+        let (summaries, work_items, exhausted) =
+            collect_constant_return_summaries(&ir, &BTreeSet::new(), 10);
+
+        assert!(!exhausted);
+        assert_eq!(work_items, 2);
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].function_id, "constant");
+        assert_eq!(summaries[0].data_type, "integer");
+        assert_eq!(summaries[0].value, "42");
+    }
+
+    #[test]
+    fn refuses_constant_return_summary_for_effectful_function() {
+        use crate::visual::compiler::ir::IrType;
+
+        let mut pure_function = function("effectful", true);
+        pure_function.outputs.push(IrPin {
+            id: "return_value".to_string(),
+            name: "Value".to_string(),
+            data_type: IrType::Integer,
+            direction: super::super::ir::IrPinDirection::Output,
+        });
+        let ir = project(
+            vec![pure_function],
+            vec![graph(
+                "function:effectful",
+                IrGraphKind::Function { function_id: "effectful".to_string() },
+                vec![operation("function:effectful", "native", IrOpcode::Print)],
+            )],
+        );
+        let mut effects = BTreeSet::new();
+        effects.insert("effectful".to_string());
+        let (summaries, _, exhausted) =
+            collect_constant_return_summaries(&ir, &effects, 10);
+
+        assert!(!exhausted);
+        assert!(summaries.is_empty());
+    }
+
+    #[test]
+    fn return_analysis_stops_at_its_work_budget() {
+        let ir = project(Vec::new(), vec![]);
+        let (summaries, work_items, exhausted) =
+            collect_constant_return_summaries(&ir, &BTreeSet::new(), 0);
+
+        assert!(!exhausted);
+        assert_eq!(work_items, 0);
+        assert!(summaries.is_empty());
     }
 
     #[test]
