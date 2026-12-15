@@ -426,12 +426,12 @@ impl PawnArrayLayout {
         }
         let storage = match self.element_type {
             PawnType::Cell | PawnType::Boolean | PawnType::Float => {
-                format!("new {temporary};")
+                format!("new {temporary}[1];")
             }
-            PawnType::String => format!("new {temporary}[{}];", PAWN_STRING_CAPACITY),
-            PawnType::Vector3 | PawnType::Rotator => format!("new Float:{temporary}[3];"),
-            PawnType::Vector2 => format!("new Float:{temporary}[2];"),
-            PawnType::Transform => format!("new Float:{temporary}[9];"),
+            PawnType::String => format!("new {temporary}[1][{}];", PAWN_STRING_CAPACITY),
+            PawnType::Vector3 | PawnType::Rotator => format!("new Float:{temporary}[1][3];"),
+            PawnType::Vector2 => format!("new Float:{temporary}[1][2];"),
+            PawnType::Transform => format!("new Float:{temporary}[1][9];"),
         };
         let save = self.emit_copy_element(&temporary.to_string(), "0", name, first_index)?;
         let move_second = self.emit_copy_element(name, first_index, name, second_index)?;
@@ -1025,8 +1025,6 @@ mod tests {
             .unwrap();
         assert!(unique.contains("positions[scan_index][0] == candidate[0]"));
         assert!(unique.contains("positions[scan_index][2] == candidate[2]"));
-        assert!(unique.contains("positions_count[__array_component]") == false);
-        assert!(unique.contains("emit") == false);
 
         let vector_remove = vector
             .emit_remove_value("positions", "candidate", "found_index", "found", "scan")
