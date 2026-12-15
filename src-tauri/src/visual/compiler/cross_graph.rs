@@ -834,6 +834,96 @@ mod tests {
     }
 
     #[test]
+    fn summarizes_direct_entry_parameter_return_for_pure_function() {
+        use crate::visual::compiler::ir::{
+            IrBasicBlock, IrBlockId, IrBlockTarget, IrDataInputSource, IrPinDirection, IrType,
+        };
+
+        let mut identity = function("identity", true);
+        identity.inputs.push(IrPin {
+            id: "input_value".to_string(),
+            name: "Value".to_string(),
+            data_type: IrType::Integer,
+            direction: IrPinDirection::Input,
+        });
+        identity.outputs.push(IrPin {
+            id: "return_value".to_string(),
+            name: "Result".to_string(),
+            data_type: IrType::Integer,
+            direction: IrPinDirection::Output,
+        });
+
+        let mut entry = operation("function:identity", "entry", IrOpcode::Entry);
+        entry.pins.push(IrPin {
+            id: "entry_value".to_string(),
+            name: "Value".to_string(),
+            data_type: IrType::Integer,
+            direction: IrPinDirection::Output,
+        });
+        let mut ret = operation("function:identity", "return", IrOpcode::Return);
+        ret.pins.push(IrPin {
+            id: "return_value".to_string(),
+            name: "Result".to_string(),
+            data_type: IrType::Integer,
+            direction: IrPinDirection::Input,
+        });
+        ret.data_inputs.push(IrDataInput {
+            target_pin_id: "return_value".to_string(),
+            data_type: IrType::Integer,
+            source: IrDataInputSource::Connection {
+                source_node_id: "entry".to_string(),
+                source_pin_id: "entry_value".to_string(),
+            },
+        });
+
+        let entry_id = IrBlockId {
+            graph_id: "function:identity".to_string(),
+            node_id: "entry".to_string(),
+        };
+        let return_id = IrBlockId {
+            graph_id: "function:identity".to_string(),
+            node_id: "return".to_string(),
+        };
+        let mut function_graph = graph(
+            "function:identity",
+            IrGraphKind::Function {
+                function_id: "identity".to_string(),
+            },
+            vec![entry, ret],
+        );
+        function_graph.control_flow.entry_blocks.push(entry_id.clone());
+        function_graph.control_flow.blocks = vec![
+            IrBasicBlock {
+                id: entry_id,
+                operation_id: function_graph.operations[0].id.clone(),
+                terminator: IrTerminator::Jump {
+                    target: IrBlockTarget {
+                        block_id: return_id.clone(),
+                        source_pin_id: "then".to_string(),
+                    },
+                },
+            },
+            IrBasicBlock {
+                id: return_id,
+                operation_id: function_graph.operations[1].id.clone(),
+                terminator: IrTerminator::Return,
+            },
+        ];
+
+        let ir = project(vec![identity], vec![function_graph]);
+        let (summaries, work_items, exhausted) =
+            collect_parameter_return_summaries(&ir, &BTreeSet::new(), 10);
+
+        assert!(!exhausted);
+        assert_eq!(work_items, 2);
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].function_id, "identity");
+        assert_eq!(summaries[0].parameter_name, "Value");
+        assert_eq!(summaries[0].data_type, "integer");
+        assert_eq!(summaries[0].return_count, 1);
+    }
+
+    #[test]
     fn refuses_constant_return_summary_for_effectful_function() {
         use crate::visual::compiler::ir::IrType;
 
