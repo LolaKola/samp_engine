@@ -638,8 +638,8 @@ mod tests {
         let copy = vector
             .emit_set_from_array("positions", "target", "source", "source_index")
             .unwrap();
-        assert!(copy.contains("target < positions_count"));
-        assert!(copy.contains("source_index < source_count"));
+        assert!(copy.contains("(target) < positions_count"));
+        assert!(copy.contains("(source_index) < source_count"));
         assert!(copy.contains("positions[target][__array_component]"));
     }
 

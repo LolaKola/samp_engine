@@ -210,7 +210,7 @@ fn validate_visual_graph_variable(
 
     if !matches!(
         variable_type,
-        "exec" | "boolean" | "integer" | "float" | "string" | "vector" | "vector2d"
+        "exec" | "boolean" | "integer" | "float" | "string" | "vector" | "vector2d" | "rotator" | "transform"
     ) {
         return Err(format!("Неизвестный тип переменной: {context}"));
     }
@@ -3813,6 +3813,44 @@ mod visual_graph_io_tests {
     #[test]
     fn accepts_supported_visual_graph_version() {
         assert!(validate_visual_graph_content(&valid_visual_graph()).is_ok());
+    }
+
+    #[test]
+    fn accepts_bounded_arrays_for_all_supported_element_types() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).expect("валидный тестовый проект");
+
+        value["globals"] = serde_json::json!([
+            { "id": "var_boolean", "name": "flags", "type": "boolean", "scope": "global", "arrayCapacity": 8 },
+            { "id": "var_integer", "name": "scores", "type": "integer", "scope": "global", "arrayCapacity": 16 },
+            { "id": "var_float", "name": "weights", "type": "float", "scope": "global", "arrayCapacity": 16 },
+            { "id": "var_string", "name": "names", "type": "string", "scope": "global", "arrayCapacity": 8 },
+            { "id": "var_vector", "name": "positions", "type": "vector", "scope": "global", "arrayCapacity": 8 },
+            { "id": "var_vector2d", "name": "points", "type": "vector2d", "scope": "global", "arrayCapacity": 8 },
+            { "id": "var_rotator", "name": "rotations", "type": "rotator", "scope": "global", "arrayCapacity": 8 },
+            { "id": "var_transform", "name": "transforms", "type": "transform", "scope": "global", "arrayCapacity": 8 }
+        ]);
+
+        assert!(
+            validate_visual_graph_content(&value.to_string()).is_ok(),
+            "Все типы, поддерживаемые PawnArrayLayout, должны проходить валидацию"
+        );
+    }
+
+    #[test]
+    fn rejects_execution_arrays_and_invalid_array_capacity() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).expect("валидный тестовый проект");
+
+        value["globals"] = serde_json::json!([
+            { "id": "var_exec", "name": "invalid_array", "type": "exec", "scope": "global", "arrayCapacity": 8 }
+        ]);
+        assert!(validate_visual_graph_content(&value.to_string()).is_err());
+
+        value["globals"] = serde_json::json!([
+            { "id": "var_zero", "name": "invalid_array", "type": "integer", "scope": "global", "arrayCapacity": 0 }
+        ]);
+        assert!(validate_visual_graph_content(&value.to_string()).is_err());
     }
 
     #[test]
