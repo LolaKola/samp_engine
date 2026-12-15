@@ -2841,11 +2841,13 @@ mod tests {
                 },
                 title: "Add".into(),
                 pins: vec![
+                    // Порядок обязан соответствовать Function ABI: Exec In,
+                    // параметры, Exec Then, затем возвращаемые значения.
+                    IrPin { id: "in".into(), name: "In".into(), data_type: IrType::Execution, direction: IrPinDirection::Input },
                     IrPin { id: "call_a".into(), name: "a".into(), data_type: IrType::Integer, direction: IrPinDirection::Input },
                     IrPin { id: "call_b".into(), name: "b".into(), data_type: IrType::Integer, direction: IrPinDirection::Input },
-                    IrPin { id: "call_result".into(), name: "result".into(), data_type: IrType::Integer, direction: IrPinDirection::Output },
-                    IrPin { id: "in".into(), name: "In".into(), data_type: IrType::Execution, direction: IrPinDirection::Input },
                     IrPin { id: "then".into(), name: "Then".into(), data_type: IrType::Execution, direction: IrPinDirection::Output },
+                    IrPin { id: "call_result".into(), name: "result".into(), data_type: IrType::Integer, direction: IrPinDirection::Output },
                 ],
                 data_inputs: vec![
                     IrDataInput { target_pin_id: "call_a".into(), data_type: IrType::Integer, source: IrDataInputSource::Literal { value: (10 + index).to_string() } },
