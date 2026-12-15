@@ -37,7 +37,7 @@ pub(super) fn emit_struct_declaration(structure: &IrStruct) -> Result<String, Di
     }
 
     lines.push("}".to_string());
-    Ok(lines.join("\\n"))
+    Ok(lines.join("\n"))
 }
 
 #[cfg(test)]
@@ -66,7 +66,7 @@ mod tests {
         assert!(generated.contains("    Float:PlayerState_Position[3],"));
         assert!(generated.contains("    Float:PlayerState_Rotation[3],"));
         assert!(generated.contains("    Float:PlayerState_Transform[9],"));
-        assert!(generated.contains("    PlayerState_Name[144]\\n}"));
+        assert!(generated.contains("    PlayerState_Name[144]\n}"));
     }
 
     #[test]

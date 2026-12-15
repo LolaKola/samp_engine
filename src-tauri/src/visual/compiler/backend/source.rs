@@ -708,12 +708,12 @@ mod tests {
             .expect("Pawn Backend должен генерировать Struct ABI");
 
         let expected_layout = concat!(
-            "enum E_PlayerState\\n",
-            "{\\n",
-            "    PlayerState_Health,\\n",
-            "    Float:PlayerState_Position[3],\\n",
-            "    Float:PlayerState_Rotation[3],\\n",
-            "    PlayerState_Name[144]\\n",
+            "enum E_PlayerState\n",
+            "{\n",
+            "    PlayerState_Health,\n",
+            "    Float:PlayerState_Position[3],\n",
+            "    Float:PlayerState_Rotation[3],\n",
+            "    PlayerState_Name[144]\n",
             "}"
         );
         assert!(generated.code.contains(expected_layout));
