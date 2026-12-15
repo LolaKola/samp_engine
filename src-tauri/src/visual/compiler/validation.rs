@@ -1465,6 +1465,14 @@ pub fn validate_visual_ir(ir: &VisualIr, source_map: &SourceMap) -> Result<(), S
             return fail_project("Blueprint Struct содержит пустой ID или имя");
         }
 
+        // Пустой enum не даёт полезного Pawn ABI и ломает адресацию полей.
+        if structure.fields.is_empty() {
+            return fail_project(format!(
+                "Blueprint Struct {} должен содержать хотя бы одно поле",
+                structure.name
+            ));
+        }
+
         if !struct_ids.insert(structure.id.clone()) {
             return fail_project(format!(
                 "повторяющийся Blueprint Struct ID {}",

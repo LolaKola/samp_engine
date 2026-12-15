@@ -1,3 +1,4 @@
+mod arrays;
 mod control_flow;
 mod events;
 mod expressions;
@@ -7,6 +8,7 @@ mod structs;
 mod types;
 mod writer;
 
+pub use arrays::{PawnArrayLayout, PAWN_ARRAY_MAX_CAPACITY};
 pub use control_flow::PawnControlFlowEmitter;
 pub use events::PawnEventCallbackEmitter;
 
