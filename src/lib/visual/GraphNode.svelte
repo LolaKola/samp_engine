@@ -969,7 +969,7 @@
 
     box-sizing: border-box;
 
-    border-radius: 50%;
+    border-radius: 2px;
 
     background: var(--pc);
 
@@ -1007,6 +1007,14 @@
     box-shadow:
       0 0 0 1px var(--pc),
       0 0 8px color-mix(in srgb, var(--pc) 32%, transparent);
+  }
+
+  .pin:not(.exec) {
+    border-radius: 2px;
+    box-shadow:
+      0 0 0 1px var(--pc),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.12),
+      0 0 7px color-mix(in srgb, var(--pc) 18%, transparent);
   }
 
   .pin.exec {

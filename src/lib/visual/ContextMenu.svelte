@@ -15,10 +15,13 @@
     addVariableSet,
     addFunctionCall,
     addNativeCall,
+    currentView,
     getInsertableNodeKinds,
     insertNodeIntoConnection,
     project
   } from './store';
+
+  import { addArrayOperation } from '$lib/features/visual/commands/variables';
 
   import type {
     PawnWorkspaceIncludeSymbol,PawnWorkspaceIncludeSymbolsPage
@@ -268,7 +271,8 @@
     'samp.inc': Box,
     'Samp Engine': Cpu,
     Variables: Variable,
-    Functions: FunctionSquare
+    Functions: FunctionSquare,
+    Array: Box
   };
 
   /**
@@ -747,6 +751,46 @@
     })
   );
 
+  // Array Variables показываются отдельно от scalar Variables.
+  // Local arrays доступны только внутри соответствующей Function Graph.
+  const filteredArrays = $derived.by(() => {
+    const localVariables = $project.functions
+      .filter((fn) => fn.id === $currentView)
+      .flatMap((fn) => fn.localVariables);
+
+    return [...$project.globals, ...localVariables].filter((variable) => {
+      if (!variable.arrayCapacity || variable.arrayCapacity < 1) {
+        return false;
+      }
+
+      if (!q) {
+        return true;
+      }
+
+      return `${variable.name} ${variable.type} array`
+        .toLowerCase()
+        .includes(q);
+    });
+  });
+
+  const arrayOperations = [
+    { id: 'add', title: 'Add', group: 'Mutation' },
+    { id: 'remove_at', title: 'Remove At', group: 'Mutation' },
+    { id: 'clear', title: 'Clear', group: 'Mutation' },
+    { id: 'set', title: 'Set', group: 'Mutation' },
+    { id: 'add_unique', title: 'Add Unique', group: 'Mutation' },
+    { id: 'get', title: 'Get', group: 'Access' },
+    { id: 'length', title: 'Length', group: 'Access' },
+    { id: 'is_valid_index', title: 'Is Valid Index', group: 'Access' },
+    { id: 'contains', title: 'Contains', group: 'Search' },
+    { id: 'random_index', title: 'Random Index', group: 'Search' }
+  ] as const;
+
+  function placeArray(variableId: string, operation: typeof arrayOperations[number]['id']): void {
+    addArrayOperation(variableId, operation, worldX, worldY);
+    onClose();
+  }
+
   const filteredFns = $derived(
     $project.functions.filter((fn) =>
       !q || fn.name.toLowerCase().includes(q)
@@ -1015,6 +1059,51 @@
     </section>
   {/if}
 
+  <!-- Array operations: доступны из стандартного контекстного меню графа. -->
+  <button
+    class="cat"
+    onclick={() => toggle('cat:Array')}
+    style="--cc: #b58ad9"
+  >
+    {#if isOpen('cat:Array')}
+      <ChevronDown size={13} strokeWidth={2} />
+    {:else}
+      <ChevronRight size={13} strokeWidth={2} />
+    {/if}
+    <span class="cat-icon"><Box size={13} strokeWidth={2} /></span>
+    <span>Array</span>
+    <span class="count">{filteredArrays.length}</span>
+  </button>
+
+  {#if isOpen('cat:Array')}
+    {#if filteredArrays.length === 0}
+      <div class="empty">
+        {q ? 'Массивы по запросу не найдены.' : 'Создайте Blueprint Variable с Capacity больше нуля.'}
+      </div>
+    {:else}
+      {#each filteredArrays as array (array.id)}
+        <div class="array-variable-heading">
+          <span class="array-variable-name">{array.name}</span>
+          <span class="type-tag">{array.type}[{array.arrayCapacity}]</span>
+        </div>
+
+        {#each arrayOperations as operation (operation.id)}
+          <button
+            type="button"
+            class="item array-operation"
+            style="--ic: #b58ad9"
+            onclick={() => placeArray(array.id, operation.id)}
+            title={`Создать Array ${operation.title} для ${array.name}`}
+          >
+            <span class="ibar"></span>
+            <span>{operation.title}</span>
+            <span class="array-operation-group">{operation.group}</span>
+          </button>
+        {/each}
+      {/each}
+    {/if}
+  {/if}
+
   <button class="cat" onclick={() => toggle('cat:Variables')} style="--cc: {CATEGORY_COLORS.Variables}">
     {#if isOpen('cat:Variables')}
       <ChevronDown size={13} strokeWidth={2} />
@@ -1078,6 +1167,33 @@
     --ctx-dim: #647187;
     --ctx-accent: #f08a4b;
     --ctx-blue: #79aaff;
+  }
+
+  .array-variable-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 27px;
+    padding: 5px 8px 2px 12px;
+    margin-top: 3px;
+    border-top: 1px solid rgba(181, 138, 217, 0.16);
+  }
+
+  .array-variable-name {
+    min-width: 0;
+    overflow: hidden;
+    color: #e3d3f2;
+    font-size: 10px;
+    font-weight: 750;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .array-operation-group {
+    margin-left: auto;
+    color: #77869b;
+    font-size: 9px;
   }
 
   .menu {
