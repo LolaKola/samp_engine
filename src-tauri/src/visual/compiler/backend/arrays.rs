@@ -582,7 +582,7 @@ mod tests {
     fn emits_bounded_add_unique_and_remove_operations() {
         let layout = PawnArrayLayout::new(IrType::Integer, 16).unwrap();
         let add_unique = layout.emit_add_unique("values", "candidate", "array_index", "array_found").unwrap();
-        assert!(add_unique.contains("values_found"));
+        assert!(add_unique.contains("new bool:array_found = false;"));
         assert!(add_unique.contains("values[array_index] == (candidate)"));
         assert!(add_unique.contains("values_count < 16"));
 
