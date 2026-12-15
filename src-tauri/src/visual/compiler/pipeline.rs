@@ -597,7 +597,7 @@ fn push_optimization_diagnostic(
     node_id: Option<&str>,
 ) -> Result<(), String> {
     if *emitted >= MAX_OPTIMIZATION_DIAGNOSTICS {
-        *suppressed = suppressed.saturating_add(1);
+        *suppressed = (*suppressed).saturating_add(1);
         return Ok(());
     }
 
@@ -617,7 +617,7 @@ fn push_optimization_diagnostic(
     }
 
     diagnostics.push(diagnostic);
-    *emitted = emitted.saturating_add(1);
+    *emitted = (*emitted).saturating_add(1);
     Ok(())
 }
 
@@ -1573,4 +1573,3 @@ mod optimization_diagnostic_tests {
         assert!(truncated.message.contains("44"));
     }
 }
-
