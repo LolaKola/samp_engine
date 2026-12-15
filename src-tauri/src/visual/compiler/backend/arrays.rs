@@ -355,6 +355,282 @@ impl PawnArrayLayout {
         ))
     }
 
+    /// Вставляет значение в логическую позицию, сдвигая хвост вправо.
+    /// При заполненной ёмкости операция безопасно ничего не меняет.
+    pub fn emit_insert_value(
+        self,
+        name: &str,
+        index_expression: &str,
+        value_expression: &str,
+        loop_variable: &str,
+    ) -> Result<String, Diagnostic> {
+        validate_pawn_identifier(name)?;
+        validate_expression(index_expression, "индекса вставки")?;
+        validate_expression(value_expression, "вставляемого значения")?;
+        validate_pawn_identifier(loop_variable)?;
+        if loop_variable == name {
+            return Err(backend_diagnostic(
+                "VISUAL_BACKEND_ARRAY_TEMPORARY_COLLISION",
+                "Временный индекс Insert не должен совпадать с именем массива",
+            ));
+        }
+        let write = match self.element_type {
+            PawnType::Cell | PawnType::Boolean | PawnType::Float => {
+                format!("{}[{}] = {};", name, index_expression, value_expression)
+            }
+            PawnType::String => format!(
+                "format({}[{}], {}, \"%s\", {});",
+                name, index_expression, PAWN_STRING_CAPACITY, value_expression
+            ),
+            PawnType::Vector3 | PawnType::Vector2 | PawnType::Rotator | PawnType::Transform => {
+                return Err(backend_diagnostic(
+                    "VISUAL_BACKEND_ARRAY_COMPOSITE_INSERT_REQUIRES_SOURCE",
+                    "Для Insert составного элемента требуется отдельный aggregate source",
+                ));
+            }
+        };
+        let shift = self.emit_copy_element(
+            name,
+            loop_variable,
+            name,
+            &format!("{} - 1", loop_variable),
+        )?;
+        Ok(format!(
+            "if (({index}) >= 0 && ({index}) <= {name}_count && {name}_count < {capacity}) {{\n    for (new {loop_var} = {name}_count; {loop_var} > ({index}); {loop_var}--) {{\n        {shift}\n    }}\n    {write}\n    {name}_count++;\n}}",
+            index = index_expression,
+            name = name,
+            capacity = self.capacity,
+            loop_var = loop_variable,
+            shift = shift,
+            write = write
+        ))
+    }
+
+    /// Меняет местами два существующих элемента с полной поддержкой ABI типа.
+    pub fn emit_swap(
+        self,
+        name: &str,
+        first_index: &str,
+        second_index: &str,
+        temporary: &str,
+    ) -> Result<String, Diagnostic> {
+        validate_pawn_identifier(name)?;
+        validate_expression(first_index, "первого индекса Swap")?;
+        validate_expression(second_index, "второго индекса Swap")?;
+        validate_pawn_identifier(temporary)?;
+        if temporary == name {
+            return Err(backend_diagnostic(
+                "VISUAL_BACKEND_ARRAY_TEMPORARY_COLLISION",
+                "Временный массив Swap не должен совпадать с исходным массивом",
+            ));
+        }
+        let storage = match self.element_type {
+            PawnType::Cell | PawnType::Boolean | PawnType::Float => {
+                format!("new {temporary};")
+            }
+            PawnType::String => format!("new {temporary}[{}];", PAWN_STRING_CAPACITY),
+            PawnType::Vector3 | PawnType::Rotator => format!("new Float:{temporary}[3];"),
+            PawnType::Vector2 => format!("new Float:{temporary}[2];"),
+            PawnType::Transform => format!("new Float:{temporary}[9];"),
+        };
+        let save = self.emit_copy_element(&temporary.to_string(), "0", name, first_index)?;
+        let move_second = self.emit_copy_element(name, first_index, name, second_index)?;
+        let restore = self.emit_copy_element(name, second_index, &temporary.to_string(), "0")?;
+        let (save, restore) = match self.element_type {
+            PawnType::Cell | PawnType::Boolean | PawnType::Float => (
+                format!("{}[0] = {}[{}];", temporary, name, first_index),
+                format!("{}[{}] = {}[0];", name, second_index, temporary),
+            ),
+            _ => (save, restore),
+        };
+        Ok(format!(
+            "{storage}\nif (({a}) >= 0 && ({a}) < {name}_count && ({b}) >= 0 && ({b}) < {name}_count && ({a}) != ({b})) {{\n    {save}\n    {move_second}\n    {restore}\n}}",
+            storage = storage,
+            a = first_index,
+            b = second_index,
+            name = name,
+            save = save,
+            move_second = move_second,
+            restore = restore
+        ))
+    }
+
+    /// Разворачивает логическую часть массива на месте.
+    pub fn emit_reverse(
+        self,
+        name: &str,
+        left_index: &str,
+        right_index: &str,
+        temporary: &str,
+    ) -> Result<String, Diagnostic> {
+        validate_pawn_identifier(name)?;
+        validate_pawn_identifier(left_index)?;
+        validate_pawn_identifier(right_index)?;
+        validate_pawn_identifier(temporary)?;
+        if [left_index, right_index, temporary].contains(&name) {
+            return Err(backend_diagnostic(
+                "VISUAL_BACKEND_ARRAY_TEMPORARY_COLLISION",
+                "Временные переменные Reverse не должны совпадать с именем массива",
+            ));
+        }
+        let swap = self.emit_swap(name, left_index, right_index, temporary)?;
+        // Внутренний Swap уже содержит проверку обоих индексов и корректно
+        // копирует scalar, String и составные элементы.
+        Ok(format!(
+            "for (new {left} = 0, {right} = {name}_count - 1; {left} < {right}; {left}++, {right}--) {{\n    {swap}\n}}",
+            left = left_index,
+            right = right_index,
+            name = name,
+            swap = swap.replace('\n', "\n    ")
+        ))
+    }
+
+    /// Удаляет первое совпадение; сравнение агрегатов выполняется по всем cells.
+    pub fn emit_remove_value(
+        self,
+        name: &str,
+        value_expression: &str,
+        index_variable: &str,
+        found_variable: &str,
+        shift_variable: &str,
+    ) -> Result<String, Diagnostic> {
+        validate_pawn_identifier(name)?;
+        validate_expression(value_expression, "значения Remove Item")?;
+        for identifier in [index_variable, found_variable, shift_variable] {
+            validate_pawn_identifier(identifier)?;
+        }
+        if [index_variable, found_variable, shift_variable].contains(&name)
+            || index_variable == found_variable
+            || index_variable == shift_variable
+            || found_variable == shift_variable
+        {
+            return Err(backend_diagnostic(
+                "VISUAL_BACKEND_ARRAY_TEMPORARY_COLLISION",
+                "Временные имена Remove Item должны быть уникальными",
+            ));
+        }
+        let comparison = self.element_comparison(name, index_variable, value_expression)?;
+        let shift = self.emit_copy_element(
+            name,
+            shift_variable,
+            name,
+            &format!("{} + 1", shift_variable),
+        )?;
+        Ok(format!(
+            "new bool:{found} = false;\nnew {index} = -1;\nfor (new {scan} = 0; {scan} < {name}_count; {scan}++) {{\n    if ({comparison}) {{\n        {found} = true;\n        {index} = {scan};\n        break;\n    }}\n}}\nif ({found}) {{\n    for (new {shift_var} = {index}; {shift_var} < {name}_count - 1; {shift_var}++) {{\n        {shift}\n    }}\n    {name}_count--;\n}}",
+            found = found_variable,
+            index = index_variable,
+            scan = shift_variable,
+            name = name,
+            comparison = comparison,
+            shift_var = index_variable,
+            shift = shift
+        ))
+    }
+
+    /// Перемешивает элементы алгоритмом Fisher–Yates без выхода за границы.
+    pub fn emit_shuffle(
+        self,
+        name: &str,
+        index_variable: &str,
+        swap_variable: &str,
+        temporary: &str,
+    ) -> Result<String, Diagnostic> {
+        validate_pawn_identifier(name)?;
+        for identifier in [index_variable, swap_variable, temporary] {
+            validate_pawn_identifier(identifier)?;
+        }
+        if [index_variable, swap_variable, temporary].contains(&name)
+            || index_variable == swap_variable
+            || index_variable == temporary
+            || swap_variable == temporary
+        {
+            return Err(backend_diagnostic(
+                "VISUAL_BACKEND_ARRAY_TEMPORARY_COLLISION",
+                "Временные имена Shuffle должны быть уникальными",
+            ));
+        }
+        let swap = self.emit_swap(name, index_variable, swap_variable, temporary)?;
+        Ok(format!(
+            "for (new {index} = {name}_count - 1; {index} > 0; {index}--) {{\n    new {other} = random({index} + 1);\n    {swap}\n}}",
+            index = index_variable,
+            name = name,
+            other = swap_variable,
+            swap = swap.replace('\n', "\n    ")
+        ))
+    }
+
+    /// Строит сравнение элемента массива с выражением нужного ABI.
+    fn element_comparison(
+        self,
+        name: &str,
+        index_expression: &str,
+        value_expression: &str,
+    ) -> Result<String, Diagnostic> {
+        validate_pawn_identifier(name)?;
+        validate_expression(index_expression, "индекса сравнения")?;
+        validate_expression(value_expression, "сравниваемого значения")?;
+        match self.element_type {
+            PawnType::Cell | PawnType::Boolean | PawnType::Float => {
+                Ok(format!("{}[{}] == ({})", name, index_expression, value_expression))
+            }
+            PawnType::String => Ok(format!(
+                "strcmp({}[{}], {}, true) == 0",
+                name, index_expression, value_expression
+            )),
+            PawnType::Vector3 | PawnType::Rotator | PawnType::Vector2 | PawnType::Transform => {
+                let count = self.component_count().ok_or_else(|| {
+                    backend_diagnostic(
+                        "VISUAL_BACKEND_ARRAY_COMPOSITE_COMPARE_TYPE",
+                        "Не удалось определить число компонентов агрегата",
+                    )
+                })?;
+                let comparisons = (0..count)
+                    .map(|component| format!(
+                        "{}[{}][{}] == {}[{}]",
+                        name, index_expression, component, value_expression, component
+                    ))
+                    .collect::<Vec<_>>();
+                Ok(format!("({})", comparisons.join(" && ")))
+            }
+        }
+    }
+
+    /// Составной Add Unique с точным покомпонентным сравнением и копированием.
+    pub fn emit_add_unique_value(
+        self,
+        name: &str,
+        value_expression: &str,
+        loop_variable: &str,
+        found_variable: &str,
+    ) -> Result<String, Diagnostic> {
+        validate_pawn_identifier(name)?;
+        validate_expression(value_expression, "значения Add Unique")?;
+        validate_pawn_identifier(loop_variable)?;
+        validate_pawn_identifier(found_variable)?;
+        if [loop_variable, found_variable].contains(&name) || loop_variable == found_variable {
+            return Err(backend_diagnostic(
+                "VISUAL_BACKEND_ARRAY_TEMPORARY_COLLISION",
+                "Временные имена Add Unique должны быть уникальными",
+            ));
+        }
+        let comparison = self.element_comparison(name, loop_variable, value_expression)?;
+        let append = match self.element_type {
+            PawnType::Vector3 | PawnType::Vector2 | PawnType::Rotator | PawnType::Transform => {
+                self.emit_add_from_value(name, value_expression)?
+            }
+            _ => self.emit_add_value(name, value_expression)?,
+        };
+        Ok(format!(
+            "new bool:{found} = false;\nfor (new {index} = 0; {index} < {name}_count; {index}++) {{\n    if ({comparison}) {{\n        {found} = true;\n        break;\n    }}\n}}\nif (!{found}) {{\n    {append}\n}}",
+            found = found_variable,
+            index = loop_variable,
+            name = name,
+            comparison = comparison,
+            append = append.replace('\n', "\n    ")
+        ))
+    }
+
     /// Возвращает выражение фактической длины массива.
     pub fn emit_length_expression(self, name: &str) -> Result<String, Diagnostic> {
         validate_pawn_identifier(name)?;
@@ -714,6 +990,57 @@ mod tests {
         assert!(copy.contains("(target) < positions_count"));
         assert!(copy.contains("(source_index) < source_count"));
         assert!(copy.contains("positions[target][__array_component]"));
+    }
+
+    #[test]
+    fn emits_insert_swap_reverse_remove_and_shuffle_for_supported_layouts() {
+        let scalar = PawnArrayLayout::new(IrType::Integer, 16).unwrap();
+        let insert = scalar.emit_insert_value("items", "at", "candidate", "shift").unwrap();
+        assert!(insert.contains("(at) <= items_count"));
+        assert!(insert.contains("items_count < 16"));
+        assert!(insert.contains("items[at] = candidate;"));
+
+        let swap = scalar.emit_swap("items", "left", "right", "swap_tmp").unwrap();
+        assert!(swap.contains("items[left] = items[right];"));
+        assert!(swap.contains("items[right] = swap_tmp[0];"));
+
+        let reverse = scalar.emit_reverse("items", "left", "right", "swap_tmp").unwrap();
+        assert!(reverse.contains("left < right"));
+        assert!(reverse.contains("items_count - 1"));
+
+        let remove = scalar
+            .emit_remove_value("items", "candidate", "found_index", "found", "scan")
+            .unwrap();
+        assert!(remove.contains("items[scan] == (candidate)"));
+        assert!(remove.contains("items_count--;"));
+
+        let shuffle = scalar
+            .emit_shuffle("items", "shuffle_index", "other_index", "swap_tmp")
+            .unwrap();
+        assert!(shuffle.contains("random(shuffle_index + 1)"));
+
+        let vector = PawnArrayLayout::new(IrType::Vector3, 16).unwrap();
+        let unique = vector
+            .emit_add_unique_value("positions", "candidate", "scan_index", "already_exists")
+            .unwrap();
+        assert!(unique.contains("positions[scan_index][0] == candidate[0]"));
+        assert!(unique.contains("positions[scan_index][2] == candidate[2]"));
+        assert!(unique.contains("positions_count[__array_component]") == false);
+        assert!(unique.contains("emit") == false);
+
+        let vector_remove = vector
+            .emit_remove_value("positions", "candidate", "found_index", "found", "scan")
+            .unwrap();
+        assert!(vector_remove.contains("positions[scan][1] == candidate[1]"));
+    }
+
+    #[test]
+    fn rejects_array_algorithm_temporary_collisions() {
+        let layout = PawnArrayLayout::new(IrType::Integer, 8).unwrap();
+        assert!(layout.emit_insert_value("items", "index", "value", "items").is_err());
+        assert!(layout.emit_swap("items", "left", "right", "items").is_err());
+        assert!(layout.emit_remove_value("items", "value", "same", "same", "shift").is_err());
+        assert!(layout.emit_shuffle("items", "index", "index", "temporary").is_err());
     }
 
     #[test]
