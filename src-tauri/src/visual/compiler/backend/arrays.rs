@@ -512,12 +512,12 @@ impl PawnArrayLayout {
         let comparison = self.element_comparison(name, index_variable, value_expression)?;
         let shift = self.emit_copy_element(
             name,
-            shift_variable,
+            index_variable,
             name,
-            &format!("{} + 1", shift_variable),
+            &format!("{} + 1", index_variable),
         )?;
         Ok(format!(
-            "new bool:{found} = false;\nnew {index} = -1;\nfor (new {scan} = 0; {scan} < {name}_count; {scan}++) {{\n    if ({comparison}) {{\n        {found} = true;\n        {index} = {scan};\n        break;\n    }}\n}}\nif ({found}) {{\n    for (new {shift_var} = {index}; {shift_var} < {name}_count - 1; {shift_var}++) {{\n        {shift}\n    }}\n    {name}_count--;\n}}",
+            "new bool:{found} = false;\nnew {index} = -1;\nfor (new {scan} = 0; {scan} < {name}_count; {scan}++) {{\n    if ({comparison}) {{\n        {found} = true;\n        {index} = {scan};\n        break;\n    }}\n}}\nif ({found}) {{\n    for ({shift_var} = {index}; {shift_var} < {name}_count - 1; {shift_var}++) {{\n        {shift}\n    }}\n    {name}_count--;\n}}",
             found = found_variable,
             index = index_variable,
             scan = shift_variable,
