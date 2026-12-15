@@ -581,7 +581,7 @@ mod tests {
     #[test]
     fn emits_bounded_add_unique_and_remove_operations() {
         let layout = PawnArrayLayout::new(IrType::Integer, 16).unwrap();
-        let add_unique = layout.emit_add_unique("values", "candidate", "array_index").unwrap();
+        let add_unique = layout.emit_add_unique("values", "candidate", "array_index", "array_found").unwrap();
         assert!(add_unique.contains("values_found"));
         assert!(add_unique.contains("values[array_index] == (candidate)"));
         assert!(add_unique.contains("values_count < 16"));
@@ -652,7 +652,7 @@ mod tests {
     #[test]
     fn rejects_unique_for_composite_types_and_invalid_expressions() {
         let vector = PawnArrayLayout::new(IrType::Vector3, 16).unwrap();
-        assert!(vector.emit_add_unique("values", "candidate", "index").is_err());
+        assert!(vector.emit_add_unique("values", "candidate", "index", "found").is_err());
         assert!(vector.emit_add_value("values", "candidate").is_err());
 
         let scalar = PawnArrayLayout::new(IrType::Integer, 16).unwrap();

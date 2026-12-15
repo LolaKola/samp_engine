@@ -821,6 +821,13 @@ impl PawnExpressionEmitter {
                 }
 
                 let index = self.resolve_named_input(operation, "Index")?;
+                if index.data_type != IrType::Integer {
+                    return Err(self.operation_diagnostic(
+                        operation,
+                        "VISUAL_BACKEND_ARRAY_INDEX_INPUT_TYPE",
+                        "Array Is Valid Index ожидает Integer Index",
+                    ));
+                }
                 let mut prelude = index.prelude;
                 let value = layout.emit_is_valid_index(&variable.name, &index.value)?;
 
@@ -845,6 +852,13 @@ impl PawnExpressionEmitter {
                 }
 
                 let index = self.resolve_named_input(operation, "Index")?;
+                if index.data_type != IrType::Integer {
+                    return Err(self.operation_diagnostic(
+                        operation,
+                        "VISUAL_BACKEND_ARRAY_GET_INDEX_TYPE",
+                        "Array Get Index должен иметь тип Integer",
+                    ));
+                }
                 let mut prelude = index.prelude;
                 let result = self.allocate_temp_name();
                 let declaration = self.temporary_declaration(
@@ -905,8 +919,8 @@ impl PawnExpressionEmitter {
 
                 let item = self.resolve_named_input(operation, "Value")?;
                 let mut prelude = item.prelude;
-                let result = format!("__se_array_contains_{}", operation.id.ordinal);
-                let index = format!("__se_array_search_{}", operation.id.ordinal);
+                let result = self.allocate_temp_name();
+                let index = self.allocate_temp_name();
                 let code = layout.emit_contains(
                     &variable.name,
                     &item.value,
@@ -1953,7 +1967,7 @@ impl PawnExpressionEmitter {
     }
 
     /// Создаёт уникальное имя временной переменной.
-    fn allocate_temp_name(&mut self) -> String {
+    pub(super) fn allocate_temp_name(&mut self) -> String {
         loop {
             let name = format!("_visual_tmp_{}", self.next_temp);
 

@@ -424,10 +424,10 @@ impl PawnControlFlowEmitter {
     /// Создаёт уникальное имя временной переменной для Array-кода.
     fn allocate_array_temporary(
         &mut self,
-        operation: &IrOperation,
-        suffix: &str,
+        _operation: &IrOperation,
+        _suffix: &str,
     ) -> String {
-        format!("__se_array_{}_{}_{}", suffix, operation.id.ordinal, operation.source_node_id.len())
+        self.expressions.allocate_temp_name()
     }
 
     /// Генерирует bounded Array mutation с сохранением SourceMap.
@@ -475,8 +475,15 @@ impl PawnControlFlowEmitter {
             }
             IrOpcode::ArrayRemoveAt => {
                 let index = self.resolve_named_input(operation, "Index")?;
+                if index.data_type != IrType::Integer {
+                    return Err(self.operation_diagnostic(
+                        operation,
+                        "VISUAL_BACKEND_ARRAY_REMOVE_INDEX_TYPE",
+                        "Array Remove At Index должен иметь тип Integer",
+                    ));
+                }
                 let value = self.write_expression_value(writer, operation, &index, indent)?;
-                let temporary = format!("__se_array_shift_{}", operation.id.ordinal);
+                let temporary = self.allocate_array_temporary(operation, "shift");
                 layout.emit_remove_at(&variable.name, &value, &temporary)?
             }
             IrOpcode::ArrayClear => layout.emit_clear(&variable.name)?,
@@ -492,8 +499,22 @@ impl PawnControlFlowEmitter {
                     ));
                 }
                 let index = self.resolve_named_input(operation, "Index")?;
+                if index.data_type != IrType::Integer {
+                    return Err(self.operation_diagnostic(
+                        operation,
+                        "VISUAL_BACKEND_ARRAY_SET_INDEX_TYPE",
+                        "Array Set Index должен иметь тип Integer",
+                    ));
+                }
                 let index_value = self.write_expression_value(writer, operation, &index, indent)?;
                 let item = self.resolve_named_input(operation, "Value")?;
+                if item.data_type != variable.data_type {
+                    return Err(self.operation_diagnostic(
+                        operation,
+                        "VISUAL_BACKEND_ARRAY_SET_VALUE_TYPE",
+                        "Тип Value должен совпадать с типом элемента массива",
+                    ));
+                }
                 let item_value = self.write_expression_value(writer, operation, &item, indent)?;
                 layout.emit_set_value(&variable.name, &index_value, &item_value)?
             }
@@ -509,6 +530,13 @@ impl PawnControlFlowEmitter {
                     ));
                 }
                 let item = self.resolve_named_input(operation, "Item")?;
+                if item.data_type != variable.data_type {
+                    return Err(self.operation_diagnostic(
+                        operation,
+                        "VISUAL_BACKEND_ARRAY_UNIQUE_VALUE_TYPE",
+                        "Тип Item должен совпадать с типом элемента массива",
+                    ));
+                }
                 let item_value = self.write_expression_value(writer, operation, &item, indent)?;
                 let index = self.allocate_array_temporary(operation, "unique_index");
                 let found = self.allocate_array_temporary(operation, "unique_found");

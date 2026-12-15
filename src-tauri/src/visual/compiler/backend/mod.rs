@@ -131,9 +131,27 @@ fn validate_array_operation(
             layout.emit_get_value(&variable.name, "array_index", "array_result")?;
         }
         IrOpcode::ArraySet => {
+            if !matches!(
+                variable.data_type,
+                IrType::Integer | IrType::Boolean | IrType::Float | IrType::String
+            ) {
+                return Err(backend_diagnostic(
+                    "VISUAL_BACKEND_ARRAY_SET_TYPE_UNSUPPORTED",
+                    "Array Set пока поддерживает только Integer, Boolean, Float и String",
+                ));
+            }
             layout.emit_set_value(&variable.name, "array_index", "array_value")?;
         }
         IrOpcode::ArrayAddUnique => {
+            if !matches!(
+                variable.data_type,
+                IrType::Integer | IrType::Boolean | IrType::Float | IrType::String
+            ) {
+                return Err(backend_diagnostic(
+                    "VISUAL_BACKEND_ARRAY_UNIQUE_TYPE_UNSUPPORTED",
+                    "Array Add Unique пока поддерживает только Integer, Boolean, Float и String",
+                ));
+            }
             layout.emit_add_unique(
                 &variable.name,
                 "array_value",
