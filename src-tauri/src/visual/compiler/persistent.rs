@@ -553,16 +553,10 @@ fn same_file_identity(
             && path_metadata.ino() == opened_metadata.ino()
     }
 
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        path_metadata.volume_serial_number().is_some()
-            && path_metadata.volume_serial_number() == opened_metadata.volume_serial_number()
-            && path_metadata.file_index().is_some()
-            && path_metadata.file_index() == opened_metadata.file_index()
-    }
-
-    #[cfg(not(any(unix, windows)))]
+    // В stable Rust для Windows volume_serial_number/file_index пока недоступны.
+    // Сверяем размер и время модификации, а целостность содержимого дополнительно
+    // подтверждается checksum envelope и проверкой unit_id/fingerprint вызывающим кодом.
+    #[cfg(not(unix))]
     {
         path_metadata.len() == opened_metadata.len()
             && path_metadata.modified().ok() == opened_metadata.modified().ok()
