@@ -47,8 +47,8 @@ struct FunctionReturnCfg<'a> {
 
 /// Собирает все Return на достижимых путях и доказывает отсутствие циклов.
 ///
-/// Data-only blocks с Exit остаются допустимыми, но не входят в executable CFG.
-/// Любой executable block обязан быть достижим из Entry и завершать путь Return.
+/// Data-only операции также могут иметь обычный Jump-блок.
+/// Каждый BasicBlock должен быть достижим из Entry, а каждый путь — завершаться Return.
 fn collect_acyclic_function_return_cfg<'a>(
     graph: &'a IrGraph,
     work_items: &mut usize,
@@ -81,17 +81,6 @@ fn collect_acyclic_function_return_cfg<'a>(
         return Ok(None);
     };
     if !matches!(&entry_operation.opcode, IrOpcode::Entry) {
-        return Ok(None);
-    }
-
-    let execution_nodes = graph.operations.iter()
-        .filter(|operation| operation.pins.iter().any(|pin| {
-            pin.data_type == IrType::Execution
-        }))
-        .map(|operation| operation.source_node_id.clone())
-        .collect::<BTreeSet<_>>();
-
-    if !execution_nodes.contains(&entry_id.node_id) {
         return Ok(None);
     }
 
@@ -148,13 +137,12 @@ fn collect_acyclic_function_return_cfg<'a>(
 
         let successors = match &block.terminator {
             IrTerminator::Jump { target } => {
-                if !execution_nodes.contains(&node_id)
-                    || matches!(
+                if matches!(
                         &operation.opcode,
                         IrOpcode::Branch | IrOpcode::Sequence | IrOpcode::Return
                     )
                     || target.block_id.graph_id != graph.id
-                    || !execution_nodes.contains(&target.block_id.node_id)
+                    || !blocks.contains_key(target.block_id.node_id.as_str())
                 {
                     return Ok(None);
                 }
@@ -165,18 +153,35 @@ fn collect_acyclic_function_return_cfg<'a>(
                 else_target,
                 ..
             } => {
-                if !execution_nodes.contains(&node_id)
-                    || !matches!(&operation.opcode, IrOpcode::Branch)
+                let exec_inputs = operation.pins.iter().filter(|pin| {
+                    pin.direction == IrPinDirection::Input && pin.data_type == IrType::Execution
+                }).count();
+                let exec_outputs = operation.pins.iter().filter(|pin| {
+                    pin.direction == IrPinDirection::Output && pin.data_type == IrType::Execution
+                }).count();
+                if !matches!(&operation.opcode, IrOpcode::Branch)
+                    || exec_inputs != 1
+                    || exec_outputs != 2
                 {
                     return Ok(None);
                 }
                 let (Some(then_target), Some(else_target)) = (then_target, else_target) else {
                     return Ok(None);
                 };
+                if then_target.source_pin_id == else_target.source_pin_id {
+                    return Ok(None);
+                }
+                let has_exec_output = |pin_id: &str| operation.pins.iter().any(|pin| {
+                    pin.id == pin_id
+                        && pin.direction == IrPinDirection::Output
+                        && pin.data_type == IrType::Execution
+                });
                 if then_target.block_id.graph_id != graph.id
                     || else_target.block_id.graph_id != graph.id
-                    || !execution_nodes.contains(&then_target.block_id.node_id)
-                    || !execution_nodes.contains(&else_target.block_id.node_id)
+                    || !blocks.contains_key(then_target.block_id.node_id.as_str())
+                    || !blocks.contains_key(else_target.block_id.node_id.as_str())
+                    || !has_exec_output(&then_target.source_pin_id)
+                    || !has_exec_output(&else_target.source_pin_id)
                 {
                     return Ok(None);
                 }
@@ -186,27 +191,45 @@ fn collect_acyclic_function_return_cfg<'a>(
                 ]
             }
             IrTerminator::Sequence { targets } => {
-                if !execution_nodes.contains(&node_id)
-                    || !matches!(&operation.opcode, IrOpcode::Sequence)
+                let exec_inputs = operation.pins.iter().filter(|pin| {
+                    pin.direction == IrPinDirection::Input && pin.data_type == IrType::Execution
+                }).count();
+                let exec_outputs = operation.pins.iter().filter(|pin| {
+                    pin.direction == IrPinDirection::Output && pin.data_type == IrType::Execution
+                }).count();
+                if !matches!(&operation.opcode, IrOpcode::Sequence)
+                    || exec_inputs != 1
+                    || exec_outputs < 2
                     || targets.len() < 2
+                    || targets.len() > exec_outputs
                 {
                     return Ok(None);
                 }
+                let mut previous_pin_index = None;
                 let mut successors = Vec::with_capacity(targets.len());
                 for target in targets {
                     if target.block_id.graph_id != graph.id
-                        || !execution_nodes.contains(&target.block_id.node_id)
+                        || !blocks.contains_key(target.block_id.node_id.as_str())
                     {
                         return Ok(None);
                     }
+                    let Some(pin_index) = operation.pins.iter().position(|pin| {
+                        pin.id == target.source_pin_id
+                            && pin.direction == IrPinDirection::Output
+                            && pin.data_type == IrType::Execution
+                    }) else {
+                        return Ok(None);
+                    };
+                    if previous_pin_index.is_some_and(|previous| pin_index <= previous) {
+                        return Ok(None);
+                    }
+                    previous_pin_index = Some(pin_index);
                     successors.push(target.block_id.node_id.clone());
                 }
                 successors
             }
             IrTerminator::Return => {
-                if !execution_nodes.contains(&node_id)
-                    || !matches!(&operation.opcode, IrOpcode::Return)
-                {
+                if !matches!(&operation.opcode, IrOpcode::Return) {
                     return Ok(None);
                 }
                 returns.push(operation);
@@ -222,7 +245,7 @@ fn collect_acyclic_function_return_cfg<'a>(
         }
     }
 
-    if states.len() != execution_nodes.len() || returns.is_empty() {
+    if states.len() != blocks.len() || returns.is_empty() {
         return Ok(None);
     }
 
@@ -723,12 +746,11 @@ fn ir_type_name(data_type: IrType) -> &'static str {
     }
 }
 
-/// Ищет константный Return только в доказуемо простом случае.
+/// Ищет общий literal Return во всех путях ациклического Pure CFG.
 ///
-/// Допускается линейная цепочка Jump -> Return. Любая ветка, цикл,
-/// Dispatch, ref/out ABI, не-literal значение или дополнительный выход
-/// отменяет summary. Это первый безопасный слой interprocedural analysis:
-/// он ничего не переписывает и не меняет Pawn semantics.
+/// Branch/Sequence допускаются только при совпадении результата всех
+/// достижимых Return. Циклы, Dispatch, ref/out ABI, неизвестные значения
+/// или побочные эффекты исключают summary без изменения исходного IR.
 fn collect_constant_return_summaries(
     ir: &VisualIr,
     side_effects: &BTreeSet<String>,
@@ -2703,10 +2725,10 @@ mod tests {
         };
 
         let graph_id = graph.id.clone();
-        let entry = graph.operations.iter()
-            .find(|operation| matches!(&operation.opcode, IrOpcode::Entry))
-            .cloned()
-            .expect("Entry operation");
+        let add_node_id = graph.operations.iter()
+            .find(|operation| matches!(&operation.opcode, IrOpcode::Arithmetic(_)))
+            .map(|operation| operation.source_node_id.clone())
+            .expect("Arithmetic operation");
         let return_index = graph.operations.iter()
             .position(|operation| matches!(&operation.opcode, IrOpcode::Return))
             .expect("Return operation");
@@ -2748,10 +2770,6 @@ mod tests {
             source: IrDataInputSource::Literal { value: "true".into() },
         }];
 
-        let entry_id = IrBlockId {
-            graph_id: graph_id.clone(),
-            node_id: entry.source_node_id.clone(),
-        };
         let branch_id = IrBlockId {
             graph_id: graph_id.clone(),
             node_id: branch.source_node_id.clone(),
@@ -2765,14 +2783,14 @@ mod tests {
             node_id: alternate_return_id.to_string(),
         };
 
-        let Some(entry_block) = graph.control_flow.blocks.iter_mut()
-            .find(|block| block.id == entry_id) else {
-            panic!("Entry BasicBlock");
+        let Some(add_block) = graph.control_flow.blocks.iter_mut()
+            .find(|block| block.id.node_id == add_node_id) else {
+            panic!("Arithmetic BasicBlock");
         };
-        entry_block.terminator = IrTerminator::Jump {
+        add_block.terminator = IrTerminator::Jump {
             target: IrBlockTarget {
                 block_id: branch_id.clone(),
-                source_pin_id: "then".into(),
+                source_pin_id: "exec_branch".into(),
             },
         };
 
@@ -2802,9 +2820,9 @@ mod tests {
 
         graph.edges.extend([
             IrEdge {
-                id: "sum-entry-branch".into(),
-                from_node: entry.source_node_id.clone(),
-                from_pin: "then".into(),
+                id: "sum-add-branch".into(),
+                from_node: add_node_id,
+                from_pin: "exec_branch".into(),
                 to_node: branch.source_node_id.clone(),
                 to_pin: "in".into(),
                 kind: IrEdgeKind::Execution,
