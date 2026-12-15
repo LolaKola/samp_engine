@@ -760,8 +760,22 @@ mod tests {
         let lowered = super::super::lowering::lower_visual_project_json(FIXTURE)
             .expect("Fixture должен проходить lowering");
         let mut optimized_ir = lowered.ir.clone();
+        let cross_graph_report =
+            super::super::cross_graph::run_cross_graph_optimization(&mut optimized_ir);
         let mut optimization_report =
             super::super::optimization::run_optimization_passes(&mut optimized_ir);
+        optimization_report.cross_graph = cross_graph_report.clone();
+        optimization_report.passes.insert(
+            0,
+            super::super::optimization::OptimizationPassReport {
+                name: "cross-graph-call-graph".to_string(),
+                graphs_processed: lowered.ir.graphs.len(),
+                iterations: cross_graph_report.functions_analyzed,
+                optimized_items: cross_graph_report.reachable_functions,
+                removed_items: cross_graph_report.eliminated_functions,
+                preserved_items: cross_graph_report.side_effecting_functions,
+            },
+        );
         optimization_report.decisions =
             super::collect_optimization_decisions(&lowered.ir, &optimized_ir);
         let retained_ids = optimized_ir.graphs.iter()

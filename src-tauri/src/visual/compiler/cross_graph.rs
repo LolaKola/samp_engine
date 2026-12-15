@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
-use super::ir::{IrGraphKind, IrOpcode, VisualIr};
+use super::ir::{IrExpressionKind, IrGraphKind, IrOpcode, VisualIr};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -47,6 +47,9 @@ pub struct CrossGraphOptimizationReport {
     pub side_effecting_functions: usize,
     #[serde(default)]
     pub side_effecting_function_ids: Vec<String>,
+    /// Pure-функции, фактически содержащие прямые или транзитивные side effects.
+    #[serde(default)]
+    pub declared_pure_violations: Vec<String>,
     #[serde(default)]
     pub edges: Vec<CrossGraphCallEdge>,
     #[serde(default)]
@@ -94,7 +97,32 @@ fn collect_calls(ir: &VisualIr) -> Vec<ResolvedCall> {
         };
 
         for operation in &graph.operations {
-            let IrOpcode::FunctionCall { function_id, symbol } = &operation.opcode else {
+            if let IrOpcode::FunctionCall { function_id, symbol } = &operation.opcode {
+                let resolved = resolve_function_id(
+                    function_id.as_deref(),
+                    symbol,
+                    &functions,
+                    &names,
+                );
+                calls.push(ResolvedCall {
+                    caller: caller.clone(),
+                    display_callee: resolved.clone().unwrap_or_else(|| symbol.clone()),
+                    callee: resolved,
+                    graph_id: graph.id.clone(),
+                    node_id: operation.source_node_id.clone(),
+                });
+            }
+        }
+
+        // FunctionCall может одновременно присутствовать как Operation и как
+        // Data Expression (например, функция возвращает значение в Data Pin).
+        // Обязательно анализируем Expression IR, иначе такой вызов потеряется
+        // из call graph и функция может быть ошибочно удалена.
+        for expression in &graph.expressions.expressions {
+            let IrExpressionKind::Operation {
+                opcode: IrOpcode::FunctionCall { function_id, symbol },
+                ..
+            } = &expression.kind else {
                 continue;
             };
             let resolved = resolve_function_id(
@@ -108,7 +136,7 @@ fn collect_calls(ir: &VisualIr) -> Vec<ResolvedCall> {
                 display_callee: resolved.clone().unwrap_or_else(|| symbol.clone()),
                 callee: resolved,
                 graph_id: graph.id.clone(),
-                node_id: operation.source_node_id.clone(),
+                node_id: expression.id.node_id.clone(),
             });
         }
     }
@@ -118,6 +146,12 @@ fn collect_calls(ir: &VisualIr) -> Vec<ResolvedCall> {
             .cmp(&right.graph_id)
             .then_with(|| left.node_id.cmp(&right.node_id))
             .then_with(|| left.display_callee.cmp(&right.display_callee))
+    });
+    calls.dedup_by(|left, right| {
+        left.caller == right.caller
+            && left.callee == right.callee
+            && left.graph_id == right.graph_id
+            && left.node_id == right.node_id
     });
     calls
 }
@@ -254,55 +288,61 @@ fn collect_side_effect_summaries(
     ir: &VisualIr,
     calls: &[ResolvedCall],
 ) -> BTreeSet<String> {
-    let mut summaries = ir
-        .functions
-        .iter()
-        .map(|function| (function.id.clone(), false))
-        .collect::<BTreeMap<_, _>>();
+    // Строим reverse call graph: когда callee имеет side effect,
+    // этот факт распространяется к каждому caller ровно один раз.
+    let mut callers_by_callee = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut effectful = BTreeSet::<String>::new();
 
     for graph in &ir.graphs {
         let IrGraphKind::Function { function_id } = &graph.kind else {
             continue;
         };
-        if let Some(summary) = summaries.get_mut(function_id) {
-            *summary |= graph
-                .operations
-                .iter()
-                .any(|operation| has_direct_side_effect(&operation.opcode));
+
+        let has_operation_effect = graph
+            .operations
+            .iter()
+            .any(|operation| has_direct_side_effect(&operation.opcode));
+        let has_expression_effect = graph.expressions.expressions.iter().any(|expression| {
+            matches!(
+                &expression.kind,
+                IrExpressionKind::Operation { opcode, .. }
+                    if has_direct_side_effect(opcode)
+            )
+        });
+
+        if has_operation_effect || has_expression_effect {
+            effectful.insert(function_id.clone());
         }
     }
 
     // Неизвестный target трактуется консервативно как effectful external call.
     for call in calls {
-        if call.callee.is_none() {
-            if let Some(caller) = &call.caller {
-                if let Some(summary) = summaries.get_mut(caller) {
-                    *summary = true;
+        let Some(caller) = &call.caller else {
+            continue;
+        };
+        if let Some(callee) = &call.callee {
+            callers_by_callee
+                .entry(callee.clone())
+                .or_default()
+                .insert(caller.clone());
+        } else {
+            effectful.insert(caller.clone());
+        }
+    }
+
+    // Worklist даёт O(V + E) вместо повторного полного прохода по всем рёбрам.
+    let mut pending = effectful.iter().cloned().collect::<VecDeque<_>>();
+    while let Some(callee) = pending.pop_front() {
+        if let Some(callers) = callers_by_callee.get(&callee) {
+            for caller in callers {
+                if effectful.insert(caller.clone()) {
+                    pending.push_back(caller.clone());
                 }
             }
         }
     }
 
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for call in calls {
-            let (Some(caller), Some(callee)) = (&call.caller, &call.callee) else {
-                continue;
-            };
-            if summaries.get(callee).copied().unwrap_or(true)
-                && summaries.get(caller).is_some_and(|value| !value)
-            {
-                summaries.insert(caller.clone(), true);
-                changed = true;
-            }
-        }
-    }
-
-    summaries
-        .into_iter()
-        .filter_map(|(id, has_effect)| has_effect.then_some(id))
-        .collect()
+    effectful
 }
 
 /// Строит interprocedural summaries и удаляет функции, недостижимые от событий.
@@ -329,6 +369,12 @@ pub fn run_cross_graph_optimization(ir: &mut VisualIr) -> CrossGraphOptimization
     let components = strongly_connected_components(&adjacency);
     let reachable = collect_reachable_functions(&calls, &function_ids);
     let side_effects = collect_side_effect_summaries(ir, &calls);
+    let declared_pure_violations = ir
+        .functions
+        .iter()
+        .filter(|function| function.pure && side_effects.contains(&function.id))
+        .map(|function| function.id.clone())
+        .collect::<Vec<_>>();
     let recursive_components = components.iter().filter(|component| component.recursive).count();
 
     let edges = calls
@@ -368,6 +414,7 @@ pub fn run_cross_graph_optimization(ir: &mut VisualIr) -> CrossGraphOptimization
         recursive_components,
         side_effecting_functions: side_effects.len(),
         side_effecting_function_ids: side_effects.into_iter().collect(),
+        declared_pure_violations,
         edges,
         components,
         decisions,
@@ -470,6 +517,61 @@ mod tests {
     }
 
     #[test]
+    fn preserves_functions_referenced_only_by_data_expressions() {
+        use crate::visual::compiler::ir::{
+            IrExpression, IrExpressionOperand, IrType, IrValueId,
+        };
+
+        let mut event_graph = graph("eventGraph", IrGraphKind::Event, Vec::new());
+        event_graph.expressions.expressions.push(IrExpression {
+            id: IrValueId {
+                graph_id: "eventGraph".to_string(),
+                node_id: "data_call".to_string(),
+                pin_id: "result".to_string(),
+            },
+            data_type: IrType::Integer,
+            kind: IrExpressionKind::Operation {
+                opcode: IrOpcode::FunctionCall {
+                    function_id: Some("calculate".to_string()),
+                    symbol: "Calculate".to_string(),
+                },
+                operands: vec![IrExpressionOperand::Literal {
+                    data_type: IrType::Integer,
+                    value: "5".to_string(),
+                }],
+            },
+        });
+
+        let mut ir = project(
+            vec![function("calculate", true), function("unused", true)],
+            vec![
+                event_graph,
+                graph(
+                    "function:calculate",
+                    IrGraphKind::Function {
+                        function_id: "calculate".to_string(),
+                    },
+                    Vec::new(),
+                ),
+                graph(
+                    "function:unused",
+                    IrGraphKind::Function {
+                        function_id: "unused".to_string(),
+                    },
+                    Vec::new(),
+                ),
+            ],
+        );
+
+        let report = run_cross_graph_optimization(&mut ir);
+
+        assert_eq!(report.reachable_functions, 1);
+        assert_eq!(report.eliminated_functions, 1);
+        assert!(ir.functions.iter().any(|function| function.id == "calculate"));
+        assert!(!ir.functions.iter().any(|function| function.id == "unused"));
+    }
+
+    #[test]
     fn detects_recursive_components_without_losing_reachable_functions() {
         let mut ir = project(
             vec![function("a", true), function("b", true)],
@@ -504,6 +606,10 @@ mod tests {
         let report = run_cross_graph_optimization(&mut ir);
 
         assert_eq!(report.side_effecting_functions, 2);
+        assert_eq!(
+            report.declared_pure_violations,
+            vec!["caller".to_string(), "worker".to_string()]
+        );
     }
 
     #[test]
