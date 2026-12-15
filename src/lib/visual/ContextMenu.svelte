@@ -21,7 +21,7 @@
     project
   } from './store';
 
-  import { addArrayOperation } from '$lib/features/visual/commands/variables';
+  import { addArrayOperation, type ArrayOperationKind } from '$lib/features/visual/commands/variables';
 
   import type {
     PawnWorkspaceIncludeSymbol,PawnWorkspaceIncludeSymbolsPage
@@ -130,7 +130,7 @@
   let menuElement: HTMLDivElement | undefined = $state();
 
   // Сразу используем точку открытия: меню не должно мигать из угла экрана.
-  let menuPosition = $state<{ x: number; y: number } | null>(null);
+  let menuPosition = $state<{ x: number; y: number }>({ x, y });
 
   const q = $derived(
     query.trim().toLowerCase()
@@ -188,44 +188,30 @@
     });
   });
 
-  // Ограничиваем позицию меню размерами окна.
-  // Сначала измеряем реальную высоту, потом применяем координаты.
+  // Координаты не сбрасываются во время поиска: список скроллится внутри панели.
   $effect(() => {
     const requestedX = x;
     const requestedY = y;
+    let cancelled = false;
 
-    // Пока измеряем меню, рендерим исходные props без захвата их в $state.
-    menuPosition = null;
-
-    void tick().then(() => {
-      if (!menuElement) {
-        return;
-      }
-
+    const updatePosition = async (): Promise<void> => {
+      await tick();
+      if (cancelled || !menuElement) return;
       const rect = menuElement.getBoundingClientRect();
-
-      const maxX = Math.max(
-        8,
-        window.innerWidth - rect.width - 8
-      );
-
-      const maxY = Math.max(
-        8,
-        window.innerHeight - rect.height - 8
-      );
-
+      const viewportWidth = document.documentElement.clientWidth;
+      const viewportHeight = document.documentElement.clientHeight;
       menuPosition = {
-        x: Math.min(
-          Math.max(8, requestedX),
-          maxX
-        ),
-
-        y: Math.min(
-          Math.max(8, requestedY),
-          maxY
-        )
+        x: Math.min(Math.max(8, requestedX), Math.max(8, viewportWidth - rect.width - 8)),
+        y: Math.min(Math.max(8, requestedY), Math.max(8, viewportHeight - rect.height - 8))
       };
-    });
+    };
+
+    void updatePosition();
+    window.addEventListener('resize', updatePosition);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('resize', updatePosition);
+    };
   });
 
   /**
@@ -287,6 +273,70 @@
       getInsertableNodeKinds(connectionId)
     );
   });
+
+  // Доступные цели: globals + locals только текущего Function Graph.
+  const availableArrays = $derived.by(() => {
+    const locals = $project.functions
+      .filter((fn) => fn.id === $currentView)
+      .flatMap((fn) => fn.localVariables);
+    return [...$project.globals, ...locals].filter(
+      (variable) => Number.isInteger(variable.arrayCapacity) && (variable.arrayCapacity ?? 0) > 0
+    );
+  });
+
+  const arrayOperations: {
+    id: ArrayOperationKind;
+    title: string;
+    group: string;
+    mode: 'EXEC' | 'PURE';
+  }[] = [
+    {id:'add',title:'Add',group:'Mutation',mode:'EXEC'},
+    {id:'add_unique',title:'Add Unique',group:'Mutation',mode:'EXEC'},
+    {id:'insert',title:'Insert',group:'Mutation',mode:'EXEC'},
+    {id:'set',title:'Set',group:'Mutation',mode:'EXEC'},
+    {id:'remove_at',title:'Remove At',group:'Mutation',mode:'EXEC'},
+    {id:'remove_value',title:'Remove Item',group:'Mutation',mode:'EXEC'},
+    {id:'clear',title:'Clear',group:'Mutation',mode:'EXEC'},
+    {id:'swap',title:'Swap',group:'Algorithms',mode:'EXEC'},
+    {id:'reverse',title:'Reverse',group:'Algorithms',mode:'EXEC'},
+    {id:'shuffle',title:'Shuffle',group:'Algorithms',mode:'EXEC'},
+    {id:'get',title:'Get',group:'Access',mode:'PURE'},
+    {id:'length',title:'Length',group:'Access',mode:'PURE'},
+    {id:'is_valid_index',title:'Is Valid Index',group:'Access',mode:'PURE'},
+    {id:'contains',title:'Contains',group:'Search',mode:'PURE'},
+    {id:'find_index',title:'Find Index',group:'Search',mode:'PURE'},
+    {id:'random_index',title:'Random Index',group:'Search',mode:'PURE'}
+  ];
+
+  const visibleArrayOperations = $derived.by(() => {
+    if (!q || q === 'array') return arrayOperations;
+    return arrayOperations.filter((operation) =>
+      `${operation.title} ${operation.group} array ${operation.mode}`.toLowerCase().includes(q)
+    );
+  });
+
+  let pendingArrayOperation = $state<ArrayOperationKind | null>(null);
+  let arraySelectionError = $state('');
+
+  function placeArray(variableId: string, operation: ArrayOperationKind): void {
+    const nodeId = addArrayOperation(variableId, operation, worldX, worldY);
+    if (!nodeId) {
+      arraySelectionError = 'Не удалось создать Array Node. Проверьте активный граф и доступность массива.';
+      return;
+    }
+    pendingArrayOperation = null;
+    arraySelectionError = '';
+    onClose();
+  }
+
+  function selectArrayOperation(operation: ArrayOperationKind): void {
+    arraySelectionError = '';
+    if (availableArrays.length === 1) {
+      placeArray(availableArrays[0].id, operation);
+      return;
+    }
+    pendingArrayOperation = operation;
+  }
 
   type Group = {
     category: string;
@@ -388,6 +438,10 @@
       }
 
       category.push(group);
+    }
+
+    if (!connectionId && (!q || visibleArrayOperations.length > 0)) {
+      result.set('Samp Engine', result.get('Samp Engine') ?? []);
     }
 
     return result;
@@ -751,46 +805,6 @@
     })
   );
 
-  // Array Variables показываются отдельно от scalar Variables.
-  // Local arrays доступны только внутри соответствующей Function Graph.
-  const filteredArrays = $derived.by(() => {
-    const localVariables = $project.functions
-      .filter((fn) => fn.id === $currentView)
-      .flatMap((fn) => fn.localVariables);
-
-    return [...$project.globals, ...localVariables].filter((variable) => {
-      if (!variable.arrayCapacity || variable.arrayCapacity < 1) {
-        return false;
-      }
-
-      if (!q) {
-        return true;
-      }
-
-      return `${variable.name} ${variable.type} array`
-        .toLowerCase()
-        .includes(q);
-    });
-  });
-
-  const arrayOperations = [
-    { id: 'add', title: 'Add', group: 'Mutation' },
-    { id: 'remove_at', title: 'Remove At', group: 'Mutation' },
-    { id: 'clear', title: 'Clear', group: 'Mutation' },
-    { id: 'set', title: 'Set', group: 'Mutation' },
-    { id: 'add_unique', title: 'Add Unique', group: 'Mutation' },
-    { id: 'get', title: 'Get', group: 'Access' },
-    { id: 'length', title: 'Length', group: 'Access' },
-    { id: 'is_valid_index', title: 'Is Valid Index', group: 'Access' },
-    { id: 'contains', title: 'Contains', group: 'Search' },
-    { id: 'random_index', title: 'Random Index', group: 'Search' }
-  ] as const;
-
-  function placeArray(variableId: string, operation: typeof arrayOperations[number]['id']): void {
-    addArrayOperation(variableId, operation, worldX, worldY);
-    onClose();
-  }
-
   const filteredFns = $derived(
     $project.functions.filter((fn) =>
       !q || fn.name.toLowerCase().includes(q)
@@ -804,7 +818,7 @@
   aria-label="Blueprint node menu"
   tabindex="-1"
   bind:this={menuElement}
-  style={`left: ${(menuPosition?.x ?? x)}px; top: ${(menuPosition?.y ?? y)}px;`}
+  style={`left: ${menuPosition.x}px; top: ${menuPosition.y}px;`}
   onkeydown={handleMenuKeydown}
   onpointerdown={(event) => event.stopPropagation()}
 >
@@ -829,6 +843,7 @@
     />
   </div>
 
+  <div class="menu-content">
   <!-- ====================================================================== -->
   <!-- WIRE ASSISTANT TOOLS                                                   -->
   <!-- ====================================================================== -->
@@ -941,6 +956,68 @@
         {/if}
       {/each}
     {/if}
+
+    {#if cat === 'Samp Engine' && !connectionId}
+      {@const arraySubKey = 'sub:Samp Engine:Array'}
+      <button class="sub array-subcategory" onclick={() => {
+        pendingArrayOperation = null;
+        arraySelectionError = '';
+        toggle(arraySubKey);
+      }}>
+        {#if isOpen(arraySubKey)}
+          <ChevronDown size={12} strokeWidth={2} />
+        {:else}
+          <ChevronRight size={12} strokeWidth={2} />
+        {/if}
+        <span class="array-subcategory-icon"><Box size={12} strokeWidth={2} /></span>
+        <span>Array</span>
+        <span class="count">{visibleArrayOperations.length}</span>
+      </button>
+
+      {#if isOpen(arraySubKey)}
+        {#if pendingArrayOperation}
+          <div class="array-target-picker">
+            <div class="array-target-heading">
+              <span>Целевой массив · {arrayOperations.find((item) => item.id === pendingArrayOperation)?.title}</span>
+              <button type="button" class="array-target-cancel" onclick={() => {
+                pendingArrayOperation = null;
+                arraySelectionError = '';
+              }}>Назад</button>
+            </div>
+            {#if availableArrays.length === 0}
+              <div class="array-target-empty">
+                Создайте Blueprint Variable с Capacity больше нуля. Действия станут доступны после создания массива.
+              </div>
+            {:else}
+              {#each availableArrays as array (array.id)}
+                <button type="button" class="item array-target-item" onclick={() => {
+                  if (pendingArrayOperation) placeArray(array.id, pendingArrayOperation);
+                }} title={`${array.name}: ${array.type}[${array.arrayCapacity}]`}>
+                  <span class="ibar"></span>
+                  <span class="array-target-name">{array.name}</span>
+                  <span class="type-tag">{array.type}[{array.arrayCapacity}]</span>
+                </button>
+              {/each}
+            {/if}
+            {#if arraySelectionError}
+              <div class="array-target-error">{arraySelectionError}</div>
+            {/if}
+          </div>
+        {:else}
+          <div class="array-operation-list">
+            {#each visibleArrayOperations as operation (operation.id)}
+              <button type="button" class="item array-operation" style="--ic: #b58ad9"
+                onclick={() => selectArrayOperation(operation.id)}
+                title={`Создать функциональный Array Node: ${operation.title}`}>
+                <span class="ibar"></span>
+                <span>{operation.title}</span>
+                <span class="array-operation-group">{operation.mode}</span>
+              </button>
+            {/each}
+          </div>
+        {/if}
+      {/if}
+    {/if}
   {/each}
 
   {#if !connectionId}
@@ -948,11 +1025,63 @@
   <!-- Variables -->
   
 
+  <button class="cat" onclick={() => toggle('cat:Variables')} style="--cc: {CATEGORY_COLORS.Variables}">
+    {#if isOpen('cat:Variables')}
+      <ChevronDown size={13} strokeWidth={2} />
+    {:else}
+      <ChevronRight size={13} strokeWidth={2} />
+    {/if}
+    <span class="cat-icon"><Variable size={13} strokeWidth={2} /></span>
+    <span>Variables</span>
+    <span class="dot" style="background: {CATEGORY_COLORS.Variables}"></span>
+  </button>
+  {#if isOpen('cat:Variables')}
+    {#each filteredVars as v}
+      <button class="item" onclick={() => placeGet(v.id)} style="--ic: {PIN_COLORS[v.type]}">
+        <span class="ibar"></span>
+        Get {v.name}
+        <span class="type-tag" style="color: {PIN_COLORS[v.type]}">{v.type}</span>
+      </button>
+      <button class="item dim" onclick={() => placeSet(v.id)} style="--ic: {PIN_COLORS[v.type]}">
+        <span class="ibar"></span>
+        Set {v.name}
+      </button>
+    {/each}
+    {#if filteredVars.length === 0}
+      <div class="empty">Нет переменных</div>
+    {/if}
+  {/if}
+
+  <!-- Functions -->
+  <button class="cat" onclick={() => toggle('cat:Functions')} style="--cc: {CATEGORY_COLORS.Functions}">
+    {#if isOpen('cat:Functions')}
+      <ChevronDown size={13} strokeWidth={2} />
+    {:else}
+      <ChevronRight size={13} strokeWidth={2} />
+    {/if}
+    <span class="cat-icon"><FunctionSquare size={13} strokeWidth={2} /></span>
+    <span>Functions</span>
+    <span class="dot" style="background: {CATEGORY_COLORS.Functions}"></span>
+  </button>
+    {#if isOpen('cat:Functions')}
+      {#each filteredFns as f}
+        <button class="item" onclick={() => placeCall(f.id)} style="--ic: {CATEGORY_COLORS.Functions}">
+          <span class="ibar"></span>
+          {f.name}
+        </button>
+      {/each}
+      {#if filteredFns.length === 0}
+        <div class="empty">Нет функций</div>
+      {/if}
+    {/if}
+  {/if}
+  </div>
+
+  {#if !connectionId}
   <!-- ====================================================================== -->
   <!-- RUST PAWN INCLUDE LIBRARY                                             -->
   <!-- ====================================================================== -->
 
-  {#if !connectionId}
     <section class="include-library">
       <div class="include-library-heading">
         <span class="include-library-icon">
@@ -1057,102 +1186,7 @@
         {/each}
       {/if}
     </section>
-  {/if}
 
-  <!-- Array operations: доступны из стандартного контекстного меню графа. -->
-  <button
-    class="cat"
-    onclick={() => toggle('cat:Array')}
-    style="--cc: #b58ad9"
-  >
-    {#if isOpen('cat:Array')}
-      <ChevronDown size={13} strokeWidth={2} />
-    {:else}
-      <ChevronRight size={13} strokeWidth={2} />
-    {/if}
-    <span class="cat-icon"><Box size={13} strokeWidth={2} /></span>
-    <span>Array</span>
-    <span class="count">{filteredArrays.length}</span>
-  </button>
-
-  {#if isOpen('cat:Array')}
-    {#if filteredArrays.length === 0}
-      <div class="empty">
-        {q ? 'Массивы по запросу не найдены.' : 'Создайте Blueprint Variable с Capacity больше нуля.'}
-      </div>
-    {:else}
-      {#each filteredArrays as array (array.id)}
-        <div class="array-variable-heading">
-          <span class="array-variable-name">{array.name}</span>
-          <span class="type-tag">{array.type}[{array.arrayCapacity}]</span>
-        </div>
-
-        {#each arrayOperations as operation (operation.id)}
-          <button
-            type="button"
-            class="item array-operation"
-            style="--ic: #b58ad9"
-            onclick={() => placeArray(array.id, operation.id)}
-            title={`Создать Array ${operation.title} для ${array.name}`}
-          >
-            <span class="ibar"></span>
-            <span>{operation.title}</span>
-            <span class="array-operation-group">{operation.group}</span>
-          </button>
-        {/each}
-      {/each}
-    {/if}
-  {/if}
-
-  <button class="cat" onclick={() => toggle('cat:Variables')} style="--cc: {CATEGORY_COLORS.Variables}">
-    {#if isOpen('cat:Variables')}
-      <ChevronDown size={13} strokeWidth={2} />
-    {:else}
-      <ChevronRight size={13} strokeWidth={2} />
-    {/if}
-    <span class="cat-icon"><Variable size={13} strokeWidth={2} /></span>
-    <span>Variables</span>
-    <span class="dot" style="background: {CATEGORY_COLORS.Variables}"></span>
-  </button>
-  {#if isOpen('cat:Variables')}
-    {#each filteredVars as v}
-      <button class="item" onclick={() => placeGet(v.id)} style="--ic: {PIN_COLORS[v.type]}">
-        <span class="ibar"></span>
-        Get {v.name}
-        <span class="type-tag" style="color: {PIN_COLORS[v.type]}">{v.type}</span>
-      </button>
-      <button class="item dim" onclick={() => placeSet(v.id)} style="--ic: {PIN_COLORS[v.type]}">
-        <span class="ibar"></span>
-        Set {v.name}
-      </button>
-    {/each}
-    {#if filteredVars.length === 0}
-      <div class="empty">Нет переменных</div>
-    {/if}
-  {/if}
-
-  <!-- Functions -->
-  <button class="cat" onclick={() => toggle('cat:Functions')} style="--cc: {CATEGORY_COLORS.Functions}">
-    {#if isOpen('cat:Functions')}
-      <ChevronDown size={13} strokeWidth={2} />
-    {:else}
-      <ChevronRight size={13} strokeWidth={2} />
-    {/if}
-    <span class="cat-icon"><FunctionSquare size={13} strokeWidth={2} /></span>
-    <span>Functions</span>
-    <span class="dot" style="background: {CATEGORY_COLORS.Functions}"></span>
-  </button>
-    {#if isOpen('cat:Functions')}
-      {#each filteredFns as f}
-        <button class="item" onclick={() => placeCall(f.id)} style="--ic: {CATEGORY_COLORS.Functions}">
-          <span class="ibar"></span>
-          {f.name}
-        </button>
-      {/each}
-      {#if filteredFns.length === 0}
-        <div class="empty">Нет функций</div>
-      {/if}
-    {/if}
   {/if}
 </div>
 
@@ -1169,28 +1203,7 @@
     --ctx-blue: #79aaff;
   }
 
-  .array-variable-heading {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    min-height: 27px;
-    padding: 5px 8px 2px 12px;
-    margin-top: 3px;
-    border-top: 1px solid rgba(181, 138, 217, 0.16);
-  }
-
-  .array-variable-name {
-    min-width: 0;
-    overflow: hidden;
-    color: #e3d3f2;
-    font-size: 10px;
-    font-weight: 750;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .array-operation-group {
+.array-operation-group {
     margin-left: auto;
     color: #77869b;
     font-size: 9px;
@@ -1205,11 +1218,9 @@
     width: 370px;
     min-width: 310px;
     max-width: min(420px, calc(100vw - 16px));
-    max-height: min(680px, calc(100vh - 16px));
+    max-height: min(760px, calc(100dvh - 16px));
     padding: 10px;
-    overflow-x: hidden;
-    overflow-y: auto;
-    overscroll-behavior: contain;
+    overflow: hidden;
     color: var(--ctx-text);
     background:
       radial-gradient(ellipse at 12% 0%, rgba(86, 126, 190, 0.12), transparent 42%),
@@ -1223,6 +1234,32 @@
     scrollbar-width: thin;
     scrollbar-color: #3a4659 transparent;
     animation: contextMenuAppear 110ms ease-out;
+  }
+
+  .menu-content {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 3px;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+    scrollbar-width: thin;
+    scrollbar-color: #3a4659 transparent;
+    contain: layout paint;
+  }
+
+  .menu-content::-webkit-scrollbar,
+  .include-library::-webkit-scrollbar { width: 7px; }
+
+  .menu-content::-webkit-scrollbar-thumb,
+  .include-library::-webkit-scrollbar-thumb {
+    background: #3a4659;
+    border: 2px solid transparent;
+    border-radius: 10px;
+    background-clip: padding-box;
   }
 
   @keyframes contextMenuAppear {
@@ -1246,6 +1283,7 @@
   }
 
   .menu-heading {
+    flex-shrink: 0;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -1288,6 +1326,7 @@
     position: sticky;
     top: 0;
     z-index: 5;
+    flex-shrink: 0;
     display: flex;
     align-items: center;
     gap: 9px;
@@ -1531,16 +1570,27 @@
   /* Библиотека функций из активных Pawn Includes. */
   .include-library {
     display: flex;
+    flex: 0 1 210px;
     flex-direction: column;
     gap: 3px;
+    min-height: 78px;
+    max-height: min(230px, 30dvh);
     padding: 8px 6px 6px;
-    margin: 7px 0 8px;
+    margin: 8px 0 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: #3a4659 transparent;
+    contain: layout paint;
     background: linear-gradient(145deg, rgba(83, 137, 215, 0.085), rgba(83, 137, 215, 0.025));
     border: 1px solid rgba(105, 157, 230, 0.19);
     border-radius: 10px;
   }
 
   .include-library-heading {
+    position: sticky;
+    top: -8px;
+    z-index: 1;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -1572,6 +1622,84 @@
     font-size: 9px;
     font-variant-numeric: tabular-nums;
   }
+
+  .array-subcategory-icon {
+    display: grid;
+    place-items: center;
+    color: #c5a1ed;
+  }
+
+  .array-subcategory { color: #c9b2e0; }
+
+  .array-operation-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 2px 0 5px;
+  }
+
+  .array-operation {
+    min-height: 31px;
+    padding-left: 42px;
+  }
+
+  .array-operation-group {
+    margin-left: auto;
+    color: #9c87b3;
+    font-size: 8px;
+    font-weight: 850;
+    letter-spacing: 0.6px;
+  }
+
+  .array-target-picker {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 5px 6px 7px 34px;
+    margin: 2px 0 6px;
+    background: rgba(181, 138, 217, 0.055);
+    border: 1px solid rgba(181, 138, 217, 0.17);
+    border-radius: 8px;
+  }
+
+  .array-target-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 3px;
+    color: #cdb8e4;
+    font-size: 9px;
+    font-weight: 800;
+  }
+
+  .array-target-cancel {
+    padding: 3px 6px;
+    color: #aa96c2;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(181, 138, 217, 0.18) !important;
+    border-radius: 5px;
+    font-size: 9px;
+  }
+
+  .array-target-item { min-height: 30px; padding-left: 8px; }
+
+  .array-target-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .array-target-empty,
+  .array-target-error {
+    padding: 7px 5px;
+    color: #9b8ba9;
+    font-size: 10px;
+    line-height: 1.45;
+  }
+
+  .array-target-error { color: #efa0a0; }
 
   .include-library-status,
   .include-library-empty,
@@ -1649,7 +1777,10 @@
     .menu {
       width: calc(100vw - 16px);
       min-width: 0;
+      max-height: calc(100dvh - 16px);
     }
+
+    .include-library { max-height: min(190px, 27dvh); }
   }
 
   @media (prefers-reduced-motion: reduce) {

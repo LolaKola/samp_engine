@@ -264,6 +264,7 @@
           <span
             class="pin"
             class:exec={pin.type === 'exec'}
+            class:array={pin.name.toLowerCase() === 'array'}
             data-pin={pin.id}
             style={`--pc: ${PIN_COLORS[pin.type]}`}
           ></span>
@@ -323,6 +324,7 @@
             <span
               class="pin"
               class:exec={pin.type === 'exec'}
+              class:array={pin.name.toLowerCase() === 'array'}
               class:connected={connectedPinIds.has(pin.id)}
               data-pin={pin.id}
               style={`--pc: ${PIN_COLORS[pin.type]}`}
@@ -455,6 +457,7 @@
             <span
               class="pin"
               class:exec={pin.type === 'exec'}
+              class:array={pin.name.toLowerCase() === 'array'}
               data-pin={pin.id}
               style={`--pc: ${PIN_COLORS[pin.type]}`}
               oncontextmenu={(e) => {
@@ -969,7 +972,7 @@
 
     box-sizing: border-box;
 
-    border-radius: 2px;
+    border-radius: 50%;
 
     background: var(--pc);
 
@@ -1010,11 +1013,20 @@
   }
 
   .pin:not(.exec) {
-    border-radius: 2px;
+    border-radius: 50%;
     box-shadow:
       0 0 0 1px var(--pc),
       inset 0 0 0 1px rgba(255, 255, 255, 0.12),
       0 0 7px color-mix(in srgb, var(--pc) 18%, transparent);
+  }
+
+  /* Квадратная форма зарезервирована только для специального Array pin. */
+  .pin.array {
+    border-radius: 2px;
+    box-shadow:
+      0 0 0 1px var(--pc),
+      inset 0 0 0 1px rgba(255, 255, 255, 0.12),
+      0 0 8px color-mix(in srgb, var(--pc) 28%, transparent);
   }
 
   .pin.exec {

@@ -462,7 +462,13 @@ export function syncVariableNodesInGraph(
         'array_get',
         'array_set',
         'array_add_unique',
-        'array_random_index'
+        'array_random_index',
+        'array_insert',
+        'array_swap',
+        'array_reverse',
+        'array_find_index',
+        'array_remove_value',
+        'array_shuffle'
       ].includes(node.kind)
     ) {
       return node;
@@ -478,7 +484,10 @@ export function syncVariableNodesInGraph(
       node.kind === 'array_clear' ||
       node.kind === 'array_length' ||
       node.kind === 'array_is_valid_index' ||
-      node.kind === 'array_random_index'
+      node.kind === 'array_random_index' ||
+      node.kind === 'array_swap' ||
+      node.kind === 'array_reverse' ||
+      node.kind === 'array_shuffle'
     ) {
       return { ...node, subtitle: variable.name };
     }
@@ -487,7 +496,10 @@ export function syncVariableNodesInGraph(
       node.kind === 'array_contains' ||
       node.kind === 'array_get' ||
       node.kind === 'array_set' ||
-      node.kind === 'array_add_unique'
+      node.kind === 'array_add_unique' ||
+      node.kind === 'array_insert' ||
+      node.kind === 'array_remove_value' ||
+      node.kind === 'array_find_index'
     ) {
       const pins = node.pins.map((pin) => {
         if (
