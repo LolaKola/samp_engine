@@ -50,6 +50,16 @@ pub struct CrossGraphConstantReturnSummary {
     pub return_count: usize,
 }
 
+/// Доказанная зависимость scalar Return от одного входного параметра.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrossGraphParameterReturnSummary {
+    pub function_id: String,
+    pub parameter_name: String,
+    pub data_type: String,
+    pub return_count: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CrossGraphOptimizationReport {
@@ -94,6 +104,15 @@ pub struct CrossGraphOptimizationReport {
     /// Анализ Return остановлен по общему бюджету.
     #[serde(default)]
     pub return_analysis_budget_exhausted: bool,
+    /// Доказанные identity summaries: функция возвращает один из своих входов.
+    #[serde(default)]
+    pub parameter_return_summaries: Vec<CrossGraphParameterReturnSummary>,
+    /// Число блоков, проверенных анализом зависимости Return от параметров.
+    #[serde(default)]
+    pub parameter_analysis_work_items: usize,
+    /// Анализ зависимостей параметров остановлен по общему бюджету.
+    #[serde(default)]
+    pub parameter_analysis_budget_exhausted: bool,
 }
 
 /// Жёсткие лимиты межграфового анализа.
@@ -560,6 +579,167 @@ fn collect_constant_return_summaries(
     (summaries, work_items, false)
 }
 
+/// Ищет безопасные identity summaries для pure-функций.
+///
+/// Разрешён только прямой возврат Entry output в единственный scalar Return.
+/// Любое вычисление, ветвление, цикл, неизвестный pin или побочный эффект
+/// отклоняет summary. Функция ничего не переписывает в IR.
+fn collect_parameter_return_summaries(
+    ir: &VisualIr,
+    side_effects: &BTreeSet<String>,
+    max_work_items: usize,
+) -> (Vec<CrossGraphParameterReturnSummary>, usize, bool) {
+    let functions = ir.functions
+        .iter()
+        .map(|function| (function.id.as_str(), function))
+        .collect::<BTreeMap<_, _>>();
+    let mut summaries = Vec::new();
+    let mut work_items = 0usize;
+
+    for graph in &ir.graphs {
+        let IrGraphKind::Function { function_id } = &graph.kind else {
+            continue;
+        };
+        let Some(function) = functions.get(function_id.as_str()).copied() else {
+            continue;
+        };
+        if !function.pure || function.outputs.len() != 1 || side_effects.contains(function_id) {
+            continue;
+        }
+        if graph.control_flow.entry_blocks.len() != 1 {
+            continue;
+        }
+        let Some(entry) = graph.control_flow.entry_blocks.first() else {
+            continue;
+        };
+
+        // Дублирующиеся идентификаторы делают связь block/operation неоднозначной.
+        let blocks = graph.control_flow.blocks.iter()
+            .map(|block| (block.id.node_id.as_str(), block))
+            .collect::<BTreeMap<_, _>>();
+        let operations = graph.operations.iter()
+            .map(|operation| (operation.source_node_id.as_str(), operation))
+            .collect::<BTreeMap<_, _>>();
+        if blocks.len() != graph.control_flow.blocks.len()
+            || operations.len() != graph.operations.len()
+        {
+            continue;
+        }
+
+        let Some(entry_operation) = operations.get(entry.node_id.as_str()).copied() else {
+            continue;
+        };
+        if !matches!(&entry_operation.opcode, IrOpcode::Entry) {
+            continue;
+        }
+
+        let mut current = entry.node_id.as_str();
+        let mut visited = BTreeSet::new();
+        let mut returned_parameter = None;
+        let mut valid = true;
+
+        loop {
+            work_items = work_items.saturating_add(1);
+            if work_items > max_work_items {
+                return (Vec::new(), work_items, true);
+            }
+            if !visited.insert(current.to_string()) {
+                valid = false;
+                break;
+            }
+            let Some(block) = blocks.get(current).copied() else {
+                valid = false;
+                break;
+            };
+            let Some(operation) = operations.get(current).copied() else {
+                valid = false;
+                break;
+            };
+
+            match &block.terminator {
+                IrTerminator::Jump { target } => {
+                    if target.block_id.graph_id != graph.id {
+                        valid = false;
+                        break;
+                    }
+                    current = target.block_id.node_id.as_str();
+                }
+                IrTerminator::Return => {
+                    if !matches!(&operation.opcode, IrOpcode::Return) {
+                        valid = false;
+                        break;
+                    }
+                    let output = &function.outputs[0];
+                    let Some(return_pin) = operation.pins.iter().find(|pin| {
+                        pin.direction == super::ir::IrPinDirection::Input
+                            && pin.name.eq_ignore_ascii_case(&output.name)
+                            && pin.data_type == output.data_type
+                    }) else {
+                        valid = false;
+                        break;
+                    };
+                    let Some(input) = operation.data_inputs.iter()
+                        .find(|input| input.target_pin_id == return_pin.id) else {
+                        valid = false;
+                        break;
+                    };
+                    if input.data_type != output.data_type {
+                        valid = false;
+                        break;
+                    }
+                    let IrDataInputSource::Connection { source_node_id, source_pin_id } = &input.source else {
+                        valid = false;
+                        break;
+                    };
+                    if source_node_id != &entry_operation.source_node_id {
+                        valid = false;
+                        break;
+                    }
+                    let Some(parameter_pin) = entry_operation.pins.iter().find(|pin| {
+                        pin.id == *source_pin_id
+                            && pin.direction == super::ir::IrPinDirection::Output
+                            && pin.data_type == output.data_type
+                    }) else {
+                        valid = false;
+                        break;
+                    };
+                    let Some(parameter) = function.inputs.iter().find(|pin| {
+                        pin.name.eq_ignore_ascii_case(&parameter_pin.name)
+                            && pin.data_type == parameter_pin.data_type
+                    }) else {
+                        valid = false;
+                        break;
+                    };
+                    returned_parameter = Some(parameter.name.clone());
+                    break;
+                }
+                IrTerminator::Branch { .. }
+                | IrTerminator::Sequence { .. }
+                | IrTerminator::Exit
+                | IrTerminator::Dispatch { .. } => {
+                    valid = false;
+                    break;
+                }
+            }
+        }
+
+        if !valid || visited.len() != graph.control_flow.blocks.len() {
+            continue;
+        }
+        if let Some(parameter_name) = returned_parameter {
+            summaries.push(CrossGraphParameterReturnSummary {
+                function_id: function_id.clone(),
+                parameter_name,
+                data_type: ir_type_name(function.outputs[0].data_type).to_string(),
+                return_count: 1,
+            });
+        }
+    }
+
+    summaries.sort_by(|left, right| left.function_id.cmp(&right.function_id));
+    (summaries, work_items, false)
+}
+
 /// Использует безопасные лимиты по умолчанию для межграфового анализа.
 pub fn run_cross_graph_optimization(ir: &mut VisualIr) -> CrossGraphOptimizationReport {
     run_cross_graph_optimization_with_config(ir, CrossGraphOptimizationConfig::default())
@@ -649,6 +829,22 @@ pub fn run_cross_graph_optimization_with_config(
                 config.max_work_items.saturating_sub(analysis_work_items),
             )
         };
+    let (parameter_return_summaries, parameter_analysis_work_items, parameter_analysis_budget_exhausted) =
+        if analysis_budget_exhausted || return_analysis_budget_exhausted {
+            (
+                Vec::new(),
+                0,
+                analysis_budget_exhausted || return_analysis_budget_exhausted,
+            )
+        } else {
+            collect_parameter_return_summaries(
+                ir,
+                &side_effects,
+                config.max_work_items
+                    .saturating_sub(analysis_work_items)
+                    .saturating_sub(return_analysis_work_items),
+            )
+        };
     let recursive_components = components.iter().filter(|component| component.recursive).count();
     let mut decisions = Vec::new();
     for function in &ir.functions {
@@ -698,6 +894,9 @@ pub fn run_cross_graph_optimization_with_config(
         constant_return_summaries,
         return_analysis_work_items,
         return_analysis_budget_exhausted,
+        parameter_return_summaries,
+        parameter_analysis_work_items,
+        parameter_analysis_budget_exhausted,
     }
 }
 
@@ -921,6 +1120,13 @@ mod tests {
         assert_eq!(summaries[0].parameter_name, "Value");
         assert_eq!(summaries[0].data_type, "integer");
         assert_eq!(summaries[0].return_count, 1);
+
+        // Общий бюджет останавливает анализ без выдачи частичных summaries.
+        let (partial_summaries, budget_work_items, budget_exhausted) =
+            collect_parameter_return_summaries(&ir, &BTreeSet::new(), 1);
+        assert!(partial_summaries.is_empty());
+        assert_eq!(budget_work_items, 2);
+        assert!(budget_exhausted);
     }
 
     #[test]
