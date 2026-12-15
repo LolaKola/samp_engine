@@ -2010,12 +2010,15 @@ mod tests {
             },
         });
         let mut ir = project(vec![callee], vec![event]);
-        let (constants, parameters, _, exhausted, _) = propagate_interprocedural_constants(
+        let (constants, parameters, _, _, exhausted, _) = propagate_interprocedural_constants(
             &mut ir,
             &[CrossGraphConstantReturnSummary {
                 function_id: "constant".into(), data_type: "integer".into(), value: "42".into(), return_count: 1,
             }],
-            &[], &BTreeSet::new(), 100,
+            &[],
+            &[],
+            &BTreeSet::new(),
+            100,
         );
         assert_eq!(constants, 1);
         assert_eq!(parameters, 0);
@@ -2058,13 +2061,16 @@ mod tests {
             },
         });
         let mut ir = project(vec![callee], vec![event]);
-        let (_, propagated, _, exhausted, _) = propagate_interprocedural_constants(
-            &mut ir, &[],
+        let (_, propagated, _, _, exhausted, _) = propagate_interprocedural_constants(
+            &mut ir,
+            &[],
             &[CrossGraphParameterReturnSummary {
                 function_id: "identity".into(), parameter_name: "Value".into(),
                 data_type: "integer".into(), return_count: 1,
             }],
-            &BTreeSet::new(), 100,
+            &[],
+            &BTreeSet::new(),
+            100,
         );
         assert_eq!(propagated, 1);
         assert!(!exhausted);
@@ -2449,12 +2455,15 @@ mod tests {
             },
         });
         let mut ir = project(vec![callee], vec![event]);
-        let (count, _, _, _, _) = propagate_interprocedural_constants(
+        let (count, _, _, _, _, _) = propagate_interprocedural_constants(
             &mut ir,
             &[CrossGraphConstantReturnSummary {
                 function_id: "recursive".into(), data_type: "integer".into(), value: "1".into(), return_count: 1,
             }],
-            &[], &BTreeSet::from(["recursive".to_string()]), 100,
+            &[],
+            &[],
+            &BTreeSet::from(["recursive".to_string()]),
+            100,
         );
         assert_eq!(count, 0);
         assert!(matches!(&ir.graphs[0].expressions.expressions[0].kind, IrExpressionKind::Operation { .. }));
@@ -2484,12 +2493,15 @@ mod tests {
             },
         });
         let mut ir = project(vec![callee], vec![event]);
-        let (count, _, work, exhausted, _) = propagate_interprocedural_constants(
+        let (count, _, _, work, exhausted, _) = propagate_interprocedural_constants(
             &mut ir,
             &[CrossGraphConstantReturnSummary {
                 function_id: "constant".into(), data_type: "integer".into(), value: "42".into(), return_count: 1,
             }],
-            &[], &BTreeSet::new(), 0,
+            &[],
+            &[],
+            &BTreeSet::new(),
+            0,
         );
         assert_eq!(count, 0);
         assert_eq!(work, 1);
