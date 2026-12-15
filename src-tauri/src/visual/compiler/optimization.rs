@@ -41,6 +41,21 @@ pub struct OptimizationDecision {
 #[serde(rename_all = "camelCase")]
 pub struct OptimizationReport {
     pub folded_expressions: usize,
+    /// Число найденных producer -> consumer зависимостей.
+    #[serde(default)]
+    pub resolved_expression_dependencies: usize,
+    /// Число ссылок на отсутствующие или чужие Expression Value.
+    #[serde(default)]
+    pub unresolved_expression_dependencies: usize,
+    /// Число expressions, заблокированных циклом/неразрешённой ссылкой.
+    #[serde(default)]
+    pub blocked_expression_dependencies: usize,
+    /// Work items анализа зависимостей во всех графах.
+    #[serde(default)]
+    pub dependency_analysis_work_items: usize,
+    /// Анализ зависимостей остановлен по лимиту.
+    #[serde(default)]
+    pub dependency_analysis_budget_exhausted: bool,
     pub graphs_processed: usize,
     pub iterations: usize,
     pub simplified_branches: usize,
@@ -455,49 +470,87 @@ pub fn run_optimization_passes(ir: &mut VisualIr) -> OptimizationReport {
         ..OptimizationReport::default()
     };
 
-    // PASS 1: Constant Folding + Constant Propagation.
-    // Повторяем проходы, пока цепочки выражений не достигнут неподвижной точки.
-    let mut constant_iterations = 0usize;
+    // PASS 1: Expression Dependency Resolution.
+    // Строим детерминированный DAG schedule, чтобы вычислять producers раньше
+    // consumers за один проход, включая выражения с несколькими Value inputs.
+    const MAX_EXPRESSION_DEPENDENCY_WORK_ITEMS: usize = 2_000_000;
+    let mut dependency_budget = MAX_EXPRESSION_DEPENDENCY_WORK_ITEMS;
+    let mut dependency_graphs_processed = 0usize;
+
     for graph in &mut ir.graphs {
+        let dependency_report =
+            super::expression_optimization::resolve_expression_dependencies(
+                graph,
+                dependency_budget,
+            );
+
+        report.dependency_analysis_work_items = report
+            .dependency_analysis_work_items
+            .saturating_add(dependency_report.work_items);
+        report.resolved_expression_dependencies = report
+            .resolved_expression_dependencies
+            .saturating_add(dependency_report.dependency_edges);
+        report.unresolved_expression_dependencies = report
+            .unresolved_expression_dependencies
+            .saturating_add(dependency_report.unresolved_dependencies);
+        report.blocked_expression_dependencies = report
+            .blocked_expression_dependencies
+            .saturating_add(dependency_report.blocked_expressions);
+        dependency_budget = dependency_budget.saturating_sub(dependency_report.work_items);
+        dependency_graphs_processed = dependency_graphs_processed.saturating_add(1);
+
+        if dependency_report.budget_exhausted {
+            report.dependency_analysis_budget_exhausted = true;
+            // При превышении лимита этот граф остаётся без оптимизаций:
+            // partial schedule не должен менять результат компиляции.
+            continue;
+        }
+
         let mut constants = ConstantMap::new();
-        let max_iterations = graph.expressions.expressions.len().max(1);
+        for expression_index in dependency_report.execution_order {
+            let expression = &graph.expressions.expressions[expression_index];
 
-        for _ in 0..max_iterations {
-            constant_iterations = constant_iterations.saturating_add(1);
-            report.iterations = report.iterations.saturating_add(1);
-            let mut changed = false;
+            if let IrExpressionKind::Constant { value, .. } = &expression.kind {
+                constants.insert(
+                    expression.id.clone(),
+                    (expression.data_type, value.clone()),
+                );
+                continue;
+            }
 
-            for expression in &mut graph.expressions.expressions {
-                if let IrExpressionKind::Constant { value, .. } = &expression.kind {
-                    constants.insert(
-                        expression.id.clone(),
-                        (expression.data_type, value.clone()),
-                    );
-                    continue;
-                }
-
-                if let Some((value, opcode, operands)) = fold_expression(expression, &constants) {
-                    expression.kind = IrExpressionKind::Constant {
+            if let Some((value, opcode, operands)) = fold_expression(expression, &constants) {
+                let expression_id = expression.id.clone();
+                let expression_type = expression.data_type;
+                graph.expressions.expressions[expression_index].kind =
+                    IrExpressionKind::Constant {
                         value: value.clone(),
                         opcode,
                         operands,
                     };
-                    constants.insert(expression.id.clone(), (expression.data_type, value));
-                    report.folded_expressions = report.folded_expressions.saturating_add(1);
-                    changed = true;
-                }
-            }
-
-            if !changed {
-                break;
+                constants.insert(expression_id, (expression_type, value));
+                report.folded_expressions = report.folded_expressions.saturating_add(1);
             }
         }
+
+        if !graph.expressions.expressions.is_empty() {
+            report.iterations = report.iterations.saturating_add(1);
+        }
     }
+
+    report.passes.push(OptimizationPassReport {
+        name: "expression-dependency-resolution".to_string(),
+        graphs_processed: dependency_graphs_processed,
+        iterations: dependency_graphs_processed,
+        optimized_items: report.resolved_expression_dependencies,
+        removed_items: report.unresolved_expression_dependencies,
+        preserved_items: report.blocked_expression_dependencies,
+    });
     report.passes.push(OptimizationPassReport {
         name: "constant-folding".to_string(),
         graphs_processed: graph_count,
-        iterations: constant_iterations,
+        iterations: report.iterations,
         optimized_items: report.folded_expressions,
+        preserved_items: report.blocked_expression_dependencies,
         ..OptimizationPassReport::default()
     });
 
@@ -718,6 +771,7 @@ mod tests {
         assert_eq!(
             report.passes.iter().map(|pass| pass.name.as_str()).collect::<Vec<_>>(),
             vec![
+                "expression-dependency-resolution",
                 "constant-folding",
                 "branch-simplification",
                 "cfg-dead-code-elimination",
@@ -725,8 +779,9 @@ mod tests {
                 "common-subexpression-elimination"
             ]
         );
-        assert_eq!(report.passes[0].optimized_items, 2);
-        assert_eq!(report.passes.len(), 5);
+        assert_eq!(report.passes[0].optimized_items, 1);
+        assert_eq!(report.passes[1].optimized_items, 2);
+        assert_eq!(report.passes.len(), 6);
 
         let expressions = &ir.graphs[0].expressions.expressions;
         assert_eq!(expressions[0].id, consumer_id);
@@ -738,6 +793,95 @@ mod tests {
         assert!(matches!(
             &expressions[1].kind,
             IrExpressionKind::Constant { value, .. } if value == "12"
+        ));
+    }
+
+    #[test]
+    fn folds_multi_input_dependency_dag_with_topological_schedule() {
+        use crate::visual::compiler::ir::{
+            ArithmeticOperation, IrExpression, IrExpressionGraph, IrExpressionKind,
+            IrExpressionOperand, IrGraph, IrGraphKind, IrOpcode, IrType, IrValueId, VisualIr,
+        };
+
+        let value = |node: &str| IrValueId {
+            graph_id: "eventGraph".to_string(),
+            node_id: node.to_string(),
+            pin_id: "result".to_string(),
+        };
+        let constant_expression = |node: &str, opcode: IrOpcode, left: &str, right: &str| {
+            IrExpression {
+                id: value(node),
+                data_type: IrType::Integer,
+                kind: IrExpressionKind::Operation {
+                    opcode,
+                    operands: vec![
+                        IrExpressionOperand::Literal { data_type: IrType::Integer, value: left.into() },
+                        IrExpressionOperand::Literal { data_type: IrType::Integer, value: right.into() },
+                    ],
+                },
+            }
+        };
+
+        // Consumer располагается первым и зависит сразу от двух producers.
+        let consumer = IrExpression {
+            id: value("consumer"),
+            data_type: IrType::Integer,
+            kind: IrExpressionKind::Operation {
+                opcode: IrOpcode::Arithmetic(ArithmeticOperation::Add),
+                operands: vec![
+                    IrExpressionOperand::Value(value("left")),
+                    IrExpressionOperand::Value(value("right")),
+                ],
+            },
+        };
+        let left = constant_expression(
+            "left",
+            IrOpcode::Arithmetic(ArithmeticOperation::Add),
+            "10",
+            "2",
+        );
+        let right = constant_expression(
+            "right",
+            IrOpcode::Arithmetic(ArithmeticOperation::Multiply),
+            "6",
+            "7",
+        );
+        let mut ir = VisualIr {
+            source_version: 1,
+            project_id: None,
+            project_name: "Multi input dependency test".to_string(),
+            globals: Vec::new(),
+            functions: Vec::new(),
+            graphs: vec![IrGraph {
+                id: "eventGraph".to_string(),
+                kind: IrGraphKind::Event,
+                operations: Vec::new(),
+                edges: Vec::new(),
+                expressions: IrExpressionGraph {
+                    expressions: vec![consumer, left, right],
+                },
+                control_flow: Default::default(),
+            }],
+        };
+
+        let report = super::run_optimization_passes(&mut ir);
+        assert_eq!(report.resolved_expression_dependencies, 2);
+        assert_eq!(report.blocked_expression_dependencies, 0);
+        assert!(!report.dependency_analysis_budget_exhausted);
+        assert_eq!(report.folded_expressions, 3);
+
+        let expressions = &ir.graphs[0].expressions.expressions;
+        assert!(matches!(
+            &expressions[0].kind,
+            IrExpressionKind::Constant { value, .. } if value == "54"
+        ));
+        assert!(matches!(
+            &expressions[1].kind,
+            IrExpressionKind::Constant { value, .. } if value == "12"
+        ));
+        assert!(matches!(
+            &expressions[2].kind,
+            IrExpressionKind::Constant { value, .. } if value == "42"
         ));
     }
 

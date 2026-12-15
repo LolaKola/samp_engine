@@ -4,12 +4,129 @@
 //! операциями или CFG terminators. Вызовы и неизвестные opcode считаются
 //! потенциально имеющими побочные эффекты и сохраняются консервативно.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use super::ir::{
     IrExpression, IrExpressionKind, IrExpressionOperand, IrGraph, IrOpcode, IrTerminator,
     IrValueId,
 };
+
+/// Детерминированный план разрешения Expression Value dependencies.
+///
+/// Индексы execution_order ссылаются на исходный вектор expressions.
+/// Сам IR не переставляется: стабильные Value ID и SourceMap ownership остаются
+/// неизменными. Expressions с неизвестными зависимостями или циклами блокируются.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExpressionDependencyReport {
+    pub execution_order: Vec<usize>,
+    pub dependency_edges: usize,
+    pub unresolved_dependencies: usize,
+    pub blocked_expressions: usize,
+    pub work_items: usize,
+    pub budget_exhausted: bool,
+}
+
+/// Строит ограниченный topological schedule по Expression Value dependencies.
+///
+/// Value edges направлены от producer к consumer. Provenance operands уже
+/// свёрнутого Constant не считается runtime dependency. Неизвестные/чужие
+/// Value ID и циклы не исправляются догадками: соответствующая ветка пропускается.
+pub fn resolve_expression_dependencies(
+    graph: &IrGraph,
+    max_work_items: usize,
+) -> ExpressionDependencyReport {
+    let expressions = &graph.expressions.expressions;
+    let expression_count = expressions.len();
+    if expression_count == 0 {
+        return ExpressionDependencyReport::default();
+    }
+
+    let mut report = ExpressionDependencyReport::default();
+    let mut index_by_id = HashMap::<IrValueId, usize>::with_capacity(expression_count);
+    let mut duplicate_ids = 0usize;
+
+    for (index, expression) in expressions.iter().enumerate() {
+        report.work_items = report.work_items.saturating_add(1);
+        if report.work_items > max_work_items {
+            report.budget_exhausted = true;
+            report.blocked_expressions = expression_count;
+            return report;
+        }
+        if index_by_id.insert(expression.id.clone(), index).is_some() {
+            duplicate_ids = duplicate_ids.saturating_add(1);
+        }
+    }
+
+    // Дубликат ID делает любой lookup неоднозначным — не строим частичный DAG.
+    if duplicate_ids > 0 {
+        report.unresolved_dependencies = duplicate_ids;
+        report.blocked_expressions = expression_count;
+        return report;
+    }
+
+    let mut indegree = vec![0usize; expression_count];
+    let mut dependents = vec![Vec::<usize>::new(); expression_count];
+    let mut invalid_consumers = HashSet::<usize>::new();
+
+    for (consumer_index, expression) in expressions.iter().enumerate() {
+        let IrExpressionKind::Operation { operands, .. } = &expression.kind else {
+            continue;
+        };
+
+        for operand in operands {
+            let IrExpressionOperand::Value(dependency_id) = operand else {
+                continue;
+            };
+
+            report.work_items = report.work_items.saturating_add(1);
+            if report.work_items > max_work_items {
+                report.execution_order.clear();
+                report.budget_exhausted = true;
+                report.blocked_expressions = expression_count;
+                return report;
+            }
+
+            if dependency_id.graph_id != graph.id {
+                report.unresolved_dependencies = report.unresolved_dependencies.saturating_add(1);
+                invalid_consumers.insert(consumer_index);
+                continue;
+            }
+
+            let Some(&dependency_index) = index_by_id.get(dependency_id) else {
+                report.unresolved_dependencies = report.unresolved_dependencies.saturating_add(1);
+                invalid_consumers.insert(consumer_index);
+                continue;
+            };
+
+            indegree[consumer_index] = indegree[consumer_index].saturating_add(1);
+            dependents[dependency_index].push(consumer_index);
+            report.dependency_edges = report.dependency_edges.saturating_add(1);
+        }
+    }
+
+    // BTreeSet обеспечивает одинаковый порядок при одинаковом IR.
+    let mut ready = BTreeSet::<usize>::new();
+    for index in 0..expression_count {
+        if indegree[index] == 0 && !invalid_consumers.contains(&index) {
+            ready.insert(index);
+        }
+    }
+
+    while let Some(producer_index) = ready.pop_first() {
+        report.execution_order.push(producer_index);
+
+        for &consumer_index in &dependents[producer_index] {
+            indegree[consumer_index] = indegree[consumer_index].saturating_sub(1);
+            if indegree[consumer_index] == 0 && !invalid_consumers.contains(&consumer_index) {
+                ready.insert(consumer_index);
+            }
+        }
+    }
+
+    report.blocked_expressions =
+        expression_count.saturating_sub(report.execution_order.len());
+    report
+}
 
 /// Статистика анализа живых значений и удаления выражений.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -380,6 +497,115 @@ mod tests {
             expressions: IrExpressionGraph { expressions },
             control_flow: Default::default(),
         }
+    }
+
+    #[test]
+    fn dependency_resolver_schedules_producers_before_multi_input_consumer() {
+        use super::resolve_expression_dependencies;
+        use crate::visual::compiler::ir::{
+            ArithmeticOperation, IrExpression, IrExpressionKind, IrExpressionOperand,
+        };
+
+        let consumer = IrExpression {
+            id: value("consumer"),
+            data_type: IrType::Integer,
+            kind: IrExpressionKind::Operation {
+                opcode: IrOpcode::Arithmetic(ArithmeticOperation::Add),
+                operands: vec![
+                    IrExpressionOperand::Value(value("left")),
+                    IrExpressionOperand::Value(value("right")),
+                ],
+            },
+        };
+        let graph = graph(
+            vec![consumer, arithmetic("left", 2, 3), arithmetic("right", 4, 5)],
+            Vec::new(),
+        );
+        let report = resolve_expression_dependencies(&graph, 100);
+
+        assert_eq!(report.execution_order, vec![1, 2, 0]);
+        assert_eq!(report.dependency_edges, 2);
+        assert_eq!(report.unresolved_dependencies, 0);
+        assert_eq!(report.blocked_expressions, 0);
+        assert!(!report.budget_exhausted);
+    }
+
+    #[test]
+    fn dependency_resolver_blocks_missing_and_cross_graph_values() {
+        use super::resolve_expression_dependencies;
+        use crate::visual::compiler::ir::{
+            ArithmeticOperation, IrExpression, IrExpressionKind, IrExpressionOperand,
+        };
+
+        let invalid = IrExpression {
+            id: value("consumer"),
+            data_type: IrType::Integer,
+            kind: IrExpressionKind::Operation {
+                opcode: IrOpcode::Arithmetic(ArithmeticOperation::Add),
+                operands: vec![
+                    IrExpressionOperand::Value(IrValueId {
+                        graph_id: "otherGraph".into(),
+                        node_id: "producer".into(),
+                        pin_id: "result".into(),
+                    }),
+                    IrExpressionOperand::Literal { data_type: IrType::Integer, value: "1".into() },
+                ],
+            },
+        };
+        let graph = graph(vec![invalid], Vec::new());
+        let report = resolve_expression_dependencies(&graph, 100);
+
+        assert!(report.execution_order.is_empty());
+        assert_eq!(report.unresolved_dependencies, 1);
+        assert_eq!(report.blocked_expressions, 1);
+    }
+
+    #[test]
+    fn dependency_resolver_blocks_cycles_without_partial_schedule() {
+        use super::resolve_expression_dependencies;
+        use crate::visual::compiler::ir::{
+            ArithmeticOperation, IrExpression, IrExpressionKind, IrExpressionOperand,
+        };
+
+        let first = IrExpression {
+            id: value("first"),
+            data_type: IrType::Integer,
+            kind: IrExpressionKind::Operation {
+                opcode: IrOpcode::Arithmetic(ArithmeticOperation::Add),
+                operands: vec![
+                    IrExpressionOperand::Value(value("second")),
+                    IrExpressionOperand::Literal { data_type: IrType::Integer, value: "1".into() },
+                ],
+            },
+        };
+        let second = IrExpression {
+            id: value("second"),
+            data_type: IrType::Integer,
+            kind: IrExpressionKind::Operation {
+                opcode: IrOpcode::Arithmetic(ArithmeticOperation::Add),
+                operands: vec![
+                    IrExpressionOperand::Value(value("first")),
+                    IrExpressionOperand::Literal { data_type: IrType::Integer, value: "1".into() },
+                ],
+            },
+        };
+        let graph = graph(vec![first, second], Vec::new());
+        let report = resolve_expression_dependencies(&graph, 100);
+
+        assert!(report.execution_order.is_empty());
+        assert_eq!(report.blocked_expressions, 2);
+    }
+
+    #[test]
+    fn dependency_resolver_stops_at_its_work_budget() {
+        use super::resolve_expression_dependencies;
+
+        let graph = graph(vec![arithmetic("value", 1, 2)], Vec::new());
+        let report = resolve_expression_dependencies(&graph, 0);
+
+        assert!(report.budget_exhausted);
+        assert!(report.execution_order.is_empty());
+        assert_eq!(report.blocked_expressions, 1);
     }
 
     #[test]
