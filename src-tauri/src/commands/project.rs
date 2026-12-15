@@ -12,7 +12,7 @@ use crate::project::{
 
 use crate::jobs::BackgroundJobScope;
 use crate::server_proc::server_status;
-use crate::visual::compiler::backend::PawnGeneratedSource;
+use crate::visual::compiler::backend::{PawnGeneratedSource, PawnWriter};
 use crate::{resource_include_dir, resource_root_dir, AppState, ProjectSessionSnapshot};
 
 /// Проверяет fencing token для новых session-aware IPC-вызовов.
@@ -25,6 +25,20 @@ fn verify_project_session(state: &AppState, session_id: Option<&str>) -> Result<
     }
 
     Ok(())
+}
+
+/// Сравнивает только артефакты, которые реально сохраняются на диск.
+///
+/// Diagnostics и OptimizationReport являются метаданными ответа IPC.
+/// Они не входят в Generated Artifact Bundle и не должны блокировать
+/// сохранение правильной пары Pawn Source + SourceMap.
+fn generated_artifacts_match(
+    verified: &PawnGeneratedSource,
+    submitted: &PawnGeneratedSource,
+) -> bool {
+    verified.source_map_version == submitted.source_map_version
+        && verified.code == submitted.code
+        && verified.source_map == submitted.source_map
 }
 
 /// Запрещает переключение проекта при работающем SA-MP сервере.
@@ -323,7 +337,7 @@ pub fn save_visual_artifact_bundle(
             graph_content.clone(),
         )?;
 
-    if verified_source != generated_source {
+    if !generated_artifacts_match(&verified_source, &generated_source) {
         return Err(
             "Сохранение отклонено: Generated Pawn или SourceMap не соответствуют Visual Graph."
                 .into(),
@@ -447,4 +461,72 @@ pub fn log_message(
 #[tauri::command]
 pub fn project_file_name() -> String {
     PROJECT_FILE.into()
+}
+
+
+#[cfg(test)]
+mod generated_artifact_verification_tests {
+    use super::generated_artifacts_match;
+    use crate::visual::compiler::backend::{PawnGeneratedSource, PawnSourceMapping, PawnWriter};
+    use crate::visual::compiler::ir::OperationId;
+
+    fn generated_source() -> PawnGeneratedSource {
+        PawnWriter::new().finish()
+    }
+
+    fn mapping(source_node_id: &str) -> PawnSourceMapping {
+        PawnSourceMapping {
+            generated_line_start: 1,
+            generated_line_end: 1,
+            generated_column_start: 0,
+            generated_column_end: 1,
+            operation_id: OperationId {
+                graph_id: "eventGraph".to_string(),
+                node_id: source_node_id.to_string(),
+                ordinal: 0,
+            },
+            source_graph_id: "eventGraph".to_string(),
+            source_node_id: source_node_id.to_string(),
+        }
+    }
+
+    #[test]
+    fn ignores_non_persisted_diagnostics_and_optimization_metadata() {
+        let mut verified = generated_source();
+        let mut submitted = generated_source();
+
+        verified.code = "public OnGameModeInit() {}\n".to_string();
+        submitted.code = verified.code.clone();
+
+        verified.optimization_report.folded_expressions = 7;
+        submitted.optimization_report.folded_expressions = 0;
+        verified.optimization_report.dependency_analysis_work_items = 128;
+        submitted.optimization_report.dependency_analysis_work_items = 0;
+
+        assert!(generated_artifacts_match(&verified, &submitted));
+    }
+
+    #[test]
+    fn rejects_different_generated_pawn() {
+        let mut verified = generated_source();
+        let mut submitted = generated_source();
+
+        verified.code = "public OnGameModeInit() {}\n".to_string();
+        submitted.code = "public OnGameModeExit() {}\n".to_string();
+
+        assert!(!generated_artifacts_match(&verified, &submitted));
+    }
+
+    #[test]
+    fn rejects_different_source_map_even_when_code_matches() {
+        let mut verified = generated_source();
+        let mut submitted = generated_source();
+
+        verified.code = "public OnGameModeInit() {}\n".to_string();
+        submitted.code = verified.code.clone();
+        verified.source_map.push(mapping("event_init"));
+        submitted.source_map.push(mapping("different_event"));
+
+        assert!(!generated_artifacts_match(&verified, &submitted));
+    }
 }

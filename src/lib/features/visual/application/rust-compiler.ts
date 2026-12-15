@@ -129,6 +129,10 @@ export function parsePawnGeneratedSource(value: unknown): PawnGeneratedSource {
 
   const optimizationKeys = [
     'foldedExpressions',
+    'resolvedExpressionDependencies',
+    'unresolvedExpressionDependencies',
+    'blockedExpressionDependencies',
+    'dependencyAnalysisWorkItems',
     'graphsProcessed',
     'iterations',
     'simplifiedBranches',
@@ -203,6 +207,16 @@ export function parsePawnGeneratedSource(value: unknown): PawnGeneratedSource {
     return parsed;
   });
 
+  const dependencyBudgetExhausted =
+    value.optimizationReport.dependencyAnalysisBudgetExhausted;
+
+  if (typeof dependencyBudgetExhausted !== 'boolean') {
+    throw new Error(
+      'Rust Codegen: optimizationReport.dependencyAnalysisBudgetExhausted имеет неправильное значение.'
+    );
+  }
+
+  optimizationReport.dependencyAnalysisBudgetExhausted = dependencyBudgetExhausted;
   optimizationReport.passes = passes;
 
   if (!Array.isArray(value.optimizationReport.decisions)) {

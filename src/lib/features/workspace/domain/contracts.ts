@@ -201,6 +201,11 @@ export type PawnOptimizationDecision = {
 
 export type PawnOptimizationReport = {
   foldedExpressions: number;
+  resolvedExpressionDependencies: number;
+  unresolvedExpressionDependencies: number;
+  blockedExpressionDependencies: number;
+  dependencyAnalysisWorkItems: number;
+  dependencyAnalysisBudgetExhausted: boolean;
   graphsProcessed: number;
   iterations: number;
   simplifiedBranches: number;

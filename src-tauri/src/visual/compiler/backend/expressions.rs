@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use super::super::ir::{
     ArithmeticOperation, ComparisonOperation, IrDataInput, IrDataInputSource, IrExpressionKind,
     IrExpressionOperand, IrFunction, IrGraphKind, IrOpcode, IrOperation, IrPin, IrPinDirection,
-    IrType, IrValueId, IrVariable, LogicOperation, OperationId, VisualIr,
+    IrTerminator, IrType, IrValueId, IrVariable, LogicOperation, OperationId, VisualIr,
 };
 
 use super::{
@@ -60,6 +60,11 @@ pub struct PawnExpressionEmitter {
     resolved_values: HashMap<IrValueId, String>,
     resolving_values: HashSet<IrValueId>,
 
+    /// Значения, которые реально читаются другими узлами/CFG.
+    used_values: HashSet<IrValueId>,
+    /// Значения, явно запрошенные текущим emitter.
+    requested_values: HashSet<IrValueId>,
+
     reserved_names: HashSet<String>,
     next_temp: usize,
 }
@@ -113,6 +118,47 @@ impl PawnExpressionEmitter {
                     ),
                 )
                 .with_graph_context(graph_id.to_string(), Some(expression.id.node_id.clone())));
+            }
+        }
+
+        // Собираем реальные потребители Data Values заранее.
+        // Это позволяет не создавать временные переменные для неиспользуемых
+        // scalar ReturnValue/Success, не затрагивая обязательные ref/out outputs.
+        let mut used_values = HashSet::new();
+
+        for operation in &graph.operations {
+            for input in &operation.data_inputs {
+                if let IrDataInputSource::Connection {
+                    source_node_id,
+                    source_pin_id,
+                } = &input.source
+                {
+                    used_values.insert(IrValueId {
+                        graph_id: graph_id.to_string(),
+                        node_id: source_node_id.clone(),
+                        pin_id: source_pin_id.clone(),
+                    });
+                }
+            }
+        }
+
+        for expression in &graph.expressions.expressions {
+            if let IrExpressionKind::Operation { operands, .. } = &expression.kind {
+                for operand in operands {
+                    if let IrExpressionOperand::Value(value_id) = operand {
+                        used_values.insert(value_id.clone());
+                    }
+                }
+            }
+        }
+
+        for block in &graph.control_flow.blocks {
+            if let IrTerminator::Branch {
+                condition: IrExpressionOperand::Value(value_id),
+                ..
+            } = &block.terminator
+            {
+                used_values.insert(value_id.clone());
             }
         }
 
@@ -191,6 +237,9 @@ impl PawnExpressionEmitter {
             resolved_values: HashMap::new(),
             resolving_values: HashSet::new(),
 
+            used_values,
+            requested_values: HashSet::new(),
+
             reserved_names,
             next_temp: 0,
         })
@@ -213,6 +262,20 @@ impl PawnExpressionEmitter {
         message: impl Into<String>,
     ) -> Diagnostic {
         self.diagnostic(code, message, Some(&operation.source_node_id))
+    }
+
+    /// Проверяет, нужен ли scalar output вызывающей стороне.
+    ///
+    /// Reference outputs остаются обязательными аргументами Pawn ABI даже
+    /// тогда, когда их значение дальше не используется.
+    fn is_output_value_used(&self, operation: &IrOperation, pin: &IrPin) -> bool {
+        let value_id = IrValueId {
+            graph_id: self.graph_id.clone(),
+            node_id: operation.source_node_id.clone(),
+            pin_id: pin.id.clone(),
+        };
+
+        self.used_values.contains(&value_id) || self.requested_values.contains(&value_id)
     }
 
     /// Преобразует типизированный Data Input в Expression Operand.
@@ -278,6 +341,8 @@ impl PawnExpressionEmitter {
                 Some(&value_id.node_id),
             ));
         }
+
+        self.requested_values.insert(value_id.clone());
 
         let expression = self.expressions.get(value_id).cloned().ok_or_else(|| {
             self.diagnostic(
@@ -1252,15 +1317,21 @@ impl PawnExpressionEmitter {
                 ));
             }
 
-            let temp_name = self.allocate_temp_name();
+            if self.is_output_value_used(operation, pin) {
+                let temp_name = self.allocate_temp_name();
 
-            let declaration = self.temporary_declaration(operation, &temp_name, pin.data_type)?;
+                let declaration =
+                    self.temporary_declaration(operation, &temp_name, pin.data_type)?;
 
-            prelude.push(self.statement(operation, declaration));
+                prelude.push(self.statement(operation, declaration));
+                self.cache_output(operation, pin, &temp_name);
 
-            self.cache_output(operation, pin, &temp_name);
-
-            Some(temp_name)
+                Some(temp_name)
+            } else {
+                // Возвращаемое значение не используется: вызов остаётся,
+                // но лишняя local variable и присваивание не генерируются.
+                None
+            }
         } else {
             None
         };
@@ -1343,16 +1414,19 @@ impl PawnExpressionEmitter {
                 ));
             }
 
-            let temp_name = self.allocate_temp_name();
+            if self.is_output_value_used(operation, return_pin) {
+                let temp_name = self.allocate_temp_name();
 
-            let declaration =
-                self.temporary_declaration(operation, &temp_name, return_pin.data_type)?;
+                let declaration =
+                    self.temporary_declaration(operation, &temp_name, return_pin.data_type)?;
 
-            prelude.push(self.statement(operation, declaration));
+                prelude.push(self.statement(operation, declaration));
+                self.cache_output(operation, return_pin, &temp_name);
 
-            self.cache_output(operation, return_pin, &temp_name);
-
-            Some(temp_name)
+                Some(temp_name)
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -1473,16 +1547,19 @@ impl PawnExpressionEmitter {
                 ));
             }
 
-            let temp_name = self.allocate_temp_name();
+            if self.is_output_value_used(operation, return_pin) {
+                let temp_name = self.allocate_temp_name();
 
-            let declaration =
-                self.temporary_declaration(operation, &temp_name, return_pin.data_type)?;
+                let declaration =
+                    self.temporary_declaration(operation, &temp_name, return_pin.data_type)?;
 
-            prelude.push(self.statement(operation, declaration));
+                prelude.push(self.statement(operation, declaration));
+                self.cache_output(operation, return_pin, &temp_name);
 
-            self.cache_output(operation, return_pin, &temp_name);
-
-            Some(temp_name)
+                Some(temp_name)
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -1725,6 +1802,50 @@ mod tests {
         assert!(
             cached.prelude.is_empty(),
             "NativeCall не должен генерироваться повторно"
+        );
+    }
+
+    #[test]
+    fn omits_unused_native_scalar_return_temporary() {
+        let lowered =
+            lower_visual_project_json(FIXTURE).expect("Fixture должен успешно lower-иться");
+
+        let graph = lowered
+            .ir
+            .graphs
+            .iter()
+            .find(|graph| graph.id == "eventGraph")
+            .expect("Event Graph должен существовать");
+
+        let operation = graph
+            .operations
+            .iter()
+            .find(|operation| operation.source_node_id == "native_set_score")
+            .expect("SetPlayerScore должен существовать");
+
+        let mut emitter = PawnExpressionEmitter::new(&lowered.ir, "eventGraph")
+            .expect("Expression Emitter должен создаться");
+
+        let statements = emitter
+            .emit_call_operation(&operation.id)
+            .expect("NativeCall должен генерироваться");
+
+        let generated_code = statements
+            .iter()
+            .map(|statement| statement.code.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(generated_code.contains("SetPlayerScore(0, score);"));
+        assert!(
+            !generated_code.contains("_visual_tmp_"),
+            "Неиспользуемый ReturnValue не должен создавать local temporary: {generated_code}"
+        );
+        assert!(
+            statements.iter().all(|statement| {
+                statement.operation_id.node_id == "native_set_score"
+            }),
+            "Оставшийся вызов должен сохранить SourceMap ownership"
         );
     }
 
