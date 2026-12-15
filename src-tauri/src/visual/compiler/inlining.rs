@@ -308,18 +308,6 @@ fn build_site_plan(
         });
     }
 
-    let mut block_mappings = Vec::with_capacity(callee_graph.control_flow.blocks.len());
-    for (index, block) in callee_graph.control_flow.blocks.iter().enumerate() {
-        *budget = budget.saturating_sub(1);
-        if *budget == 0 { return Err(()); }
-        let cloned_node_id = format!("{namespace}_block_{index}");
-        reserved_node_ids.insert(cloned_node_id.clone());
-        block_mappings.push(FunctionInliningIdMapping {
-            source_id: format!("{}::{}", block.id.graph_id, block.id.node_id),
-            cloned_id: format!("{caller_graph_id}::{cloned_node_id}"),
-        });
-    }
-
     let operation_node_ids = callee_graph.operations.iter()
         .enumerate()
         .map(|(index, operation)| (
@@ -327,6 +315,23 @@ fn build_site_plan(
             format!("{namespace}_op_{index}"),
         ))
         .collect::<BTreeMap<_, _>>();
+
+    let mut block_mappings = Vec::with_capacity(callee_graph.control_flow.blocks.len());
+    for block in &callee_graph.control_flow.blocks {
+        *budget = budget.saturating_sub(1);
+        if *budget == 0 { return Err(()); }
+        let operation = callee_graph.operations.iter()
+            .find(|operation| operation.id == block.operation_id)
+            .ok_or(())?;
+        let cloned_node_id = operation_node_ids.get(operation.source_node_id.as_str())
+            .ok_or(())?;
+        // В IR BasicBlock::node_id обязан совпадать с Operation::source_node_id.
+        // Клон использует единый ID и для CFG block, и для owning operation.
+        block_mappings.push(FunctionInliningIdMapping {
+            source_id: format!("{}::{}", block.id.graph_id, block.id.node_id),
+            cloned_id: format!("{caller_graph_id}::{cloned_node_id}"),
+        });
+    }
     let mut value_mappings = Vec::with_capacity(callee_graph.expressions.expressions.len());
     for expression in &callee_graph.expressions.expressions {
         *budget = budget.saturating_sub(1);
@@ -740,10 +745,12 @@ pub fn materialize_function_inline_clone(
     }
 
     let mut block_id_map = BTreeMap::<IrBlockId, IrBlockId>::new();
-    for (index, block) in function_graph.control_flow.blocks.iter().enumerate() {
+    for block in &function_graph.control_flow.blocks {
+        let cloned_node_id = operation_node_map.get(&block.id.node_id)
+            .ok_or_else(|| format!("CFG block '{}' не имеет cloned Operation ID", block.id.node_id))?;
         block_id_map.insert(block.id.clone(), IrBlockId {
             graph_id: caller_graph.id.clone(),
-            node_id: format!("{}_block_{index}", plan.clone_namespace),
+            node_id: cloned_node_id.clone(),
         });
     }
 
@@ -1913,9 +1920,12 @@ mod tests {
         assert!(matches!(return_value, IrExpressionOperand::Value(value)
             if value.graph_id == "eventGraph"
                 && value.node_id.starts_with("__se_inline_")
-                && value.node_id.contains("_value_")));
+                && value.node_id.contains("_op_")));
 
         assert!(cloned.blocks.iter().all(|block| block.id.graph_id == "eventGraph"));
+        assert!(cloned.blocks.iter().all(|block| {
+            block.id.node_id == block.operation_id.node_id
+        }), "CFG Block ID должен совпадать с owning Operation node ID");
         assert!(cloned.blocks.iter().all(|block| block.operation_id.graph_id == "eventGraph"));
         assert!(cloned.expressions.iter().all(|value| value.id.graph_id == "eventGraph"));
         assert!(cloned.expressions.iter().all(|expression| {
