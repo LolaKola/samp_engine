@@ -809,7 +809,10 @@ fn propagate_interprocedural_constants(
                 let IrOpcode::FunctionCall { function_id: Some(callee_id), .. } = &opcode else {
                     continue;
                 };
-                if recursive_function_ids.contains(callee_id) {
+                // Отделяем ID вызываемой функции от opcode: сам opcode далее
+                // перемещается в Constant, поэтому ссылка на его поле жить не должна.
+                let callee_id = callee_id.clone();
+                if recursive_function_ids.contains(&callee_id) {
                     continue;
                 }
                 let Some(callee) = functions.get(callee_id.as_str()).copied() else {
@@ -821,7 +824,7 @@ fn propagate_interprocedural_constants(
                 let Some(call_operation) = graph.operations.iter().find(|operation| {
                     operation.source_node_id == expression.id.node_id
                         && matches!(&operation.opcode,
-                            IrOpcode::FunctionCall { function_id: Some(target), .. } if target == callee_id)
+                            IrOpcode::FunctionCall { function_id: Some(target), .. } if target == &callee_id)
                 }) else {
                     continue;
                 };
