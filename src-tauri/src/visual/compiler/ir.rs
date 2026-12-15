@@ -490,6 +490,8 @@ pub struct IrVariable {
     pub scope: IrVariableScope,
     pub owner_function_id: Option<String>,
     pub default_value: Option<String>,
+    /// Физическая ёмкость bounded Blueprint Array; None означает scalar.
+    pub array_capacity: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

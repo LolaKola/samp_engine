@@ -101,6 +101,10 @@ pub struct VisualVariable {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_value: Option<String>,
+
+    /// Ёмкость bounded Blueprint Array; тип переменной задаёт тип элемента.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub array_capacity: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -230,6 +230,26 @@ fn validate_visual_graph_variable(
         MAX_VISUAL_GRAPH_STRING_BYTES,
     )?;
 
+    // Если arrayCapacity задана, тип переменной становится типом элемента.
+    if let Some(capacity) = variable.get("arrayCapacity") {
+        let capacity = capacity.as_u64().ok_or_else(|| {
+            format!("arrayCapacity должен быть положительным целым числом: {context}")
+        })?;
+        if capacity == 0 || capacity > 4096 {
+            return Err(format!("arrayCapacity должен находиться в диапазоне 1..=4096: {context}"));
+        }
+        if !matches!(
+            variable_type,
+            "boolean" | "integer" | "float" | "string" | "vector"
+                | "vector2d" | "rotator" | "transform"
+        ) {
+            return Err(format!("Недопустимый тип элемента Blueprint Array: {context}"));
+        }
+        if variable.get("defaultValue").is_some() {
+            return Err(format!("Blueprint Array не поддерживает scalar defaultValue: {context}"));
+        }
+    }
+
     Ok(())
 }
 

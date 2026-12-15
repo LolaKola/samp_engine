@@ -1,5 +1,6 @@
 use super::super::ir::{IrFunction, IrPin, IrPinDirection, IrType, IrVariable};
 
+use super::arrays::PawnArrayLayout;
 use super::backend_diagnostic;
 
 use crate::diagnostics::Diagnostic;
@@ -508,6 +509,23 @@ pub fn emit_function_signature(function: &IrFunction) -> Result<String, Diagnost
 pub fn emit_variable_declaration(variable: &IrVariable) -> Result<String, Diagnostic> {
     validate_pawn_identifier(&variable.name)?;
 
+    // Bounded Array использует статическое хранилище и отдельный runtime count.
+    // Начальная длина равна нулю; scalar defaultValue для всего массива неоднозначен.
+    if let Some(capacity) = variable.array_capacity {
+        if variable.default_value.is_some() {
+            return Err(backend_diagnostic(
+                "VISUAL_BACKEND_ARRAY_DEFAULT_UNSUPPORTED",
+                format!("Массив {} нельзя инициализировать одним scalar defaultValue", variable.name),
+            ));
+        }
+        let layout = PawnArrayLayout::new(variable.data_type, capacity)?;
+        return Ok(format!(
+            "{}\n{}",
+            layout.emit_declaration(&variable.name)?,
+            layout.emit_count_declaration(&variable.name)?
+        ));
+    }
+
     let pawn_type = PawnType::from_ir(variable.data_type).ok_or_else(|| {
         backend_diagnostic(
             "VISUAL_BACKEND_UNSUPPORTED_TYPE",
@@ -684,6 +702,7 @@ mod tests {
                 .get("defaultValue")
                 .and_then(|value| value.as_str())
                 .map(str::to_string),
+            array_capacity: None,
         }
     }
 
@@ -933,6 +952,46 @@ mod tests {
     }
 
     #[test]
+    fn emits_bounded_blueprint_array_storage_and_runtime_count() {
+        let array = IrVariable {
+            id: "var_inventory".to_string(),
+            name: "inventory".to_string(),
+            data_type: IrType::Integer,
+            scope: IrVariableScope::Global,
+            owner_function_id: None,
+            default_value: None,
+            array_capacity: Some(32),
+        };
+        assert_eq!(
+            emit_variable_declaration(&array).unwrap(),
+            "new inventory[32];\nnew inventory_count = 0;"
+        );
+
+        let strings = IrVariable {
+            id: "var_names".to_string(),
+            name: "names".to_string(),
+            data_type: IrType::String,
+            scope: IrVariableScope::Local,
+            owner_function_id: Some("fn_names".to_string()),
+            default_value: None,
+            array_capacity: Some(8),
+        };
+        assert_eq!(
+            emit_variable_declaration(&strings).unwrap(),
+            "new names[8][144];\nnew names_count = 0;"
+        );
+
+        let mut invalid = array.clone();
+        invalid.array_capacity = Some(4097);
+        assert!(emit_variable_declaration(&invalid).is_err());
+        invalid.array_capacity = Some(0);
+        assert!(emit_variable_declaration(&invalid).is_err());
+        invalid.array_capacity = Some(4);
+        invalid.default_value = Some("1".to_string());
+        assert!(emit_variable_declaration(&invalid).is_err());
+    }
+
+    #[test]
     fn emits_scalar_and_array_variable_declarations() {
         let integer = IrVariable {
             id: "var_score".to_string(),
@@ -941,6 +1000,7 @@ mod tests {
             scope: IrVariableScope::Global,
             owner_function_id: None,
             default_value: Some("5".to_string()),
+            array_capacity: None,
         };
 
         assert_eq!(
@@ -955,6 +1015,7 @@ mod tests {
             scope: IrVariableScope::Global,
             owner_function_id: None,
             default_value: Some("1, 2, 3".to_string()),
+            array_capacity: None,
         };
 
         assert_eq!(
@@ -1056,6 +1117,7 @@ mod tests {
             scope: IrVariableScope::Global,
             owner_function_id: None,
             default_value: None,
+            array_capacity: None,
         };
 
         assert_eq!(
@@ -1070,6 +1132,7 @@ mod tests {
             scope: IrVariableScope::Global,
             owner_function_id: None,
             default_value: None,
+            array_capacity: None,
         };
 
         assert_eq!(

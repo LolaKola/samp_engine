@@ -367,6 +367,7 @@ fn lower_variable(variable: &VisualVariable) -> IrVariable {
         scope,
         owner_function_id: variable.function_id.clone(),
         default_value: variable.default_value.clone(),
+        array_capacity: variable.array_capacity,
     }
 }
 

@@ -68,6 +68,8 @@ export interface GraphVariable {
   scope: 'global' | 'local';
   functionId?: string;
   defaultValue?: string;
+  /** Максимальная ёмкость bounded Blueprint Array; без поля переменная scalar. */
+  arrayCapacity?: number;
 }
 
 /** Поле пользовательской Blueprint Struct. */

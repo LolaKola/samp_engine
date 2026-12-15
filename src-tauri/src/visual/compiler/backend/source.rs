@@ -460,7 +460,9 @@ impl PawnSourceGenerator {
                 vec![diagnostic.with_graph_context("project".to_string(), None)]
             })?;
 
-            writer.push_line(declaration);
+            for line in declaration.lines() {
+                writer.push_line(line);
+            }
         }
 
         if !ir.globals.is_empty() {

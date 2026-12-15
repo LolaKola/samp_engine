@@ -178,7 +178,9 @@ impl PawnFunctionModuleEmitter {
         writer.push_line("{");
 
         for declaration in &local_declarations {
-            writer.push_line(format!("    {}", declaration));
+            for line in declaration.lines() {
+                writer.push_line(format!("    {}", line));
+            }
         }
 
         if !local_declarations.is_empty() {
@@ -491,6 +493,7 @@ mod tests {
             scope: IrVariableScope::Local,
             owner_function_id: Some("fn_calculate_score".to_string()),
             default_value: Some("15".to_string()),
+            array_capacity: None,
         });
 
         let mut writer = PawnWriter::new();
