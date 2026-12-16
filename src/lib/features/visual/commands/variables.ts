@@ -113,6 +113,10 @@ export function addArrayOperation(
   ].includes(operation);
   const pins: Pin[] = [];
 
+  // Array — обязательный Data Pin. Выбранная в меню переменная
+  // используется только для определения типа элементов и НЕ привязывается к Node.
+  pins.push(makeDataPin('input', variable.type, 'Array'));
+
   if (pure) {
     switch (operation) {
       case 'length':
@@ -180,8 +184,9 @@ export function addArrayOperation(
     ? Math.min(...activeNodes.map((item) => item.y)) : 120);
 
   const node = {
-    id:uid('node'), kind, title, subtitle:variable.name,
-    x:placementX, y:placementY, varId:variable.id, pins, pinValues:{}
+    id:uid('node'), kind, title,
+    subtitle:`Array<${variable.type}> · connect Array input`,
+    x:placementX, y:placementY, pins, pinValues:{}
   };
 
   if (view === 'event') {

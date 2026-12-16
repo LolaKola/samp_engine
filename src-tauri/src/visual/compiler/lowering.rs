@@ -467,10 +467,38 @@ fn lower_graph(
             })
             .collect::<Vec<_>>();
 
+        let opcode = IrOpcode::from_visual_node(node);
+
+        // Array Reference разрешается по входному Data Pin Array.
+        // Legacy varId остаётся fallback только для старых проектов.
+        let connected_array_variable = if node.kind.starts_with("array_") {
+            let array_input = node.pins.iter().find(|pin| {
+                pin.direction == crate::visual::model::PinDirection::Input
+                    && pin.name.eq_ignore_ascii_case("array")
+                    && pin.pin_type != PinType::Exec
+            });
+
+            array_input
+                .and_then(|pin| connections.iter().find(|edge| {
+                    edge.to_node == node.id && edge.to_pin == pin.id
+                }))
+                .and_then(|edge| {
+                    let source = node_index.get(edge.from_node.as_str()).copied()?;
+                    if source.kind != "var_get" {
+                        return None;
+                    }
+                    source.var_id.clone()
+                })
+        } else {
+            None
+        };
+
+        let variable_id = connected_array_variable.or_else(|| node.var_id.clone());
+
         operations.push(IrOperation {
             id: operation_id,
             source_node_id: node.id.clone(),
-            opcode: IrOpcode::from_visual_node(node),
+            opcode,
             title: node.title.clone(),
 
             pins: lowered_pins.clone(),
@@ -479,7 +507,7 @@ fn lower_graph(
 
             pin_values: node.pin_values.clone(),
 
-            variable_id: node.var_id.clone(),
+            variable_id,
             function_id: node.function_id.clone(),
         });
     }

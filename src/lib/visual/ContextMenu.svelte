@@ -979,7 +979,7 @@
         {#if pendingArrayOperation}
           <div class="array-target-picker">
             <div class="array-target-heading">
-              <span>Целевой массив · {arrayOperations.find((item) => item.id === pendingArrayOperation)?.title}</span>
+              <span>Тип элементов · {arrayOperations.find((item) => item.id === pendingArrayOperation)?.title}</span>
               <button type="button" class="array-target-cancel" onclick={() => {
                 pendingArrayOperation = null;
                 arraySelectionError = '';
@@ -987,13 +987,13 @@
             </div>
             {#if availableArrays.length === 0}
               <div class="array-target-empty">
-                Создайте Blueprint Variable с Capacity больше нуля. Действия станут доступны после создания массива.
+                Создайте Array Variable с Capacity больше нуля. Выберите тип элементов; затем подключите выход Array Variable Get к входу Array нового узла.
               </div>
             {:else}
               {#each availableArrays as array (array.id)}
                 <button type="button" class="item array-target-item" onclick={() => {
                   if (pendingArrayOperation) placeArray(array.id, pendingArrayOperation);
-                }} title={`${array.name}: ${array.type}[${array.arrayCapacity}]`}>
+                }} title={`Создать типизированный узел для ${array.type}; после создания подключите Array Variable Get`}>
                   <span class="ibar"></span>
                   <span class="array-target-name">{array.name}</span>
                   <span class="type-tag">{array.type}[{array.arrayCapacity}]</span>
