@@ -7,7 +7,6 @@
     detailsFocus,
     updateVariable,
     updateFunctionMeta,
-    addArrayOperation,
     currentView
   } from './store';
   import { PIN_LABELS, PIN_COLORS, type PinType, type Pin, makeDataPin } from './types';
@@ -311,46 +310,9 @@
             }}
           />
         </label>
-        <div class="array-actions">
-          <div class="subhead">Array Operations</div>
-          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'add')}>
-            Add
-          </button>
-          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'remove_at')}>
-            Remove At
-          </button>
-          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'clear')}>
-            Clear
-          </button>
-          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'length')}>
-            Length
-          </button>
-          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'is_valid_index')}>
-            Is Valid Index
-          </button>
-          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'contains')}>
-            Contains
-          </button>
-          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'get')}>
-            Get
-          </button>
-          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'set')}>
-            Set
-          </button>
-          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'add_unique')}>
-            Add Unique
-          </button>
-          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'random_index')}>Random Index</button>
-          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'insert')}>Insert</button>
-          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'swap')}>Swap</button>
-          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'reverse')}>Reverse</button>
-          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'find_index')}>Find Index</button>
-          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'remove_value')}>Remove Item</button>
-          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'shuffle')}>Shuffle</button>
-          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'for_each')}>For Each</button>
-          {#if !['boolean', 'integer', 'float', 'string'].includes(selectedVar.type)}
-            <div class="hint">Array Operations поддерживают Vector, Vector2D, Rotator и Transform с покомпонентным сравнением и копированием.</div>
-          {/if}
+        <div class="hint">
+          Операции массива добавляются через категорию Samp Engine → Array в меню узлов.
+          Ссылка на массив пока сохраняется в legacy varId; переход на Array Data Pin выполняется следующим этапом.
         </div>
       {/if}
       <div class="meta">Scope: {selectedVar.scope}</div>
