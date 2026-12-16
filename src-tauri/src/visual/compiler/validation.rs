@@ -1888,7 +1888,8 @@ pub fn validate_visual_ir(ir: &VisualIr, source_map: &SourceMap) -> Result<(), S
 
             // Array operations также несут Variable ID: он связывает узел
             // с bounded storage, типом элемента и областью видимости массива.
-            let is_variable_operation = matches!(
+            let is_struct_operation = matches!(&operation.opcode, IrOpcode::Custom { kind } if kind == "struct_get" || kind == "struct_set");
+            let is_variable_operation = is_struct_operation || matches!(
                 &operation.opcode,
                 IrOpcode::GetVariable
                     | IrOpcode::SetVariable
@@ -2052,6 +2053,19 @@ pub fn validate_visual_ir(ir: &VisualIr, source_map: &SourceMap) -> Result<(), S
 
                         validate_ir_operation_pin_contract(operation, &expected)?;
                     }
+                }
+
+                IrOpcode::Custom { kind } if kind == "struct_get" || kind == "struct_set" => {
+                    let variable_id = operation.variable_id.as_deref().ok_or_else(|| format!("Struct operation {} не содержит Variable ID", operation.source_node_id))?;
+                    let (variable, owner_function_id) = variables_by_id.get(variable_id).ok_or_else(|| format!("Struct operation {} ссылается на неизвестную переменную {}", operation.source_node_id, variable_id))?;
+                    if owner_function_id.as_deref().is_some_and(|owner| Some(owner) != current_function_id) { return fail_project(format!("Struct operation {} обращается к локальной переменной другой функции", operation.source_node_id)); }
+                    if variable.array_capacity.is_some() { return fail_project(format!("Struct operation {} пока не поддерживает Array Struct", operation.source_node_id)); }
+                    let structure_id = variable.structure_id.as_deref().ok_or_else(|| format!("Переменная {} не является Structure Variable", variable.name))?;
+                    let structure = ir.structs.iter().find(|structure| structure.id == structure_id).ok_or_else(|| format!("Не найдена структура {}", structure_id))?;
+                    let field_id = operation.pin_values.get("__structFieldId").filter(|id| !id.trim().is_empty()).ok_or_else(|| format!("Struct operation {} не содержит Field ID", operation.source_node_id))?;
+                    let field = structure.fields.iter().find(|field| &field.id == field_id).ok_or_else(|| format!("Struct operation {} ссылается на неизвестное поле {}", operation.source_node_id, field_id))?;
+                    if kind == "struct_get" { validate_ir_operation_pin_contract(operation, &[(field.name.clone(), field.data_type, IrPinDirection::Output)])?; }
+                    else { let expected = vec![("In".to_string(), IrType::Execution, IrPinDirection::Input), ("Value".to_string(), field.data_type, IrPinDirection::Input), ("Then".to_string(), IrType::Execution, IrPinDirection::Output)]; validate_ir_operation_pin_contract(operation, &expected)?; }
                 }
 
                 // ---------------------------------------------------------

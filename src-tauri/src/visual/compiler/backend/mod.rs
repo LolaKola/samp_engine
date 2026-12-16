@@ -281,6 +281,11 @@ pub fn validate_backend_input(
                     expressions::validate_append_string_operation(operation).err()
                 }
 
+                IrOpcode::Custom { kind } if kind == "struct_get" || kind == "struct_set" => {
+                    let valid = operation.variable_id.as_deref().and_then(|id| ir.globals.iter().chain(ir.functions.iter().flat_map(|function| function.local_variables.iter())).find(|variable| variable.id == id)).and_then(|variable| variable.structure_id.as_deref()).and_then(|id| ir.structs.iter().find(|structure| structure.id == id)).is_some_and(|structure| operation.pin_values.get("__structFieldId").is_some_and(|field_id| structure.fields.iter().any(|field| &field.id == field_id)));
+                    (!valid).then(|| backend_diagnostic("VISUAL_BACKEND_INVALID_STRUCT_REFERENCE", "Struct operation содержит неизвестную переменную, структуру или поле"))
+                }
+
                 IrOpcode::Custom { kind } => Some(backend_diagnostic(
                     "VISUAL_BACKEND_UNSUPPORTED_OPERATION",
                     format!(

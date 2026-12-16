@@ -1,7 +1,7 @@
 import { get } from 'svelte/store';
 
-import type { GraphStruct, GraphStructField, PinType } from '../domain/contracts';
-import { uid } from '../domain/types';
+import type { GraphNode, GraphStruct, GraphStructField, PinType } from '../domain/contracts';
+import { makeDataPin, makeExecPin, uid } from '../domain/types';
 import { project } from '../state/project';
 
 /** Создаёт Blueprint Struct с одним типизированным полем. */
@@ -72,6 +72,30 @@ export function removeBlueprintStructField(structId: string, fieldId: string): v
         : item
     )
   }));
+}
+
+/** Создаёт Struct Get с типом поля и стабильной ссылкой на Field ID. */
+export function createBlueprintStructGetNode(variableId: string, structureId: string, fieldId: string, x = 320, y = 180): GraphNode | null {
+  const current = get(project);
+  const variable = [...(current.globals ?? []), ...(current.functions ?? []).flatMap((fn) => fn.localVariables ?? [])].find((item) => item.id === variableId);
+  const structure = (current.structs ?? []).find((item) => item.id === structureId);
+  const field = structure?.fields.find((item) => item.id === fieldId);
+  if (!variable || variable.structureId !== structureId || !field) return null;
+  const node: GraphNode = { id: uid('node'), kind: 'struct_get', title: 'Get ' + field.name, x, y, pins: [makeDataPin('output', field.type, field.name)], varId: variableId, pinValues: { __structFieldId: fieldId } };
+  project.update((state) => ({ ...state, eventGraph: { ...state.eventGraph, nodes: [...state.eventGraph.nodes, node] } }));
+  return node;
+}
+
+/** Создаёт Struct Set с Exec-потоком и типизированным Value Input. */
+export function createBlueprintStructSetNode(variableId: string, structureId: string, fieldId: string, x = 520, y = 180): GraphNode | null {
+  const current = get(project);
+  const variable = [...(current.globals ?? []), ...(current.functions ?? []).flatMap((fn) => fn.localVariables ?? [])].find((item) => item.id === variableId);
+  const structure = (current.structs ?? []).find((item) => item.id === structureId);
+  const field = structure?.fields.find((item) => item.id === fieldId);
+  if (!variable || variable.structureId !== structureId || !field) return null;
+  const node: GraphNode = { id: uid('node'), kind: 'struct_set', title: 'Set ' + field.name, x, y, pins: [makeExecPin('input', 'In'), makeDataPin('input', field.type, 'Value'), makeExecPin('output', 'Then')], varId: variableId, pinValues: { __structFieldId: fieldId } };
+  project.update((state) => ({ ...state, eventGraph: { ...state.eventGraph, nodes: [...state.eventGraph.nodes, node] } }));
+  return node;
 }
 
 /** Узкий type guard для запрета Exec и Wildcard в Struct Field. */

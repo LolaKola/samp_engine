@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use super::super::ir::{
     ArithmeticOperation, ComparisonOperation, IrDataInput, IrDataInputSource, IrExpressionKind,
     IrExpressionOperand, IrFunction, IrGraphKind, IrOpcode, IrOperation, IrPin, IrPinDirection,
-    IrTerminator, IrType, IrValueId, IrVariable, LogicOperation, OperationId, VisualIr,
+    IrStruct, IrTerminator, IrType, IrValueId, IrVariable, LogicOperation, OperationId, VisualIr,
 };
 
 use super::{
@@ -288,6 +288,7 @@ pub struct PawnExpressionEmitter {
     expressions: HashMap<IrValueId, super::super::ir::IrExpression>,
 
     variables: HashMap<String, IrVariable>,
+    structures: HashMap<String, IrStruct>,
     functions: HashMap<String, IrFunction>,
 
     emitted_operations: HashSet<String>,
@@ -400,6 +401,8 @@ impl PawnExpressionEmitter {
             }
         }
 
+        let structures = ir.structs.iter().cloned().map(|structure| (structure.id.clone(), structure)).collect::<HashMap<_, _>>();
+
         let functions = ir
             .functions
             .iter()
@@ -467,6 +470,7 @@ impl PawnExpressionEmitter {
             expressions,
 
             variables,
+            structures,
             functions,
 
             emitted_operations: HashSet::new(),
@@ -986,6 +990,20 @@ impl PawnExpressionEmitter {
         }
     }
 
+    /// Читает поле Blueprint Struct по стабильному Field ID.
+    fn resolve_struct_get(&self, operation: &IrOperation, output_type: IrType) -> Result<PawnExpression, Diagnostic> {
+        let variable_id = operation.variable_id.as_deref().ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_VARIABLE_MISSING", "Struct Get не содержит Variable ID"))?;
+        let variable = self.variables.get(variable_id).ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_VARIABLE_NOT_FOUND", format!("Structure Variable {} не найдена", variable_id)))?;
+        if variable.array_capacity.is_some() { return Err(self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_ARRAY_UNSUPPORTED", "Struct Get пока поддерживает одиночные Structure Variables")); }
+        let structure_id = variable.structure_id.as_deref().ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_TYPE_REQUIRED", "Переменная не является Structure Variable"))?;
+        let structure = self.structures.get(structure_id).ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_NOT_FOUND", format!("Структура {} не найдена", structure_id)))?;
+        let field_id = operation.pin_values.get("__structFieldId").map(String::as_str).filter(|id| !id.trim().is_empty()).ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_FIELD_MISSING", "Struct Get не содержит Field ID"))?;
+        let field = structure.fields.iter().find(|field| field.id == field_id).ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_UNKNOWN_STRUCT_FIELD", format!("Поле {} не найдено", field_id)))?;
+        if field.data_type != output_type { return Err(self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_FIELD_TYPE_MISMATCH", "Тип Struct Get не совпадает с типом поля")); }
+        let value = super::structs::emit_struct_member_access(structure, &variable.name, field_id, None).map_err(|diagnostic| diagnostic.with_graph_context(self.graph_id.clone(), Some(operation.source_node_id.clone())))?;
+        Ok(PawnExpression { value, data_type: output_type, prelude: Vec::new() })
+    }
+
     fn resolve_operation(
         &mut self,
         operation: &IrOperation,
@@ -994,6 +1012,8 @@ impl PawnExpressionEmitter {
         output_type: IrType,
     ) -> Result<PawnExpression, Diagnostic> {
         match opcode {
+            IrOpcode::Custom { kind } if kind == "struct_get" => self.resolve_struct_get(operation, output_type),
+
             IrOpcode::ArrayLength
             | IrOpcode::ArrayIsValidIndex
             | IrOpcode::ArrayContains

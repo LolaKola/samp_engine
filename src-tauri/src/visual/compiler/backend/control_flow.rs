@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::super::ir::{
     IrBlockId, IrDataInput, IrDataInputSource, IrExpressionOperand, IrFunction, IrGraph,
-    IrGraphKind, IrOpcode, IrOperation, IrPinDirection, IrTerminator, IrType, IrVariable, VisualIr,
+    IrGraphKind, IrOpcode, IrOperation, IrPinDirection, IrStruct, IrTerminator, IrType, IrVariable, VisualIr,
 };
 
 use super::super::source_map::SourceMap;
@@ -27,6 +27,7 @@ pub struct PawnControlFlowEmitter {
     graph: IrGraph,
     operations: HashMap<String, IrOperation>,
     variables: HashMap<String, IrVariable>,
+    structures: HashMap<String, IrStruct>,
     function: Option<IrFunction>,
     source_map: SourceMap,
     expressions: PawnExpressionEmitter,
@@ -86,12 +87,14 @@ impl PawnControlFlowEmitter {
             }
         }
 
+        let structures = ir.structs.iter().cloned().map(|structure| (structure.id.clone(), structure)).collect::<HashMap<_, _>>();
         let expressions = PawnExpressionEmitter::new(ir, graph_id)?;
 
         Ok(Self {
             graph,
             operations,
             variables,
+            structures,
             function,
             source_map: source_map.clone(),
             expressions,
@@ -393,6 +396,7 @@ impl PawnControlFlowEmitter {
             }
 
             IrOpcode::SetVariable => self.emit_set_variable(operation, writer, indent),
+            IrOpcode::Custom { kind } if kind == "struct_set" => self.emit_struct_set(operation, writer, indent),
 
             IrOpcode::ArrayAdd
             | IrOpcode::ArrayRemoveAt
@@ -662,6 +666,23 @@ impl PawnControlFlowEmitter {
             writer,
             indent,
         )
+    }
+
+    /// Записывает значение в поле Blueprint Struct через Exec-поток.
+    fn emit_struct_set(&mut self, operation: &IrOperation, writer: &mut PawnWriter, indent: &str) -> Result<(), Diagnostic> {
+        let variable_id = operation.variable_id.as_deref().ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_VARIABLE_MISSING", "Struct Set не содержит Variable ID"))?;
+        let variable = self.variables.get(variable_id).cloned().ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_VARIABLE_NOT_FOUND", format!("Structure Variable {} не найдена", variable_id)))?;
+        if variable.array_capacity.is_some() { return Err(self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_ARRAY_UNSUPPORTED", "Struct Set пока поддерживает одиночные Structure Variables")); }
+        let structure_id = variable.structure_id.as_deref().ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_TYPE_REQUIRED", "Переменная не является Structure Variable"))?;
+        let structure = self.structures.get(structure_id).cloned().ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_NOT_FOUND", format!("Структура {} не найдена", structure_id)))?;
+        let field_id = operation.pin_values.get("__structFieldId").map(String::as_str).filter(|id| !id.trim().is_empty()).ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_FIELD_MISSING", "Struct Set не содержит Field ID"))?;
+        let field = structure.fields.iter().find(|field| field.id == field_id).cloned().ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_UNKNOWN_STRUCT_FIELD", format!("Поле {} не найдено", field_id)))?;
+        let input = operation.pins.iter().find(|pin| pin.direction == IrPinDirection::Input && pin.data_type != IrType::Execution).cloned().ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_SET_VALUE_MISSING", "Struct Set не содержит Value Input"))?;
+        if input.data_type != field.data_type { return Err(self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_FIELD_TYPE_MISMATCH", "Тип Value не совпадает с типом поля структуры")); }
+        let expression = self.resolve_input_pin(operation, &input.id)?;
+        let value = self.write_expression_value(writer, operation, &expression, indent)?;
+        let destination = super::structs::emit_struct_member_access(&structure, &variable.name, field_id, None).map_err(|diagnostic| diagnostic.with_graph_context(self.graph.id.clone(), Some(operation.source_node_id.clone())))?;
+        self.emit_assignment(operation, &destination, field.data_type, &value, writer, indent)
     }
 
     /// Копирует значение в Pawn variable или ref/out параметр.
