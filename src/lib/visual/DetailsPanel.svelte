@@ -16,6 +16,34 @@
 
   const DATA_TYPES: PinType[] = ['boolean', 'integer', 'float', 'string', 'vector', 'vector2d', 'rotator', 'transform'];
 
+  // Legacy проекты определяют контейнер по arrayCapacity до явной миграции.
+  const selectedContainerKind = $derived(
+    selectedVar?.containerKind ?? (selectedVar?.arrayCapacity ? 'array' : 'single')
+  );
+
+  function setVariableContainerKind(kind: 'single' | 'array' | 'map' | 'structure'): void {
+    if (!selectedVar) return;
+
+    // При переключении контейнера удаляем несовместимую metadata,
+    // чтобы JSON не содержал одновременно Scalar и Array ABI.
+    if (kind === 'array') {
+      updateVariable(selectedVar.id, {
+        containerKind: 'array',
+        arrayCapacity: Number.isInteger(selectedVar.arrayCapacity) && (selectedVar.arrayCapacity ?? 0) > 0
+          ? selectedVar.arrayCapacity
+          : 16,
+        defaultValue: undefined
+      });
+      return;
+    }
+
+    updateVariable(selectedVar.id, {
+      containerKind: kind,
+      arrayCapacity: undefined,
+      arrayDefaultValues: undefined
+    });
+  }
+
   const selectedVar = $derived(
     (() => {
       const id = $selectedVarId;
@@ -245,20 +273,26 @@
       {:else if selectedVar.type === 'transform'}
         <div class="hint">Transform = Location[3] + Rotation[3] + Scale[3] Float components</div>
       {/if}
-      <label class="array-setting">
-        <span class="array-setting-title">Bounded Array</span>
-        <input
-          type="checkbox"
-          checked={!!selectedVar.arrayCapacity}
-          onchange={(event) => {
-            const enabled = (event.currentTarget as HTMLInputElement).checked;
-            updateVariable(selectedVar.id, {
-              arrayCapacity: enabled ? 16 : undefined
-            });
-          }}
-        />
+      <label class="field">
+        <span>Container Type</span>
+        <select
+          value={selectedContainerKind}
+          onchange={(event) => setVariableContainerKind((event.currentTarget as HTMLSelectElement).value as 'single' | 'array' | 'map' | 'structure')}
+        >
+          <option value="single">Single</option>
+          <option value="array">Array</option>
+          <option value="map">Map</option>
+          <option value="structure">Structure</option>
+        </select>
       </label>
-      {#if selectedVar.arrayCapacity}
+      {#if selectedContainerKind === 'map' || selectedContainerKind === 'structure'}
+        <div class="hint">
+          {selectedContainerKind === 'map'
+            ? 'Map metadata сохранена в проекте. Pawn Codegen пока заблокирует компиляцию до реализации Map ABI.'
+            : 'Structure metadata сохранена в проекте. Pawn Codegen пока заблокирует компиляцию до реализации Structure ABI.'}
+        </div>
+      {/if}
+      {#if selectedContainerKind === 'array'}
         <label class="field">
           <span>Capacity (1–4096)</span>
           <input

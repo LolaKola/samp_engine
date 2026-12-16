@@ -279,9 +279,11 @@
     const locals = $project.functions
       .filter((fn) => fn.id === $currentView)
       .flatMap((fn) => fn.localVariables);
-    return [...$project.globals, ...locals].filter(
-      (variable) => Number.isInteger(variable.arrayCapacity) && (variable.arrayCapacity ?? 0) > 0
-    );
+    return [...$project.globals, ...locals].filter((variable) => {
+      const isArray = variable.containerKind === 'array' ||
+        (variable.containerKind === undefined && Number.isInteger(variable.arrayCapacity));
+      return isArray && Number.isInteger(variable.arrayCapacity) && (variable.arrayCapacity ?? 0) > 0;
+    });
   });
 
   const arrayOperations: {
