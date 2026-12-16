@@ -2502,6 +2502,11 @@ fn validate_visual_flow_node_layouts(
                 validate_visual_node_pin_layout(node, &node_context, &expected)?;
             }
 
+            "loop_break" | "loop_continue" => {
+                let expected = vec![expected_visual_node_pin("In", "exec", "input")];
+                validate_visual_node_pin_layout(node, &node_context, &expected)?;
+            }
+
             "delay" => {
                 let expected = vec![
                     expected_visual_node_pin("In", "exec", "input"),

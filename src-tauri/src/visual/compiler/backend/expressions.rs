@@ -303,6 +303,8 @@ pub struct PawnExpressionEmitter {
 
     reserved_names: HashSet<String>,
     next_temp: usize,
+    /// Имена временных переменных активных For Each, зарезервированные общим allocator.
+    array_loop_symbols: HashMap<String, (String, String)>,
 }
 
 impl PawnExpressionEmitter {
@@ -478,7 +480,16 @@ impl PawnExpressionEmitter {
 
             reserved_names,
             next_temp: 0,
+            array_loop_symbols: HashMap::new(),
         })
+    }
+
+    pub(super) fn enter_array_for_each(&mut self, node_id: &str, index_name: &str, length_name: &str) {
+        self.array_loop_symbols.insert(node_id.to_string(), (index_name.to_string(), length_name.to_string()));
+    }
+
+    pub(super) fn leave_array_for_each(&mut self, node_id: &str) {
+        self.array_loop_symbols.remove(node_id);
     }
 
     fn diagnostic(
@@ -759,10 +770,8 @@ impl PawnExpressionEmitter {
     /// Все вычисления используют logical count, а не физическую Capacity.
     /// Contains создаёт prelude-инструкции, которые SourceMap привязывает к исходному узлу.
     fn resolve_array_expression(
-        &mut self,
-        operation: &IrOperation,
-        opcode: &IrOpcode,
-        output_type: IrType,
+        &mut self, operation: &IrOperation, opcode: &IrOpcode,
+        value_id: &IrValueId, output_type: IrType,
     ) -> Result<PawnExpression, Diagnostic> {
         let variable_id = operation.variable_id.as_deref().ok_or_else(|| {
             self.operation_diagnostic(
@@ -796,6 +805,30 @@ impl PawnExpressionEmitter {
         })?;
 
         match opcode {
+            IrOpcode::ArrayForEach => {
+                let Some((index_name, length_name)) = self.array_loop_symbols.get(&operation.source_node_id).cloned() else {
+                    return Err(self.operation_diagnostic(operation, "VISUAL_BACKEND_ARRAY_FOREACH_VALUE_OUTSIDE_LOOP",
+                        "Element, Index и Length доступны только внутри тела Array For Each"));
+                };
+                let output_pin = operation.pins.iter().find(|pin|
+                    pin.id == value_id.pin_id && pin.direction == IrPinDirection::Output)
+                    .ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_ARRAY_FOREACH_OUTPUT_PIN",
+                        "Не найден output pin Array For Each"))?;
+                match output_pin.name.as_str() {
+                    "Index" if output_type == IrType::Integer => Ok(PawnExpression { value: index_name, data_type: IrType::Integer, prelude: Vec::new() }),
+                    "Length" if output_type == IrType::Integer => Ok(PawnExpression { value: length_name, data_type: IrType::Integer, prelude: Vec::new() }),
+                    "Element" if output_type == variable.data_type => {
+                        let result = self.allocate_temp_name();
+                        let component = self.allocate_temp_name();
+                        let declaration = self.temporary_declaration(operation, &result, variable.data_type)?;
+                        let read = layout.emit_get_value_with_component(&variable.name, &index_name, &result, &component)?;
+                        Ok(PawnExpression { value: result, data_type: variable.data_type,
+                            prelude: vec![self.statement(operation, declaration), self.statement(operation, read)] })
+                    }
+                    _ => Err(self.operation_diagnostic(operation, "VISUAL_BACKEND_ARRAY_FOREACH_OUTPUT_TYPE",
+                        "Array For Each output pin имеет неверное имя или тип")),
+                }
+            }
             IrOpcode::ArrayLength => {
                 if output_type != IrType::Integer {
                     return Err(self.operation_diagnostic(
@@ -966,8 +999,9 @@ impl PawnExpressionEmitter {
             | IrOpcode::ArrayContains
             | IrOpcode::ArrayGet
             | IrOpcode::ArrayRandomIndex
-            | IrOpcode::ArrayFindIndex => {
-                self.resolve_array_expression(operation, opcode, output_type)
+            | IrOpcode::ArrayFindIndex
+            | IrOpcode::ArrayForEach => {
+                self.resolve_array_expression(operation, opcode, value_id, output_type)
             }
 
             IrOpcode::Arithmetic(arithmetic) => {

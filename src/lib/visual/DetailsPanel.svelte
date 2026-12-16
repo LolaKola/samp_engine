@@ -312,6 +312,7 @@
           <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'find_index')}>Find Index</button>
           <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'remove_value')}>Remove Item</button>
           <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'shuffle')}>Shuffle</button>
+          <button type="button" class="mini" onclick={() => addArrayOperation(selectedVar.id, 'for_each')}>For Each</button>
           {#if !['boolean', 'integer', 'float', 'string'].includes(selectedVar.type)}
             <div class="hint">Array Operations поддерживают Vector, Vector2D, Rotator и Transform с покомпонентным сравнением и копированием.</div>
           {/if}

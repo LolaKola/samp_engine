@@ -142,6 +142,28 @@ fn validate_array_operation(
         IrOpcode::ArrayFindIndex => { layout.emit_find_index(&variable.name, "array_value", "array_result", "__se_array_find_scan")?; }
         IrOpcode::ArrayRemoveValue => { layout.emit_remove_value(&variable.name, "array_value", "__se_array_remove_index", "__se_array_remove_found", "__se_array_remove_scan")?; }
         IrOpcode::ArrayShuffle => { layout.emit_shuffle(&variable.name, "__se_array_shuffle_index", "__se_array_shuffle_other", "__se_array_shuffle_storage")?; }
+        IrOpcode::ArrayForEach => {
+            if operation.pins.len() != 6 { return Err(backend_diagnostic("VISUAL_BACKEND_ARRAY_FOREACH_PIN_CONTRACT", "Array For Each должен содержать ровно шесть pins")); }
+            layout.emit_get_value(&variable.name, "__se_array_foreach_index", "__se_array_foreach_value")?;
+            for (name, direction, data_type) in [
+                ("In", super::super::ir::IrPinDirection::Input, IrType::Execution),
+                ("Loop Body", super::super::ir::IrPinDirection::Output, IrType::Execution),
+                ("Completed", super::super::ir::IrPinDirection::Output, IrType::Execution),
+                ("Element", super::super::ir::IrPinDirection::Output, variable.data_type),
+                ("Index", super::super::ir::IrPinDirection::Output, IrType::Integer),
+                ("Length", super::super::ir::IrPinDirection::Output, IrType::Integer),
+            ] {
+                if !operation.pins.iter().any(|pin| pin.name == name && pin.direction == direction && pin.data_type == data_type) {
+                    return Err(backend_diagnostic("VISUAL_BACKEND_ARRAY_FOREACH_PIN_CONTRACT", format!("Array For Each должен содержать pin {} типа {:?}", name, data_type)));
+                }
+            }
+        }
+        IrOpcode::LoopBreak | IrOpcode::LoopContinue => {
+            if operation.pins.len() != 1 || !operation.pins.iter().any(|pin| pin.name == "In"
+                && pin.direction == super::super::ir::IrPinDirection::Input && pin.data_type == IrType::Execution) {
+                return Err(backend_diagnostic("VISUAL_BACKEND_LOOP_CONTROL_PIN_CONTRACT", "Break/Continue должен содержать только Exec Input In"));
+            }
+        }
         _ => {}
     }
 
@@ -233,7 +255,14 @@ pub fn validate_backend_input(
                 | IrOpcode::ArrayReverse
                 | IrOpcode::ArrayFindIndex
                 | IrOpcode::ArrayRemoveValue
-                | IrOpcode::ArrayShuffle => validate_array_operation(ir, operation).err(),
+                | IrOpcode::ArrayShuffle
+                | IrOpcode::ArrayForEach => validate_array_operation(ir, operation).err(),
+                IrOpcode::LoopBreak | IrOpcode::LoopContinue => {
+                    let valid = operation.pins.len() == 1 && operation.pins.iter().any(|pin|
+                        pin.name == "In" && pin.direction == super::super::ir::IrPinDirection::Input
+                            && pin.data_type == IrType::Execution);
+                    (!valid).then(|| backend_diagnostic("VISUAL_BACKEND_LOOP_CONTROL_PIN_CONTRACT", "Break/Continue должен содержать только Exec Input In"))
+                },
 
                 IrOpcode::Delay => Some(backend_diagnostic(
                     "VISUAL_BACKEND_UNSUPPORTED_OPERATION",

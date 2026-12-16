@@ -767,33 +767,40 @@ impl PawnArrayLayout {
     }
 
     /// Генерирует Get в scalar/String destination с проверкой логической длины.
+    /// Стандартный helper использует общее имя компонента для обратной совместимости.
     pub fn emit_get_value(
         self,
         name: &str,
         index_expression: &str,
         destination: &str,
     ) -> Result<String, Diagnostic> {
+        self.emit_get_value_with_component(name, index_expression, destination, "__array_component")
+    }
+
+    /// Генерирует Get с уникальным именем component iterator для составных значений.
+    /// Это позволяет безопасно использовать несколько For Each / Get в одной Pawn-функции.
+    pub fn emit_get_value_with_component(
+        self,
+        name: &str,
+        index_expression: &str,
+        destination: &str,
+        component_variable: &str,
+    ) -> Result<String, Diagnostic> {
         validate_pawn_identifier(name)?;
         validate_pawn_identifier(destination)?;
+        validate_pawn_identifier(component_variable)?;
         validate_expression(index_expression, "индекса чтения")?;
 
         let source = format!("{}[{}]", name, index_expression);
         let read = match self.element_type {
-            PawnType::Cell | PawnType::Boolean | PawnType::Float => {
-                format!("{} = {};", destination, source)
-            }
-            PawnType::String => format!(
-                "format({}, {}, \"%s\", {});",
-                destination, PAWN_STRING_CAPACITY, source
-            ),
+            PawnType::Cell | PawnType::Boolean | PawnType::Float => format!("{} = {};", destination, source),
+            PawnType::String => format!("format({}, {}, \"%s\", {});", destination, PAWN_STRING_CAPACITY, source),
             PawnType::Vector3 | PawnType::Vector2 | PawnType::Rotator | PawnType::Transform => {
-                let count = self.component_count().ok_or_else(|| {
-                    backend_diagnostic(
-                        "VISUAL_BACKEND_ARRAY_COMPOSITE_GET_TYPE",
-                        "Не удалось определить размер составного элемента",
-                    )
-                })?;
-                component_copy_loop(destination, &source, count)
+                let count = self.component_count().ok_or_else(|| backend_diagnostic(
+                    "VISUAL_BACKEND_ARRAY_COMPOSITE_GET_TYPE",
+                    "Не удалось определить размер составного элемента",
+                ))?;
+                component_copy_loop_with_variable(destination, &source, count, component_variable)
             }
         };
 
@@ -1084,6 +1091,17 @@ mod tests {
         assert!(copy.contains("(target) < positions_count"));
         assert!(copy.contains("(source_index) < source_count"));
         assert!(copy.contains("positions[target][__array_component]"));
+    }
+
+    #[test]
+    fn emits_composite_get_with_caller_reserved_component_name() {
+        let vector = PawnArrayLayout::new(IrType::Vector3, 8).unwrap();
+        let generated = vector.emit_get_value_with_component(
+            "positions", "index", "position", "unique_component"
+        ).unwrap();
+        assert!(generated.contains("new unique_component"));
+        assert!(generated.contains("position[unique_component]"));
+        assert!(!generated.contains("new __array_component"));
     }
 
     #[test]

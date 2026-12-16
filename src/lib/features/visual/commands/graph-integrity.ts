@@ -468,7 +468,8 @@ export function syncVariableNodesInGraph(
         'array_reverse',
         'array_find_index',
         'array_remove_value',
-        'array_shuffle'
+        'array_shuffle',
+        'array_for_each'
       ].includes(node.kind)
     ) {
       return node;
@@ -490,6 +491,12 @@ export function syncVariableNodesInGraph(
       node.kind === 'array_shuffle'
     ) {
       return { ...node, subtitle: variable.name };
+    }
+
+    if (node.kind === 'array_for_each') {
+      const pins = node.pins.map((pin) => pin.direction === 'output' && pin.name === 'Element'
+        ? { ...pin, type: dataType } : pin);
+      return { ...node, subtitle: variable.name, pins };
     }
 
     if (

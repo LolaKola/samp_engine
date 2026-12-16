@@ -1027,6 +1027,21 @@ pub fn validate_ir_graph(graph: &IrGraph) -> Result<(), String> {
                 }
             }
 
+            (IrOpcode::ArrayForEach, IrTerminator::ForEach { body_target, completed_target }) => {
+                let mut target_pin_ids = HashSet::new();
+                let mut target_count = 0usize;
+                for (target, expected_name) in [(body_target.as_ref(), "Loop Body"), (completed_target.as_ref(), "Completed")] {
+                    if let Some(target) = target {
+                        validate_block_target(graph, operation, target, &block_ids, Some(expected_name))?;
+                        if !target_pin_ids.insert(target.source_pin_id.as_str()) { return fail(graph, "Array For Each повторно использует Exec Output"); }
+                        target_count += 1;
+                    }
+                }
+                if target_count != outgoing.len() { return fail(graph, format!("Array For Each {} потерял или дублировал Exec Edge", operation.source_node_id)); }
+            }
+            (IrOpcode::LoopBreak, IrTerminator::LoopBreak) | (IrOpcode::LoopContinue, IrTerminator::LoopContinue) => {
+                if !outgoing.is_empty() { return fail(graph, format!("Loop Control {} не должен иметь Exec Outputs", operation.source_node_id)); }
+            }
             (IrOpcode::Sequence, IrTerminator::Sequence { targets }) => {
                 if targets.len() != outgoing.len() {
                     return fail(
@@ -1069,6 +1084,7 @@ pub fn validate_ir_graph(graph: &IrGraph) -> Result<(), String> {
                 if matches!(
                     operation.opcode,
                     IrOpcode::Branch | IrOpcode::Sequence | IrOpcode::Return
+                        | IrOpcode::ArrayForEach | IrOpcode::LoopBreak | IrOpcode::LoopContinue
                 ) {
                     return fail(
                         graph,
@@ -1096,6 +1112,7 @@ pub fn validate_ir_graph(graph: &IrGraph) -> Result<(), String> {
                 if matches!(
                     operation.opcode,
                     IrOpcode::Branch | IrOpcode::Sequence | IrOpcode::Return
+                        | IrOpcode::ArrayForEach | IrOpcode::LoopBreak | IrOpcode::LoopContinue
                 ) {
                     return fail(
                         graph,
@@ -1131,6 +1148,7 @@ pub fn validate_ir_graph(graph: &IrGraph) -> Result<(), String> {
                 if matches!(
                     operation.opcode,
                     IrOpcode::Branch | IrOpcode::Sequence | IrOpcode::Return
+                        | IrOpcode::ArrayForEach | IrOpcode::LoopBreak | IrOpcode::LoopContinue
                 ) {
                     return fail(
                         graph,

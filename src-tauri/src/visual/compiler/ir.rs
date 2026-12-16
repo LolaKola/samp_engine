@@ -159,6 +159,12 @@ pub enum IrOpcode {
     ArrayRemoveValue,
     /// Перемешивает логическую часть массива алгоритмом Fisher–Yates.
     ArrayShuffle,
+    /// Обходит bounded Array с Loop Body / Completed и data outputs.
+    ArrayForEach,
+    /// Немедленно завершает ближайший активный цикл.
+    LoopBreak,
+    /// Переходит к следующей итерации ближайшего активного цикла.
+    LoopContinue,
 
     Arithmetic(ArithmeticOperation),
     Compare(ComparisonOperation),
@@ -243,6 +249,9 @@ impl IrOpcode {
             "array_find_index" => Self::ArrayFindIndex,
             "array_remove_value" => Self::ArrayRemoveValue,
             "array_shuffle" => Self::ArrayShuffle,
+            "array_for_each" => Self::ArrayForEach,
+            "loop_break" => Self::LoopBreak,
+            "loop_continue" => Self::LoopContinue,
 
             // -----------------------------------------------------------------
             // INTEGER / FLOAT ARITHMETIC
@@ -448,6 +457,12 @@ pub enum IrTerminator {
     /// Конец пути исполнения.
     Exit,
 
+    /// Цикл bounded Array: body исполняется до возврата в узел цикла.
+    ForEach { body_target: Option<IrBlockTarget>, completed_target: Option<IrBlockTarget> },
+    /// Выход из ближайшего цикла.
+    LoopBreak,
+    /// Переход к следующей итерации ближайшего цикла.
+    LoopContinue,
     /// Несколько независимых выходов.
     Dispatch { targets: Vec<IrBlockTarget> },
 }

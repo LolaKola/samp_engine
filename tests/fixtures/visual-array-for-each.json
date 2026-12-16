@@ -1,0 +1,88 @@
+{
+  "version": 1,
+  "name": "Array For Each Integration",
+  "globals": [
+    { "id": "global_items", "name": "items", "type": "string", "scope": "global", "arrayCapacity": 8 }
+  ],
+  "eventGraph": {
+    "nodes": [
+      {
+        "id": "event_init", "kind": "event_init", "title": "OnGameModeInit", "x": 80, "y": 80,
+        "pins": [{ "id": "event_then", "name": "Then", "type": "exec", "direction": "output" }],
+        "pinValues": {}
+      },
+      {
+        "id": "array_each", "kind": "array_for_each", "title": "For Each", "subtitle": "items", "varId": "global_items", "x": 320, "y": 80,
+        "pins": [
+          { "id": "each_in", "name": "In", "type": "exec", "direction": "input" },
+          { "id": "each_body", "name": "Loop Body", "type": "exec", "direction": "output" },
+          { "id": "each_completed", "name": "Completed", "type": "exec", "direction": "output" },
+          { "id": "each_element", "name": "Element", "type": "string", "direction": "output" },
+          { "id": "each_index", "name": "Index", "type": "integer", "direction": "output" },
+          { "id": "each_length", "name": "Length", "type": "integer", "direction": "output" }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "print_element", "kind": "print", "title": "print", "x": 560, "y": 0,
+        "pins": [
+          { "id": "print_element_in", "name": "In", "type": "exec", "direction": "input" },
+          { "id": "print_element_text", "name": "Text", "type": "string", "direction": "input" },
+          { "id": "print_element_then", "name": "Then", "type": "exec", "direction": "output" }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "index_equals_length", "kind": "eq_int", "title": "==", "subtitle": "Integer", "x": 800, "y": 180,
+        "pins": [
+          { "id": "eq_index", "name": "A", "type": "integer", "direction": "input" },
+          { "id": "eq_length", "name": "B", "type": "integer", "direction": "input" },
+          { "id": "eq_result", "name": "Result", "type": "boolean", "direction": "output" }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "loop_branch", "kind": "branch", "title": "Branch", "x": 1040, "y": 0,
+        "pins": [
+          { "id": "loop_branch_in", "name": "In", "type": "exec", "direction": "input" },
+          { "id": "loop_branch_condition", "name": "Condition", "type": "boolean", "direction": "input" },
+          { "id": "loop_branch_true", "name": "True", "type": "exec", "direction": "output" },
+          { "id": "loop_branch_false", "name": "False", "type": "exec", "direction": "output" }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "break_node", "kind": "loop_break", "title": "Break", "x": 1040, "y": -60,
+        "pins": [{ "id": "break_in", "name": "In", "type": "exec", "direction": "input" }],
+        "pinValues": {}
+      },
+      {
+        "id": "continue_node", "kind": "loop_continue", "title": "Continue", "x": 1040, "y": 60,
+        "pins": [{ "id": "continue_in", "name": "In", "type": "exec", "direction": "input" }],
+        "pinValues": {}
+      },
+      {
+        "id": "print_completed", "kind": "print", "title": "print", "x": 560, "y": 180,
+        "pins": [
+          { "id": "print_completed_in", "name": "In", "type": "exec", "direction": "input" },
+          { "id": "print_completed_text", "name": "Text", "type": "string", "direction": "input" },
+          { "id": "print_completed_then", "name": "Then", "type": "exec", "direction": "output" }
+        ],
+        "pinValues": { "print_completed_text": "Array iteration completed" }
+      }
+    ],
+    "connections": [
+      { "id": "event_to_each", "fromNode": "event_init", "fromPin": "event_then", "toNode": "array_each", "toPin": "each_in" },
+      { "id": "each_body_to_print", "fromNode": "array_each", "fromPin": "each_body", "toNode": "print_element", "toPin": "print_element_in" },
+      { "id": "element_to_print", "fromNode": "array_each", "fromPin": "each_element", "toNode": "print_element", "toPin": "print_element_text" },
+      { "id": "foreach_index_to_compare", "fromNode": "array_each", "fromPin": "each_index", "toNode": "index_equals_length", "toPin": "eq_index" },
+      { "id": "foreach_length_to_compare", "fromNode": "array_each", "fromPin": "each_length", "toNode": "index_equals_length", "toPin": "eq_length" },
+      { "id": "compare_to_branch", "fromNode": "index_equals_length", "fromPin": "eq_result", "toNode": "loop_branch", "toPin": "loop_branch_condition" },
+      { "id": "print_to_branch", "fromNode": "print_element", "fromPin": "print_element_then", "toNode": "loop_branch", "toPin": "loop_branch_in" },
+      { "id": "branch_to_break", "fromNode": "loop_branch", "fromPin": "loop_branch_true", "toNode": "break_node", "toPin": "break_in" },
+      { "id": "branch_to_continue", "fromNode": "loop_branch", "fromPin": "loop_branch_false", "toNode": "continue_node", "toPin": "continue_in" },
+      { "id": "each_completed_to_print", "fromNode": "array_each", "fromPin": "each_completed", "toNode": "print_completed", "toPin": "print_completed_in" }
+    ]
+  },
+  "functions": []
+}

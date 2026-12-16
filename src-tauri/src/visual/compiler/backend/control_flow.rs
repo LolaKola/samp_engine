@@ -30,6 +30,8 @@ pub struct PawnControlFlowEmitter {
     function: Option<IrFunction>,
     source_map: SourceMap,
     expressions: PawnExpressionEmitter,
+    /// Узлы активных For Each нужны для безопасного распознавания обратного ребра.
+    loop_stack: Vec<String>,
 }
 
 impl PawnControlFlowEmitter {
@@ -93,6 +95,7 @@ impl PawnControlFlowEmitter {
             function,
             source_map: source_map.clone(),
             expressions,
+            loop_stack: Vec::new(),
         })
     }
 
@@ -328,7 +331,10 @@ impl PawnControlFlowEmitter {
             | IrOpcode::ArrayContains
             | IrOpcode::ArrayGet
             | IrOpcode::ArrayRandomIndex
-            | IrOpcode::ArrayFindIndex => Ok(()),
+            | IrOpcode::ArrayFindIndex
+            | IrOpcode::ArrayForEach
+            | IrOpcode::LoopBreak
+            | IrOpcode::LoopContinue => Ok(()),
 
             IrOpcode::Print => {
                 let expression = self.resolve_named_input(operation, "Text")?;
@@ -881,6 +887,11 @@ impl PawnControlFlowEmitter {
             ));
         }
 
+        // Обратное ребро ForEach завершает тело итерации, а не является ошибочным CFG-циклом.
+        if self.loop_stack.iter().any(|node_id| node_id == &block_id.node_id) {
+            return Ok(());
+        }
+
         if !active_path.insert(block_id.clone()) {
             return Err(self.diagnostic(
                 "VISUAL_BACKEND_CONTROL_FLOW_CYCLE",
@@ -971,7 +982,19 @@ impl PawnControlFlowEmitter {
             }
 
             IrTerminator::Return => self.emit_return(&operation, writer, indent),
-
+            IrTerminator::ForEach { body_target, completed_target } => self.emit_for_each(
+                &operation, body_target.as_ref(), completed_target.as_ref(), writer, indent, active_path
+            ),
+            IrTerminator::LoopBreak => {
+                if self.loop_stack.is_empty() { return Err(self.operation_diagnostic(&operation,
+                    "VISUAL_BACKEND_LOOP_BREAK_OUTSIDE_LOOP", "Break должен находиться внутри For Each")); }
+                self.write_operation_line(writer, &operation, "break;", indent)
+            }
+            IrTerminator::LoopContinue => {
+                if self.loop_stack.is_empty() { return Err(self.operation_diagnostic(&operation,
+                    "VISUAL_BACKEND_LOOP_CONTINUE_OUTSIDE_LOOP", "Continue должен находиться внутри For Each")); }
+                self.write_operation_line(writer, &operation, "continue;", indent)
+            }
             IrTerminator::Exit => Ok(()),
 
             IrTerminator::Dispatch { .. } => Err(self.operation_diagnostic(
@@ -980,6 +1003,44 @@ impl PawnControlFlowEmitter {
                 "Dispatch Terminator пока не поддерживается",
             )),
         }
+    }
+
+    /// Генерирует bounded Array For Each с snapshot длины и live-count guard.
+    fn emit_for_each(
+        &mut self, operation: &IrOperation,
+        body_target: Option<&super::super::ir::IrBlockTarget>,
+        completed_target: Option<&super::super::ir::IrBlockTarget>,
+        writer: &mut PawnWriter, indent: &str, active_path: &mut HashSet<IrBlockId>,
+    ) -> Result<(), Diagnostic> {
+        let variable_id = operation.variable_id.as_deref().ok_or_else(|| self.operation_diagnostic(
+            operation, "VISUAL_BACKEND_ARRAY_VARIABLE_MISSING", "Array For Each не содержит Variable ID"))?;
+        let variable = self.variables.get(variable_id).cloned().ok_or_else(|| self.operation_diagnostic(
+            operation, "VISUAL_BACKEND_ARRAY_VARIABLE_NOT_FOUND", format!("Array Variable '{}' не найдена", variable_id)))?;
+        let capacity = variable.array_capacity.ok_or_else(|| self.operation_diagnostic(
+            operation, "VISUAL_BACKEND_ARRAY_VARIABLE_REQUIRED", format!("Переменная '{}' не является bounded Array", variable.name)))?;
+        let layout = PawnArrayLayout::new(variable.data_type, capacity).map_err(|d|
+            d.with_graph_context(self.graph.id.clone(), Some(operation.source_node_id.clone())))?;
+        layout.emit_length_expression(&variable.name)?;
+        // Общий allocator учитывает имена пользовательских переменных и ранее созданных temp.
+        let index_name = self.expressions.allocate_temp_name();
+        let length_name = self.expressions.allocate_temp_name();
+        self.write_operation_line(writer, operation, format!("new {} = 0;", index_name), indent)?;
+        self.write_operation_line(writer, operation, format!("new {} = {}_count;", length_name, variable.name), indent)?;
+        self.write_operation_line(writer, operation, format!(
+            "for (; {index} < {length} && {index} < {name}_count && {index} < {capacity}; {index}++)",
+            index=index_name, length=length_name, name=variable.name, capacity=capacity), indent)?;
+        self.write_operation_line(writer, operation, "{", indent)?;
+        self.loop_stack.push(operation.source_node_id.clone());
+        self.expressions.enter_array_for_each(&operation.source_node_id, &index_name, &length_name);
+        let body_result = if let Some(target) = body_target {
+            self.emit_block(&target.block_id, writer, &format!("{}    ", indent), active_path)
+        } else { Ok(()) };
+        self.expressions.leave_array_for_each(&operation.source_node_id);
+        self.loop_stack.pop();
+        body_result?;
+        self.write_operation_line(writer, operation, "}", indent)?;
+        if let Some(target) = completed_target { self.emit_block(&target.block_id, writer, indent, active_path)?; }
+        Ok(())
     }
 
     /// Генерирует условный переход.
@@ -1059,6 +1120,34 @@ mod tests {
 
     const FIXTURE: &str =
         include_str!("../../../../../tests/fixtures/visual-codegen-integration.json");
+
+    const ARRAY_FOR_EACH_FIXTURE: &str =
+        include_str!("../../../../../tests/fixtures/visual-array-for-each.json");
+
+    #[test]
+    fn emits_array_for_each_with_snapshot_length_element_mapping_break_and_continue() {
+        let lowered = lower_visual_project_json(ARRAY_FOR_EACH_FIXTURE)
+            .expect("Array For Each fixture должен успешно lower-иться");
+        let mut emitter = PawnControlFlowEmitter::new(&lowered.ir, "eventGraph", &lowered.source_map)
+            .expect("For Each emitter должен создаться");
+        let mut writer = PawnWriter::new();
+        emitter.emit_entry("event_init", &mut writer, "    ")
+            .expect("For Each должен сгенерировать Pawn-код");
+        let generated = writer.finish();
+
+        assert!(generated.code.contains("new _visual_tmp_"));
+        assert!(generated.code.contains("= items_count;"));
+        assert!(generated.code.contains("items_count"));
+        assert!(generated.code.contains("break;"));
+        assert!(generated.code.contains("continue;"));
+        assert!(generated.code.contains("Array iteration completed"));
+        assert!(generated.code.contains("format("), "String Element должен копироваться с ограниченной ёмкостью");
+        assert!(generated.source_map.iter().any(|mapping| mapping.source_node_id == "array_each"));
+        assert!(generated.source_map.iter().any(|mapping| mapping.source_node_id == "break_node"));
+        assert!(generated.source_map.iter().any(|mapping| mapping.source_node_id == "continue_node"));
+    }
+
+
 
     #[test]
     fn emits_sequence_in_execution_pin_order() {

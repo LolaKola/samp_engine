@@ -66,7 +66,7 @@ export function addLocalVariable(fnId: string, name: string, type: PinType) {
 export type ArrayOperationKind =
   | 'add' | 'remove_at' | 'clear' | 'length' | 'is_valid_index'
   | 'contains' | 'get' | 'set' | 'add_unique' | 'random_index'
-  | 'insert' | 'swap' | 'reverse' | 'find_index' | 'remove_value' | 'shuffle';
+  | 'insert' | 'swap' | 'reverse' | 'find_index' | 'remove_value' | 'shuffle' | 'for_each';
 
 /**
  * Создаёт полноценный функциональный GraphNode для Array Operation.
@@ -93,14 +93,15 @@ export function addArrayOperation(
     contains:'array_contains', get:'array_get', set:'array_set',
     add_unique:'array_add_unique', random_index:'array_random_index',
     insert:'array_insert', swap:'array_swap', reverse:'array_reverse',
-    find_index:'array_find_index', remove_value:'array_remove_value', shuffle:'array_shuffle'
+    find_index:'array_find_index', remove_value:'array_remove_value', shuffle:'array_shuffle',
+    for_each:'array_for_each'
   };
   const titleByOperation: Record<ArrayOperationKind, string> = {
     add:'Add', remove_at:'Remove At', clear:'Clear', length:'Length',
     is_valid_index:'Is Valid Index', contains:'Contains', get:'Get', set:'Set',
     add_unique:'Add Unique', random_index:'Random Index', insert:'Insert',
     swap:'Swap', reverse:'Reverse', find_index:'Find Index',
-    remove_value:'Remove Item', shuffle:'Shuffle'
+    remove_value:'Remove Item', shuffle:'Shuffle', for_each:'For Each'
   };
 
   const kind = kindByOperation[operation];
@@ -131,6 +132,9 @@ export function addArrayOperation(
         pins.push(makeDataPin('output','integer','Index'));
         break;
     }
+  } else if (operation === 'for_each') {
+    pins.push(makeExecPin('input','In'), makeExecPin('output','Loop Body'), makeExecPin('output','Completed'));
+    pins.push(makeDataPin('output',variable.type,'Element'), makeDataPin('output','integer','Index'), makeDataPin('output','integer','Length'));
   } else {
     pins.push(makeExecPin('input','In'));
     switch (operation) {

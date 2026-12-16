@@ -305,21 +305,25 @@ fn lower_control_flow_graph(
                 let targets = operation
                     .pins
                     .iter()
-                    .filter(|pin| {
-                        pin.direction == IrPinDirection::Output
-                            && pin.data_type == IrType::Execution
-                    })
-                    .filter_map(|pin| {
-                        outgoing
-                            .iter()
-                            .find(|edge| edge.from_pin == pin.id)
-                            .map(|edge| lower_block_target(graph_id, edge))
-                    })
+                    .filter(|pin| pin.direction == IrPinDirection::Output && pin.data_type == IrType::Execution)
+                    .filter_map(|pin| outgoing.iter().find(|edge| edge.from_pin == pin.id)
+                        .map(|edge| lower_block_target(graph_id, edge)))
                     .collect();
-
                 IrTerminator::Sequence { targets }
             }
-
+            IrOpcode::ArrayForEach => {
+                let target_for = |name: &str| operation.pins.iter()
+                    .find(|pin| pin.direction == IrPinDirection::Output
+                        && pin.data_type == IrType::Execution && pin.name.eq_ignore_ascii_case(name))
+                    .and_then(|pin| outgoing.iter().find(|edge| edge.from_pin == pin.id))
+                    .map(|edge| lower_block_target(graph_id, edge));
+                IrTerminator::ForEach {
+                    body_target: target_for("Loop Body"),
+                    completed_target: target_for("Completed"),
+                }
+            }
+            IrOpcode::LoopBreak => IrTerminator::LoopBreak,
+            IrOpcode::LoopContinue => IrTerminator::LoopContinue,
             _ => {
                 let targets = outgoing
                     .iter()

@@ -258,6 +258,22 @@ export const NODE_LIBRARY: NodeTemplate[] = [
     ]
   },
   {
+    kind: 'loop_break',
+    title: 'Break',
+    category: 'Samp Engine',
+    subcategory: 'Flow',
+    color: '#7a3d3d',
+    pins: () => [makeExecPin('input', 'In')]
+  },
+  {
+    kind: 'loop_continue',
+    title: 'Continue',
+    category: 'Samp Engine',
+    subcategory: 'Flow',
+    color: '#7a3d3d',
+    pins: () => [makeExecPin('input', 'In')]
+  },
+  {
     kind: 'delay',
     title: 'Delay',
     category: 'Samp Engine',
