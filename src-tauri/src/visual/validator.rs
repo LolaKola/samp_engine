@@ -648,6 +648,7 @@ fn validate_array_node_reference(
     graph: &serde_json::Value,
     node: &serde_json::Value,
     context: &str,
+    array_variable_ids: &std::collections::HashSet<String>,
 ) -> Result<(), String> {
     let kind = visual_graph_string_field(node, "kind", context, 128, false)?;
     if !kind.starts_with("array_") {
@@ -698,7 +699,15 @@ fn validate_array_node_reference(
     if source.get("kind").and_then(serde_json::Value::as_str) != Some("var_get") {
         return Err(format!("{context}: Array должен подключаться непосредственно к Array Variable Get"));
     }
-    visual_graph_string_field(source, "varId", context, MAX_VISUAL_GRAPH_ID_BYTES, false)?;
+    let source_variable_id =
+        visual_graph_string_field(source, "varId", context, MAX_VISUAL_GRAPH_ID_BYTES, false)?;
+
+    if !array_variable_ids.contains(source_variable_id) {
+        return Err(format!(
+            "{context}: источник {} не является Blueprint Array Variable",
+            source_variable_id
+        ));
+    }
 
     let source_pins = visual_graph_array_field(source, "pins", context, MAX_VISUAL_GRAPH_PINS)?;
     let source_pin = source_pins.iter().find(|pin| {
@@ -722,6 +731,7 @@ fn validate_graph_node_references(
     global_variable_ids: &std::collections::HashSet<String>,
     local_variable_owners: &std::collections::HashMap<String, String>,
     function_ids: &std::collections::HashSet<String>,
+    array_variable_ids: &std::collections::HashSet<String>,
 ) -> Result<(), String> {
     let nodes = visual_graph_array_field(graph, "nodes", context, MAX_VISUAL_GRAPH_NODES)?;
 
@@ -730,7 +740,7 @@ fn validate_graph_node_references(
 
         let kind = visual_graph_string_field(node, "kind", &node_context, 128, false)?;
 
-        validate_array_node_reference(graph, node, &node_context)?;
+        validate_array_node_reference(graph, node, &node_context, array_variable_ids)?;
 
         // --------------------------------------------------------------------
         // VARIABLE REFERENCES
@@ -3044,6 +3054,7 @@ fn validate_visual_graph_value(value: &serde_json::Value) -> Result<(), String> 
 
     // Глобальные переменные разрешены во всех графах.
     let mut global_variable_ids = std::collections::HashSet::<String>::new();
+    let mut array_variable_ids = std::collections::HashSet::<String>::new();
 
     for (index, variable) in globals.iter().enumerate() {
         let context = format!("project.globals[{index}]");
@@ -3052,6 +3063,14 @@ fn validate_visual_graph_value(value: &serde_json::Value) -> Result<(), String> 
             visual_graph_string_field(variable, "id", &context, MAX_VISUAL_GRAPH_ID_BYTES, false)?;
 
         global_variable_ids.insert(variable_id.to_string());
+
+        let container_kind = variable
+            .get("containerKind")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_else(|| if variable.get("arrayCapacity").is_some() { "array" } else { "single" });
+        if container_kind == "array" {
+            array_variable_ids.insert(variable_id.to_string());
+        }
     }
 
     // Для каждой локальной переменной запоминаем владельца.
@@ -3103,6 +3122,14 @@ fn validate_visual_graph_value(value: &serde_json::Value) -> Result<(), String> 
             }
 
             local_variable_owners.insert(variable_id.to_string(), function_id.to_string());
+
+            let container_kind = variable
+                .get("containerKind")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_else(|| if variable.get("arrayCapacity").is_some() { "array" } else { "single" });
+            if container_kind == "array" {
+                array_variable_ids.insert(variable_id.to_string());
+            }
         }
     }
 
@@ -3117,6 +3144,7 @@ fn validate_visual_graph_value(value: &serde_json::Value) -> Result<(), String> 
         &global_variable_ids,
         &local_variable_owners,
         &function_ids,
+        &array_variable_ids,
     )?;
 
     // ------------------------------------------------------------------------
@@ -3136,6 +3164,7 @@ fn validate_visual_graph_value(value: &serde_json::Value) -> Result<(), String> 
             &global_variable_ids,
             &local_variable_owners,
             &function_ids,
+            &array_variable_ids,
         )?;
     }
 
@@ -6058,5 +6087,111 @@ mod visual_graph_io_tests {
             error.contains("массивный тип"),
             "Ожидался запрет array return type, получено: {error}"
         );
+    } 
+    #[test]
+    fn accepts_array_data_pin_only_when_source_variable_is_an_array() {
+        let graph = serde_json::json!({
+            "nodes": [
+                {
+                    "id": "array_get",
+                    "kind": "var_get",
+                    "varId": "items",
+                    "pins": [{
+                        "id": "value_out",
+                        "name": "Value",
+                        "type": "integer",
+                        "direction": "output"
+                    }]
+                },
+                {
+                    "id": "array_add",
+                    "kind": "array_add",
+                    "pins": [{
+                        "id": "array_in",
+                        "name": "Array",
+                        "type": "integer",
+                        "direction": "input"
+                    }]
+                }
+            ],
+            "connections": [{
+                "fromNode": "array_get",
+                "fromPin": "value_out",
+                "toNode": "array_add",
+                "toPin": "array_in"
+            }]
+        });
+        let node = &graph["nodes"][1];
+        let arrays = std::collections::HashSet::from(["items".to_string()]);
+
+        assert!(validate_array_node_reference(&graph, node, "test.array_add", &arrays).is_ok());
     }
+
+    #[test]
+    fn rejects_scalar_variable_as_array_data_pin_source() {
+        let graph = serde_json::json!({
+            "nodes": [
+                {
+                    "id": "scalar_get",
+                    "kind": "var_get",
+                    "varId": "score",
+                    "pins": [{
+                        "id": "value_out",
+                        "name": "Value",
+                        "type": "integer",
+                        "direction": "output"
+                    }]
+                },
+                {
+                    "id": "array_add",
+                    "kind": "array_add",
+                    "pins": [{
+                        "id": "array_in",
+                        "name": "Array",
+                        "type": "integer",
+                        "direction": "input"
+                    }]
+                }
+            ],
+            "connections": [{
+                "fromNode": "scalar_get",
+                "fromPin": "value_out",
+                "toNode": "array_add",
+                "toPin": "array_in"
+            }]
+        });
+        let node = &graph["nodes"][1];
+        let arrays = std::collections::HashSet::new();
+
+        let error = validate_array_node_reference(&graph, node, "test.array_add", &arrays)
+            .expect_err("Scalar Variable не может быть источником Array");
+        assert!(error.contains("не является Blueprint Array Variable"));
+    }
+
+    #[test]
+    fn rejects_array_operation_without_array_connection() {
+        let graph = serde_json::json!({
+            "nodes": [{
+                "id": "array_add",
+                "kind": "array_add",
+                "pins": [{
+                    "id": "array_in",
+                    "name": "Array",
+                    "type": "integer",
+                    "direction": "input"
+                }]
+            }],
+            "connections": []
+        });
+        let arrays = std::collections::HashSet::new();
+        let error = validate_array_node_reference(
+            &graph,
+            &graph["nodes"][0],
+            "test.array_add",
+            &arrays
+        ).expect_err("Array Operation требует соединение");
+        assert!(error.contains("ровно одно подключение"));
+    }
+
+
 }

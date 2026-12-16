@@ -311,8 +311,8 @@
           />
         </label>
         <div class="hint">
-          Операции массива добавляются через категорию Samp Engine → Array в меню узлов.
-          Ссылка на массив пока сохраняется в legacy varId; переход на Array Data Pin выполняется следующим этапом.
+          Начальные элементы задаются ниже. Подключай массив к функциональным Array Operations
+          через Data Pin Array; сами операции находятся в категории Samp Engine → Array.
         </div>
       {/if}
       <div class="meta">Scope: {selectedVar.scope}</div>
