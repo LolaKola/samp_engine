@@ -1850,9 +1850,29 @@ pub fn validate_visual_ir(ir: &VisualIr, source_map: &SourceMap) -> Result<(), S
 
             let is_function_call = matches!(&operation.opcode, IrOpcode::FunctionCall { .. });
 
+            // Array operations также несут Variable ID: он связывает узел
+            // с bounded storage, типом элемента и областью видимости массива.
             let is_variable_operation = matches!(
                 &operation.opcode,
-                IrOpcode::GetVariable | IrOpcode::SetVariable
+                IrOpcode::GetVariable
+                    | IrOpcode::SetVariable
+                    | IrOpcode::ArrayAdd
+                    | IrOpcode::ArrayRemoveAt
+                    | IrOpcode::ArrayClear
+                    | IrOpcode::ArrayLength
+                    | IrOpcode::ArrayIsValidIndex
+                    | IrOpcode::ArrayContains
+                    | IrOpcode::ArrayGet
+                    | IrOpcode::ArraySet
+                    | IrOpcode::ArrayAddUnique
+                    | IrOpcode::ArrayRandomIndex
+                    | IrOpcode::ArrayInsert
+                    | IrOpcode::ArraySwap
+                    | IrOpcode::ArrayReverse
+                    | IrOpcode::ArrayFindIndex
+                    | IrOpcode::ArrayRemoveValue
+                    | IrOpcode::ArrayShuffle
+                    | IrOpcode::ArrayForEach
             );
 
             if !is_function_call && operation.function_id.is_some() {
