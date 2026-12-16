@@ -4064,7 +4064,7 @@ mod visual_graph_io_tests {
 
     #[test]
     fn accepts_global_and_local_structure_variables_with_known_struct() {
-        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
+        let mut value = graph_with_local_variable();
         value["structs"] = serde_json::json!([{
             "id": "struct_player",
             "name": "PlayerState",
