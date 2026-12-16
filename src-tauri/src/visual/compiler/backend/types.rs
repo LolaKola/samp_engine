@@ -518,11 +518,26 @@ pub fn emit_variable_declaration(variable: &IrVariable) -> Result<String, Diagno
                 format!("Массив {} нельзя инициализировать одним scalar defaultValue", variable.name),
             ));
         }
+        if variable.array_default_values.len() > capacity {
+            return Err(backend_diagnostic(
+                "VISUAL_BACKEND_ARRAY_DEFAULT_CAPACITY_OVERFLOW",
+                format!("Массив {} содержит {} начальных элементов при Capacity {}", variable.name, variable.array_default_values.len(), capacity),
+            ));
+        }
         let layout = PawnArrayLayout::new(variable.data_type, capacity)?;
+        let values = variable.array_default_values.iter()
+            .map(|value| format_pawn_literal(variable.data_type, value))
+            .collect::<Result<Vec<_>, _>>()?;
+        let declaration = layout.emit_declaration(&variable.name)?;
+        let declaration = if values.is_empty() {
+            declaration
+        } else {
+            format!("{} = {{{}}};", declaration.trim_end_matches(';'), values.join(", "))
+        };
         return Ok(format!(
             "{}\n{}",
-            layout.emit_declaration(&variable.name)?,
-            layout.emit_count_declaration(&variable.name)?
+            declaration,
+            layout.emit_count_declaration_with_value(&variable.name, values.len())?
         ));
     }
 
@@ -703,6 +718,7 @@ mod tests {
                 .and_then(|value| value.as_str())
                 .map(str::to_string),
             array_capacity: None,
+            array_default_values: Vec::new(),
         }
     }
 
@@ -961,6 +977,7 @@ mod tests {
             owner_function_id: None,
             default_value: None,
             array_capacity: Some(32),
+            array_default_values: Vec::new(),
         };
         assert_eq!(
             emit_variable_declaration(&array).unwrap(),
@@ -975,11 +992,46 @@ mod tests {
             owner_function_id: Some("fn_names".to_string()),
             default_value: None,
             array_capacity: Some(8),
+            array_default_values: Vec::new(),
         };
         assert_eq!(
             emit_variable_declaration(&strings).unwrap(),
             "new names[8][144];\nnew names_count = 0;"
         );
+
+        // Начальные значения попадают в Pawn storage, а runtime count
+        // отражает только реально заданные элементы.
+        let mut initialized = array.clone();
+        initialized.array_default_values = vec!["4".into(), "8".into(), "15".into()];
+        assert_eq!(
+            emit_variable_declaration(&initialized).unwrap(),
+            "new inventory[32] = {4, 8, 15};\nnew inventory_count = 3;"
+        );
+
+        let mut initialized_strings = strings.clone();
+        initialized_strings.array_default_values = vec!["Ada".into(), "Grace".into()];
+        assert_eq!(
+            emit_variable_declaration(&initialized_strings).unwrap(),
+            "new names[8][144] = {\"Ada\", \"Grace\"};\nnew names_count = 2;"
+        );
+
+        let mut initialized_vectors = array.clone();
+        initialized_vectors.data_type = IrType::Vector3;
+        initialized_vectors.array_capacity = Some(2);
+        initialized_vectors.array_default_values = vec!["1, 2, 3".into(), "4, 5, 6".into()];
+        assert_eq!(
+            emit_variable_declaration(&initialized_vectors).unwrap(),
+            "new Float:inventory[2][3] = {{1.0, 2.0, 3.0}, {4.0, 5.0, 6.0}};\nnew inventory_count = 2;"
+        );
+
+        let mut invalid_literal = array.clone();
+        invalid_literal.array_default_values = vec!["not-an-integer".into()];
+        assert!(emit_variable_declaration(&invalid_literal).is_err());
+
+        let mut overflow = array.clone();
+        overflow.array_capacity = Some(2);
+        overflow.array_default_values = vec!["1".into(), "2".into(), "3".into()];
+        assert!(emit_variable_declaration(&overflow).is_err());
 
         let mut invalid = array.clone();
         invalid.array_capacity = Some(4097);
@@ -1001,6 +1053,7 @@ mod tests {
             owner_function_id: None,
             default_value: Some("5".to_string()),
             array_capacity: None,
+            array_default_values: Vec::new(),
         };
 
         assert_eq!(
@@ -1016,6 +1069,7 @@ mod tests {
             owner_function_id: None,
             default_value: Some("1, 2, 3".to_string()),
             array_capacity: None,
+            array_default_values: Vec::new(),
         };
 
         assert_eq!(
@@ -1118,6 +1172,7 @@ mod tests {
             owner_function_id: None,
             default_value: None,
             array_capacity: None,
+            array_default_values: Vec::new(),
         };
 
         assert_eq!(
@@ -1133,6 +1188,7 @@ mod tests {
             owner_function_id: None,
             default_value: None,
             array_capacity: None,
+            array_default_values: Vec::new(),
         };
 
         assert_eq!(

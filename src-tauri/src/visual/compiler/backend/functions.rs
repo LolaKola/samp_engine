@@ -507,6 +507,7 @@ mod tests {
             owner_function_id: Some("fn_calculate_score".to_string()),
             default_value: Some("15".to_string()),
             array_capacity: None,
+            array_default_values: Vec::new(),
         });
 
         let mut writer = PawnWriter::new();

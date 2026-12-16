@@ -295,6 +295,13 @@ fn validate_visual_graph_variable(
         if variable.get("defaultValue").is_some() {
             return Err(format!("Blueprint Array не поддерживает scalar defaultValue: {context}"));
         }
+        if let Some(defaults) = variable.get("arrayDefaultValues").and_then(serde_json::Value::as_array) {
+            if defaults.len() > capacity as usize {
+                return Err(format!("arrayDefaultValues превышает Capacity массива: {context}"));
+            }
+        }
+    } else if variable.get("arrayDefaultValues").and_then(serde_json::Value::as_array).is_some_and(|values| !values.is_empty()) {
+        return Err(format!("arrayDefaultValues допустим только для Array Variable: {context}"));
     }
 
     Ok(())

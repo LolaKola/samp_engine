@@ -130,8 +130,19 @@ impl PawnArrayLayout {
 
     /// Генерирует отдельный счётчик фактически добавленных элементов.
     pub fn emit_count_declaration(self, name: &str) -> Result<String, Diagnostic> {
+        self.emit_count_declaration_with_value(name, 0)
+    }
+
+    /// Инициализирует runtime count числом реально заданных элементов.
+    pub fn emit_count_declaration_with_value(self, name: &str, count: usize) -> Result<String, Diagnostic> {
         validate_pawn_identifier(name)?;
-        Ok(format!("new {}_count = 0;", name))
+        if count > self.capacity {
+            return Err(backend_diagnostic(
+                "VISUAL_BACKEND_ARRAY_DEFAULT_CAPACITY_OVERFLOW",
+                format!("Начальная длина {} превышает Capacity {}", count, self.capacity),
+            ));
+        }
+        Ok(format!("new {}_count = {};", name, count))
     }
 
     /// Генерирует проверку индекса по физической ёмкости массива.

@@ -557,6 +557,8 @@ pub struct IrVariable {
     pub default_value: Option<String>,
     /// Физическая ёмкость bounded Blueprint Array; None означает scalar.
     pub array_capacity: Option<usize>,
+    /// Типизированные начальные элементы; порядок соответствует Pawn indices.
+    pub array_default_values: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -38,6 +38,31 @@
     });
   }
 
+  function setArrayDefaultValue(index: number, value: string): void {
+    if (!selectedVar) return;
+    const values = [...(selectedVar.arrayDefaultValues ?? [])];
+    if (index < 0 || index >= values.length) return;
+    values[index] = value;
+    updateVariable(selectedVar.id, { arrayDefaultValues: values });
+  }
+
+  function addArrayDefaultValue(): void {
+    if (!selectedVar) return;
+    const values = [...(selectedVar.arrayDefaultValues ?? [])];
+    const capacity = selectedVar.arrayCapacity ?? 0;
+    if (values.length >= capacity || values.length >= 4096) return;
+    values.push('');
+    updateVariable(selectedVar.id, { arrayDefaultValues: values });
+  }
+
+  function removeArrayDefaultValue(index: number): void {
+    if (!selectedVar) return;
+    const values = [...(selectedVar.arrayDefaultValues ?? [])];
+    if (index < 0 || index >= values.length) return;
+    values.splice(index, 1);
+    updateVariable(selectedVar.id, { arrayDefaultValues: values });
+  }
+
   const selectedVar = $derived(
     (() => {
       const id = $selectedVarId;
@@ -310,9 +335,31 @@
             }}
           />
         </label>
+        <div class="array-defaults">
+          <div class="array-defaults-heading">
+            <span>Начальные элементы</span>
+            <span>{selectedVar.arrayDefaultValues?.length ?? 0} / {selectedVar.arrayCapacity ?? 0}</span>
+          </div>
+          {#each selectedVar.arrayDefaultValues ?? [] as value, index (`${selectedVar.id}:${index}`)}
+            <div class="array-default-row">
+              <span class="array-index">[{index}]</span>
+              <input
+                value={value}
+                aria-label={`Array default element ${index}`}
+                placeholder={selectedVar.type === 'string' ? 'Текст' : selectedVar.type === 'boolean' ? 'true / false' : selectedVar.type === 'vector' ? 'X, Y, Z' : selectedVar.type === 'vector2d' ? 'X, Y' : selectedVar.type === 'rotator' ? 'Pitch, Yaw, Roll' : selectedVar.type === 'transform' ? '9 компонентов' : 'Значение'}
+                oninput={(event) => setArrayDefaultValue(index, (event.currentTarget as HTMLInputElement).value)}
+              />
+              <button class="array-remove" type="button" aria-label={`Удалить элемент ${index}`} onclick={() => removeArrayDefaultValue(index)}><Trash2 size={12} /></button>
+            </div>
+          {/each}
+          <button class="array-add" type="button" disabled={(selectedVar.arrayDefaultValues?.length ?? 0) >= (selectedVar.arrayCapacity ?? 0)} onclick={addArrayDefaultValue}>
+            <Plus size={12} /> Добавить элемент
+          </button>
+          <div class="hint">Значения проходят типизированную проверку Pawn Codegen. Runtime count устанавливается по количеству заданных элементов.</div>
+        </div>
         <div class="hint">
-          Начальные элементы задаются ниже. Подключай массив к функциональным Array Operations
-          через Data Pin Array; сами операции находятся в категории Samp Engine → Array.
+          Подключай массив к функциональным Array Operations через Data Pin Array;
+          сами операции находятся в категории Samp Engine → Array.
         </div>
       {/if}
       <div class="meta">Scope: {selectedVar.scope}</div>
@@ -668,6 +715,26 @@
     flex-shrink: 0;
   }
   .icon:hover { color: var(--danger); background: var(--bg-hover); }
+  .array-defaults {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    margin: 7px 0 10px;
+    border: 1px solid var(--border-soft);
+    border-radius: 7px;
+    background: var(--bg-secondary);
+  }
+  .array-defaults-heading, .array-default-row { display: flex; align-items: center; gap: 6px; }
+  .array-defaults-heading { justify-content: space-between; color: var(--text-dim); font-size: 10px; font-weight: 700; }
+  .array-defaults-heading span:last-child { color: var(--text-muted); font-variant-numeric: tabular-nums; }
+  .array-index { width: 25px; flex-shrink: 0; color: var(--text-muted); font-size: 10px; font-family: monospace; }
+  .array-default-row input { min-width: 0; flex: 1; padding: 5px 7px; font-size: 11px; }
+  .array-remove, .array-add { display: inline-flex; align-items: center; justify-content: center; gap: 5px; border: 1px solid var(--border-soft); border-radius: 5px; background: var(--bg-elevated); color: var(--text-dim); cursor: pointer; }
+  .array-remove { width: 25px; height: 25px; flex-shrink: 0; }
+  .array-remove:hover { color: var(--danger); }
+  .array-add { align-self: flex-start; min-height: 26px; padding: 0 8px; font-size: 10px; }
+  .array-add:disabled { opacity: 0.45; cursor: not-allowed; }
   .array-actions {
     display: flex;
     flex-wrap: wrap;
