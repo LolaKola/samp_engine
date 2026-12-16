@@ -2654,18 +2654,26 @@ mod manifest_path_tests {
 
     use std::fs;
     use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    // Время Windows имеет ограниченную точность: параллельные тесты
+    // могут получить одинаковый timestamp. Счётчик гарантирует уникальный
+    // каталог для каждого теста даже при одновременном запуске.
+    static NEXT_TEMP_PROJECT_ID: AtomicU64 = AtomicU64::new(1);
 
     fn temp_project_root() -> PathBuf {
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        let unique_id = NEXT_TEMP_PROJECT_ID.fetch_add(1, Ordering::Relaxed);
 
         let root = std::env::temp_dir().join(format!(
-            "samp_engine_manifest_{}_{}",
+            "samp_engine_manifest_{}_{}_{}",
             std::process::id(),
-            timestamp
+            timestamp,
+            unique_id
         ));
 
         fs::create_dir_all(&root).unwrap();
