@@ -16,11 +16,6 @@
 
   const DATA_TYPES: PinType[] = ['boolean', 'integer', 'float', 'string', 'vector', 'vector2d', 'rotator', 'transform'];
 
-  // Legacy проекты определяют контейнер по arrayCapacity до явной миграции.
-  const selectedContainerKind = $derived(
-    selectedVar?.containerKind ?? (selectedVar?.arrayCapacity ? 'array' : 'single')
-  );
-
   function setVariableContainerKind(kind: 'single' | 'array' | 'map' | 'structure'): void {
     if (!selectedVar) return;
 
@@ -56,6 +51,12 @@
       }
       return null;
     })()
+  );
+
+  // Legacy-проекты определяют контейнер по arrayCapacity до явной миграции.
+  // Объявляем derived после selectedVar, чтобы TypeScript видел корректный порядок.
+  const selectedContainerKind = $derived(
+    selectedVar?.containerKind ?? (selectedVar?.arrayCapacity ? 'array' : 'single')
   );
 
   // Prefer explicit selectedFnId; also when viewing a function graph
@@ -705,21 +706,6 @@
     flex-shrink: 0;
   }
   .icon:hover { color: var(--danger); background: var(--bg-hover); }
-  .array-setting {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    padding: 8px 9px;
-    margin: 10px 0 7px;
-    border: 1px solid var(--border-soft);
-    border-radius: 7px;
-    background: var(--bg-secondary);
-    color: var(--text);
-    font-size: 11px;
-  }
-  .array-setting-title { font-weight: 650; }
-  .array-setting input { width: 15px; height: 15px; accent-color: var(--accent); }
   .array-actions {
     display: flex;
     flex-wrap: wrap;

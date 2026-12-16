@@ -130,7 +130,7 @@
   let menuElement: HTMLDivElement | undefined = $state();
 
   // Сразу используем точку открытия: меню не должно мигать из угла экрана.
-  let menuPosition = $state<{ x: number; y: number }>({ x, y });
+  let menuPosition = $state<{ x: number; y: number }>({ x: 0, y: 0 });
 
   const q = $derived(
     query.trim().toLowerCase()
