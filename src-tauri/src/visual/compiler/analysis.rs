@@ -64,6 +64,14 @@ fn successors(terminator: &IrTerminator) -> Vec<&IrBlockId> {
         IrTerminator::Sequence { targets } | IrTerminator::Dispatch { targets } => {
             targets.iter().map(|target| &target.block_id).collect()
         }
+        IrTerminator::ForEach { body_target, completed_target } => body_target
+            .iter()
+            .chain(completed_target.iter())
+            .map(|target| &target.block_id)
+            .collect(),
+        // Break/Continue используют динамический loop stack в backend.
+        // Их CFG-переход не хранится непосредственно в Terminator.
+        IrTerminator::LoopBreak | IrTerminator::LoopContinue => Vec::new(),
         IrTerminator::Return | IrTerminator::Exit => Vec::new(),
     }
 }

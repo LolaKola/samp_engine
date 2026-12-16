@@ -234,7 +234,13 @@ fn collect_acyclic_function_return_cfg<'a>(
                 returns.push(operation);
                 Vec::new()
             }
-            IrTerminator::Exit | IrTerminator::Dispatch { .. } => return Ok(None),
+            // Межграфовые summaries ограничены ациклическими Branch/Sequence CFG.
+            // Циклы и loop-control не сворачиваем в константные summaries.
+            IrTerminator::Exit
+            | IrTerminator::Dispatch { .. }
+            | IrTerminator::ForEach { .. }
+            | IrTerminator::LoopBreak
+            | IrTerminator::LoopContinue => return Ok(None),
         };
 
         states.insert(node_id.clone(), 1);

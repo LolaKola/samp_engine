@@ -146,12 +146,12 @@ fn validate_array_operation(
             if operation.pins.len() != 6 { return Err(backend_diagnostic("VISUAL_BACKEND_ARRAY_FOREACH_PIN_CONTRACT", "Array For Each должен содержать ровно шесть pins")); }
             layout.emit_get_value(&variable.name, "__se_array_foreach_index", "__se_array_foreach_value")?;
             for (name, direction, data_type) in [
-                ("In", super::super::ir::IrPinDirection::Input, IrType::Execution),
-                ("Loop Body", super::super::ir::IrPinDirection::Output, IrType::Execution),
-                ("Completed", super::super::ir::IrPinDirection::Output, IrType::Execution),
-                ("Element", super::super::ir::IrPinDirection::Output, variable.data_type),
-                ("Index", super::super::ir::IrPinDirection::Output, IrType::Integer),
-                ("Length", super::super::ir::IrPinDirection::Output, IrType::Integer),
+                ("In", super::ir::IrPinDirection::Input, IrType::Execution),
+                ("Loop Body", super::ir::IrPinDirection::Output, IrType::Execution),
+                ("Completed", super::ir::IrPinDirection::Output, IrType::Execution),
+                ("Element", super::ir::IrPinDirection::Output, variable.data_type),
+                ("Index", super::ir::IrPinDirection::Output, IrType::Integer),
+                ("Length", super::ir::IrPinDirection::Output, IrType::Integer),
             ] {
                 if !operation.pins.iter().any(|pin| pin.name == name && pin.direction == direction && pin.data_type == data_type) {
                     return Err(backend_diagnostic("VISUAL_BACKEND_ARRAY_FOREACH_PIN_CONTRACT", format!("Array For Each должен содержать pin {} типа {:?}", name, data_type)));
@@ -160,7 +160,7 @@ fn validate_array_operation(
         }
         IrOpcode::LoopBreak | IrOpcode::LoopContinue => {
             if operation.pins.len() != 1 || !operation.pins.iter().any(|pin| pin.name == "In"
-                && pin.direction == super::super::ir::IrPinDirection::Input && pin.data_type == IrType::Execution) {
+                && pin.direction == super::ir::IrPinDirection::Input && pin.data_type == IrType::Execution) {
                 return Err(backend_diagnostic("VISUAL_BACKEND_LOOP_CONTROL_PIN_CONTRACT", "Break/Continue должен содержать только Exec Input In"));
             }
         }
@@ -259,7 +259,7 @@ pub fn validate_backend_input(
                 | IrOpcode::ArrayForEach => validate_array_operation(ir, operation).err(),
                 IrOpcode::LoopBreak | IrOpcode::LoopContinue => {
                     let valid = operation.pins.len() == 1 && operation.pins.iter().any(|pin|
-                        pin.name == "In" && pin.direction == super::super::ir::IrPinDirection::Input
+                        pin.name == "In" && pin.direction == super::ir::IrPinDirection::Input
                             && pin.data_type == IrType::Execution);
                     (!valid).then(|| backend_diagnostic("VISUAL_BACKEND_LOOP_CONTROL_PIN_CONTRACT", "Break/Continue должен содержать только Exec Input In"))
                 },

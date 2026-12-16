@@ -387,6 +387,19 @@ impl PawnFunctionModuleEmitter {
                     IrTerminator::Dispatch { targets } => targets.iter().any(|target| {
                         Self::block_can_fall_through(graph, &target.block_id, active_path)
                     }),
+
+                    // ForEach завершается через Completed; тело цикла не является
+                    // самостоятельным путём fallthrough из функции.
+                    IrTerminator::ForEach { completed_target, .. } => completed_target
+                        .as_ref()
+                        .map(|target| {
+                            Self::block_can_fall_through(graph, &target.block_id, active_path)
+                        })
+                        .unwrap_or(false),
+
+                    // Break/Continue разрешаются динамическим loop stack.
+                    // Консервативный результат гарантирует безопасный implicit return.
+                    IrTerminator::LoopBreak | IrTerminator::LoopContinue => true,
                 }
             })
             .unwrap_or(false);

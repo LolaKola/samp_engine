@@ -1141,6 +1141,12 @@ pub fn materialize_function_inline_clone(
             },
             IrTerminator::Return => IrTerminator::Return,
             IrTerminator::Exit => IrTerminator::Exit,
+            IrTerminator::ForEach { body_target, completed_target } => IrTerminator::ForEach {
+                body_target: body_target.as_ref().map(&map_target).transpose()?,
+                completed_target: completed_target.as_ref().map(&map_target).transpose()?,
+            },
+            IrTerminator::LoopBreak => IrTerminator::LoopBreak,
+            IrTerminator::LoopContinue => IrTerminator::LoopContinue,
             IrTerminator::Dispatch { targets } => IrTerminator::Dispatch {
                 targets: targets.iter().map(&map_target).collect::<Result<Vec<_>, _>>()?,
             },
@@ -1320,6 +1326,11 @@ fn redirect_cfg_target(
         | IrTerminator::Dispatch { targets } => {
             for target in targets { redirect(target); }
         }
+        IrTerminator::ForEach { body_target, completed_target } => {
+            if let Some(target) = body_target { redirect(target); }
+            if let Some(target) = completed_target { redirect(target); }
+        }
+        IrTerminator::LoopBreak | IrTerminator::LoopContinue => {}
         IrTerminator::Return | IrTerminator::Exit => {}
     }
     rewritten
