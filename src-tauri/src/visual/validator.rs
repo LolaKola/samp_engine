@@ -642,6 +642,79 @@ fn validate_visual_graph_graph(
 /// - functionId должен указывать на существующую функцию;
 /// - пользовательский Function Call обязан иметь functionId;
 /// - нативный вызов subtitle="native" может не иметь functionId.
+/// Проверяет строгий контракт ссылки Array через Data Pin.
+/// Legacy varId допускается только как совместимый формат старых графов.
+fn validate_array_node_reference(
+    graph: &serde_json::Value,
+    node: &serde_json::Value,
+    context: &str,
+) -> Result<(), String> {
+    let kind = visual_graph_string_field(node, "kind", context, 128, false)?;
+    if !kind.starts_with("array_") {
+        return Ok(());
+    }
+
+    // Старые проекты могут хранить прямую ссылку varId.
+    if node.get("varId").is_some() {
+        return Ok(());
+    }
+
+    let pins = visual_graph_array_field(node, "pins", context, MAX_VISUAL_GRAPH_PINS)?;
+    let array_pins = pins.iter().filter(|pin| {
+        pin.get("name").and_then(serde_json::Value::as_str)
+            .is_some_and(|name| name.eq_ignore_ascii_case("array"))
+            && pin.get("direction").and_then(serde_json::Value::as_str) == Some("input")
+    }).collect::<Vec<_>>();
+
+    if array_pins.len() != 1 {
+        return Err(format!("{context}: Array Operation должен иметь ровно один входной Data Pin Array"));
+    }
+    let array_pin = array_pins[0];
+    let array_pin_id = visual_graph_string_field(array_pin, "id", context, MAX_VISUAL_GRAPH_ID_BYTES, false)?;
+    let array_type = visual_graph_string_field(array_pin, "type", context, 32, false)?;
+    if array_type == "exec" || array_type == "wildcard" {
+        return Err(format!("{context}: вход Array должен иметь конкретный тип элемента"));
+    }
+
+    let connections = visual_graph_array_field(graph, "connections", context, MAX_VISUAL_GRAPH_CONNECTIONS)?;
+    let matching = connections.iter().filter(|edge| {
+        edge.get("toNode").and_then(serde_json::Value::as_str)
+            == node.get("id").and_then(serde_json::Value::as_str)
+            && edge.get("toPin").and_then(serde_json::Value::as_str) == Some(array_pin_id)
+    }).collect::<Vec<_>>();
+
+    if matching.len() != 1 {
+        return Err(format!("{context}: Array Operation требует ровно одно подключение к входу Array"));
+    }
+
+    let edge = matching[0];
+    let source_node_id = visual_graph_string_field(edge, "fromNode", context, MAX_VISUAL_GRAPH_ID_BYTES, false)?;
+    let source_pin_id = visual_graph_string_field(edge, "fromPin", context, MAX_VISUAL_GRAPH_ID_BYTES, false)?;
+    let nodes = visual_graph_array_field(graph, "nodes", context, MAX_VISUAL_GRAPH_NODES)?;
+    let source = nodes.iter().find(|candidate| {
+        candidate.get("id").and_then(serde_json::Value::as_str) == Some(source_node_id)
+    }).ok_or_else(|| format!("{context}: источник Array connection не существует"))?;
+
+    if source.get("kind").and_then(serde_json::Value::as_str) != Some("var_get") {
+        return Err(format!("{context}: Array должен подключаться непосредственно к Array Variable Get"));
+    }
+    visual_graph_string_field(source, "varId", context, MAX_VISUAL_GRAPH_ID_BYTES, false)?;
+
+    let source_pins = visual_graph_array_field(source, "pins", context, MAX_VISUAL_GRAPH_PINS)?;
+    let source_pin = source_pins.iter().find(|pin| {
+        pin.get("id").and_then(serde_json::Value::as_str) == Some(source_pin_id)
+    }).ok_or_else(|| format!("{context}: выходной Pin источника Array не существует"))?;
+
+    if source_pin.get("direction").and_then(serde_json::Value::as_str) != Some("output") {
+        return Err(format!("{context}: Array должен получать значение с Output Pin"));
+    }
+    if source_pin.get("type").and_then(serde_json::Value::as_str) != Some(array_type) {
+        return Err(format!("{context}: тип Array Operation не совпадает с типом Array Variable"));
+    }
+
+    Ok(())
+}
+
 fn validate_graph_node_references(
     graph: &serde_json::Value,
     context: &str,
@@ -656,6 +729,8 @@ fn validate_graph_node_references(
         let node_context = format!("{context}.nodes[{index}]");
 
         let kind = visual_graph_string_field(node, "kind", &node_context, 128, false)?;
+
+        validate_array_node_reference(graph, node, &node_context)?;
 
         // --------------------------------------------------------------------
         // VARIABLE REFERENCES
@@ -698,7 +773,7 @@ fn validate_graph_node_references(
                 }
             }
 
-            None if matches!(kind, "var_get" | "var_set") || kind.starts_with("array_") => {
+            None if matches!(kind, "var_get" | "var_set") => {
                 return Err(format!(
                     "Узел {node_context} не содержит обязательный varId"
                 ));
