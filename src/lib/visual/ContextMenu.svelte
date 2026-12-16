@@ -253,24 +253,11 @@
   // BUILT-IN NODE LIBRARY
   // ==========================================================================
 
-  // Единый набор иконок для всех верхнеуровневых категорий Blueprint.
   const catIcons: Record<string, typeof Box> = {
-    'samp.inc': Cpu,
+    'samp.inc': Box,
     'Samp Engine': Cpu,
     Variables: Variable,
     Functions: FunctionSquare,
-    Array: Box,
-    "Include's": BookOpen
-  };
-
-  // Подкатегории тоже получают визуальный маркер.
-  const subcategoryIcons: Record<string, typeof Box> = {
-    Events: Cpu,
-    Players: Variable,
-    Debug: BookOpen,
-    Flow: Box,
-    Math: Box,
-    String: BookOpen,
     Array: Box
   };
 
@@ -936,9 +923,6 @@
     {@const Icon = catIcons[cat] ?? Box}
     {@const col = CATEGORY_COLORS[cat] ?? '#888'}
     {@const catKey = `cat:${cat}`}
-    {@const categoryNodeCount = subs.reduce((total, group) => total + group.items.length, 0) +
-      (cat === 'Samp Engine' && !connectionId ? visibleArrayOperations.length : 0)}
-    {@const categoryLabel = cat === 'samp.inc' ? 'SAMP' : cat}
     <button class="cat" onclick={() => toggle(catKey)} style="--cc: {col}">
       {#if isOpen(catKey)}
         <ChevronDown size={13} strokeWidth={2} />
@@ -946,22 +930,19 @@
         <ChevronRight size={13} strokeWidth={2} />
       {/if}
       <span class="cat-icon"><Icon size={13} strokeWidth={2} /></span>
-      <span>{categoryLabel}</span>
-      <span class="count category-count">{categoryNodeCount}</span>
+      <span>{cat}</span>
       <span class="dot" style="background: {col}"></span>
     </button>
 
     {#if isOpen(catKey)}
       {#each subs as g}
         {@const subKey = `sub:${cat}:${g.subcategory}`}
-        {@const SubcategoryIcon = subcategoryIcons[g.subcategory] ?? Box}
         <button class="sub" onclick={() => toggle(subKey)}>
           {#if isOpen(subKey)}
             <ChevronDown size={12} strokeWidth={2} />
           {:else}
             <ChevronRight size={12} strokeWidth={2} />
           {/if}
-          <span class="sub-icon"><SubcategoryIcon size={12} strokeWidth={1.9} /></span>
           <span>{g.subcategory}</span>
           <span class="count">{g.items.length}</span>
         </button>
@@ -990,7 +971,6 @@
         {/if}
         <span class="array-subcategory-icon"><Box size={12} strokeWidth={2} /></span>
         <span>Array</span>
-        <span class="count">{visibleArrayOperations.length}</span>
       </button>
 
       {#if isOpen(arraySubKey)}
@@ -1052,7 +1032,6 @@
     {/if}
     <span class="cat-icon"><Variable size={13} strokeWidth={2} /></span>
     <span>Variables</span>
-    <span class="count">{filteredVars.length}</span>
     <span class="dot" style="background: {CATEGORY_COLORS.Variables}"></span>
   </button>
   {#if isOpen('cat:Variables')}
@@ -1081,7 +1060,6 @@
     {/if}
     <span class="cat-icon"><FunctionSquare size={13} strokeWidth={2} /></span>
     <span>Functions</span>
-    <span class="count">{filteredFns.length}</span>
     <span class="dot" style="background: {CATEGORY_COLORS.Functions}"></span>
   </button>
     {#if isOpen('cat:Functions')}
@@ -1414,17 +1392,6 @@
     place-items: center;
     flex-shrink: 0;
     color: var(--cc, #8ca4c4);
-  }
-
-  .sub-icon {
-    display: inline-grid;
-    place-items: center;
-    flex-shrink: 0;
-    color: #788da8;
-  }
-
-  .category-count {
-    margin-left: auto;
   }
 
   .dot {

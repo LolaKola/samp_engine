@@ -230,6 +230,53 @@ fn validate_visual_graph_variable(
         MAX_VISUAL_GRAPH_STRING_BYTES,
     )?;
 
+    // Старые проекты без containerKind мигрируют по наличию arrayCapacity.
+    let container_kind = variable
+        .get("containerKind")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_else(|| {
+            if variable.get("arrayCapacity").is_some() { "array" } else { "single" }
+        });
+
+    if !matches!(container_kind, "single" | "array" | "map" | "structure") {
+        return Err(format!("Неизвестный тип контейнера Blueprint Variable: {context}"));
+    }
+
+    if container_kind == "single" && variable.get("arrayCapacity").is_some() {
+        return Err(format!("Single Variable не может содержать arrayCapacity: {context}"));
+    }
+
+    if container_kind == "array" && variable.get("arrayCapacity").is_none() {
+        return Err(format!("Array Variable должен иметь arrayCapacity для текущего Pawn ABI: {context}"));
+    }
+
+    // Map и Structure получают собственный backend ABI следующим этапом.
+    // Пока блокируем их компиляцию, чтобы не сгенерировать неверный scalar Pawn код.
+    if matches!(container_kind, "map" | "structure") {
+        return Err(format!("Контейнер '{}' пока не поддерживается Pawn Codegen: {context}", container_kind));
+    }
+
+    if let Some(key_type) = variable.get("mapKeyType") {
+        let key_type = key_type.as_str().ok_or_else(|| format!("mapKeyType должен быть строкой: {context}"))?;
+        if !matches!(key_type, "boolean" | "integer" | "float" | "string") {
+            return Err(format!("Недопустимый тип ключа Map: {context}"));
+        }
+    }
+
+    if let Some(structure_id) = variable.get("structureId") {
+        let structure_id = structure_id.as_str().ok_or_else(|| format!("structureId должен быть строкой: {context}"))?;
+        if structure_id.trim().is_empty() || structure_id.len() > MAX_VISUAL_GRAPH_ID_BYTES {
+            return Err(format!("Недопустимый structureId: {context}"));
+        }
+    }
+
+    if let Some(defaults) = variable.get("arrayDefaultValues") {
+        let defaults = defaults.as_array().ok_or_else(|| format!("arrayDefaultValues должен быть массивом: {context}"))?;
+        if defaults.len() > 4096 || defaults.iter().any(|value| value.as_str().is_none_or(|value| value.len() > MAX_VISUAL_GRAPH_STRING_BYTES)) {
+            return Err(format!("Недопустимые значения arrayDefaultValues: {context}"));
+        }
+    }
+
     // Если arrayCapacity задана, тип переменной становится типом элемента.
     if let Some(capacity) = variable.get("arrayCapacity") {
         let capacity = capacity.as_u64().ok_or_else(|| {

@@ -102,9 +102,25 @@ pub struct VisualVariable {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_value: Option<String>,
 
-    /// Ёмкость bounded Blueprint Array; тип переменной задаёт тип элемента.
+    /// Явный контейнер переменной; старые проекты мигрируют по array_capacity.
+    #[serde(default)]
+    pub container_kind: VariableContainerKind,
+
+    /// Ёмкость legacy bounded Blueprint Array; тип переменной задаёт тип элемента.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub array_capacity: Option<usize>,
+
+    /// Значения по умолчанию Array, индекс совпадает с позицией элемента.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub array_default_values: Vec<String>,
+
+    /// Тип ключа Map; поддержка Pawn ABI подключается отдельным этапом.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map_key_type: Option<PinType>,
+
+    /// ID Blueprint Struct для контейнера Structure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structure_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

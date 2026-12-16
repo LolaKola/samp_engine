@@ -61,6 +61,8 @@ export interface Connection {
   toPin: string;
 }
 
+export type VariableContainerKind = 'single' | 'array' | 'map' | 'structure';
+
 export interface GraphVariable {
   id: string;
   name: string;
@@ -68,8 +70,16 @@ export interface GraphVariable {
   scope: 'global' | 'local';
   functionId?: string;
   defaultValue?: string;
-  /** Максимальная ёмкость bounded Blueprint Array; без поля переменная scalar. */
+  /** Новый явный вид контейнера; отсутствие поля означает legacy Single/Array. */
+  containerKind?: VariableContainerKind;
+  /** Legacy bounded-array capacity; сохраняется для миграции старых проектов. */
   arrayCapacity?: number;
+  /** Начальные элементы Array в порядке индексов. */
+  arrayDefaultValues?: string[];
+  /** Тип ключа Map; поле используется после включения Map ABI. */
+  mapKeyType?: Exclude<PinType, 'exec' | 'wildcard'>;
+  /** Ссылка на объявление Blueprint Struct. */
+  structureId?: string;
 }
 
 /** Поле пользовательской Blueprint Struct. */

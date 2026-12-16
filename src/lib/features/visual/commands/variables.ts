@@ -29,6 +29,7 @@ export function addGlobalVariable(name: string, type: PinType) {
         name,
         type,
         scope: 'global',
+        containerKind: 'single',
         defaultValue: defaultValueFor(type)
       }
     ]
@@ -50,6 +51,7 @@ export function addLocalVariable(fnId: string, name: string, type: PinType) {
                 type,
                 scope: 'local',
                 functionId: fnId,
+                containerKind: 'single',
                 defaultValue: defaultValueFor(type)
               }
             ]
