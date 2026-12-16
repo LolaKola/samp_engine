@@ -15,6 +15,7 @@ export {
 } from './clipboard';
 export * from './connections';
 export * from './variables';
+export * from './structures';
 export * from './functions';
 export * from './native-call';
 export * from './pin-commands';

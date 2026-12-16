@@ -559,6 +559,8 @@ pub struct IrVariable {
     pub array_capacity: Option<usize>,
     /// Типизированные начальные элементы; порядок соответствует Pawn indices.
     pub array_default_values: Vec<String>,
+    /// ID Blueprint Struct для Structure Variable.
+    pub structure_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1,5 +1,5 @@
-use super::super::ir::IrStruct;
-use super::types::{validate_pawn_identifier, PawnType};
+use super::super::ir::{IrStruct, IrVariable};
+use super::types::{emit_variable_declaration, validate_pawn_identifier, PawnType};
 use super::backend_diagnostic;
 use crate::diagnostics::Diagnostic;
 
@@ -81,6 +81,32 @@ pub(super) fn emit_struct_instance_declaration(
     }
 }
 
+/// Генерирует объявление scalar/Structure Variable через единый ABI boundary.
+pub(super) fn emit_variable_declaration_with_structs(
+    variable: &IrVariable,
+    structures: &[IrStruct],
+) -> Result<String, Diagnostic> {
+    let Some(structure_id) = variable.structure_id.as_deref() else {
+        return emit_variable_declaration(variable);
+    };
+
+    if variable.array_capacity.is_some() || !variable.array_default_values.is_empty() || variable.default_value.is_some() {
+        return Err(backend_diagnostic(
+            "VISUAL_BACKEND_CONFLICTING_STRUCT_STORAGE",
+            format!("Structure Variable {} содержит несовместимые scalar/array defaults", variable.name),
+        ));
+    }
+
+    let structure = structures.iter().find(|structure| structure.id == structure_id).ok_or_else(|| {
+        backend_diagnostic(
+            "VISUAL_BACKEND_STRUCT_NOT_FOUND",
+            format!("Blueprint Struct {} для переменной {} не найдена", structure_id, variable.name),
+        )
+    })?;
+
+    emit_struct_instance_declaration(structure, &variable.name, None)
+}
+
 /// Возвращает Pawn-выражение доступа к полю экземпляра структуры.
 ///
 /// Для экземпляра в массиве передайте выражение индекса, например
@@ -112,7 +138,7 @@ mod tests {
     use super::{
         emit_struct_declaration, emit_struct_instance_declaration, emit_struct_member_access,
     };
-    use crate::visual::compiler::ir::{IrStruct, IrStructField, IrType};
+    use crate::visual::compiler::ir::{IrStruct, IrStructField, IrType, IrVariable, IrVariableScope};
 
     fn player_state() -> IrStruct {
         IrStruct {
@@ -153,6 +179,29 @@ mod tests {
             "new player_states[100][E_PlayerState];"
         );
         assert!(emit_struct_instance_declaration(&structure, "players", Some(0)).is_err());
+    }
+
+    #[test]
+    fn emits_structure_variable_storage_and_rejects_unknown_structs() {
+        let structure = player_state();
+        let variable = IrVariable {
+            id: "var_player_state".to_string(),
+            name: "player_state".to_string(),
+            data_type: IrType::Integer,
+            scope: IrVariableScope::Global,
+            owner_function_id: None,
+            default_value: None,
+            array_capacity: None,
+            array_default_values: Vec::new(),
+            structure_id: Some("struct_player".to_string()),
+        };
+        assert_eq!(
+            super::emit_variable_declaration_with_structs(&variable, std::slice::from_ref(&structure)).unwrap(),
+            "new player_state[E_PlayerState];"
+        );
+        let mut missing = variable;
+        missing.structure_id = Some("struct_missing".to_string());
+        assert!(super::emit_variable_declaration_with_structs(&missing, &[structure]).is_err());
     }
 
     #[test]

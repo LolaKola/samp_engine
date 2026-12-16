@@ -373,6 +373,7 @@ fn lower_variable(variable: &VisualVariable) -> IrVariable {
         default_value: variable.default_value.clone(),
         array_capacity: variable.array_capacity,
         array_default_values: variable.array_default_values.clone(),
+        structure_id: variable.structure_id.clone(),
     }
 }
 

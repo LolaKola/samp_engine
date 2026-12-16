@@ -10,6 +10,13 @@
     currentView
   } from './store';
   import { PIN_LABELS, PIN_COLORS, type PinType, type Pin, makeDataPin } from './types';
+  import {
+    addBlueprintStruct,
+    addBlueprintStructField,
+    removeBlueprintStructField,
+    updateBlueprintStruct,
+    updateBlueprintStructField
+  } from '$lib/features/visual/commands/structures';
   import Plus from '@lucide/svelte/icons/plus';
   import Trash2 from '@lucide/svelte/icons/trash-2';
 
@@ -23,6 +30,8 @@
     if (kind === 'array') {
       updateVariable(selectedVar.id, {
         containerKind: 'array',
+        structureId: undefined,
+        mapKeyType: undefined,
         arrayCapacity: Number.isInteger(selectedVar.arrayCapacity) && (selectedVar.arrayCapacity ?? 0) > 0
           ? selectedVar.arrayCapacity
           : 16,
@@ -31,8 +40,24 @@
       return;
     }
 
+    if (kind === 'structure') {
+      const existing = $project.structs?.find((structure) => structure.id === selectedVar.structureId) ?? $project.structs?.[0];
+      const structureId = existing?.id ?? addBlueprintStruct(`${selectedVar.name}Data`);
+      updateVariable(selectedVar.id, {
+        containerKind: 'structure',
+        structureId,
+        arrayCapacity: undefined,
+        arrayDefaultValues: undefined,
+        mapKeyType: undefined,
+        defaultValue: undefined
+      });
+      return;
+    }
+
     updateVariable(selectedVar.id, {
       containerKind: kind,
+      structureId: undefined,
+      mapKeyType: undefined,
       arrayCapacity: undefined,
       arrayDefaultValues: undefined
     });
@@ -75,6 +100,12 @@
       }
       return null;
     })()
+  );
+
+  const selectedStruct = $derived(
+    selectedVar?.structureId
+      ? ($project.structs ?? []).find((structure) => structure.id === selectedVar.structureId) ?? null
+      : null
   );
 
   // Legacy-проекты определяют контейнер по arrayCapacity до явной миграции.
@@ -264,6 +295,7 @@
             updateVariable(selectedVar.id, { name: (e.target as HTMLInputElement).value })}
         />
       </label>
+      {#if selectedContainerKind !== 'structure'}
       <label class="field">
         <span>Тип</span>
         <select
@@ -298,6 +330,7 @@
       {:else if selectedVar.type === 'transform'}
         <div class="hint">Transform = Location[3] + Rotation[3] + Scale[3] Float components</div>
       {/if}
+      {/if}
       <label class="field">
         <span>Container Type</span>
         <select
@@ -310,12 +343,40 @@
           <option value="structure">Structure</option>
         </select>
       </label>
-      {#if selectedContainerKind === 'map' || selectedContainerKind === 'structure'}
-        <div class="hint">
-          {selectedContainerKind === 'map'
-            ? 'Map metadata сохранена в проекте. Pawn Codegen пока заблокирует компиляцию до реализации Map ABI.'
-            : 'Structure metadata сохранена в проекте. Pawn Codegen пока заблокирует компиляцию до реализации Structure ABI.'}
-        </div>
+      {#if selectedContainerKind === 'map'}
+        <div class="hint">Map metadata сохраняется в проекте. Pawn Codegen остаётся заблокированным до отдельной реализации Map ABI.</div>
+      {:else if selectedContainerKind === 'structure'}
+        {#if selectedStruct}
+          <label class="field">
+            <span>Blueprint Struct</span>
+            <select value={selectedStruct.id} onchange={(event) => updateVariable(selectedVar.id, { structureId: (event.currentTarget as HTMLSelectElement).value })}>
+              {#each $project.structs ?? [] as structure (structure.id)}
+                <option value={structure.id}>{structure.name}</option>
+              {/each}
+            </select>
+          </label>
+          <label class="field">
+            <span>Имя структуры</span>
+            <input value={selectedStruct.name} oninput={(event) => updateBlueprintStruct(selectedStruct.id, { name: (event.currentTarget as HTMLInputElement).value })} />
+          </label>
+          <div class="struct-fields">
+            <div class="array-defaults-heading"><span>Поля структуры</span><span>{selectedStruct.fields.length}</span></div>
+            {#each selectedStruct.fields as field (field.id)}
+              <div class="struct-field-row">
+                <input class="sm" value={field.name} aria-label={`Имя поля ${field.name}`} oninput={(event) => updateBlueprintStructField(selectedStruct.id, field.id, { name: (event.currentTarget as HTMLInputElement).value })} />
+                <select value={field.type} aria-label={`Тип поля ${field.name}`} onchange={(event) => updateBlueprintStructField(selectedStruct.id, field.id, { type: (event.currentTarget as HTMLSelectElement).value as Exclude<PinType, 'exec' | 'wildcard'> })}>
+                  {#each DATA_TYPES as type}<option value={type}>{PIN_LABELS[type]}</option>{/each}
+                </select>
+                <button class="array-remove" type="button" disabled={selectedStruct.fields.length <= 1} aria-label={`Удалить поле ${field.name}`} onclick={() => removeBlueprintStructField(selectedStruct.id, field.id)}><Trash2 size={12} /></button>
+              </div>
+            {/each}
+            <button class="array-add" type="button" onclick={() => addBlueprintStructField(selectedStruct.id)}><Plus size={12} /> Добавить поле</button>
+          </div>
+          <div class="hint">Pawn ABI: enum-indexed cell array. Vector / Rotator занимают 3 cells, Transform — 9, String — фиксированный буфер. Поля и storage уже компилируются; отдельные Struct Get/Set и Make/Break nodes — следующий этап.</div>
+        {:else}
+          <div class="hint">Для Structure Variable не выбрана структура.</div>
+          <button class="array-add" type="button" onclick={() => updateVariable(selectedVar.id, { structureId: addBlueprintStruct(`${selectedVar.name}Data`) })}><Plus size={12} /> Создать структуру</button>
+        {/if}
       {/if}
       {#if selectedContainerKind === 'array'}
         <label class="field">
@@ -715,6 +776,11 @@
     flex-shrink: 0;
   }
   .icon:hover { color: var(--danger); background: var(--bg-hover); }
+  .struct-fields { display: flex; flex-direction: column; gap: 7px; padding: 8px; margin: 7px 0 10px; border: 1px solid var(--border-soft); border-radius: 7px; background: var(--bg-secondary); }
+  .struct-field-row { display: flex; align-items: center; gap: 5px; }
+  .struct-field-row input { flex: 1; min-width: 0; padding: 5px 6px; font-size: 11px; }
+  .struct-field-row select { width: 112px; min-width: 0; padding: 5px; font-size: 10px; }
+  .struct-field-row button:disabled { opacity: 0.4; cursor: not-allowed; }
   .array-defaults {
     display: flex;
     flex-direction: column;

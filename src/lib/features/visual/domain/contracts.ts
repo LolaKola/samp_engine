@@ -78,7 +78,7 @@ export interface GraphVariable {
   arrayDefaultValues?: string[];
   /** Тип ключа Map; поле используется после включения Map ABI. */
   mapKeyType?: Exclude<PinType, 'exec' | 'wildcard'>;
-  /** Ссылка на объявление Blueprint Struct. */
+  /** ID объявления Blueprint Struct для enum-indexed Pawn storage. */
   structureId?: string;
 }
 

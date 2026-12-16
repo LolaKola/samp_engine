@@ -197,6 +197,7 @@ fn validate_visual_graph_variable(
     context: &str,
     expected_scope: &str,
     variable_ids: &mut std::collections::HashSet<String>,
+    known_struct_ids: &std::collections::HashSet<String>,
 ) -> Result<(), String> {
     let id = visual_graph_string_field(variable, "id", context, MAX_VISUAL_GRAPH_ID_BYTES, false)?;
 
@@ -250,10 +251,24 @@ fn validate_visual_graph_variable(
         return Err(format!("Array Variable должен иметь arrayCapacity для текущего Pawn ABI: {context}"));
     }
 
-    // Map и Structure получают собственный backend ABI следующим этапом.
-    // Пока блокируем их компиляцию, чтобы не сгенерировать неверный scalar Pawn код.
-    if matches!(container_kind, "map" | "structure") {
-        return Err(format!("Контейнер '{}' пока не поддерживается Pawn Codegen: {context}", container_kind));
+    // Map остаётся заблокированным до отдельного Map ABI.
+    if container_kind == "map" {
+        return Err(format!("Контейнер 'map' пока не поддерживается Pawn Codegen: {context}"));
+    }
+
+    if container_kind == "structure" {
+        let structure_id = visual_graph_string_field(variable, "structureId", context, MAX_VISUAL_GRAPH_ID_BYTES, false)?;
+        if !known_struct_ids.contains(structure_id) {
+            return Err(format!("Structure Variable ссылается на неизвестную Blueprint Struct: {context}"));
+        }
+        if variable.get("arrayCapacity").is_some()
+            || variable.get("defaultValue").is_some()
+            || variable.get("arrayDefaultValues").and_then(serde_json::Value::as_array).is_some_and(|values| !values.is_empty())
+        {
+            return Err(format!("Structure Variable содержит несовместимые scalar/array metadata: {context}"));
+        }
+    } else if variable.get("structureId").is_some() {
+        return Err(format!("structureId допустим только для Structure Variable: {context}"));
     }
 
     if let Some(key_type) = variable.get("mapKeyType") {
@@ -310,7 +325,7 @@ fn validate_visual_graph_variable(
 /// Проверяет декларации пользовательских Blueprint Struct.
 fn validate_visual_graph_structs(
     structs: &[serde_json::Value],
-) -> Result<(), String> {
+) -> Result<std::collections::HashSet<String>, String> {
     if structs.len() > MAX_VISUAL_GRAPH_VARIABLES {
         return Err("Превышено количество Blueprint Struct".into());
     }
@@ -387,7 +402,7 @@ fn validate_visual_graph_structs(
         }
     }
 
-    Ok(())
+    Ok(struct_ids)
 }
 
 fn validate_visual_graph_graph(
@@ -2331,6 +2346,7 @@ fn validate_visual_project_execution_paths(
 struct VisualVariableContract {
     name: String,
     data_type: String,
+    is_structure: bool,
 }
 
 /// Добавляет определение переменной в индекс контрактов.
@@ -2352,11 +2368,13 @@ fn insert_visual_variable_contract(
         variable_type
     };
 
+    let is_structure = variable.get("containerKind").and_then(serde_json::Value::as_str) == Some("structure");
     let previous = contracts.insert(
         id.to_string(),
         VisualVariableContract {
             name: name.to_string(),
             data_type: data_type.to_string(),
+            is_structure,
         },
     );
 
@@ -2432,6 +2450,10 @@ fn validate_visual_variable_node(
     let contract = contracts
         .get(variable_id)
         .ok_or_else(|| format!("Не найден контракт переменной {variable_id}: {context}"))?;
+
+    if contract.is_structure {
+        return Err(format!("Structure Variable пока нельзя читать/записывать через scalar Get/Set: {context}"));
+    }
 
     let expected_title = if kind == "var_get" { "Get" } else { "Set" };
 
@@ -2980,7 +3002,7 @@ fn validate_visual_graph_value(value: &serde_json::Value) -> Result<(), String> 
             .ok_or_else(|| "project.structs должен быть массивом".to_string())?,
         None => &empty_structs,
     };
-    validate_visual_graph_structs(structs)?;
+    let known_struct_ids = validate_visual_graph_structs(structs)?;
 
     let mut total_variables = 0usize;
 
@@ -2993,6 +3015,7 @@ fn validate_visual_graph_value(value: &serde_json::Value) -> Result<(), String> 
             &format!("project.globals[{index}]"),
             "global",
             &mut variable_ids,
+            &known_struct_ids,
         )?;
 
         total_variables += 1;
@@ -3051,6 +3074,7 @@ fn validate_visual_graph_value(value: &serde_json::Value) -> Result<(), String> 
                 &format!("{context}.localVariables[{variable_index}]"),
                 "local",
                 &mut variable_ids,
+                &known_struct_ids,
             )?;
         }
     }
@@ -4036,6 +4060,60 @@ mod visual_graph_io_tests {
         ]);
 
         assert!(validate_visual_graph_content(&value.to_string()).is_ok());
+    }
+
+    #[test]
+    fn accepts_global_and_local_structure_variables_with_known_struct() {
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
+        value["structs"] = serde_json::json!([{
+            "id": "struct_player",
+            "name": "PlayerState",
+            "fields": [{ "id": "field_health", "name": "Health", "type": "integer" }]
+        }]);
+        value["globals"] = serde_json::json!([{
+            "id": "var_player",
+            "name": "player_state",
+            "type": "integer",
+            "scope": "global",
+            "containerKind": "structure",
+            "structureId": "struct_player"
+        }]);
+        let function_id = value["functions"][0]["id"].as_str()
+            .expect("Fixture должен содержать функцию").to_string();
+        value["functions"][0]["localVariables"].as_array_mut()
+            .expect("Local Variables должны быть массивом")
+            .push(serde_json::json!({
+                "id": "var_local_player",
+                "name": "local_player_state",
+                "type": "integer",
+                "scope": "local",
+                "functionId": function_id,
+                "containerKind": "structure",
+                "structureId": "struct_player"
+            }));
+        assert!(validate_visual_graph_content(&value.to_string()).is_ok());
+    }
+
+    #[test]
+    fn rejects_structure_variable_with_unknown_or_conflicting_abi() {
+        let mut value: serde_json::Value = serde_json::from_str(&valid_visual_graph()).unwrap();
+        value["structs"] = serde_json::json!([{
+            "id": "struct_player",
+            "name": "PlayerState",
+            "fields": [{ "id": "field_health", "name": "Health", "type": "integer" }]
+        }]);
+        value["globals"] = serde_json::json!([{
+            "id": "var_player",
+            "name": "player_state",
+            "type": "integer",
+            "scope": "global",
+            "containerKind": "structure",
+            "structureId": "struct_missing"
+        }]);
+        assert!(validate_visual_graph_content(&value.to_string()).is_err());
+        value["globals"][0]["structureId"] = serde_json::json!("struct_player");
+        value["globals"][0]["arrayCapacity"] = serde_json::json!(4);
+        assert!(validate_visual_graph_content(&value.to_string()).is_err());
     }
 
     #[test]

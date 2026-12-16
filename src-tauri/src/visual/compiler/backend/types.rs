@@ -719,6 +719,7 @@ mod tests {
                 .map(str::to_string),
             array_capacity: None,
             array_default_values: Vec::new(),
+            structure_id: None,
         }
     }
 
@@ -978,6 +979,7 @@ mod tests {
             default_value: None,
             array_capacity: Some(32),
             array_default_values: Vec::new(),
+            structure_id: None,
         };
         assert_eq!(
             emit_variable_declaration(&array).unwrap(),
@@ -993,6 +995,7 @@ mod tests {
             default_value: None,
             array_capacity: Some(8),
             array_default_values: Vec::new(),
+            structure_id: None,
         };
         assert_eq!(
             emit_variable_declaration(&strings).unwrap(),
@@ -1054,6 +1057,7 @@ mod tests {
             default_value: Some("5".to_string()),
             array_capacity: None,
             array_default_values: Vec::new(),
+            structure_id: None,
         };
 
         assert_eq!(
@@ -1070,6 +1074,7 @@ mod tests {
             default_value: Some("1, 2, 3".to_string()),
             array_capacity: None,
             array_default_values: Vec::new(),
+            structure_id: None,
         };
 
         assert_eq!(
@@ -1173,6 +1178,7 @@ mod tests {
             default_value: None,
             array_capacity: None,
             array_default_values: Vec::new(),
+            structure_id: None,
         };
 
         assert_eq!(
@@ -1189,6 +1195,7 @@ mod tests {
             default_value: None,
             array_capacity: None,
             array_default_values: Vec::new(),
+            structure_id: None,
         };
 
         assert_eq!(

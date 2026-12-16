@@ -171,8 +171,8 @@ pub struct VisualStructField {
 
 /// Типизированная структура проекта Blueprint.
 ///
-/// Пока хранит только декларацию и метаданные полей.
-/// Make/Break Struct и генерация Pawn ABI подключаются следующим этапом.
+/// Хранит декларацию полей, используемую Typed IR и enum-indexed Pawn storage.
+/// Операции доступа к отдельным полям и Make/Break nodes подключаются отдельно.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VisualStruct {

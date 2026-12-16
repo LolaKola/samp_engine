@@ -10,7 +10,8 @@ use super::backend_diagnostic;
 
 use super::control_flow::PawnControlFlowEmitter;
 
-use super::types::{emit_function_signature, emit_variable_declaration, format_pawn_literal};
+use super::structs::emit_variable_declaration_with_structs;
+use super::types::{emit_function_signature, format_pawn_literal};
 
 use super::writer::PawnWriter;
 
@@ -163,7 +164,7 @@ impl PawnFunctionModuleEmitter {
         let mut local_declarations = Vec::with_capacity(function.local_variables.len());
 
         for variable in &function.local_variables {
-            let declaration = emit_variable_declaration(variable).map_err(|diagnostic| {
+            let declaration = emit_variable_declaration_with_structs(variable, &ir.structs).map_err(|diagnostic| {
                 vec![diagnostic.with_graph_context(graph_id.clone(), None)]
             })?;
 
@@ -508,6 +509,7 @@ mod tests {
             default_value: Some("15".to_string()),
             array_capacity: None,
             array_default_values: Vec::new(),
+            structure_id: None,
         });
 
         let mut writer = PawnWriter::new();

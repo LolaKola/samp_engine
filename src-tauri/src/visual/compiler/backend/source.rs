@@ -3,8 +3,7 @@ use super::super::source_map::SourceMap;
 
 use super::events::PawnEventCallbackEmitter;
 use super::functions::PawnFunctionModuleEmitter;
-use super::structs::emit_struct_declaration;
-use super::types::emit_variable_declaration;
+use super::structs::{emit_struct_declaration, emit_variable_declaration_with_structs};
 use super::writer::{PawnGeneratedSource, PawnWriter};
 
 use crate::diagnostics::Diagnostic;
@@ -456,7 +455,7 @@ impl PawnSourceGenerator {
         writer: &mut PawnWriter,
     ) -> Result<(), Vec<Diagnostic>> {
         for variable in &ir.globals {
-            let declaration = emit_variable_declaration(variable).map_err(|diagnostic| {
+            let declaration = emit_variable_declaration_with_structs(variable, &ir.structs).map_err(|diagnostic| {
                 vec![diagnostic.with_graph_context("project".to_string(), None)]
             })?;
 
@@ -733,6 +732,50 @@ mod tests {
             "project:shared",
         ).expect("Standalone shared unit должен генерироваться");
         assert!(standalone.generated.code.contains(expected_layout));
+    }
+
+    #[test]
+    fn emits_global_and_local_structure_variable_storage() {
+        let mut document: serde_json::Value = serde_json::from_str(FIXTURE)
+            .expect("Fixture должен быть корректным JSON");
+        document["structs"] = serde_json::json!([{
+            "id": "struct_player_state",
+            "name": "PlayerState",
+            "fields": [
+                { "id": "field_health", "name": "Health", "type": "integer" },
+                { "id": "field_position", "name": "Position", "type": "vector" }
+            ]
+        }]);
+        document["globals"].as_array_mut()
+            .expect("Globals должны быть массивом")
+            .push(serde_json::json!({
+                "id": "var_global_state",
+                "name": "global_state",
+                "type": "integer",
+                "scope": "global",
+                "containerKind": "structure",
+                "structureId": "struct_player_state"
+            }));
+        let function_id = document["functions"][0]["id"].as_str()
+            .expect("Fixture должен содержать функцию").to_string();
+        document["functions"][0]["localVariables"].as_array_mut()
+            .expect("Local Variables должны быть массивом")
+            .push(serde_json::json!({
+                "id": "var_local_state",
+                "name": "local_state",
+                "type": "integer",
+                "scope": "local",
+                "functionId": function_id,
+                "containerKind": "structure",
+                "structureId": "struct_player_state"
+            }));
+
+        let lowered = lower_visual_project_json(&document.to_string())
+            .expect("Structure variables должны lower-иться");
+        let generated = PawnSourceGenerator::generate(&lowered.ir, &lowered.source_map)
+            .expect("Global и Local Struct ABI должны генерироваться");
+        assert!(generated.code.contains("new global_state[E_PlayerState];"));
+        assert!(generated.code.contains("new local_state[E_PlayerState];"));
     }
 
     #[test]

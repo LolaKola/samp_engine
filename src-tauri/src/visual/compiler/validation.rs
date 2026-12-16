@@ -1564,6 +1564,24 @@ pub fn validate_visual_ir(ir: &VisualIr, source_map: &SourceMap) -> Result<(), S
             ));
         }
 
+        if let Some(structure_id) = variable.structure_id.as_deref() {
+            if !struct_ids.contains(structure_id) {
+                return fail_project(format!(
+                    "переменная {} ссылается на неизвестную Blueprint Struct {}",
+                    variable.name, structure_id
+                ));
+            }
+            if variable.array_capacity.is_some()
+                || !variable.array_default_values.is_empty()
+                || variable.default_value.is_some()
+            {
+                return fail_project(format!(
+                    "Structure Variable {} содержит конфликтующие Array или scalar defaults",
+                    variable.name
+                ));
+            }
+        }
+
         if !global_symbol_names.insert(variable.name.to_ascii_lowercase()) {
             return fail_project(format!(
                 "повторяющееся имя глобального символа {}",
@@ -1664,6 +1682,24 @@ pub fn validate_visual_ir(ir: &VisualIr, source_map: &SourceMap) -> Result<(), S
                     "локальная переменная {} не может иметь тип Execution",
                     variable.name
                 ));
+            }
+
+            if let Some(structure_id) = variable.structure_id.as_deref() {
+                if !struct_ids.contains(structure_id) {
+                    return fail_project(format!(
+                        "локальная переменная {} ссылается на неизвестную Blueprint Struct {}",
+                        variable.name, structure_id
+                    ));
+                }
+                if variable.array_capacity.is_some()
+                    || !variable.array_default_values.is_empty()
+                    || variable.default_value.is_some()
+                {
+                    return fail_project(format!(
+                        "Structure Variable {} содержит конфликтующие Array или scalar defaults",
+                        variable.name
+                    ));
+                }
             }
 
             if variable
@@ -2229,6 +2265,21 @@ mod tests {
             validate_visual_ir(&lowered.ir, &lowered.source_map).is_err(),
             "IR Validation должен запрещать повторяющиеся Struct Field ID"
         );
+    }
+
+    #[test]
+    fn rejects_ir_structure_variable_with_unknown_struct_reference() {
+        let mut lowered = lower_visual_project_json(FIXTURE).expect("Fixture должен lower-иться");
+        let mut variable = lowered.ir.globals[0].clone();
+        variable.id = "var_struct_reference".to_string();
+        variable.name = "struct_reference".to_string();
+        variable.default_value = None;
+        variable.array_capacity = None;
+        variable.array_default_values.clear();
+        variable.structure_id = Some("struct_missing".to_string());
+        lowered.ir.globals.push(variable);
+        let error = validate_visual_ir(&lowered.ir, &lowered.source_map).unwrap_err();
+        assert!(error.contains("неизвестную Blueprint Struct"));
     }
 
     #[test]
