@@ -85,6 +85,19 @@ pub struct VisualGraph {
     pub connections: Vec<VisualConnection>,
 }
 
+/// Тип хранения Blueprint Variable.
+/// Single хранит одно значение, Array — ограниченный массив элементов.
+/// Map и Structure зарезервированы для отдельных backend ABI.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VariableContainerKind {
+    #[default]
+    Single,
+    Array,
+    Map,
+    Structure,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VisualVariable {
