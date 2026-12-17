@@ -68,7 +68,7 @@ export function addLocalVariable(fnId: string, name: string, type: PinType) {
 export type ArrayOperationKind =
   | 'add' | 'remove_at' | 'clear' | 'length' | 'is_valid_index'
   | 'contains' | 'get' | 'set' | 'add_unique' | 'random_index'
-  | 'insert' | 'swap' | 'reverse' | 'find_index' | 'remove_value' | 'shuffle' | 'for_each';
+  | 'insert' | 'swap' | 'reverse' | 'find_index' | 'remove_value' | 'shuffle' | 'for_each' | 'for_each_with_break';
 
 /**
  * Создаёт функциональную Array Operation независимо от объявленных переменных.
@@ -100,7 +100,8 @@ export function addArrayOperation(
     find_index: 'array_find_index',
     remove_value: 'array_remove_value',
     shuffle: 'array_shuffle',
-    for_each: 'array_for_each'
+    for_each: 'array_for_each',
+    for_each_with_break: 'array_for_each_with_break'
   };
 
   const titleByOperation: Record<ArrayOperationKind, string> = {
@@ -120,7 +121,8 @@ export function addArrayOperation(
     find_index: 'Find Index',
     remove_value: 'Remove Item',
     shuffle: 'Shuffle',
-    for_each: 'For Each Loop'
+    for_each: 'For Each Loop',
+    for_each_with_break: 'For Each Loop With Break'
   };
 
   const kind = kindByOperation[operation];
@@ -168,15 +170,16 @@ export function addArrayOperation(
         pins.push(makeDataPin('output', 'integer', 'Index'));
         break;
     }
-  } else if (operation === 'for_each') {
-    // Контракт UE5 For Each Loop: вход, массив, тело, элемент, индекс, завершение.
-    // Длина массива остаётся внутренним snapshot backend и не занимает отдельный pin.
+  } else if (operation === 'for_each' || operation === 'for_each_with_break') {
+    // Обычный For Each и его breakable-вариант имеют разные публичные ABI.
+    // Вход Break — отдельный Exec Input, а не переиспользование общего LoopBreak.
     pins.push(
       makeExecPin('input', 'In'),
       arrayInput(),
+      ...(operation === 'for_each_with_break' ? [makeExecPin('input', 'Break')] : []),
       makeExecPin('output', 'Loop Body'),
-      elementOutput('Element'),
-      makeDataPin('output', 'integer', 'Index'),
+      elementOutput(operation === 'for_each_with_break' ? 'Array Element' : 'Element'),
+      makeDataPin('output', 'integer', operation === 'for_each_with_break' ? 'Array Index' : 'Index'),
       makeExecPin('output', 'Completed')
     );
   } else {

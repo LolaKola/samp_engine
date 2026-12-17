@@ -208,6 +208,7 @@ fn lower_block_target(graph_id: &str, edge: &IrEdge) -> IrBlockTarget {
             node_id: edge.to_node.clone(),
         },
         source_pin_id: edge.from_pin.clone(),
+        target_pin_id: edge.to_pin.clone(),
     }
 }
 
@@ -313,15 +314,18 @@ fn lower_control_flow_graph(
                     .collect();
                 IrTerminator::Sequence { targets }
             }
-            IrOpcode::ArrayForEach => {
+            IrOpcode::ArrayForEach | IrOpcode::ArrayForEachWithBreak | IrOpcode::ForLoop => {
                 let target_for = |name: &str| operation.pins.iter()
                     .find(|pin| pin.direction == IrPinDirection::Output
                         && pin.data_type == IrType::Execution && pin.name.eq_ignore_ascii_case(name))
                     .and_then(|pin| outgoing.iter().find(|edge| edge.from_pin == pin.id))
                     .map(|edge| lower_block_target(graph_id, edge));
-                IrTerminator::ForEach {
-                    body_target: target_for("Loop Body"),
-                    completed_target: target_for("Completed"),
+                let body_target = target_for("Loop Body");
+                let completed_target = target_for("Completed");
+                match operation.opcode {
+                    IrOpcode::ForLoop => IrTerminator::ForLoop { body_target, completed_target },
+                    IrOpcode::ArrayForEachWithBreak => IrTerminator::ForEachWithBreak { body_target, completed_target },
+                    _ => IrTerminator::ForEach { body_target, completed_target },
                 }
             }
             IrOpcode::LoopBreak => IrTerminator::LoopBreak,

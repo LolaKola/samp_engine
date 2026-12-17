@@ -59,6 +59,35 @@ fn with_operation_context(diagnostic: Diagnostic, graph_id: &str, node_id: &str)
     diagnostic.with_graph_context(graph_id.to_string(), Some(node_id.to_string()))
 }
 
+/// Проверяет точный публичный ABI обычного индексного For Loop.
+fn validate_for_loop_operation(
+    operation: &super::ir::IrOperation,
+) -> Result<(), Diagnostic> {
+    let expected_pins = [
+        ("In", IrType::Execution, super::ir::IrPinDirection::Input),
+        ("First Index", IrType::Integer, super::ir::IrPinDirection::Input),
+        ("Last Index", IrType::Integer, super::ir::IrPinDirection::Input),
+        ("Loop Body", IrType::Execution, super::ir::IrPinDirection::Output),
+        ("Index", IrType::Integer, super::ir::IrPinDirection::Output),
+        ("Completed", IrType::Execution, super::ir::IrPinDirection::Output),
+    ];
+    let valid = operation.pins.len() == expected_pins.len()
+        && operation.pins.iter().zip(expected_pins.iter()).all(|(pin, expected)| {
+            pin.name == expected.0
+                && pin.data_type == expected.1
+                && pin.direction == expected.2
+        });
+
+    if valid {
+        Ok(())
+    } else {
+        Err(backend_diagnostic(
+            "VISUAL_BACKEND_FOR_LOOP_PIN_CONTRACT",
+            "For Loop должен содержать ровно шесть pins в порядке: In, First Index, Last Index, Loop Body, Index, Completed",
+        ))
+    }
+}
+
 /// Проверяет ABI Array Operation до начала генерации Pawn source.
 fn validate_array_operation(
     ir: &VisualIr,
@@ -142,21 +171,45 @@ fn validate_array_operation(
         IrOpcode::ArrayFindIndex => { layout.emit_find_index(&variable.name, "array_value", "array_result", "__se_array_find_scan")?; }
         IrOpcode::ArrayRemoveValue => { layout.emit_remove_value(&variable.name, "array_value", "__se_array_remove_index", "__se_array_remove_found", "__se_array_remove_scan")?; }
         IrOpcode::ArrayShuffle => { layout.emit_shuffle(&variable.name, "__se_array_shuffle_index", "__se_array_shuffle_other", "__se_array_shuffle_storage")?; }
-        IrOpcode::ArrayForEach => {
-            if operation.pins.len() != 6 { return Err(backend_diagnostic("VISUAL_BACKEND_ARRAY_FOREACH_PIN_CONTRACT", "Array For Each должен содержать ровно шесть pins")); }
-            layout.emit_get_value(&variable.name, "__se_array_foreach_index", "__se_array_foreach_value")?;
-            for (name, direction, data_type) in [
-                ("In", super::ir::IrPinDirection::Input, IrType::Execution),
-                ("Loop Body", super::ir::IrPinDirection::Output, IrType::Execution),
-                ("Completed", super::ir::IrPinDirection::Output, IrType::Execution),
-                ("Element", super::ir::IrPinDirection::Output, variable.data_type),
-                ("Index", super::ir::IrPinDirection::Output, IrType::Integer),
-                ("Length", super::ir::IrPinDirection::Output, IrType::Integer),
-            ] {
-                if !operation.pins.iter().any(|pin| pin.name == name && pin.direction == direction && pin.data_type == data_type) {
-                    return Err(backend_diagnostic("VISUAL_BACKEND_ARRAY_FOREACH_PIN_CONTRACT", format!("Array For Each должен содержать pin {} типа {:?}", name, data_type)));
-                }
+        IrOpcode::ArrayForEach | IrOpcode::ArrayForEachWithBreak => {
+            let expected_pins = if matches!(&operation.opcode, IrOpcode::ArrayForEachWithBreak) {
+                vec![
+                    ("In", IrType::Execution, super::ir::IrPinDirection::Input),
+                    ("Array", variable.data_type, super::ir::IrPinDirection::Input),
+                    ("Break", IrType::Execution, super::ir::IrPinDirection::Input),
+                    ("Loop Body", IrType::Execution, super::ir::IrPinDirection::Output),
+                    ("Array Element", variable.data_type, super::ir::IrPinDirection::Output),
+                    ("Array Index", IrType::Integer, super::ir::IrPinDirection::Output),
+                    ("Completed", IrType::Execution, super::ir::IrPinDirection::Output),
+                ]
+            } else {
+                vec![
+                    ("In", IrType::Execution, super::ir::IrPinDirection::Input),
+                    ("Array", variable.data_type, super::ir::IrPinDirection::Input),
+                    ("Loop Body", IrType::Execution, super::ir::IrPinDirection::Output),
+                    ("Element", variable.data_type, super::ir::IrPinDirection::Output),
+                    ("Index", IrType::Integer, super::ir::IrPinDirection::Output),
+                    ("Completed", IrType::Execution, super::ir::IrPinDirection::Output),
+                ]
+            };
+            let valid = operation.pins.len() == expected_pins.len()
+                && operation.pins.iter().zip(expected_pins.iter()).all(|(pin, expected)| {
+                    pin.name == expected.0
+                        && pin.data_type == expected.1
+                        && pin.direction == expected.2
+                });
+            if !valid {
+                let code = if matches!(&operation.opcode, IrOpcode::ArrayForEachWithBreak) {
+                    "VISUAL_BACKEND_ARRAY_FOREACH_BREAK_PIN_CONTRACT"
+                } else {
+                    "VISUAL_BACKEND_ARRAY_FOREACH_PIN_CONTRACT"
+                };
+                return Err(backend_diagnostic(
+                    code,
+                    "Array For Each содержит неверный порядок, имя, направление или тип публичных pins",
+                ));
             }
+            layout.emit_get_value(&variable.name, "__se_array_foreach_index", "__se_array_foreach_value")?;
         }
         IrOpcode::LoopBreak | IrOpcode::LoopContinue => {
             if operation.pins.len() != 1 || !operation.pins.iter().any(|pin| pin.name == "In"
@@ -256,7 +309,9 @@ pub fn validate_backend_input(
                 | IrOpcode::ArrayFindIndex
                 | IrOpcode::ArrayRemoveValue
                 | IrOpcode::ArrayShuffle
-                | IrOpcode::ArrayForEach => validate_array_operation(ir, operation).err(),
+                | IrOpcode::ArrayForEach
+                | IrOpcode::ArrayForEachWithBreak => validate_array_operation(ir, operation).err(),
+                IrOpcode::ForLoop => validate_for_loop_operation(operation).err(),
                 IrOpcode::LoopBreak | IrOpcode::LoopContinue => {
                     let valid = operation.pins.len() == 1 && operation.pins.iter().any(|pin|
                         pin.name == "In" && pin.direction == super::ir::IrPinDirection::Input

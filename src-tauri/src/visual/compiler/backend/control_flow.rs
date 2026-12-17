@@ -16,6 +16,20 @@ use super::arrays::PawnArrayLayout;
 
 use crate::diagnostics::Diagnostic;
 
+#[derive(Debug, Clone)]
+enum ActiveLoopKind {
+    Array,
+    /// Индексный цикл хранит границу, чтобы Continue мог безопасно увеличить Index.
+    ForIndex { index_name: String, last_name: String },
+}
+
+#[derive(Debug, Clone)]
+struct ActiveLoopContext {
+    node_id: String,
+    break_flag: String,
+    kind: ActiveLoopKind,
+}
+
 /// Генератор Pawn-инструкций из Control Flow Graph.
 ///
 /// Один экземпляр обслуживает один Event Graph
@@ -31,8 +45,8 @@ pub struct PawnControlFlowEmitter {
     function: Option<IrFunction>,
     source_map: SourceMap,
     expressions: PawnExpressionEmitter,
-    /// Узлы активных For Each нужны для безопасного распознавания обратного ребра.
-    loop_stack: Vec<String>,
+    /// Контексты активных циклов: индекс, Break propagation и распознавание CFG back-edge.
+    loop_stack: Vec<ActiveLoopContext>,
 }
 
 impl PawnControlFlowEmitter {
@@ -328,7 +342,9 @@ impl PawnControlFlowEmitter {
             | IrOpcode::Entry
             | IrOpcode::Branch
             | IrOpcode::Sequence
+            | IrOpcode::ForLoop
             | IrOpcode::Return
+            | IrOpcode::ArrayForEachWithBreak
             | IrOpcode::ArrayLength
             | IrOpcode::ArrayIsValidIndex
             | IrOpcode::ArrayContains
@@ -916,6 +932,132 @@ impl PawnControlFlowEmitter {
     /// active_path хранит только текущую ветку рекурсии.
     /// После выхода из блока он удаляется, чтобы общий узел
     /// мог быть корректно сгенерирован в другой ветке.
+    /// Выполняет CFG переход с учётом целевого Exec Input.
+    ///
+    /// Если переход направлен в Break Input активного Array For Each With Break,
+    /// генерируется break; для Break внешнего цикла устанавливается флаг выхода,
+    /// после чего завершается текущий вложенный цикл.
+    fn emit_block_target(
+        &mut self,
+        origin_operation: &IrOperation,
+        target: &super::super::ir::IrBlockTarget,
+        writer: &mut PawnWriter,
+        indent: &str,
+        active_path: &mut HashSet<IrBlockId>,
+    ) -> Result<(), Diagnostic> {
+        let target_operation = self.operations.get(&target.block_id.node_id).cloned();
+        let target_pin = target_operation.as_ref().and_then(|operation|
+            operation.pins.iter().find(|pin| pin.id == target.target_pin_id).cloned()
+        );
+
+        if let Some(pin) = target_pin {
+            if pin.name.eq_ignore_ascii_case("Break") {
+                let Some(loop_operation) = target_operation.as_ref() else {
+                    return Err(self.operation_diagnostic(
+                        origin_operation,
+                        "VISUAL_BACKEND_LOOP_BREAK_TARGET_MISSING",
+                        "Break Input ссылается на отсутствующую loop operation",
+                    ));
+                };
+
+                if !matches!(&loop_operation.opcode, IrOpcode::ArrayForEachWithBreak) {
+                    return Err(self.operation_diagnostic(
+                        origin_operation,
+                        "VISUAL_BACKEND_INVALID_LOOP_BREAK_TARGET",
+                        "Break Input доступен только у For Each Loop With Break",
+                    ));
+                }
+
+                let target_loop_index = self.loop_stack.iter()
+                    .position(|context| context.node_id == target.block_id.node_id)
+                    .ok_or_else(|| self.operation_diagnostic(
+                        origin_operation,
+                        "VISUAL_BACKEND_ARRAY_FOREACH_BREAK_OUTSIDE_LOOP",
+                        "Break Input For Each Loop With Break можно вызывать только из его активного Loop Body",
+                    ))?;
+
+                let target_context = self.loop_stack[target_loop_index].clone();
+                if target_loop_index + 1 < self.loop_stack.len() {
+                    // Вложенный цикл завершается немедленно; флаг поднимет Break до нужного внешнего цикла.
+                    self.write_operation_line(
+                        writer,
+                        origin_operation,
+                        format!("{} = 1;", target_context.break_flag),
+                        indent,
+                    )?;
+                }
+
+                return self.write_operation_line(writer, origin_operation, "break;", indent);
+            }
+        }
+
+        if self.loop_stack.iter().any(|context| context.node_id == target.block_id.node_id) {
+            // Обычное обратное ребро в In завершает тело текущей итерации.
+            return Ok(());
+        }
+
+        self.emit_block(&target.block_id, writer, indent, active_path)
+    }
+
+    /// Проверяет флаги выхода всех активных циклов.
+    ///
+    /// Нужен для Break Input, который адресует внешний цикл из вложенного.
+    fn emit_active_loop_break_guard(
+        &self,
+        operation: &IrOperation,
+        writer: &mut PawnWriter,
+        indent: &str,
+    ) -> Result<(), Diagnostic> {
+        let flags = self.loop_stack.iter()
+            .map(|context| context.break_flag.as_str())
+            .collect::<Vec<_>>();
+        if flags.is_empty() {
+            return Ok(());
+        }
+        self.write_operation_line(
+            writer,
+            operation,
+            format!("if ({}) break;", flags.join(" || ")),
+            indent,
+        )
+    }
+
+    /// Выполняет Completed только если внешний цикл не запросил Break.
+    fn emit_loop_completed(
+        &mut self,
+        operation: &IrOperation,
+        target: Option<&super::super::ir::IrBlockTarget>,
+        parent_break_flags: &[String],
+        writer: &mut PawnWriter,
+        indent: &str,
+        active_path: &mut HashSet<IrBlockId>,
+    ) -> Result<(), Diagnostic> {
+        let Some(target) = target else {
+            return Ok(());
+        };
+
+        if parent_break_flags.is_empty() {
+            return self.emit_block_target(operation, target, writer, indent, active_path);
+        }
+
+        let condition = parent_break_flags.join(" || ");
+        self.write_operation_line(
+            writer,
+            operation,
+            format!("if (!({condition}))"),
+            indent,
+        )?;
+        self.write_operation_line(writer, operation, "{", indent)?;
+        self.emit_block_target(
+            operation,
+            target,
+            writer,
+            &format!("{}    ", indent),
+            active_path,
+        )?;
+        self.write_operation_line(writer, operation, "}", indent)
+    }
+
     fn emit_block(
         &mut self,
         block_id: &IrBlockId,
@@ -932,7 +1074,7 @@ impl PawnControlFlowEmitter {
         }
 
         // Обратное ребро ForEach завершает тело итерации, а не является ошибочным CFG-циклом.
-        if self.loop_stack.iter().any(|node_id| node_id == &block_id.node_id) {
+        if self.loop_stack.iter().any(|context| context.node_id == block_id.node_id) {
             return Ok(());
         }
 
@@ -1000,7 +1142,7 @@ impl PawnControlFlowEmitter {
 
         match block.terminator {
             IrTerminator::Jump { target } => {
-                self.emit_block(&target.block_id, writer, indent, active_path)
+                self.emit_block_target(&operation, &target, writer, indent, active_path)
             }
 
             IrTerminator::Branch {
@@ -1019,25 +1161,60 @@ impl PawnControlFlowEmitter {
 
             IrTerminator::Sequence { targets } => {
                 for target in targets {
-                    self.emit_block(&target.block_id, writer, indent, active_path)?;
+                    self.emit_block_target(&operation, &target, writer, indent, active_path)?;
                 }
 
                 Ok(())
             }
 
             IrTerminator::Return => self.emit_return(&operation, writer, indent),
-            IrTerminator::ForEach { body_target, completed_target } => self.emit_for_each(
+            IrTerminator::ForLoop { body_target, completed_target } => self.emit_for_loop(
                 &operation, body_target.as_ref(), completed_target.as_ref(), writer, indent, active_path
             ),
+            IrTerminator::ForEach { body_target, completed_target } => self.emit_array_for_each(
+                &operation, body_target.as_ref(), completed_target.as_ref(), false, writer, indent, active_path
+            ),
+            IrTerminator::ForEachWithBreak { body_target, completed_target } => self.emit_array_for_each(
+                &operation, body_target.as_ref(), completed_target.as_ref(), true, writer, indent, active_path
+            ),
             IrTerminator::LoopBreak => {
-                if self.loop_stack.is_empty() { return Err(self.operation_diagnostic(&operation,
-                    "VISUAL_BACKEND_LOOP_BREAK_OUTSIDE_LOOP", "Break должен находиться внутри For Each")); }
+                if self.loop_stack.is_empty() {
+                    return Err(self.operation_diagnostic(
+                        &operation,
+                        "VISUAL_BACKEND_LOOP_BREAK_OUTSIDE_LOOP",
+                        "Break должен находиться внутри активного цикла",
+                    ));
+                }
                 self.write_operation_line(writer, &operation, "break;", indent)
             }
             IrTerminator::LoopContinue => {
-                if self.loop_stack.is_empty() { return Err(self.operation_diagnostic(&operation,
-                    "VISUAL_BACKEND_LOOP_CONTINUE_OUTSIDE_LOOP", "Continue должен находиться внутри For Each")); }
-                self.write_operation_line(writer, &operation, "continue;", indent)
+                let Some(context) = self.loop_stack.last().cloned() else {
+                    return Err(self.operation_diagnostic(
+                        &operation,
+                        "VISUAL_BACKEND_LOOP_CONTINUE_OUTSIDE_LOOP",
+                        "Continue должен находиться внутри активного цикла",
+                    ));
+                };
+                match context.kind {
+                    ActiveLoopKind::Array => {
+                        self.write_operation_line(writer, &operation, "continue;", indent)
+                    }
+                    ActiveLoopKind::ForIndex { index_name, last_name } => {
+                        self.write_operation_line(
+                            writer,
+                            &operation,
+                            format!("if ({index_name} >= {last_name}) break;"),
+                            indent,
+                        )?;
+                        self.write_operation_line(
+                            writer,
+                            &operation,
+                            format!("{index_name}++;"),
+                            indent,
+                        )?;
+                        self.write_operation_line(writer, &operation, "continue;", indent)
+                    }
+                }
             }
             IrTerminator::Exit => Ok(()),
 
@@ -1049,72 +1226,285 @@ impl PawnControlFlowEmitter {
         }
     }
 
-    /// Генерирует bounded Array For Each с snapshot длины и live-count guard.
-    fn emit_for_each(
-        &mut self, operation: &IrOperation,
+    /// Генерирует UE-style For Loop с включительной границей Last Index.
+    ///
+    /// Цикл реализован через while, чтобы не увеличивать Pawn cell после INT_MAX.
+    /// First Index и Last Index вычисляются один раз до входа в цикл.
+    fn emit_for_loop(
+        &mut self,
+        operation: &IrOperation,
         body_target: Option<&super::super::ir::IrBlockTarget>,
         completed_target: Option<&super::super::ir::IrBlockTarget>,
-        writer: &mut PawnWriter, indent: &str, active_path: &mut HashSet<IrBlockId>,
+        writer: &mut PawnWriter,
+        indent: &str,
+        active_path: &mut HashSet<IrBlockId>,
     ) -> Result<(), Diagnostic> {
-        let variable_id = operation.variable_id.as_deref().ok_or_else(|| self.operation_diagnostic(
-            operation, "VISUAL_BACKEND_ARRAY_VARIABLE_MISSING", "Array For Each не содержит Variable ID"))?;
-        let variable = self.variables.get(variable_id).cloned().ok_or_else(|| self.operation_diagnostic(
-            operation, "VISUAL_BACKEND_ARRAY_VARIABLE_NOT_FOUND", format!("Array Variable '{}' не найдена", variable_id)))?;
-        let capacity = variable.array_capacity.ok_or_else(|| self.operation_diagnostic(
-            operation, "VISUAL_BACKEND_ARRAY_VARIABLE_REQUIRED", format!("Переменная '{}' не является bounded Array", variable.name)))?;
-
-        // Backend ABI фиксирует ровно шесть публичных пинов For Each Loop.
-        // Внутренний snapshot Length не является частью пользовательского контракта.
         let expected_pins = [
             ("In", IrType::Execution, IrPinDirection::Input),
-            ("Array", variable.data_type, IrPinDirection::Input),
+            ("First Index", IrType::Integer, IrPinDirection::Input),
+            ("Last Index", IrType::Integer, IrPinDirection::Input),
             ("Loop Body", IrType::Execution, IrPinDirection::Output),
-            ("Element", variable.data_type, IrPinDirection::Output),
             ("Index", IrType::Integer, IrPinDirection::Output),
             ("Completed", IrType::Execution, IrPinDirection::Output),
         ];
-        let has_valid_pin_contract = operation.pins.len() == expected_pins.len()
-            && operation
-                .pins
-                .iter()
-                .zip(expected_pins.iter())
-                .all(|(pin, expected)| {
-                    pin.name == expected.0
-                        && pin.data_type == expected.1
-                        && pin.direction == expected.2
-                });
-
-        if !has_valid_pin_contract {
+        let valid_contract = operation.pins.len() == expected_pins.len()
+            && operation.pins.iter().zip(expected_pins.iter()).all(|(pin, expected)| {
+                pin.name == expected.0
+                    && pin.data_type == expected.1
+                    && pin.direction == expected.2
+            });
+        if !valid_contract {
             return Err(self.operation_diagnostic(
                 operation,
-                "VISUAL_BACKEND_ARRAY_FOREACH_PIN_CONTRACT",
-                "For Each Loop должен содержать ровно шесть pins в порядке: In, Array, Loop Body, Element, Index, Completed",
+                "VISUAL_BACKEND_FOR_LOOP_PIN_CONTRACT",
+                "For Loop должен содержать ровно шесть pins в порядке: In, First Index, Last Index, Loop Body, Index, Completed",
             ));
         }
 
-        let layout = PawnArrayLayout::new(variable.data_type, capacity).map_err(|d|
-            d.with_graph_context(self.graph.id.clone(), Some(operation.source_node_id.clone())))?;
+        let first = self.resolve_named_input(operation, "First Index")?;
+        if first.data_type != IrType::Integer {
+            return Err(self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_FOR_LOOP_FIRST_INDEX_TYPE",
+                "First Index должен иметь тип Integer",
+            ));
+        }
+        let first_value = self.write_expression_value(writer, operation, &first, indent)?;
+
+        let last = self.resolve_named_input(operation, "Last Index")?;
+        if last.data_type != IrType::Integer {
+            return Err(self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_FOR_LOOP_LAST_INDEX_TYPE",
+                "Last Index должен иметь тип Integer",
+            ));
+        }
+        let last_value = self.write_expression_value(writer, operation, &last, indent)?;
+
+        let index_name = self.expressions.allocate_temp_name();
+        let last_name = self.expressions.allocate_temp_name();
+        let break_flag = self.expressions.allocate_temp_name();
+        let parent_break_flags = self.loop_stack.iter()
+            .map(|context| context.break_flag.clone())
+            .collect::<Vec<_>>();
+
+        self.write_operation_line(writer, operation, format!("new {index_name} = {first_value};"), indent)?;
+        self.write_operation_line(writer, operation, format!("new {last_name} = {last_value};"), indent)?;
+        self.write_operation_line(writer, operation, format!("new {break_flag} = 0;"), indent)?;
+        self.write_operation_line(
+            writer,
+            operation,
+            format!("while ({index_name} <= {last_name})"),
+            indent,
+        )?;
+        self.write_operation_line(writer, operation, "{", indent)?;
+
+        self.loop_stack.push(ActiveLoopContext {
+            node_id: operation.source_node_id.clone(),
+            break_flag,
+            kind: ActiveLoopKind::ForIndex {
+                index_name: index_name.clone(),
+                last_name: last_name.clone(),
+            },
+        });
+        self.expressions.enter_for_loop(&operation.source_node_id, &index_name);
+
+        let body_result = if let Some(target) = body_target {
+            self.emit_block_target(
+                operation,
+                target,
+                writer,
+                &format!("{}    ", indent),
+                active_path,
+            )
+        } else {
+            Ok(())
+        };
+
+        let guard_result = if body_result.is_ok() {
+            self.emit_active_loop_break_guard(
+                operation,
+                writer,
+                &format!("{}    ", indent),
+            )
+            .and_then(|_| self.write_operation_line(
+                writer,
+                operation,
+                format!("if ({index_name} >= {last_name}) break;"),
+                &format!("{}    ", indent),
+            ))
+            .and_then(|_| self.write_operation_line(
+                writer,
+                operation,
+                format!("{index_name}++;"),
+                &format!("{}    ", indent),
+            ))
+        } else {
+            Ok(())
+        };
+
+        self.expressions.leave_for_loop(&operation.source_node_id);
+        self.loop_stack.pop();
+        body_result?;
+        guard_result?;
+
+        self.write_operation_line(writer, operation, "}", indent)?;
+        self.emit_loop_completed(
+            operation,
+            completed_target,
+            &parent_break_flags,
+            writer,
+            indent,
+            active_path,
+        )
+    }
+
+    /// Генерирует bounded Array For Each / For Each Loop With Break.
+    ///
+    /// Snapshot length защищает обход от добавления элементов во время итерации,
+    /// live-count и capacity guards защищают от удаления и выхода за физический буфер.
+    fn emit_array_for_each(
+        &mut self,
+        operation: &IrOperation,
+        body_target: Option<&super::super::ir::IrBlockTarget>,
+        completed_target: Option<&super::super::ir::IrBlockTarget>,
+        breakable: bool,
+        writer: &mut PawnWriter,
+        indent: &str,
+        active_path: &mut HashSet<IrBlockId>,
+    ) -> Result<(), Diagnostic> {
+        let variable_id = operation.variable_id.as_deref().ok_or_else(|| self.operation_diagnostic(
+            operation,
+            "VISUAL_BACKEND_ARRAY_VARIABLE_MISSING",
+            "Array For Each не содержит Variable ID",
+        ))?;
+        let variable = self.variables.get(variable_id).cloned().ok_or_else(|| self.operation_diagnostic(
+            operation,
+            "VISUAL_BACKEND_ARRAY_VARIABLE_NOT_FOUND",
+            format!("Array Variable '{}' не найдена", variable_id),
+        ))?;
+        let capacity = variable.array_capacity.ok_or_else(|| self.operation_diagnostic(
+            operation,
+            "VISUAL_BACKEND_ARRAY_VARIABLE_REQUIRED",
+            format!("Переменная '{}' не является bounded Array", variable.name),
+        ))?;
+
+        let expected_pins = if breakable {
+            vec![
+                ("In", IrType::Execution, IrPinDirection::Input),
+                ("Array", variable.data_type, IrPinDirection::Input),
+                ("Break", IrType::Execution, IrPinDirection::Input),
+                ("Loop Body", IrType::Execution, IrPinDirection::Output),
+                ("Array Element", variable.data_type, IrPinDirection::Output),
+                ("Array Index", IrType::Integer, IrPinDirection::Output),
+                ("Completed", IrType::Execution, IrPinDirection::Output),
+            ]
+        } else {
+            vec![
+                ("In", IrType::Execution, IrPinDirection::Input),
+                ("Array", variable.data_type, IrPinDirection::Input),
+                ("Loop Body", IrType::Execution, IrPinDirection::Output),
+                ("Element", variable.data_type, IrPinDirection::Output),
+                ("Index", IrType::Integer, IrPinDirection::Output),
+                ("Completed", IrType::Execution, IrPinDirection::Output),
+            ]
+        };
+        let valid_contract = operation.pins.len() == expected_pins.len()
+            && operation.pins.iter().zip(expected_pins.iter()).all(|(pin, expected)| {
+                pin.name == expected.0
+                    && pin.data_type == expected.1
+                    && pin.direction == expected.2
+            });
+        if !valid_contract {
+            let code = if breakable {
+                "VISUAL_BACKEND_ARRAY_FOREACH_BREAK_PIN_CONTRACT"
+            } else {
+                "VISUAL_BACKEND_ARRAY_FOREACH_PIN_CONTRACT"
+            };
+            let expected = if breakable {
+                "In, Array, Break, Loop Body, Array Element, Array Index, Completed"
+            } else {
+                "In, Array, Loop Body, Element, Index, Completed"
+            };
+            return Err(self.operation_diagnostic(
+                operation,
+                code,
+                format!("For Each Loop должен содержать точный pin ABI: {expected}"),
+            ));
+        }
+
+        let layout = PawnArrayLayout::new(variable.data_type, capacity).map_err(|diagnostic|
+            diagnostic.with_graph_context(self.graph.id.clone(), Some(operation.source_node_id.clone()))
+        )?;
         layout.emit_length_expression(&variable.name)?;
-        // Общий allocator учитывает имена пользовательских переменных и ранее созданных temp.
+
         let index_name = self.expressions.allocate_temp_name();
         let length_name = self.expressions.allocate_temp_name();
-        self.write_operation_line(writer, operation, format!("new {} = 0;", index_name), indent)?;
-        self.write_operation_line(writer, operation, format!("new {} = {}_count;", length_name, variable.name), indent)?;
-        self.write_operation_line(writer, operation, format!(
-            "for (; {index} < {length} && {index} < {name}_count && {index} < {capacity}; {index}++)",
-            index=index_name, length=length_name, name=variable.name, capacity=capacity), indent)?;
+        let break_flag = self.expressions.allocate_temp_name();
+        let parent_break_flags = self.loop_stack.iter()
+            .map(|context| context.break_flag.clone())
+            .collect::<Vec<_>>();
+
+        self.write_operation_line(writer, operation, format!("new {index_name} = 0;"), indent)?;
+        self.write_operation_line(writer, operation, format!("new {length_name} = {name}_count;", name=variable.name), indent)?;
+        self.write_operation_line(writer, operation, format!("new {break_flag} = 0;"), indent)?;
+        self.write_operation_line(
+            writer,
+            operation,
+            format!(
+                "for (; {index} < {length} && {index} < {name}_count && {index} < {capacity}; {index}++)",
+                index=index_name,
+                length=length_name,
+                name=variable.name,
+                capacity=capacity,
+            ),
+            indent,
+        )?;
         self.write_operation_line(writer, operation, "{", indent)?;
-        self.loop_stack.push(operation.source_node_id.clone());
+
+        self.loop_stack.push(ActiveLoopContext {
+            node_id: operation.source_node_id.clone(),
+            break_flag,
+            kind: ActiveLoopKind::Array,
+        });
         self.expressions.enter_array_for_each(&operation.source_node_id, &index_name, &length_name);
+
         let body_result = if let Some(target) = body_target {
-            self.emit_block(&target.block_id, writer, &format!("{}    ", indent), active_path)
-        } else { Ok(()) };
+            self.emit_block_target(
+                operation,
+                target,
+                writer,
+                &format!("{}    ", indent),
+                active_path,
+            )
+        } else {
+            Ok(())
+        };
+
+        let guard_result = if body_result.is_ok() {
+            self.emit_active_loop_break_guard(
+                operation,
+                writer,
+                &format!("{}    ", indent),
+            )
+        } else {
+            Ok(())
+        };
+
         self.expressions.leave_array_for_each(&operation.source_node_id);
         self.loop_stack.pop();
         body_result?;
+        guard_result?;
+
         self.write_operation_line(writer, operation, "}", indent)?;
-        if let Some(target) = completed_target { self.emit_block(&target.block_id, writer, indent, active_path)?; }
-        Ok(())
+        self.emit_loop_completed(
+            operation,
+            completed_target,
+            &parent_break_flags,
+            writer,
+            indent,
+            active_path,
+        )
     }
 
     /// Генерирует условный переход.
@@ -1155,8 +1545,9 @@ impl PawnControlFlowEmitter {
         self.write_operation_line(writer, operation, "{", indent)?;
 
         if let Some(target) = then_target {
-            self.emit_block(
-                &target.block_id,
+            self.emit_block_target(
+                operation,
+                target,
                 writer,
                 &format!("{}    ", indent),
                 active_path,
@@ -1170,8 +1561,9 @@ impl PawnControlFlowEmitter {
 
             self.write_operation_line(writer, operation, "{", indent)?;
 
-            self.emit_block(
-                &target.block_id,
+            self.emit_block_target(
+                operation,
+                target,
                 writer,
                 &format!("{}    ", indent),
                 active_path,
@@ -1222,6 +1614,47 @@ mod tests {
     }
 
 
+
+    const FOR_LOOP_FIXTURE: &str =
+        include_str!("../../../../../tests/fixtures/visual-for-loop.json");
+
+    const ARRAY_FOR_EACH_BREAK_FIXTURE: &str =
+        include_str!("../../../../../tests/fixtures/visual-array-for-each-break.json");
+
+    #[test]
+    fn emits_inclusive_for_loop_with_safe_continue_and_index_source_map() {
+        let lowered = lower_visual_project_json(FOR_LOOP_FIXTURE)
+            .expect("For Loop fixture должен пройти lowering и IR validation");
+        let mut emitter = PawnControlFlowEmitter::new(&lowered.ir, "eventGraph", &lowered.source_map)
+            .expect("For Loop emitter должен создаться");
+        let mut writer = PawnWriter::new();
+        emitter.emit_entry("event_init", &mut writer, "    ")
+            .expect("For Loop должен сгенерировать Pawn");
+        let generated = writer.finish();
+
+        assert!(generated.code.contains("while ("), "For Loop должен использовать включительную границу");
+        assert!(generated.code.contains(" >= "), "Перед инкрементом должна проверяться последняя граница");
+        assert!(generated.code.contains("continue;"));
+        assert!(generated.code.contains("For Loop completed"));
+        assert!(generated.source_map.iter().any(|entry| entry.source_node_id == "for_loop"));
+    }
+
+    #[test]
+    fn emits_array_for_each_with_dedicated_break_input() {
+        let lowered = lower_visual_project_json(ARRAY_FOR_EACH_BREAK_FIXTURE)
+            .expect("For Each Loop With Break fixture должен пройти lowering");
+        let mut emitter = PawnControlFlowEmitter::new(&lowered.ir, "eventGraph", &lowered.source_map)
+            .expect("For Each Loop With Break emitter должен создаться");
+        let mut writer = PawnWriter::new();
+        emitter.emit_entry("event_init", &mut writer, "    ")
+            .expect("For Each Loop With Break должен сгенерировать Pawn");
+        let generated = writer.finish();
+
+        assert!(generated.code.contains("break;"));
+        assert!(generated.code.contains("Array iteration completed"));
+        assert!(generated.source_map.iter().any(|entry| entry.source_node_id == "array_each"));
+        assert!(generated.source_map.iter().any(|entry| entry.source_node_id == "loop_branch"));
+    }
 
     #[test]
     fn rejects_array_for_each_nodes_with_legacy_or_invalid_pin_contracts() {

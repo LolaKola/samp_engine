@@ -113,6 +113,7 @@ fn validate_block_target(
             && edge.from_node == source_operation.source_node_id
             && edge.from_pin == target.source_pin_id
             && edge.to_node == target.block_id.node_id
+            && edge.to_pin == target.target_pin_id
     });
 
     if matching_edges.next().is_none() {
@@ -125,8 +126,8 @@ fn validate_block_target(
         );
     }
 
-    // Текущий IrBlockTarget не содержит Edge ID и Target Pin ID.
-    // Поэтому неоднозначное соответствие нескольких рёбер запрещено.
+    // Целевой pin входит в ключ сопоставления: один узел может иметь несколько Exec Inputs.
+    // Неоднозначные дублирующиеся рёбра по-прежнему запрещены.
     if matching_edges.next().is_some() {
         return fail(
             graph,
@@ -1027,17 +1028,23 @@ pub fn validate_ir_graph(graph: &IrGraph) -> Result<(), String> {
                 }
             }
 
-            (IrOpcode::ArrayForEach, IrTerminator::ForEach { body_target, completed_target }) => {
+            (IrOpcode::ArrayForEach, IrTerminator::ForEach { body_target, completed_target })
+            | (IrOpcode::ArrayForEachWithBreak, IrTerminator::ForEachWithBreak { body_target, completed_target })
+            | (IrOpcode::ForLoop, IrTerminator::ForLoop { body_target, completed_target }) => {
                 let mut target_pin_ids = HashSet::new();
                 let mut target_count = 0usize;
                 for (target, expected_name) in [(body_target.as_ref(), "Loop Body"), (completed_target.as_ref(), "Completed")] {
                     if let Some(target) = target {
                         validate_block_target(graph, operation, target, &block_ids, Some(expected_name))?;
-                        if !target_pin_ids.insert(target.source_pin_id.as_str()) { return fail(graph, "Array For Each повторно использует Exec Output"); }
+                        if !target_pin_ids.insert(target.source_pin_id.as_str()) {
+                            return fail(graph, "Loop повторно использует Exec Output");
+                        }
                         target_count += 1;
                     }
                 }
-                if target_count != outgoing.len() { return fail(graph, format!("Array For Each {} потерял или дублировал Exec Edge", operation.source_node_id)); }
+                if target_count != outgoing.len() {
+                    return fail(graph, format!("Loop {} потерял или дублировал Exec Edge", operation.source_node_id));
+                }
             }
             (IrOpcode::LoopBreak, IrTerminator::LoopBreak) | (IrOpcode::LoopContinue, IrTerminator::LoopContinue) => {
                 if !outgoing.is_empty() { return fail(graph, format!("Loop Control {} не должен иметь Exec Outputs", operation.source_node_id)); }
@@ -1084,7 +1091,8 @@ pub fn validate_ir_graph(graph: &IrGraph) -> Result<(), String> {
                 if matches!(
                     operation.opcode,
                     IrOpcode::Branch | IrOpcode::Sequence | IrOpcode::Return
-                        | IrOpcode::ArrayForEach | IrOpcode::LoopBreak | IrOpcode::LoopContinue
+                        | IrOpcode::ArrayForEach | IrOpcode::ArrayForEachWithBreak | IrOpcode::ForLoop
+                        | IrOpcode::LoopBreak | IrOpcode::LoopContinue
                 ) {
                     return fail(
                         graph,
@@ -1112,7 +1120,8 @@ pub fn validate_ir_graph(graph: &IrGraph) -> Result<(), String> {
                 if matches!(
                     operation.opcode,
                     IrOpcode::Branch | IrOpcode::Sequence | IrOpcode::Return
-                        | IrOpcode::ArrayForEach | IrOpcode::LoopBreak | IrOpcode::LoopContinue
+                        | IrOpcode::ArrayForEach | IrOpcode::ArrayForEachWithBreak | IrOpcode::ForLoop
+                        | IrOpcode::LoopBreak | IrOpcode::LoopContinue
                 ) {
                     return fail(
                         graph,
@@ -1148,7 +1157,8 @@ pub fn validate_ir_graph(graph: &IrGraph) -> Result<(), String> {
                 if matches!(
                     operation.opcode,
                     IrOpcode::Branch | IrOpcode::Sequence | IrOpcode::Return
-                        | IrOpcode::ArrayForEach | IrOpcode::LoopBreak | IrOpcode::LoopContinue
+                        | IrOpcode::ArrayForEach | IrOpcode::ArrayForEachWithBreak | IrOpcode::ForLoop
+                        | IrOpcode::LoopBreak | IrOpcode::LoopContinue
                 ) {
                     return fail(
                         graph,
@@ -1910,6 +1920,8 @@ pub fn validate_visual_ir(ir: &VisualIr, source_map: &SourceMap) -> Result<(), S
                     | IrOpcode::ArrayRemoveValue
                     | IrOpcode::ArrayShuffle
                     | IrOpcode::ArrayForEach
+                    | IrOpcode::ArrayForEachWithBreak
+                    | IrOpcode::ForLoop
             );
 
             if !is_function_call && operation.function_id.is_some() {

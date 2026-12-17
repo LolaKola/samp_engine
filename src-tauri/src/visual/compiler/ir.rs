@@ -101,6 +101,8 @@ pub enum IrOpcode {
     Return,
     Branch,
     Sequence,
+    /// Индексный цикл с включительной границей Last Index.
+    ForLoop,
 
     NativeCall {
         symbol: String,
@@ -161,6 +163,8 @@ pub enum IrOpcode {
     ArrayShuffle,
     /// Обходит bounded Array с Loop Body / Completed и data outputs.
     ArrayForEach,
+    /// Array For Each с отдельным Break Exec Input.
+    ArrayForEachWithBreak,
     /// Немедленно завершает ближайший активный цикл.
     LoopBreak,
     /// Переходит к следующей итерации ближайшего активного цикла.
@@ -207,6 +211,7 @@ impl IrOpcode {
             "return" => Self::Return,
             "branch" => Self::Branch,
             "sequence" => Self::Sequence,
+            "for_loop" => Self::ForLoop,
 
             "call" if node.subtitle.as_deref() == Some("native") => Self::NativeCall {
                 symbol: node.title.clone(),
@@ -250,6 +255,7 @@ impl IrOpcode {
             "array_remove_value" => Self::ArrayRemoveValue,
             "array_shuffle" => Self::ArrayShuffle,
             "array_for_each" => Self::ArrayForEach,
+            "array_for_each_with_break" => Self::ArrayForEachWithBreak,
             "loop_break" => Self::LoopBreak,
             "loop_continue" => Self::LoopContinue,
 
@@ -430,7 +436,10 @@ pub struct IrBlockId {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IrBlockTarget {
     pub block_id: IrBlockId,
+    /// Exec Output, с которого начался переход.
     pub source_pin_id: String,
+    /// Exec Input, в который направлено ребро (нужно для семантики Break Input).
+    pub target_pin_id: String,
 }
 
 /// Терминальная инструкция Basic Block.
@@ -459,6 +468,10 @@ pub enum IrTerminator {
 
     /// Цикл bounded Array: body исполняется до возврата в узел цикла.
     ForEach { body_target: Option<IrBlockTarget>, completed_target: Option<IrBlockTarget> },
+    /// Индексный For Loop с отдельными Loop Body / Completed переходами.
+    ForLoop { body_target: Option<IrBlockTarget>, completed_target: Option<IrBlockTarget> },
+    /// Array For Each с дополнительным входом Break.
+    ForEachWithBreak { body_target: Option<IrBlockTarget>, completed_target: Option<IrBlockTarget> },
     /// Выход из ближайшего цикла.
     LoopBreak,
     /// Переход к следующей итерации ближайшего цикла.

@@ -275,6 +275,22 @@ export const NODE_LIBRARY: NodeTemplate[] = [
     ]
   },
   {
+    kind: 'for_loop',
+    title: 'For Loop',
+    category: 'Samp Engine',
+    subcategory: 'Flow',
+    color: '#5a5a6e',
+    pins: () => [
+      makeExecPin('input', 'In'),
+      makeDataPin('input', 'integer', 'First Index'),
+      makeDataPin('input', 'integer', 'Last Index'),
+      makeExecPin('output', 'Loop Body'),
+      makeDataPin('output', 'integer', 'Index'),
+      makeExecPin('output', 'Completed')
+    ],
+    defaultPinValues: { 'First Index': '0', 'Last Index': '10' }
+  },
+  {
     kind: 'sequence',
     title: 'Sequence',
     category: 'Samp Engine',

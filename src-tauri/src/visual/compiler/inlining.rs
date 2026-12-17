@@ -1124,6 +1124,7 @@ pub fn materialize_function_inline_clone(
         Ok(IrBlockTarget {
             block_id: block_id.clone(),
             source_pin_id: target.source_pin_id.clone(),
+            target_pin_id: target.target_pin_id.clone(),
         })
     };
     let map_terminator = |terminator: &IrTerminator| -> Result<IrTerminator, String> {
@@ -1142,6 +1143,14 @@ pub fn materialize_function_inline_clone(
             IrTerminator::Return => IrTerminator::Return,
             IrTerminator::Exit => IrTerminator::Exit,
             IrTerminator::ForEach { body_target, completed_target } => IrTerminator::ForEach {
+                body_target: body_target.as_ref().map(&map_target).transpose()?,
+                completed_target: completed_target.as_ref().map(&map_target).transpose()?,
+            },
+            IrTerminator::ForLoop { body_target, completed_target } => IrTerminator::ForLoop {
+                body_target: body_target.as_ref().map(&map_target).transpose()?,
+                completed_target: completed_target.as_ref().map(&map_target).transpose()?,
+            },
+            IrTerminator::ForEachWithBreak { body_target, completed_target } => IrTerminator::ForEachWithBreak {
                 body_target: body_target.as_ref().map(&map_target).transpose()?,
                 completed_target: completed_target.as_ref().map(&map_target).transpose()?,
             },
@@ -1326,7 +1335,9 @@ fn redirect_cfg_target(
         | IrTerminator::Dispatch { targets } => {
             for target in targets { redirect(target); }
         }
-        IrTerminator::ForEach { body_target, completed_target } => {
+        IrTerminator::ForEach { body_target, completed_target }
+        | IrTerminator::ForLoop { body_target, completed_target }
+        | IrTerminator::ForEachWithBreak { body_target, completed_target } => {
             if let Some(target) = body_target { redirect(target); }
             if let Some(target) = completed_target { redirect(target); }
         }
@@ -2391,7 +2402,7 @@ mod tests {
                             IrBasicBlock {
                                 id: entry.clone(),
                                 operation_id: crate::visual::compiler::ir::OperationId { graph_id: graph_id.clone(), node_id: "entry".to_string(), ordinal: 0 },
-                                terminator: IrTerminator::Jump { target: IrBlockTarget { block_id: ret.clone(), source_pin_id: "then".to_string() } },
+                                terminator: IrTerminator::Jump { target: IrBlockTarget { block_id: ret.clone(), source_pin_id: "then".to_string(), target_pin_id: "in".to_string() } },
                             },
                             IrBasicBlock {
                                 id: ret.clone(),
@@ -2636,7 +2647,7 @@ mod tests {
                     IrBasicBlock {
                         id: entry_id.clone(),
                         operation_id: OperationId { graph_id: function_graph_id.clone(), node_id: "entry".into(), ordinal: 0 },
-                        terminator: IrTerminator::Jump { target: IrBlockTarget { block_id: return_id.clone(), source_pin_id: "then".into() } },
+                        terminator: IrTerminator::Jump { target: IrBlockTarget { block_id: return_id.clone(), source_pin_id: "then".into(), target_pin_id: "in".into() } },
                     },
                     IrBasicBlock {
                         id: add_id.clone(),
@@ -3129,7 +3140,7 @@ mod tests {
                 IrBasicBlock {
                     id: entry_id.clone(), operation_id: function_graph.operations[0].id.clone(),
                     terminator: IrTerminator::Jump {
-                        target: IrBlockTarget { block_id: return_id.clone(), source_pin_id: "then".into() },
+                        target: IrBlockTarget { block_id: return_id.clone(), source_pin_id: "then".into(), target_pin_id: "in".into() },
                     },
                 },
                 IrBasicBlock {
@@ -3214,8 +3225,8 @@ mod tests {
         caller.control_flow = IrControlFlowGraph {
             entry_blocks: vec![event_id.clone()],
             blocks: vec![
-                IrBasicBlock { id: event_id, operation_id: caller.operations[0].id.clone(), terminator: IrTerminator::Jump { target: IrBlockTarget { block_id: call_id.clone(), source_pin_id: "event_then".into() } } },
-                IrBasicBlock { id: call_id, operation_id: caller.operations[1].id.clone(), terminator: IrTerminator::Jump { target: IrBlockTarget { block_id: after_id.clone(), source_pin_id: "then".into() } } },
+                IrBasicBlock { id: event_id, operation_id: caller.operations[0].id.clone(), terminator: IrTerminator::Jump { target: IrBlockTarget { block_id: call_id.clone(), source_pin_id: "event_then".into(), target_pin_id: "in".into() } } },
+                IrBasicBlock { id: call_id, operation_id: caller.operations[1].id.clone(), terminator: IrTerminator::Jump { target: IrBlockTarget { block_id: after_id.clone(), source_pin_id: "then".into(), target_pin_id: "in".into() } } },
                 IrBasicBlock { id: after_id, operation_id: caller.operations[2].id.clone(), terminator: IrTerminator::Return },
                 IrBasicBlock { id: consumer_id, operation_id: caller.operations[3].id.clone(), terminator: IrTerminator::Exit },
             ],
@@ -3449,14 +3460,14 @@ mod tests {
                         id: entry_id,
                         operation_id: OperationId { graph_id: graph_id.clone(), node_id: "entry_parent".into(), ordinal: 0 },
                         terminator: IrTerminator::Jump {
-                            target: IrBlockTarget { block_id: nested_id.clone(), source_pin_id: "then".into() },
+                            target: IrBlockTarget { block_id: nested_id.clone(), source_pin_id: "then".into(), target_pin_id: "in".into() },
                         },
                     },
                     IrBasicBlock {
                         id: nested_id,
                         operation_id: OperationId { graph_id: graph_id.clone(), node_id: "nested_add".into(), ordinal: 0 },
                         terminator: IrTerminator::Jump {
-                            target: IrBlockTarget { block_id: return_id.clone(), source_pin_id: "then".into() },
+                            target: IrBlockTarget { block_id: return_id.clone(), source_pin_id: "then".into(), target_pin_id: "in".into() },
                         },
                     },
                     IrBasicBlock {

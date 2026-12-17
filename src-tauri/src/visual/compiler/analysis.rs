@@ -64,7 +64,9 @@ fn successors(terminator: &IrTerminator) -> Vec<&IrBlockId> {
         IrTerminator::Sequence { targets } | IrTerminator::Dispatch { targets } => {
             targets.iter().map(|target| &target.block_id).collect()
         }
-        IrTerminator::ForEach { body_target, completed_target } => body_target
+        IrTerminator::ForEach { body_target, completed_target }
+        | IrTerminator::ForLoop { body_target, completed_target }
+        | IrTerminator::ForEachWithBreak { body_target, completed_target } => body_target
             .iter()
             .chain(completed_target.iter())
             .map(|target| &target.block_id)

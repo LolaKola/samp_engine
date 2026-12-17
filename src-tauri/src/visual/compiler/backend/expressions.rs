@@ -306,6 +306,8 @@ pub struct PawnExpressionEmitter {
     next_temp: usize,
     /// Имена временных переменных активных For Each, зарезервированные общим allocator.
     array_loop_symbols: HashMap<String, (String, String)>,
+    /// Индекс активного For Loop, доступный через его Index Data Output.
+    for_loop_symbols: HashMap<String, String>,
 }
 
 impl PawnExpressionEmitter {
@@ -485,6 +487,7 @@ impl PawnExpressionEmitter {
             reserved_names,
             next_temp: 0,
             array_loop_symbols: HashMap::new(),
+            for_loop_symbols: HashMap::new(),
         })
     }
 
@@ -494,6 +497,15 @@ impl PawnExpressionEmitter {
 
     pub(super) fn leave_array_for_each(&mut self, node_id: &str) {
         self.array_loop_symbols.remove(node_id);
+    }
+
+    /// Регистрирует Index Data Output текущего For Loop.
+    pub(super) fn enter_for_loop(&mut self, node_id: &str, index_name: &str) {
+        self.for_loop_symbols.insert(node_id.to_string(), index_name.to_string());
+    }
+
+    pub(super) fn leave_for_loop(&mut self, node_id: &str) {
+        self.for_loop_symbols.remove(node_id);
     }
 
     fn diagnostic(
@@ -809,7 +821,7 @@ impl PawnExpressionEmitter {
         })?;
 
         match opcode {
-            IrOpcode::ArrayForEach => {
+            IrOpcode::ArrayForEach | IrOpcode::ArrayForEachWithBreak => {
                 let Some((index_name, length_name)) = self.array_loop_symbols.get(&operation.source_node_id).cloned() else {
                     return Err(self.operation_diagnostic(operation, "VISUAL_BACKEND_ARRAY_FOREACH_VALUE_OUTSIDE_LOOP",
                         "Element, Index и Length доступны только внутри тела Array For Each"));
@@ -819,9 +831,9 @@ impl PawnExpressionEmitter {
                     .ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_ARRAY_FOREACH_OUTPUT_PIN",
                         "Не найден output pin Array For Each"))?;
                 match output_pin.name.as_str() {
-                    "Index" if output_type == IrType::Integer => Ok(PawnExpression { value: index_name, data_type: IrType::Integer, prelude: Vec::new() }),
+                    "Index" | "Array Index" if output_type == IrType::Integer => Ok(PawnExpression { value: index_name, data_type: IrType::Integer, prelude: Vec::new() }),
                     "Length" if output_type == IrType::Integer => Ok(PawnExpression { value: length_name, data_type: IrType::Integer, prelude: Vec::new() }),
-                    "Element" if output_type == variable.data_type => {
+                    "Element" | "Array Element" if output_type == variable.data_type => {
                         let result = self.allocate_temp_name();
                         let component = self.allocate_temp_name();
                         let declaration = self.temporary_declaration(operation, &result, variable.data_type)?;
@@ -1037,8 +1049,33 @@ impl PawnExpressionEmitter {
             | IrOpcode::ArrayGet
             | IrOpcode::ArrayRandomIndex
             | IrOpcode::ArrayFindIndex
-            | IrOpcode::ArrayForEach => {
+            | IrOpcode::ArrayForEach
+            | IrOpcode::ArrayForEachWithBreak => {
                 self.resolve_array_expression(operation, opcode, value_id, output_type)
+            }
+
+            IrOpcode::ForLoop => {
+                let index_name = self.for_loop_symbols.get(&operation.source_node_id).cloned()
+                    .ok_or_else(|| self.operation_diagnostic(
+                        operation,
+                        "VISUAL_BACKEND_FOR_LOOP_INDEX_OUTSIDE_LOOP",
+                        "For Loop Index доступен только внутри Loop Body",
+                    ))?;
+                let output_pin = operation.pins.iter().find(|pin|
+                    pin.id == value_id.pin_id && pin.direction == IrPinDirection::Output
+                ).ok_or_else(|| self.operation_diagnostic(
+                    operation,
+                    "VISUAL_BACKEND_FOR_LOOP_INDEX_PIN",
+                    "For Loop Index Output Pin не найден",
+                ))?;
+                if output_pin.name != "Index" || output_type != IrType::Integer {
+                    return Err(self.operation_diagnostic(
+                        operation,
+                        "VISUAL_BACKEND_FOR_LOOP_INDEX_TYPE",
+                        "For Loop Index должен иметь тип Integer",
+                    ));
+                }
+                Ok(PawnExpression { value: index_name, data_type: IrType::Integer, prelude: Vec::new() })
             }
 
             IrOpcode::Arithmetic(arithmetic) => {

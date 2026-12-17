@@ -391,7 +391,9 @@ impl PawnFunctionModuleEmitter {
 
                     // ForEach завершается через Completed; тело цикла не является
                     // самостоятельным путём fallthrough из функции.
-                    IrTerminator::ForEach { completed_target, .. } => completed_target
+                    IrTerminator::ForEach { completed_target, .. }
+                    | IrTerminator::ForLoop { completed_target, .. }
+                    | IrTerminator::ForEachWithBreak { completed_target, .. } => completed_target
                         .as_ref()
                         .map(|target| {
                             Self::block_can_fall_through(graph, &target.block_id, active_path)

@@ -1,0 +1,112 @@
+{
+  "version": 1,
+  "name": "For Loop Integration",
+  "globals": [],
+  "eventGraph": {
+    "nodes": [
+      {
+        "id": "event_init",
+        "kind": "event_init",
+        "title": "OnGameModeInit",
+        "x": 80,
+        "y": 80,
+        "pins": [
+          { "id": "event_then", "name": "Then", "type": "exec", "direction": "output" }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "for_loop",
+        "kind": "for_loop",
+        "title": "For Loop",
+        "x": 320,
+        "y": 80,
+        "pins": [
+          { "id": "for_in", "name": "In", "type": "exec", "direction": "input" },
+          { "id": "for_first", "name": "First Index", "type": "integer", "direction": "input" },
+          { "id": "for_last", "name": "Last Index", "type": "integer", "direction": "input" },
+          { "id": "for_body", "name": "Loop Body", "type": "exec", "direction": "output" },
+          { "id": "for_index", "name": "Index", "type": "integer", "direction": "output" },
+          { "id": "for_completed", "name": "Completed", "type": "exec", "direction": "output" }
+        ],
+        "pinValues": {
+          "for_first": "1",
+          "for_last": "3"
+        }
+      },
+      {
+        "id": "index_equals_two",
+        "kind": "eq_int",
+        "title": "==",
+        "subtitle": "Integer",
+        "x": 560,
+        "y": 160,
+        "pins": [
+          { "id": "eq_index", "name": "A", "type": "integer", "direction": "input" },
+          { "id": "eq_two", "name": "B", "type": "integer", "direction": "input" },
+          { "id": "eq_result", "name": "Result", "type": "boolean", "direction": "output" }
+        ],
+        "pinValues": { "eq_two": "2" }
+      },
+      {
+        "id": "loop_branch",
+        "kind": "branch",
+        "title": "Branch",
+        "x": 800,
+        "y": 80,
+        "pins": [
+          { "id": "branch_in", "name": "In", "type": "exec", "direction": "input" },
+          { "id": "branch_condition", "name": "Condition", "type": "boolean", "direction": "input" },
+          { "id": "branch_true", "name": "True", "type": "exec", "direction": "output" },
+          { "id": "branch_false", "name": "False", "type": "exec", "direction": "output" }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "break_node",
+        "kind": "loop_break",
+        "title": "Break",
+        "x": 1040,
+        "y": 20,
+        "pins": [
+          { "id": "break_in", "name": "In", "type": "exec", "direction": "input" }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "continue_node",
+        "kind": "loop_continue",
+        "title": "Continue",
+        "x": 1040,
+        "y": 140,
+        "pins": [
+          { "id": "continue_in", "name": "In", "type": "exec", "direction": "input" }
+        ],
+        "pinValues": {}
+      },
+      {
+        "id": "print_completed",
+        "kind": "print",
+        "title": "print",
+        "x": 560,
+        "y": 320,
+        "pins": [
+          { "id": "print_in", "name": "In", "type": "exec", "direction": "input" },
+          { "id": "print_text", "name": "Text", "type": "string", "direction": "input" },
+          { "id": "print_then", "name": "Then", "type": "exec", "direction": "output" }
+        ],
+        "pinValues": { "print_text": "For Loop completed" }
+      }
+    ],
+    "connections": [
+      { "id": "event_to_for", "fromNode": "event_init", "fromPin": "event_then", "toNode": "for_loop", "toPin": "for_in" },
+      { "id": "for_body_to_branch", "fromNode": "for_loop", "fromPin": "for_body", "toNode": "loop_branch", "toPin": "branch_in" },
+      { "id": "for_index_to_compare", "fromNode": "for_loop", "fromPin": "for_index", "toNode": "index_equals_two", "toPin": "eq_index" },
+      { "id": "compare_to_branch", "fromNode": "index_equals_two", "fromPin": "eq_result", "toNode": "loop_branch", "toPin": "branch_condition" },
+      { "id": "branch_to_break", "fromNode": "loop_branch", "fromPin": "branch_true", "toNode": "break_node", "toPin": "break_in" },
+      { "id": "branch_to_continue", "fromNode": "loop_branch", "fromPin": "branch_false", "toNode": "continue_node", "toPin": "continue_in" },
+      { "id": "for_completed_to_print", "fromNode": "for_loop", "fromPin": "for_completed", "toNode": "print_completed", "toPin": "print_in" }
+    ]
+  },
+  "functions": []
+}

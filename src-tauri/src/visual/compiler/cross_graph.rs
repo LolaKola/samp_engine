@@ -239,6 +239,8 @@ fn collect_acyclic_function_return_cfg<'a>(
             IrTerminator::Exit
             | IrTerminator::Dispatch { .. }
             | IrTerminator::ForEach { .. }
+            | IrTerminator::ForLoop { .. }
+            | IrTerminator::ForEachWithBreak { .. }
             | IrTerminator::LoopBreak
             | IrTerminator::LoopContinue => return Ok(None),
         };
