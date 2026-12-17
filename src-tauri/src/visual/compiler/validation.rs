@@ -13,6 +13,17 @@ fn fail<T>(graph: &IrGraph, message: impl Into<String>) -> Result<T, String> {
     Err(format!("IR Validation [{}]: {}", graph.id, message.into()))
 }
 
+/// Проверяет, что Structure/Array metadata не теряется и не подменяется в Typed IR.
+fn validate_ir_pin_container_pair(source: &IrPin, target: &IrPin) -> Result<(), String> {
+    if source.container_kind != target.container_kind {
+        return Err("Data Edge соединяет разные containerKind".to_string());
+    }
+    if source.structure_id != target.structure_id {
+        return Err("Data Edge соединяет разные Blueprint Struct identity".to_string());
+    }
+    Ok(())
+}
+
 fn operand_from_input(graph_id: &str, input: &IrDataInput) -> IrExpressionOperand {
     match &input.source {
         IrDataInputSource::Connection {
@@ -409,6 +420,13 @@ pub fn validate_ir_graph(graph: &IrGraph) -> Result<(), String> {
                 graph,
                 format!("Edge {} соединяет несовместимые типы", edge.id),
             );
+        }
+
+        // Data Edge обязан сохранять точный ABI контейнера и тип Blueprint Struct.
+        if edge.kind == IrEdgeKind::Data {
+            if let Err(message) = validate_ir_pin_container_pair(source_pin, target_pin) {
+                return fail(graph, format!("Edge {}: {message}", edge.id));
+            }
         }
 
         let expected_kind = if source_pin.data_type == IrType::Execution {
@@ -1545,6 +1563,47 @@ pub fn validate_visual_ir(ir: &VisualIr, source_map: &SourceMap) -> Result<(), S
                     "Поле {} Blueprint Struct {} не может иметь тип Execution",
                     field.name, structure.name
                 ));
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // STRUCTURE HANDLE IDENTITY IN TYPED IR
+    // ---------------------------------------------------------------------
+
+    // Повторная проверка нужна, поскольку IR может поступить не только из JSON Lowering.
+    for graph in &ir.graphs {
+        for operation in &graph.operations {
+            for pin in &operation.pins {
+                match (pin.container_kind, pin.structure_id.as_deref()) {
+                    (Some(crate::visual::model::PinContainerKind::Structure), Some(structure_id)) => {
+                        if !struct_ids.contains(structure_id) {
+                            return fail_project(format!(
+                                "Structure Handle {} узла {} ссылается на неизвестную Blueprint Struct {}",
+                                pin.name, operation.source_node_id, structure_id
+                            ));
+                        }
+                    }
+                    (Some(crate::visual::model::PinContainerKind::Structure), None) => {
+                        return fail_project(format!(
+                            "Structure Handle {} узла {} не содержит structureId",
+                            pin.name, operation.source_node_id
+                        ));
+                    }
+                    (Some(crate::visual::model::PinContainerKind::Array), Some(_)) => {
+                        return fail_project(format!(
+                            "Array Pin {} узла {} не должен содержать structureId",
+                            pin.name, operation.source_node_id
+                        ));
+                    }
+                    (None, Some(_)) => {
+                        return fail_project(format!(
+                            "Scalar Pin {} узла {} не должен содержать structureId",
+                            pin.name, operation.source_node_id
+                        ));
+                    }
+                    _ => {}
+                }
             }
         }
     }
@@ -2690,6 +2749,32 @@ mod tests {
             result.is_err(),
             "IR Validation должен отклонять Condition, не соответствующий Data Input"
         );
+    }
+
+    #[test]
+    fn structure_pin_identity_must_match_across_data_edge() {
+        let source = IrPin {
+            id: "source".to_string(),
+            name: "Structure".to_string(),
+            data_type: IrType::String,
+            direction: IrPinDirection::Output,
+            container_kind: Some(crate::visual::model::PinContainerKind::Structure),
+            structure_id: Some("player_stats".to_string()),
+        };
+        let mut target = source.clone();
+        target.id = "target".to_string();
+        target.direction = IrPinDirection::Input;
+
+        assert!(super::validate_ir_pin_container_pair(&source, &target).is_ok());
+        target.structure_id = Some("vehicle_stats".to_string());
+        assert!(super::validate_ir_pin_container_pair(&source, &target)
+            .expect_err("Разные Struct нельзя соединять")
+            .contains("identity"));
+        target.structure_id = Some("player_stats".to_string());
+        target.container_kind = None;
+        assert!(super::validate_ir_pin_container_pair(&source, &target)
+            .expect_err("Structure нельзя соединять со scalar")
+            .contains("containerKind"));
     }
 
     #[test]
