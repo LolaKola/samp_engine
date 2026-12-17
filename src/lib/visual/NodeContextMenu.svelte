@@ -8,7 +8,8 @@
     | 'break-links'
     | 'toggle-breakpoint'
     | 'add-breakpoint'
-    | 'alignment';
+    | 'alignment'
+    | 'collapse-function';
 
   let {
     x,
@@ -71,7 +72,7 @@
     <span class="menu-icon">▣</span>
     <span>Collapse to Nodes</span>
   </button>
-  <button type="button" role="menuitem" disabled title="Требуется полноценный перенос Exec/Data pins в Function Graph">
+  <button type="button" role="menuitem" onclick={() => invoke('collapse-function')}>
     <span class="menu-icon">ƒ</span>
     <span>Collapse to Function</span>
   </button>

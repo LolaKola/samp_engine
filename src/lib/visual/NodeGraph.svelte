@@ -41,6 +41,7 @@
     selectNodes,
     disconnectPin,
     addFunctionCall,
+    collapseSelectedNodesToFunction,
     focusFunction,
     beginVisualHistoryTransaction,
     endVisualHistoryTransaction,
@@ -968,7 +969,11 @@
     const menu = nodeContextMenu;
     if (!menu) return;
 
-    if (action === 'delete') {
+    if (action === 'collapse-function') {
+      const result = collapseSelectedNodesToFunction();
+      assistantStatus = result.message;
+      if (result.ok) scheduleWireGeometryRefresh();
+    } else if (action === 'delete') {
       deleteSelected();
       assistantStatus = 'Выбранные ноды удалены.';
     } else if (action === 'cut') {
