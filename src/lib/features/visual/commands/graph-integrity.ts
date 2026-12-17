@@ -475,7 +475,8 @@ export function syncVariableNodesInGraph(
         'array_find_index',
         'array_remove_value',
         'array_shuffle',
-        'array_for_each'
+        'array_for_each',
+        'array_for_each_with_break'
       ].includes(node.kind)
     ) {
       return node;
@@ -508,13 +509,16 @@ export function syncVariableNodesInGraph(
       return { ...node, subtitle: variable.name, pins };
     }
 
-    if (node.kind === 'array_for_each') {
+    if (node.kind === 'array_for_each' || node.kind === 'array_for_each_with_break') {
       const isArray = variable.containerKind === 'array' ||
         (variable.containerKind === undefined &&
           Number.isInteger(variable.arrayCapacity) &&
           (variable.arrayCapacity ?? 0) > 0);
       const pins = node.pins.map((pin) => {
-        if (pin.direction === 'output' && pin.name === 'Element') {
+        if (
+          pin.direction === 'output' &&
+          (pin.name === 'Element' || pin.name === 'Array Element')
+        ) {
           return { ...pin, type: dataType };
         }
         if (pin.direction === 'input' && pin.name.toLowerCase() === 'array') {
