@@ -2832,7 +2832,8 @@ mod tests {
                             node_id: "call_add_0".into(),
                         },
                         source_pin_id: "event_then".into(),
-                    },
+                    
+                        target_pin_id: "in".to_string(),},
                 }
             },
         }];
@@ -2895,7 +2896,8 @@ mod tests {
                             node_id: next_exec_node.clone(),
                         },
                         source_pin_id: if next_exec_node == "after" { "then".into() } else { "then".into() },
-                    },
+                    
+                        target_pin_id: "in".to_string(),},
                 },
             });
             edges.push(IrEdge {
@@ -3623,7 +3625,8 @@ mod tests {
                         target: IrBlockTarget {
                             block_id: branch_id.clone(),
                             source_pin_id: "then".into(),
-                        },
+                        
+                            target_pin_id: "in".to_string(),},
                     },
                 },
                 IrBasicBlock {
@@ -3637,11 +3640,13 @@ mod tests {
                         then_target: Some(IrBlockTarget {
                             block_id: return_id.clone(),
                             source_pin_id: "true".into(),
-                        }),
+                        
+                            target_pin_id: "in".to_string(),}),
                         else_target: Some(IrBlockTarget {
                             block_id: return_id.clone(),
                             source_pin_id: "false".into(),
-                        }),
+                        
+                            target_pin_id: "in".to_string(),}),
                     },
                 },
                 IrBasicBlock {
@@ -3728,14 +3733,16 @@ mod tests {
                         node_id: "return".into(),
                     },
                     source_pin_id: "then_0".into(),
-                },
+                
+                    target_pin_id: "in".to_string(),},
                 IrBlockTarget {
                     block_id: IrBlockId {
                         graph_id: graph.id.clone(),
                         node_id: "return".into(),
                     },
                     source_pin_id: "then_1".into(),
-                },
+                
+                    target_pin_id: "in".to_string(),},
             ],
         };
 

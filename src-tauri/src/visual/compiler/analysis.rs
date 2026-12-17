@@ -413,7 +413,8 @@ mod tests {
             block_id: block_id(node_id),
             source_pin_id: format!("pin_{node_id}"),
         }
-    }
+    
+        target_pin_id: "in".to_string(),}
 
     #[test]
     fn reachability_walks_jump_and_dispatch_edges() {

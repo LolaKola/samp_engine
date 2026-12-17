@@ -2168,7 +2168,7 @@ mod tests {
                 id: entry_id,
                 operation_id: function_graph.operations[0].id.clone(),
                 terminator: IrTerminator::Jump {
-                    target: IrBlockTarget { block_id: return_id.clone(), source_pin_id: "then".to_string() },
+                    target: IrBlockTarget { block_id: return_id.clone(), source_pin_id: "then".to_string()  target_pin_id: "in".to_string(),},
                 },
             },
             IrBasicBlock {
@@ -2268,7 +2268,8 @@ mod tests {
                     target: IrBlockTarget {
                         block_id: return_id.clone(),
                         source_pin_id: "then".to_string(),
-                    },
+                    
+                        target_pin_id: "in".to_string(),},
                 },
             },
             IrBasicBlock {
@@ -2627,7 +2628,8 @@ mod tests {
                     target: IrBlockTarget {
                         block_id: add_id.clone(),
                         source_pin_id: "exec_add".to_string(),
-                    },
+                    
+                        target_pin_id: "in".to_string(),},
                 },
             },
             IrBasicBlock {
@@ -2637,7 +2639,8 @@ mod tests {
                     target: IrBlockTarget {
                         block_id: return_id.clone(),
                         source_pin_id: "exec_return".to_string(),
-                    },
+                    
+                        target_pin_id: "in".to_string(),},
                 },
             },
             IrBasicBlock {
@@ -2824,7 +2827,8 @@ mod tests {
             target: IrBlockTarget {
                 block_id: branch_id.clone(),
                 source_pin_id: "then".into(),
-            },
+            
+                target_pin_id: "in".to_string(),},
         };
 
         // CFG содержит только исполняемые узлы; арифметика остается в expression graph.
@@ -2840,11 +2844,13 @@ mod tests {
                 then_target: Some(IrBlockTarget {
                     block_id: first_return_id.clone(),
                     source_pin_id: "true".into(),
-                }),
+                
+                    target_pin_id: "in".to_string(),}),
                 else_target: Some(IrBlockTarget {
                     block_id: alternate_id.clone(),
                     source_pin_id: "false".into(),
-                }),
+                
+                    target_pin_id: "in".to_string(),}),
             },
         });
         graph.control_flow.blocks.push(IrBasicBlock {
@@ -2941,14 +2947,16 @@ mod tests {
                         node_id: "sum_return".into(),
                     },
                     source_pin_id: "then_0".into(),
-                },
+                
+                    target_pin_id: "in".to_string(),},
                 IrBlockTarget {
                     block_id: IrBlockId {
                         graph_id,
                         node_id: "sum_return_alt".into(),
                     },
                     source_pin_id: "then_1".into(),
-                },
+                
+                    target_pin_id: "in".to_string(),},
             ],
         };
     }
@@ -2975,7 +2983,8 @@ mod tests {
             target: IrBlockTarget {
                 block_id: return_id,
                 source_pin_id: "exec_return".into(),
-            },
+            
+                target_pin_id: "in".to_string(),},
         };
         graph.control_flow.blocks.retain(|block| block.id.node_id != "sum_add");
 
@@ -3158,14 +3167,16 @@ mod tests {
                     node_id: "sum_return".into(),
                 },
                 source_pin_id: "true".into(),
-            }),
+            
+                target_pin_id: "in".to_string(),}),
             else_target: Some(IrBlockTarget {
                 block_id: IrBlockId {
                     graph_id,
                     node_id: "sum_branch".into(),
                 },
                 source_pin_id: "false".into(),
-            }),
+            
+                target_pin_id: "in".to_string(),}),
         };
 
         let (summaries, _, exhausted) =

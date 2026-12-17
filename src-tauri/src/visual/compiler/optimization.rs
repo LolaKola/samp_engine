@@ -946,7 +946,8 @@ mod tests {
         let target = |node: &str| IrBlockTarget {
             block_id: block_id(node),
             source_pin_id: format!("pin_{node}"),
-        };
+        
+            target_pin_id: "in".to_string(),};
 
         let condition = IrExpression {
             id: condition_id.clone(),
@@ -1022,7 +1023,8 @@ mod tests {
         let target = |node: &str| IrBlockTarget {
             block_id: id(node),
             source_pin_id: format!("exec_{node}"),
-        };
+        
+            target_pin_id: "in".to_string(),};
         let block = |node: &str, terminator: IrTerminator| IrBasicBlock {
             id: id(node),
             operation_id: OperationId {
