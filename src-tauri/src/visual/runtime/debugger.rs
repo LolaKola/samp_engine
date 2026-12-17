@@ -181,7 +181,8 @@ impl BlueprintDebugSession {
         }
 
         let hit_breakpoint = self.has_breakpoint(&operation.graph_id, &operation.node_id);
-        let step_pause = self.pause_on_next_operation;
+        // Single-step останавливается после завершения операции, а не до её исполнения.
+        let step_pause = self.pause_on_next_operation && completed;
         let kind = if hit_breakpoint {
             DebugTraceKind::BreakpointHit
         } else if step_pause {
