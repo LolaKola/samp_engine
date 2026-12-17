@@ -99,9 +99,10 @@ function synchronizeNode(node: GraphNode, structure: GraphStruct): GraphNode | n
     }
     return pin;
   });
+  const indexPin = node.pins.find((pin) => pin.name === 'Index' && pin.direction === 'input' && pin.type === 'integer');
   const pins = node.kind === 'struct_make'
-    ? [executionPins.find((pin) => pin.direction === 'input') ?? makeExecPin('input', 'In'), ...fieldPins, executionPins.find((pin) => pin.direction === 'output') ?? makeExecPin('output', 'Then')]
-    : fieldPins;
+    ? [executionPins.find((pin) => pin.direction === 'input') ?? makeExecPin('input', 'In'), ...(indexPin ? [indexPin] : []), ...fieldPins, executionPins.find((pin) => pin.direction === 'output') ?? makeExecPin('output', 'Then')]
+    : [...(indexPin ? [indexPin] : []), ...fieldPins];
   return { ...node, title: node.kind === 'struct_make' ? `Make ${structure.name}` : `Break ${structure.name}`, pins, pinValues };
 }
 
@@ -158,8 +159,10 @@ export function createBlueprintStructGetNode(variableId: string, structureId: st
   const context = activeStructureContext(variableId, structureId);
   const field = context?.structure.fields.find((item) => item.id === fieldId);
   if (!context || !field) return null;
-  const pin = makeDataPin('output', field.type, field.name);
-  return addStructNode({ id: uid('node'), kind: 'struct_get', title: `Get ${field.name}`, x, y, pins: [pin], varId: variableId, pinValues: { __structFieldId: fieldId } });
+  const pins = context.variable.arrayCapacity
+    ? [makeDataPin('input', 'integer', 'Index'), makeDataPin('output', field.type, field.name)]
+    : [makeDataPin('output', field.type, field.name)];
+  return addStructNode({ id: uid('node'), kind: 'struct_get', title: `Get ${field.name}`, x, y, pins, varId: variableId, pinValues: { __structFieldId: fieldId } });
 }
 
 /** Создаёт Struct Set: Exec In/Then и типизированный Value Input. */
@@ -168,7 +171,8 @@ export function createBlueprintStructSetNode(variableId: string, structureId: st
   const field = context?.structure.fields.find((item) => item.id === fieldId);
   if (!context || !field) return null;
   const value = makeDataPin('input', field.type, 'Value');
-  return addStructNode({ id: uid('node'), kind: 'struct_set', title: `Set ${field.name}`, x, y, pins: [makeExecPin('input', 'In'), value, makeExecPin('output', 'Then')], varId: variableId, pinValues: { __structFieldId: fieldId } });
+  const index = context.variable.arrayCapacity ? makeDataPin('input', 'integer', 'Index') : undefined;
+  return addStructNode({ id: uid('node'), kind: 'struct_set', title: `Set ${field.name}`, x, y, pins: [makeExecPin('input', 'In'), ...(index ? [index] : []), value, makeExecPin('output', 'Then')], varId: variableId, pinValues: { __structFieldId: fieldId } });
 }
 
 /** Make Struct материализует все входные поля в выбранном экземпляре через Exec. */
@@ -176,6 +180,7 @@ export function createBlueprintStructMakeNode(variableId: string, structureId: s
   const context = activeStructureContext(variableId, structureId);
   if (!context) return null;
   const pins: Pin[] = [makeExecPin('input', 'In')];
+  if (context.variable.arrayCapacity) pins.push(makeDataPin('input', 'integer', 'Index'));
   const pinValues: Record<string, string> = {};
   for (const field of context.structure.fields) {
     const pin = makeDataPin('input', field.type, field.name);
@@ -193,7 +198,7 @@ export function createBlueprintStructMakeNode(variableId: string, structureId: s
 export function createBlueprintStructBreakNode(variableId: string, structureId: string, x = 920, y = 180): string | null {
   const context = activeStructureContext(variableId, structureId);
   if (!context) return null;
-  const pins: Pin[] = [];
+  const pins: Pin[] = context.variable.arrayCapacity ? [makeDataPin('input', 'integer', 'Index')] : [];
   const pinValues: Record<string, string> = {};
   for (const field of context.structure.fields) {
     const pin = makeDataPin('output', field.type, field.name);

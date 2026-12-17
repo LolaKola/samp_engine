@@ -464,7 +464,6 @@
             {/each}
             <button class="array-add" type="button" onclick={() => addBlueprintStructField(selectedStruct.id)}><Plus size={12} /> Добавить поле</button>
           </div>
-          {#if !selectedVar.arrayCapacity}
           <div class="struct-operations">
             <div class="array-defaults-heading"><span>Операции Blueprint</span><span>Pawn ABI</span></div>
             {#each selectedStruct.fields as field (field.id)}
@@ -479,10 +478,7 @@
               <button type="button" class="array-add" onclick={() => createBlueprintStructBreakNode(selectedVar.id, selectedStruct.id)}><Plus size={12} /> Break Struct</button>
             </div>
           </div>
-          <div class="hint">Значения по умолчанию подставляются в новые Make Struct и обновляют только автозаполненные входы. Вручную заданные значения сохраняются. Make Struct записывает поля через Exec; Break выдаёт Data Outputs; Get/Set работают с отдельными полями.</div>
-          {:else}
-            <div class="hint">Массив структур размещается в статическом Pawn-хранилище вида имя[Capacity][E_Структура]. Индексированные Get/Set/Make/Break и Array Operations для структур будут подключены следующим этапом.</div>
-          {/if}
+          <div class="hint">Make Struct сохраняет ручные значения и обновляет только автозаполненные поля. Для массива структур Get/Set/Make/Break используют Integer Index; backend проверяет индекс по Capacity перед обращением к памяти.</div>
         {:else}
           <div class="hint">Для Structure Variable не выбрана структура.</div>
           <button class="array-add" type="button" onclick={() => updateVariable(selectedVar.id, { structureId: addBlueprintStruct(`${selectedVar.name}Data`) })}><Plus size={12} /> Создать структуру</button>

@@ -689,17 +689,30 @@ impl PawnControlFlowEmitter {
     fn emit_struct_set(&mut self, operation: &IrOperation, writer: &mut PawnWriter, indent: &str) -> Result<(), Diagnostic> {
         let variable_id = operation.variable_id.as_deref().ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_VARIABLE_MISSING", "Struct Set не содержит Variable ID"))?;
         let variable = self.variables.get(variable_id).cloned().ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_VARIABLE_NOT_FOUND", format!("Structure Variable {} не найдена", variable_id)))?;
-        if variable.array_capacity.is_some() { return Err(self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_ARRAY_UNSUPPORTED", "Struct Set пока поддерживает одиночные Structure Variables")); }
         let structure_id = variable.structure_id.as_deref().ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_TYPE_REQUIRED", "Переменная не является Structure Variable"))?;
         let structure = self.structures.get(structure_id).cloned().ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_NOT_FOUND", format!("Структура {} не найдена", structure_id)))?;
         let field_id = operation.pin_values.get("__structFieldId").map(String::as_str).filter(|id| !id.trim().is_empty()).ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_FIELD_MISSING", "Struct Set не содержит Field ID"))?;
         let field = structure.fields.iter().find(|field| field.id == field_id).cloned().ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_UNKNOWN_STRUCT_FIELD", format!("Поле {} не найдено", field_id)))?;
-        let input = operation.pins.iter().find(|pin| pin.direction == IrPinDirection::Input && pin.data_type != IrType::Execution).cloned().ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_SET_VALUE_MISSING", "Struct Set не содержит Value Input"))?;
+        let input = operation.pins.iter().find(|pin| pin.direction == IrPinDirection::Input && pin.name == "Value" && pin.data_type != IrType::Execution).cloned().ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_SET_VALUE_MISSING", "Struct Set не содержит Value Input"))?;
         if input.data_type != field.data_type { return Err(self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_FIELD_TYPE_MISMATCH", "Тип Value не совпадает с типом поля структуры")); }
-        let expression = self.resolve_input_pin(operation, &input.id)?;
-        let value = self.write_expression_value(writer, operation, &expression, indent)?;
-        let destination = super::structs::emit_struct_member_access(&structure, &variable.name, field_id, None).map_err(|diagnostic| diagnostic.with_graph_context(self.graph.id.clone(), Some(operation.source_node_id.clone())))?;
-        self.emit_assignment(operation, &destination, field.data_type, &value, writer, indent)
+        let index = if variable.array_capacity.is_some() {
+            let expression = self.resolve_named_input(operation, "Index")?;
+            if expression.data_type != IrType::Integer { return Err(self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_ARRAY_INDEX_TYPE", "Struct Set Index должен иметь тип Integer")); }
+            Some(expression)
+        } else { None };
+        let value_expression = self.resolve_input_pin(operation, &input.id)?;
+        let value = self.write_expression_value(writer, operation, &value_expression, indent)?;
+        let index_value = if let Some(expression) = index.as_ref() {
+            Some(self.write_expression_value(writer, operation, expression, indent)?)
+        } else { None };
+        let destination = super::structs::emit_struct_member_access(&structure, &variable.name, field_id, index_value.as_deref()).map_err(|diagnostic| diagnostic.with_graph_context(self.graph.id.clone(), Some(operation.source_node_id.clone())))?;
+        if let (Some(index), Some(capacity)) = (index_value, variable.array_capacity) {
+            self.write_operation_line(writer, operation, format!("if ({index} >= 0 && {index} < {capacity}) {{"), indent)?;
+            self.emit_assignment(operation, &destination, field.data_type, &value, writer, &format!("{indent}    "))?;
+            self.write_operation_line(writer, operation, "}", indent)
+        } else {
+            self.emit_assignment(operation, &destination, field.data_type, &value, writer, indent)
+        }
     }
 
     /// Записывает все поля Make Struct в выбранный Structure Variable.
@@ -708,18 +721,32 @@ impl PawnControlFlowEmitter {
     fn emit_struct_make(&mut self, operation: &IrOperation, writer: &mut PawnWriter, indent: &str) -> Result<(), Diagnostic> {
         let variable_id = operation.variable_id.as_deref().ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_VARIABLE_MISSING", "Make Struct не содержит Variable ID"))?;
         let variable = self.variables.get(variable_id).cloned().ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_VARIABLE_NOT_FOUND", format!("Structure Variable {} не найдена", variable_id)))?;
-        if variable.array_capacity.is_some() { return Err(self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_ARRAY_UNSUPPORTED", "Make Struct пока поддерживает одиночные Structure Variables")); }
         let structure_id = variable.structure_id.as_deref().ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_TYPE_REQUIRED", "Переменная не является Structure Variable"))?;
         let structure = self.structures.get(structure_id).cloned().ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_NOT_FOUND", format!("Структура {} не найдена", structure_id)))?;
-        for pin in operation.pins.iter().filter(|pin| pin.direction == IrPinDirection::Input && pin.data_type != IrType::Execution) {
+        let index = if variable.array_capacity.is_some() {
+            let expression = self.resolve_named_input(operation, "Index")?;
+            if expression.data_type != IrType::Integer { return Err(self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_ARRAY_INDEX_TYPE", "Make Struct Index должен иметь тип Integer")); }
+            Some(expression)
+        } else { None };
+        let index_value = if let Some(expression) = index.as_ref() {
+            Some(self.write_expression_value(writer, operation, expression, indent)?)
+        } else { None };
+        if let (Some(index), Some(capacity)) = (index_value.as_ref(), variable.array_capacity) {
+            self.write_operation_line(writer, operation, format!("if ({index} >= 0 && {index} < {capacity}) {{"), indent)?;
+        }
+        let field_indent = if index_value.is_some() { format!("{indent}    ") } else { indent.to_string() };
+        for pin in operation.pins.iter().filter(|pin| pin.direction == IrPinDirection::Input && pin.data_type != IrType::Execution && pin.name != "Index") {
             let key = format!("__structFieldId:{}", pin.id);
             let field_id = operation.pin_values.get(&key).map(String::as_str).filter(|id| !id.trim().is_empty()).ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_FIELD_MISSING", format!("Make Struct input {} не связан с Field ID", pin.name)))?;
             let field = structure.fields.iter().find(|field| field.id == field_id).cloned().ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_UNKNOWN_STRUCT_FIELD", format!("Поле {} не найдено", field_id)))?;
             if pin.data_type != field.data_type { return Err(self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_FIELD_TYPE_MISMATCH", format!("Тип входа {} не совпадает с типом поля", pin.name))); }
             let expression = self.resolve_input_pin(operation, &pin.id)?;
             let value = self.write_expression_value(writer, operation, &expression, indent)?;
-            let destination = super::structs::emit_struct_member_access(&structure, &variable.name, field_id, None).map_err(|diagnostic| diagnostic.with_graph_context(self.graph.id.clone(), Some(operation.source_node_id.clone())))?;
-            self.emit_assignment(operation, &destination, field.data_type, &value, writer, indent)?;
+            let destination = super::structs::emit_struct_member_access(&structure, &variable.name, field_id, index_value.as_deref()).map_err(|diagnostic| diagnostic.with_graph_context(self.graph.id.clone(), Some(operation.source_node_id.clone())))?;
+            self.emit_assignment(operation, &destination, field.data_type, &value, writer, &field_indent)?;
+        }
+        if index_value.is_some() {
+            self.write_operation_line(writer, operation, "}", indent)?;
         }
         Ok(())
     }
