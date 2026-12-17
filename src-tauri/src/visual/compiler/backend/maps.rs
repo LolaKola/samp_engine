@@ -148,6 +148,77 @@ impl PawnMapLayout {
     }
 
     /// Генерирует объявление Pawn массива с правильным tag/строковой размерностью.
+    /// Генерирует поиск ключа; scratch-переменные принадлежат вызывающему Node.
+    pub fn emit_find_index_statement(
+        self, name: &str, key: &str, index: &str, found: &str, scan: &str,
+    ) -> Result<String, Diagnostic> {
+        for identifier in [name, key, index, found, scan] {
+            validate_pawn_identifier(identifier)?;
+        }
+        let comparison = match self.key_type {
+            PawnMapKeyType::String => format!("(strcmp({}_keys[{}], {}, false) == 0)", name, scan, key),
+            _ => format!("({}_keys[{}] == {})", name, scan, key),
+        };
+        Ok(format!(
+            "{index} = -1;\n{found} = false;\nfor ({scan} = 0; {scan} < {name}_count; {scan}++) {{\n    if ({comparison}) {{\n        {index} = {scan};\n        {found} = true;\n        break;\n    }}\n}}"
+        ))
+    }
+
+    /// Генерирует Upsert с bounded capacity и безопасным копированием строк.
+    pub fn emit_upsert_statement(
+        self, name: &str, key: &str, value: &str, index: &str, found: &str, scan: &str,
+    ) -> Result<String, Diagnostic> {
+        for identifier in [name, key, value, index, found, scan] {
+            validate_pawn_identifier(identifier)?;
+        }
+        let comparison = match self.key_type {
+            PawnMapKeyType::String => format!("(strcmp({name}_keys[{scan}], {key}, false) == 0)"),
+            _ => format!("({name}_keys[{scan}] == {key})"),
+        };
+        let key_write = match self.key_type {
+            PawnMapKeyType::String => format!("format({name}_keys[{index}], sizeof {name}_keys[], \"%s\", {key});"),
+            _ => format!("{name}_keys[{index}] = {key};"),
+        };
+        let value_write = match self.value_type {
+            PawnType::String => format!("format({name}_values[{index}], sizeof {name}_values[], \"%s\", {value});"),
+            PawnType::Cell | PawnType::Boolean | PawnType::Float => format!("{name}_values[{index}] = {value};"),
+            _ => return Err(backend_diagnostic("VISUAL_BACKEND_MAP_UNSUPPORTED_VALUE_TYPE", "Map Upsert не поддерживает составные значения")),
+        };
+        Ok(format!(
+            "{index} = -1;\n{found} = false;\nfor ({scan} = 0; {scan} < {name}_count; {scan}++) {{\n    if ({comparison}) {{\n        {index} = {scan};\n        {found} = true;\n        break;\n    }}\n}}\nif ({found}) {{\n    {value_write}\n}} else if ({name}_count >= 0 && {name}_count < {capacity}) {{\n    {index} = {name}_count;\n    {key_write}\n    {value_write}\n    {name}_count++;\n}}",
+            capacity = self.capacity
+        ))
+    }
+
+    /// Генерирует O(1) удаление с заменой удалённой пары последней парой.
+    /// Порядок элементов после Remove не гарантируется.
+    pub fn emit_remove_at_statement(
+        self, name: &str, index: &str, last: &str,
+    ) -> Result<String, Diagnostic> {
+        for identifier in [name, index, last] {
+            validate_pawn_identifier(identifier)?;
+        }
+        let key_copy = match self.key_type {
+            PawnMapKeyType::String => format!("format({name}_keys[{index}], sizeof {name}_keys[], \"%s\", {name}_keys[{last}]);"),
+            _ => format!("{name}_keys[{index}] = {name}_keys[{last}];"),
+        };
+        let value_copy = match self.value_type {
+            PawnType::String => format!("format({name}_values[{index}], sizeof {name}_values[], \"%s\", {name}_values[{last}]);"),
+            PawnType::Cell | PawnType::Boolean | PawnType::Float => format!("{name}_values[{index}] = {name}_values[{last}];"),
+            _ => return Err(backend_diagnostic("VISUAL_BACKEND_MAP_UNSUPPORTED_VALUE_TYPE", "Map Remove не поддерживает составные значения")),
+        };
+        Ok(format!(
+            "if ({index} >= 0 && {index} < {name}_count && {name}_count <= {capacity}) {{\n    {last} = {name}_count - 1;\n    if ({index} != {last}) {{\n        {key_copy}\n        {value_copy}\n    }}\n    {name}_count--;\n}}",
+            capacity = self.capacity
+        ))
+    }
+
+    /// Очищает Map за O(1), сбрасывая логическую длину.
+    pub fn emit_clear_statement(self, name: &str) -> Result<String, Diagnostic> {
+        validate_pawn_identifier(name)?;
+        Ok(format!("{name}_count = 0;"))
+    }
+
     fn emit_array_declaration(element_type: PawnType, name: &str, capacity: usize) -> String {
         match element_type {
             PawnType::Cell => format!("new {}[{}];", name, capacity),
@@ -235,6 +306,34 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn emits_bounded_map_find_upsert_remove_and_clear() {
+        let layout = PawnMapLayout::new(PawnMapKeyType::String, IrType::String, 12)
+            .expect("String Map должен поддерживаться");
+        let find = layout.emit_find_index_statement("labels", "query", "index", "found", "scan")
+            .expect("Find должен генерироваться");
+        assert!(find.contains("strcmp(labels_keys[scan], query, false) == 0"));
+        let upsert = layout.emit_upsert_statement("labels", "query", "text", "index", "found", "scan")
+            .expect("Upsert должен генерироваться");
+        assert!(upsert.contains("format(labels_keys[index], sizeof labels_keys[], \"%s\", query);"));
+        assert!(upsert.contains("format(labels_values[index], sizeof labels_values[], \"%s\", text);"));
+        assert!(upsert.contains("labels_count < 12"));
+        let remove = layout.emit_remove_at_statement("labels", "index", "last")
+            .expect("Remove должен генерироваться");
+        assert!(remove.contains("labels_count--"));
+        assert!(remove.contains("strcmp(labels_keys[scan]"));
+        assert_eq!(layout.emit_clear_statement("labels").expect("Clear"), "labels_count = 0;");
+    }
+
+    #[test]
+    fn map_operations_reject_invalid_identifiers() {
+        let layout = PawnMapLayout::new(PawnMapKeyType::Integer, IrType::Integer, 8)
+            .expect("Map layout должен создаваться");
+        assert!(layout.emit_find_index_statement("items", "bad-key", "index", "found", "scan").is_err());
+        assert!(layout.emit_upsert_statement("items", "key", "value", "index", "found", "bad-scan").is_err());
+        assert!(layout.emit_remove_at_statement("items", "index", "bad-last").is_err());
+    }
+
     fn rejects_zero_and_oversized_capacity() {
         assert!(PawnMapLayout::new(PawnMapKeyType::Integer, IrType::Integer, 0).is_err());
         assert!(PawnMapLayout::new(
