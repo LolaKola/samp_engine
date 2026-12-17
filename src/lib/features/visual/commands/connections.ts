@@ -57,14 +57,62 @@ function pinContainerKind(
   return 'single';
 }
 
+function resolvedArrayElementType(
+  graph: { nodes: GraphNode[]; connections: Connection[] },
+  owner: GraphNode
+): Pin['type'] {
+  const arrayPin = owner.pins.find((pin) =>
+    pin.direction === 'input' &&
+    pin.name.toLowerCase() === 'array'
+  );
+  if (!arrayPin) return 'wildcard';
+
+  const edge = graph.connections.find((connection) =>
+    connection.toNode === owner.id &&
+    connection.toPin === arrayPin.id
+  );
+  if (!edge) return 'wildcard';
+
+  const sourceNode = graph.nodes.find((node) => node.id === edge.fromNode);
+  const sourcePin = sourceNode?.pins.find((pin) => pin.id === edge.fromPin);
+  if (sourceNode?.kind !== 'var_get' || !sourcePin) return 'wildcard';
+
+  return sourcePin.type === 'exec' ? 'wildcard' : sourcePin.type;
+}
+
+function effectiveConnectionPinType(
+  graph: { nodes: GraphNode[]; connections: Connection[] },
+  owner: GraphNode,
+  pin: Pin
+): Pin['type'] {
+  // Сам Array handle остаётся wildcard, чтобы его можно было заменить массивом другого типа.
+  if (
+    owner.kind.startsWith('array_') &&
+    pin.direction === 'input' &&
+    pin.name.toLowerCase() === 'array'
+  ) {
+    return 'wildcard';
+  }
+
+  if (owner.kind.startsWith('array_') && pin.type === 'wildcard') {
+    return resolvedArrayElementType(graph, owner);
+  }
+
+  return pin.type;
+}
+
 function canConnectGraphPins(
   projectState: VisualProject,
+  graph: { nodes: GraphNode[]; connections: Connection[] },
   sourceNode: GraphNode,
   sourcePin: Pin,
   targetNode: GraphNode,
   targetPin: Pin
 ): boolean {
-  return canConnect(sourcePin.type, targetPin.type) &&
+  return canConnect(
+    effectiveConnectionPinType(graph, sourceNode, sourcePin),
+    effectiveConnectionPinType(graph, targetNode, targetPin)
+  ) &&
     pinContainerKind(sourceNode, sourcePin, projectState) ===
       pinContainerKind(targetNode, targetPin, projectState);
 }
@@ -99,7 +147,7 @@ export function tryConnect(
   const pinB = b.pins.find((x) => x.id === toPin);
   if (!pinA || !pinB) return false;
   if (pinA.direction === pinB.direction) return false;
-  if (!canConnectGraphPins(p, a, pinA, b, pinB)) return false;
+  if (!canConnectGraphPins(p, graph, a, pinA, b, pinB)) return false;
 
   let fn = fromNode,
     fp = fromPin,
@@ -315,7 +363,7 @@ export function insertNodeIntoConnection(
     !targetPin ||
     sourcePin.direction !== 'output' ||
     targetPin.direction !== 'input' ||
-    !canConnectGraphPins(get(project), sourceNode, sourcePin, targetNode, targetPin)
+    !canConnectGraphPins(get(project), graph, sourceNode, sourcePin, targetNode, targetPin)
   ) {
     return null;
   }
@@ -510,7 +558,7 @@ export function reconnectConnectionEndpoint(
       selectedPin.direction !== 'output' ||
       !targetNode ||
       !targetPin ||
-      !canConnectGraphPins(get(project), selectedNode, selectedPin, targetNode, targetPin)
+      !canConnectGraphPins(get(project), graph, selectedNode, selectedPin, targetNode, targetPin)
     ) {
       return false;
     }
@@ -536,7 +584,7 @@ export function reconnectConnectionEndpoint(
       selectedPin.direction !== 'input' ||
       !originalSourceNode ||
       !originalSourcePin ||
-      !canConnectGraphPins(get(project), originalSourceNode, originalSourcePin, selectedNode, selectedPin)
+      !canConnectGraphPins(get(project), graph, originalSourceNode, originalSourcePin, selectedNode, selectedPin)
     ) {
       return false;
     }
