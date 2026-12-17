@@ -49,6 +49,7 @@ fn parse_format_pattern(pattern: &str) -> Result<Vec<FormatSegment>, String> {
     let mut segments = Vec::new();
     let mut literal = String::new();
     let mut index = 0usize;
+    let mut next_positional_index = 0usize;
 
     while index < characters.len() {
         match characters[index] {
@@ -73,25 +74,35 @@ fn parse_format_pattern(pattern: &str) -> Result<Vec<FormatSegment>, String> {
                     .split_once(':')
                     .map(|(key, specifier)| (key, specifier))
                     .unwrap_or((&content, ""));
-                let key = raw_key.trim();
+                let raw_key = raw_key.trim();
 
-                let valid_index = !key.is_empty()
-                    && key.chars().all(|character| character.is_ascii_digit());
-                let valid_name = {
-                    let mut characters = key.chars();
-                    characters.next().is_some_and(|first| {
+                // Пустой {} получает следующий позиционный индекс.
+                // Явные {0}, {1} сдвигают счётчик для последующих пустых скобок.
+                let is_numeric = raw_key.chars().all(|character| character.is_ascii_digit());
+                let key = if raw_key.is_empty() {
+                    let key = next_positional_index.to_string();
+                    next_positional_index += 1;
+                    key
+                } else if is_numeric {
+                    let index = raw_key.parse::<usize>()
+                        .map_err(|_| "Индекс аргумента Format String слишком велик".to_string())?;
+                    next_positional_index = next_positional_index.max(index.saturating_add(1));
+                    raw_key.to_string()
+                } else {
+                    let mut name_chars = raw_key.chars();
+                    let valid_name = name_chars.next().is_some_and(|first| {
                         first.is_ascii_alphabetic() || first == '_'
-                    }) && characters.all(|character| {
+                    }) && name_chars.all(|character| {
                         character.is_ascii_alphanumeric() || character == '_'
-                    })
+                    });
+                    if !valid_name {
+                        return Err(format!("Недопустимое имя аргумента Format String: {raw_key}"));
+                    }
+                    raw_key.to_string()
                 };
 
-                if !valid_index && !valid_name {
-                    return Err(format!("Недопустимое имя аргумента Format String: {key}"));
-                }
-
                 segments.push(FormatSegment::Placeholder {
-                    key: key.to_string(),
+                    key,
                     specifier: raw_specifier.trim().to_ascii_lowercase(),
                 });
                 index = closing + 1;
@@ -3336,6 +3347,18 @@ mod tests {
             "Player {{name}}: {PlayerName}, score {0:N0}, time {1:hh:mm}"
         )
         .expect("Format String должен разбираться");
+
+        // Проверяем {} и смешанный формат с явными позиционными индексами.
+        let positional = parse_format_pattern("{}, {}, {2}, {}")
+            .expect("Пустые позиционные плейсхолдеры должны разбираться");
+        let positional_keys = positional
+            .iter()
+            .filter_map(|segment| match segment {
+                FormatSegment::Placeholder { key, .. } => Some(key.as_str()),
+                FormatSegment::Literal(_) => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(positional_keys, vec!["0", "1", "2", "3"]);
 
         assert!(segments.contains(&FormatSegment::Literal("Player {name}: ".to_string())));
         assert!(segments.contains(&FormatSegment::Placeholder {

@@ -35,6 +35,19 @@ function pinContainerKind(
   pin: Pin,
   projectState: VisualProject
 ): 'single' | 'array' {
+  // Element у For Each — скалярный элемент массива, а не Array handle.
+  if (
+    owner.kind === 'array_for_each' ||
+    owner.kind === 'array_for_each_with_break'
+  ) {
+    if (
+      pin.direction === 'output' &&
+      ['element', 'array element'].includes(pin.name.toLowerCase())
+    ) {
+      return 'single';
+    }
+  }
+
   if (pin.containerKind === 'array') return 'array';
 
   if (

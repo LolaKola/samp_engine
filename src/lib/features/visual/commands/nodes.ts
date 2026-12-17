@@ -134,6 +134,15 @@ function resolveVariablePinContainer(
   owner: GraphNode,
   pin: Pin
 ): 'array' | 'structure' | undefined {
+  // Element у For Each передаёт одно значение, а не ссылку на Array.
+  if (
+    (owner.kind === 'array_for_each' || owner.kind === 'array_for_each_with_break') &&
+    pin.direction === 'output' &&
+    ['element', 'array element'].includes(pin.name.toLowerCase())
+  ) {
+    return undefined;
+  }
+
   if (pin.containerKind === 'array') return 'array';
   if (pin.containerKind === 'structure') return 'structure';
 

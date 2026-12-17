@@ -9,8 +9,11 @@ import { updateActiveGraph } from './graph-context';
  */
 function getFormatStringArgumentNames(format: string): string[] {
   const names = new Map<string, string>();
-  const pattern = /\{([A-Za-z_][A-Za-z0-9_]*|[0-9]+)(?::[^{}]+)?\}/g;
+  // Пустые {} получают последовательные имена Arg0, Arg1 и т.д.
+  // Явные {0} и именованные {PlayerName} остаются совместимыми.
+  const pattern = /\{([A-Za-z_][A-Za-z0-9_]*|[0-9]*)(?::[^{}]+)?\}/g;
   let match: RegExpExecArray | null;
+  let nextPositionalIndex = 0;
 
   while ((match = pattern.exec(format)) !== null) {
     if (
@@ -20,8 +23,18 @@ function getFormatStringArgumentNames(format: string): string[] {
       continue;
     }
 
-    const key = match[1].trim();
-    const name = /^[0-9]+$/.test(key) ? `Arg${key}` : key;
+    const rawKey = match[1].trim();
+    const isNumeric = /^[0-9]+$/.test(rawKey);
+    const isPositional = rawKey.length === 0 || isNumeric;
+    const positionalIndex = rawKey.length === 0
+      ? nextPositionalIndex++
+      : Number(rawKey);
+    if (isNumeric) {
+      nextPositionalIndex = Math.max(nextPositionalIndex, positionalIndex + 1);
+    }
+    const name = isPositional
+      ? `Arg${rawKey.length === 0 ? positionalIndex : rawKey}`
+      : rawKey;
 
     if (name.toLowerCase() === 'format' || name.toLowerCase() === 'result') {
       continue;

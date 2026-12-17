@@ -158,8 +158,43 @@
 
       const sourceNode = graph.nodes.find((item) => item.id === connection.fromNode);
       const sourcePin = sourceNode?.pins.find((pin) => pin.id === connection.fromPin);
-      if (sourcePin && sourcePin.type !== 'exec' && sourcePin.type !== 'wildcard') {
-        resolved.set(targetPin.id, sourcePin.type);
+      if (!sourceNode || !sourcePin || sourcePin.type === 'exec') continue;
+
+      let effectiveType = sourcePin.type;
+
+      // For Each Element объявлен Wildcard, но его тип равен типу Array Variable.
+      if (
+        effectiveType === 'wildcard' &&
+        (sourceNode.kind === 'array_for_each' ||
+          sourceNode.kind === 'array_for_each_with_break')
+      ) {
+        const arrayInput = sourceNode.pins.find((pin) =>
+          pin.direction === 'input' && pin.name.toLowerCase() === 'array'
+        );
+        const arrayConnection = arrayInput
+          ? graph.connections.find((item) =>
+              item.toNode === sourceNode.id && item.toPin === arrayInput.id
+            )
+          : undefined;
+        const arrayNode = arrayConnection
+          ? graph.nodes.find((item) => item.id === arrayConnection.fromNode)
+          : undefined;
+        const arrayOutput = arrayNode && arrayConnection
+          ? arrayNode.pins.find((pin) => pin.id === arrayConnection.fromPin)
+          : undefined;
+
+        if (
+          arrayNode?.kind === 'var_get' &&
+          arrayOutput &&
+          arrayOutput.type !== 'exec' &&
+          arrayOutput.type !== 'wildcard'
+        ) {
+          effectiveType = arrayOutput.type;
+        }
+      }
+
+      if (effectiveType !== 'wildcard') {
+        resolved.set(targetPin.id, effectiveType);
       }
     }
     return resolved;

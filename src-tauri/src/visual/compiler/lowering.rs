@@ -483,16 +483,22 @@ fn lower_graph(
                             connection.to_node == node.id && connection.to_pin == pin.id
                         })
                         .and_then(|connection| {
-                            node_index
-                                .get(connection.from_node.as_str())
-                                .and_then(|source_node| {
-                                    source_node
-                                        .pins
-                                        .iter()
-                                        .find(|source_pin| source_pin.id == connection.from_pin)
-                                })
+                            let source_node = node_index.get(connection.from_node.as_str()).copied()?;
+                            let source_pin = source_node
+                                .pins
+                                .iter()
+                                .find(|source_pin| source_pin.id == connection.from_pin)?;
+
+                            // Wildcard Output Array For Each не является String:
+                            // берём тип элемента из Array Variable, подключённой к самой ноде.
+                            if source_pin.pin_type == PinType::Wildcard
+                                && source_node.kind.starts_with("array_")
+                            {
+                                array_element_type
+                            } else {
+                                Some(IrType::from(source_pin.pin_type))
+                            }
                         })
-                        .map(|source_pin| IrType::from(source_pin.pin_type))
                         .or(array_element_type)
                         .unwrap_or(IrType::String);
 
