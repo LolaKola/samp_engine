@@ -2434,7 +2434,7 @@ mod tests {
     use super::{validate_ir_graph, validate_visual_ir};
 
     use crate::visual::compiler::ir::{
-        IrExpressionKind, IrExpressionOperand, IrOpcode, IrTerminator, IrType, IrVariableScope,
+        IrExpressionKind, IrExpressionOperand, IrOpcode, IrPin, IrPinDirection, IrTerminator, IrType, IrVariableScope,
     };
 
     use crate::visual::compiler::lowering::lower_visual_project_json;

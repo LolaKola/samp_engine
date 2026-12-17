@@ -2128,27 +2128,35 @@ mod tests {
             name: "Value".to_string(),
             data_type: IrType::Integer,
             direction: IrPinDirection::Output,
-        });
+        
+            container_kind: None,
+            structure_id: None,});
         let mut entry = operation("function:constant", "entry", IrOpcode::Entry);
         entry.pins.push(IrPin {
             id: "then".to_string(),
             name: "Then".to_string(),
             data_type: IrType::Execution,
             direction: IrPinDirection::Output,
-        });
+        
+            container_kind: None,
+            structure_id: None,});
         let mut ret = operation("function:constant", "return", IrOpcode::Return);
         ret.pins.push(IrPin {
             id: "in".to_string(),
             name: "In".to_string(),
             data_type: IrType::Execution,
             direction: IrPinDirection::Input,
-        });
+        
+            container_kind: None,
+            structure_id: None,});
         ret.pins.push(IrPin {
             id: "return_value".to_string(),
             name: "Value".to_string(),
             data_type: IrType::Integer,
             direction: IrPinDirection::Input,
-        });
+        
+            container_kind: None,
+            structure_id: None,});
         ret.data_inputs.push(IrDataInput {
             target_pin_id: "return_value".to_string(),
             data_type: IrType::Integer,
@@ -2201,13 +2209,17 @@ mod tests {
             name: "Value".to_string(),
             data_type: IrType::Integer,
             direction: IrPinDirection::Input,
-        });
+        
+            container_kind: None,
+            structure_id: None,});
         identity.outputs.push(IrPin {
             id: "return_value".to_string(),
             name: "Result".to_string(),
             data_type: IrType::Integer,
             direction: IrPinDirection::Output,
-        });
+        
+            container_kind: None,
+            structure_id: None,});
 
         let mut entry = operation("function:identity", "entry", IrOpcode::Entry);
         entry.pins.push(IrPin {
@@ -2215,26 +2227,34 @@ mod tests {
             name: "Then".to_string(),
             data_type: IrType::Execution,
             direction: IrPinDirection::Output,
-        });
+        
+            container_kind: None,
+            structure_id: None,});
         entry.pins.push(IrPin {
             id: "entry_value".to_string(),
             name: "Value".to_string(),
             data_type: IrType::Integer,
             direction: IrPinDirection::Output,
-        });
+        
+            container_kind: None,
+            structure_id: None,});
         let mut ret = operation("function:identity", "return", IrOpcode::Return);
         ret.pins.push(IrPin {
             id: "in".to_string(),
             name: "In".to_string(),
             data_type: IrType::Execution,
             direction: IrPinDirection::Input,
-        });
+        
+            container_kind: None,
+            structure_id: None,});
         ret.pins.push(IrPin {
             id: "return_value".to_string(),
             name: "Result".to_string(),
             data_type: IrType::Integer,
             direction: IrPinDirection::Input,
-        });
+        
+            container_kind: None,
+            structure_id: None,});
         ret.data_inputs.push(IrDataInput {
             target_pin_id: "return_value".to_string(),
             data_type: IrType::Integer,
@@ -2309,7 +2329,9 @@ mod tests {
             name: "Value".to_string(),
             data_type: IrType::Integer,
             direction: super::super::ir::IrPinDirection::Output,
-        });
+        
+            container_kind: None,
+            structure_id: None,});
         let ir = project(
             vec![pure_function],
             vec![graph(
@@ -2346,12 +2368,16 @@ mod tests {
         callee.outputs.push(IrPin {
             id: "result".into(), name: "Result".into(), data_type: IrType::Integer,
             direction: IrPinDirection::Output,
-        });
+        
+            container_kind: None,
+            structure_id: None,});
         let mut call_operation = call("eventGraph", "constant_call", "constant");
         call_operation.pins.push(IrPin {
             id: "result".into(), name: "Result".into(), data_type: IrType::Integer,
             direction: IrPinDirection::Output,
-        });
+        
+            container_kind: None,
+            structure_id: None,});
         let mut event = graph("eventGraph", IrGraphKind::Event, vec![call_operation]);
         let id = IrValueId { graph_id: "eventGraph".into(), node_id: "constant_call".into(), pin_id: "result".into() };
         event.expressions.expressions.push(IrExpression {
@@ -2389,15 +2415,23 @@ mod tests {
         callee.inputs.push(IrPin {
             id: "value".into(), name: "Value".into(), data_type: IrType::Integer,
             direction: IrPinDirection::Input,
-        });
+        
+            container_kind: None,
+            structure_id: None,});
         callee.outputs.push(IrPin {
             id: "result".into(), name: "Result".into(), data_type: IrType::Integer,
             direction: IrPinDirection::Output,
-        });
+        
+            container_kind: None,
+            structure_id: None,});
         let mut call_operation = call("eventGraph", "identity_call", "identity");
         call_operation.pins = vec![
-            IrPin { id: "argument".into(), name: "Value".into(), data_type: IrType::Integer, direction: IrPinDirection::Input },
-            IrPin { id: "result".into(), name: "Result".into(), data_type: IrType::Integer, direction: IrPinDirection::Output },
+            IrPin { id: "argument".into(), name: "Value".into(), data_type: IrType::Integer, direction: IrPinDirection::Input 
+                container_kind: None,
+                structure_id: None,},
+            IrPin { id: "result".into(), name: "Result".into(), data_type: IrType::Integer, direction: IrPinDirection::Output 
+                container_kind: None,
+                structure_id: None,},
         ];
         call_operation.data_inputs.push(IrDataInput {
             target_pin_id: "argument".into(), data_type: IrType::Integer,
@@ -2446,20 +2480,26 @@ mod tests {
                 name: "left".to_string(),
                 data_type: IrType::Integer,
                 direction: IrPinDirection::Input,
-            },
+            
+                container_kind: None,
+                structure_id: None,},
             IrPin {
                 id: "input_right".to_string(),
                 name: "right".to_string(),
                 data_type: IrType::Integer,
                 direction: IrPinDirection::Input,
-            },
+            
+                container_kind: None,
+                structure_id: None,},
         ];
         sum.outputs.push(IrPin {
             id: "output_result".to_string(),
             name: "result".to_string(),
             data_type: IrType::Integer,
             direction: IrPinDirection::Output,
-        });
+        
+            container_kind: None,
+            structure_id: None,});
 
         let graph_id = "function:sum";
         let mut entry = operation(graph_id, "sum_entry", IrOpcode::Entry);
@@ -2469,19 +2509,25 @@ mod tests {
                 name: "Then".to_string(),
                 data_type: IrType::Execution,
                 direction: IrPinDirection::Output,
-            },
+            
+                container_kind: None,
+                structure_id: None,},
             IrPin {
                 id: "entry_left".to_string(),
                 name: "left".to_string(),
                 data_type: IrType::Integer,
                 direction: IrPinDirection::Output,
-            },
+            
+                container_kind: None,
+                structure_id: None,},
             IrPin {
                 id: "entry_right".to_string(),
                 name: "right".to_string(),
                 data_type: IrType::Integer,
                 direction: IrPinDirection::Output,
-            },
+            
+                container_kind: None,
+                structure_id: None,},
         ];
 
         let mut add = operation(
@@ -2495,19 +2541,25 @@ mod tests {
                 name: "A".to_string(),
                 data_type: IrType::Integer,
                 direction: IrPinDirection::Input,
-            },
+            
+                container_kind: None,
+                structure_id: None,},
             IrPin {
                 id: "add_b".to_string(),
                 name: "B".to_string(),
                 data_type: IrType::Integer,
                 direction: IrPinDirection::Input,
-            },
+            
+                container_kind: None,
+                structure_id: None,},
             IrPin {
                 id: "add_result".to_string(),
                 name: "Result".to_string(),
                 data_type: IrType::Integer,
                 direction: IrPinDirection::Output,
-            },
+            
+                container_kind: None,
+                structure_id: None,},
         ];
         add.data_inputs = vec![
             IrDataInput {
@@ -2534,13 +2586,17 @@ mod tests {
             name: "In".to_string(),
             data_type: IrType::Execution,
             direction: IrPinDirection::Input,
-        });
+        
+            container_kind: None,
+            structure_id: None,});
         ret.pins.push(IrPin {
             id: "return_result".to_string(),
             name: "result".to_string(),
             data_type: IrType::Integer,
             direction: IrPinDirection::Input,
-        });
+        
+            container_kind: None,
+            structure_id: None,});
         ret.data_inputs.push(IrDataInput {
             target_pin_id: "return_result".to_string(),
             data_type: IrType::Integer,
@@ -2657,19 +2713,25 @@ mod tests {
                 name: "left".to_string(),
                 data_type: IrType::Integer,
                 direction: IrPinDirection::Input,
-            },
+            
+                container_kind: None,
+                structure_id: None,},
             IrPin {
                 id: "call_right".to_string(),
                 name: "right".to_string(),
                 data_type: IrType::Integer,
                 direction: IrPinDirection::Input,
-            },
+            
+                container_kind: None,
+                structure_id: None,},
             IrPin {
                 id: "call_result".to_string(),
                 name: "result".to_string(),
                 data_type: IrType::Integer,
                 direction: IrPinDirection::Output,
-            },
+            
+                container_kind: None,
+                structure_id: None,},
         ];
         call_operation.data_inputs = vec![
             IrDataInput {
@@ -2752,7 +2814,9 @@ mod tests {
             name: "Then".into(),
             data_type: IrType::Execution,
             direction: IrPinDirection::Output,
-        });
+        
+            container_kind: None,
+            structure_id: None,});
         graph.operations[entry_index] = entry.clone();
 
         let mut first_return = graph.operations[return_index].clone();
@@ -2761,7 +2825,9 @@ mod tests {
             name: "In".into(),
             data_type: IrType::Execution,
             direction: IrPinDirection::Input,
-        });
+        
+            container_kind: None,
+            structure_id: None,});
         graph.operations[return_index] = first_return.clone();
 
         let mut alternate_return = first_return.clone();
@@ -2776,25 +2842,33 @@ mod tests {
                 name: "In".into(),
                 data_type: IrType::Execution,
                 direction: IrPinDirection::Input,
-            },
+            
+                container_kind: None,
+                structure_id: None,},
             IrPin {
                 id: "condition".into(),
                 name: "Condition".into(),
                 data_type: IrType::Boolean,
                 direction: IrPinDirection::Input,
-            },
+            
+                container_kind: None,
+                structure_id: None,},
             IrPin {
                 id: "true".into(),
                 name: "True".into(),
                 data_type: IrType::Execution,
                 direction: IrPinDirection::Output,
-            },
+            
+                container_kind: None,
+                structure_id: None,},
             IrPin {
                 id: "false".into(),
                 name: "False".into(),
                 data_type: IrType::Execution,
                 direction: IrPinDirection::Output,
-            },
+            
+                container_kind: None,
+                structure_id: None,},
         ];
         branch.data_inputs = vec![IrDataInput {
             target_pin_id: "condition".into(),
@@ -2908,19 +2982,25 @@ mod tests {
                 name: "In".into(),
                 data_type: IrType::Execution,
                 direction: IrPinDirection::Input,
-            },
+            
+                container_kind: None,
+                structure_id: None,},
             IrPin {
                 id: "then_0".into(),
                 name: "Then 0".into(),
                 data_type: IrType::Execution,
                 direction: IrPinDirection::Output,
-            },
+            
+                container_kind: None,
+                structure_id: None,},
             IrPin {
                 id: "then_1".into(),
                 name: "Then 1".into(),
                 data_type: IrType::Execution,
                 direction: IrPinDirection::Output,
-            },
+            
+                container_kind: None,
+                structure_id: None,},
         ];
         let sequence_id = sequence.source_node_id.clone();
 
@@ -3260,12 +3340,16 @@ mod tests {
         callee.outputs.push(IrPin {
             id: "result".into(), name: "Result".into(), data_type: IrType::Integer,
             direction: IrPinDirection::Output,
-        });
+        
+            container_kind: None,
+            structure_id: None,});
         let mut call_operation = call("eventGraph", "recursive_call", "recursive");
         call_operation.pins.push(IrPin {
             id: "result".into(), name: "Result".into(), data_type: IrType::Integer,
             direction: IrPinDirection::Output,
-        });
+        
+            container_kind: None,
+            structure_id: None,});
         let mut event = graph("eventGraph", IrGraphKind::Event, vec![call_operation]);
         event.expressions.expressions.push(IrExpression {
             id: IrValueId { graph_id: "eventGraph".into(), node_id: "recursive_call".into(), pin_id: "result".into() },
@@ -3298,12 +3382,16 @@ mod tests {
         callee.outputs.push(IrPin {
             id: "result".into(), name: "Result".into(), data_type: IrType::Integer,
             direction: IrPinDirection::Output,
-        });
+        
+            container_kind: None,
+            structure_id: None,});
         let mut call_operation = call("eventGraph", "budget_call", "constant");
         call_operation.pins.push(IrPin {
             id: "result".into(), name: "Result".into(), data_type: IrType::Integer,
             direction: IrPinDirection::Output,
-        });
+        
+            container_kind: None,
+            structure_id: None,});
         let mut event = graph("eventGraph", IrGraphKind::Event, vec![call_operation]);
         event.expressions.expressions.push(IrExpression {
             id: IrValueId { graph_id: "eventGraph".into(), node_id: "budget_call".into(), pin_id: "result".into() },

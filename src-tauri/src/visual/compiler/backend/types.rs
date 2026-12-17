@@ -672,7 +672,9 @@ mod tests {
                     name,
                     data_type: parse_fixture_type(type_name),
                     direction,
-                }
+                
+                    container_kind: None,
+                    structure_id: None,}
             })
             .collect()
     }
@@ -1096,7 +1098,9 @@ mod tests {
                 name: "base".to_string(),
                 data_type: IrType::Integer,
                 direction: IrPinDirection::Input,
-            }],
+            
+                container_kind: None,
+                structure_id: None,}],
 
             outputs: vec![
                 IrPin {
@@ -1104,13 +1108,17 @@ mod tests {
                     name: "result".to_string(),
                     data_type: IrType::Integer,
                     direction: IrPinDirection::Output,
-                },
+                
+                    container_kind: None,
+                    structure_id: None,},
                 IrPin {
                     id: "output_bonus".to_string(),
                     name: "bonus".to_string(),
                     data_type: IrType::Integer,
                     direction: IrPinDirection::Output,
-                },
+                
+                    container_kind: None,
+                    structure_id: None,},
             ],
 
             local_variables: Vec::new(),
@@ -1137,7 +1145,9 @@ mod tests {
                 name: "result".to_string(),
                 data_type: IrType::String,
                 direction: IrPinDirection::Output,
-            }],
+            
+                container_kind: None,
+                structure_id: None,}],
 
             local_variables: Vec::new(),
         };

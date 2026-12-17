@@ -561,7 +561,9 @@ mod tests {
             name: "unexpected".to_string(),
             data_type: IrType::Integer,
             direction: IrPinDirection::Output,
-        });
+        
+            container_kind: None,
+            structure_id: None,});
 
         let mut writer = PawnWriter::new();
 
