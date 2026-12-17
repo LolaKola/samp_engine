@@ -2168,7 +2168,7 @@ mod tests {
                 id: entry_id,
                 operation_id: function_graph.operations[0].id.clone(),
                 terminator: IrTerminator::Jump {
-                    target: IrBlockTarget { block_id: return_id.clone(), source_pin_id: "then".to_string()  target_pin_id: "in".to_string(),},
+                    target: IrBlockTarget { block_id: return_id.clone(), source_pin_id: "then".to_string(), target_pin_id: "in".to_string(),},
                 },
             },
             IrBasicBlock {
