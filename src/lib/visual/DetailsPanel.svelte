@@ -15,7 +15,11 @@
     addBlueprintStructField,
     removeBlueprintStructField,
     updateBlueprintStruct,
-    updateBlueprintStructField
+    updateBlueprintStructField,
+    createBlueprintStructGetNode,
+    createBlueprintStructSetNode,
+    createBlueprintStructMakeNode,
+    createBlueprintStructBreakNode
   } from '$lib/features/visual/commands/structures';
   import Plus from '@lucide/svelte/icons/plus';
   import Trash2 from '@lucide/svelte/icons/trash-2';
@@ -372,7 +376,21 @@
             {/each}
             <button class="array-add" type="button" onclick={() => addBlueprintStructField(selectedStruct.id)}><Plus size={12} /> Добавить поле</button>
           </div>
-          <div class="hint">Pawn ABI: enum-indexed cell array. Vector / Rotator занимают 3 cells, Transform — 9, String — фиксированный буфер. Поля и storage уже компилируются; отдельные Struct Get/Set и Make/Break nodes — следующий этап.</div>
+          <div class="struct-operations">
+            <div class="array-defaults-heading"><span>Операции Blueprint</span><span>Pawn ABI</span></div>
+            {#each selectedStruct.fields as field (field.id)}
+              <div class="struct-operation-row">
+                <span>{field.name}</span>
+                <button type="button" class="array-add" onclick={() => createBlueprintStructGetNode(selectedVar.id, selectedStruct.id, field.id)}>Get</button>
+                <button type="button" class="array-add" onclick={() => createBlueprintStructSetNode(selectedVar.id, selectedStruct.id, field.id)}>Set</button>
+              </div>
+            {/each}
+            <div class="struct-operation-row">
+              <button type="button" class="array-add" onclick={() => createBlueprintStructMakeNode(selectedVar.id, selectedStruct.id)}><Plus size={12} /> Make Struct</button>
+              <button type="button" class="array-add" onclick={() => createBlueprintStructBreakNode(selectedVar.id, selectedStruct.id)}><Plus size={12} /> Break Struct</button>
+            </div>
+          </div>
+          <div class="hint">Make Struct записывает значения всех полей в выбранный экземпляр через Exec. Break Struct выдаёт типизированные Data Outputs. Get/Set работают с отдельными полями.</div>
         {:else}
           <div class="hint">Для Structure Variable не выбрана структура.</div>
           <button class="array-add" type="button" onclick={() => updateVariable(selectedVar.id, { structureId: addBlueprintStruct(`${selectedVar.name}Data`) })}><Plus size={12} /> Создать структуру</button>
@@ -777,6 +795,9 @@
   }
   .icon:hover { color: var(--danger); background: var(--bg-hover); }
   .struct-fields { display: flex; flex-direction: column; gap: 7px; padding: 8px; margin: 7px 0 10px; border: 1px solid var(--border-soft); border-radius: 7px; background: var(--bg-secondary); }
+  .struct-operations { display: flex; flex-direction: column; gap: 6px; padding: 8px; margin: 7px 0 10px; border: 1px solid var(--border-soft); border-radius: 7px; background: var(--bg-secondary); }
+  .struct-operation-row { display: flex; align-items: center; gap: 6px; justify-content: space-between; }
+  .struct-operation-row > span { flex: 1; min-width: 0; color: var(--text-dim); font-size: 10px; overflow: hidden; text-overflow: ellipsis; }
   .struct-field-row { display: flex; align-items: center; gap: 5px; }
   .struct-field-row input { flex: 1; min-width: 0; padding: 5px 6px; font-size: 11px; }
   .struct-field-row select { width: 112px; min-width: 0; padding: 5px; font-size: 10px; }

@@ -50,6 +50,7 @@ export interface GraphNode {
   varId?: string;
   functionId?: string;
 
+  /** Значения пинов и стабильные Struct Field ID (__structFieldId:<pinId>). */
   pinValues?: Record<string, string>;
 }
 

@@ -616,14 +616,6 @@ export const NODE_LIBRARY: NodeTemplate[] = [
     ]
   },
   {
-    kind: 'struct_get', title: 'Struct Get', category: 'Samp Engine', subcategory: 'Struct', color: '#8b77c7',
-    pins: () => [makeDataPin('output', 'wildcard', 'Field')]
-  },
-  {
-    kind: 'struct_set', title: 'Struct Set', category: 'Samp Engine', subcategory: 'Struct', color: '#8b77c7',
-    pins: () => [makeExecPin('input', 'In'), makeDataPin('input', 'wildcard', 'Value'), makeExecPin('output', 'Then')]
-  },
-  {
     kind: 'make_vector',
     title: 'Make Vector',
     category: 'Samp Engine',

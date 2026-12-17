@@ -1004,6 +1004,22 @@ impl PawnExpressionEmitter {
         Ok(PawnExpression { value, data_type: output_type, prelude: Vec::new() })
     }
 
+    /// Разбирает Structure Variable на типизированные Data Outputs.
+    fn resolve_struct_break(&self, operation: &IrOperation, value_id: &IrValueId, output_type: IrType) -> Result<PawnExpression, Diagnostic> {
+        let variable_id = operation.variable_id.as_deref().ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_VARIABLE_MISSING", "Break Struct не содержит Variable ID"))?;
+        let variable = self.variables.get(variable_id).ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_VARIABLE_NOT_FOUND", format!("Structure Variable {} не найдена", variable_id)))?;
+        if variable.array_capacity.is_some() { return Err(self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_ARRAY_UNSUPPORTED", "Break Struct пока поддерживает одиночные Structure Variables")); }
+        let structure_id = variable.structure_id.as_deref().ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_TYPE_REQUIRED", "Переменная не является Structure Variable"))?;
+        let structure = self.structures.get(structure_id).ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_NOT_FOUND", format!("Структура {} не найдена", structure_id)))?;
+        let output_pin = operation.pins.iter().find(|pin| pin.id == value_id.pin_id && pin.direction == IrPinDirection::Output).ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_BREAK_PIN_MISSING", "Break Struct output pin не найден"))?;
+        let key = format!("__structFieldId:{}", output_pin.id);
+        let field_id = operation.pin_values.get(&key).map(String::as_str).filter(|id| !id.trim().is_empty()).ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_FIELD_MISSING", format!("Break Struct output {} не связан с Field ID", output_pin.name)))?;
+        let field = structure.fields.iter().find(|field| field.id == field_id).ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_UNKNOWN_STRUCT_FIELD", format!("Поле {} не найдено", field_id)))?;
+        if field.data_type != output_type || output_pin.data_type != output_type { return Err(self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_FIELD_TYPE_MISMATCH", format!("Тип выхода {} не совпадает с типом поля", output_pin.name))); }
+        let value = super::structs::emit_struct_member_access(structure, &variable.name, field_id, None).map_err(|diagnostic| diagnostic.with_graph_context(self.graph_id.clone(), Some(operation.source_node_id.clone())))?;
+        Ok(PawnExpression { value, data_type: output_type, prelude: Vec::new() })
+    }
+
     fn resolve_operation(
         &mut self,
         operation: &IrOperation,
@@ -1013,6 +1029,7 @@ impl PawnExpressionEmitter {
     ) -> Result<PawnExpression, Diagnostic> {
         match opcode {
             IrOpcode::Custom { kind } if kind == "struct_get" => self.resolve_struct_get(operation, output_type),
+            IrOpcode::Custom { kind } if kind == "struct_break" => self.resolve_struct_break(operation, value_id, output_type),
 
             IrOpcode::ArrayLength
             | IrOpcode::ArrayIsValidIndex

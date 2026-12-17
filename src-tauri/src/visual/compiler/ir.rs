@@ -187,10 +187,10 @@ pub enum IrOpcode {
 
     Delay,
 
-    /// Узел пока не имеет реализации в Pawn Backend.
+    /// Расширяемая операция Visual Graph.
     ///
-    /// Мы сохраняем его тип и не теряем информацию.
-    /// Backend сможет выдать точную диагностику.
+    /// Поддерживаемые domain-specific kinds обрабатываются соответствующими
+    /// lowering/backend dispatchers; неизвестные kinds получают диагностику.
     Custom {
         kind: String,
     },

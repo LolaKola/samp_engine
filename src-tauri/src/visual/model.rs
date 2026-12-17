@@ -64,6 +64,7 @@ pub struct VisualNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub function_id: Option<String>,
 
+    /// Значения пинов и стабильные ссылки Struct Field: __structFieldId:<pinId>.
     #[serde(default)]
     pub pin_values: BTreeMap<String, String>,
 }
@@ -172,7 +173,7 @@ pub struct VisualStructField {
 /// Типизированная структура проекта Blueprint.
 ///
 /// Хранит декларацию полей, используемую Typed IR и enum-indexed Pawn storage.
-/// Операции доступа к отдельным полям и Make/Break nodes подключаются отдельно.
+/// Struct Get/Set, Make и Break ссылаются на поля через стабильные Field ID.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VisualStruct {

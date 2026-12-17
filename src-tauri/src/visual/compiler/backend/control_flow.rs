@@ -396,6 +396,7 @@ impl PawnControlFlowEmitter {
             }
 
             IrOpcode::SetVariable => self.emit_set_variable(operation, writer, indent),
+            IrOpcode::Custom { kind } if kind == "struct_make" => self.emit_struct_make(operation, writer, indent),
             IrOpcode::Custom { kind } if kind == "struct_set" => self.emit_struct_set(operation, writer, indent),
 
             IrOpcode::ArrayAdd
@@ -683,6 +684,28 @@ impl PawnControlFlowEmitter {
         let value = self.write_expression_value(writer, operation, &expression, indent)?;
         let destination = super::structs::emit_struct_member_access(&structure, &variable.name, field_id, None).map_err(|diagnostic| diagnostic.with_graph_context(self.graph.id.clone(), Some(operation.source_node_id.clone())))?;
         self.emit_assignment(operation, &destination, field.data_type, &value, writer, indent)
+    }
+
+    /// Записывает все поля Make Struct в выбранный Structure Variable.
+    /// Pawn хранит структуры как enum-indexed массивы, поэтому Make Struct
+    /// материализует значение в явно выбранном экземпляре через Exec-поток.
+    fn emit_struct_make(&mut self, operation: &IrOperation, writer: &mut PawnWriter, indent: &str) -> Result<(), Diagnostic> {
+        let variable_id = operation.variable_id.as_deref().ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_VARIABLE_MISSING", "Make Struct не содержит Variable ID"))?;
+        let variable = self.variables.get(variable_id).cloned().ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_VARIABLE_NOT_FOUND", format!("Structure Variable {} не найдена", variable_id)))?;
+        if variable.array_capacity.is_some() { return Err(self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_ARRAY_UNSUPPORTED", "Make Struct пока поддерживает одиночные Structure Variables")); }
+        let structure_id = variable.structure_id.as_deref().ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_TYPE_REQUIRED", "Переменная не является Structure Variable"))?;
+        let structure = self.structures.get(structure_id).cloned().ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_NOT_FOUND", format!("Структура {} не найдена", structure_id)))?;
+        for pin in operation.pins.iter().filter(|pin| pin.direction == IrPinDirection::Input && pin.data_type != IrType::Execution) {
+            let key = format!("__structFieldId:{}", pin.id);
+            let field_id = operation.pin_values.get(&key).map(String::as_str).filter(|id| !id.trim().is_empty()).ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_FIELD_MISSING", format!("Make Struct input {} не связан с Field ID", pin.name)))?;
+            let field = structure.fields.iter().find(|field| field.id == field_id).cloned().ok_or_else(|| self.operation_diagnostic(operation, "VISUAL_BACKEND_UNKNOWN_STRUCT_FIELD", format!("Поле {} не найдено", field_id)))?;
+            if pin.data_type != field.data_type { return Err(self.operation_diagnostic(operation, "VISUAL_BACKEND_STRUCT_FIELD_TYPE_MISMATCH", format!("Тип входа {} не совпадает с типом поля", pin.name))); }
+            let expression = self.resolve_input_pin(operation, &pin.id)?;
+            let value = self.write_expression_value(writer, operation, &expression, indent)?;
+            let destination = super::structs::emit_struct_member_access(&structure, &variable.name, field_id, None).map_err(|diagnostic| diagnostic.with_graph_context(self.graph.id.clone(), Some(operation.source_node_id.clone())))?;
+            self.emit_assignment(operation, &destination, field.data_type, &value, writer, indent)?;
+        }
+        Ok(())
     }
 
     /// Копирует значение в Pawn variable или ref/out параметр.
