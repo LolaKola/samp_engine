@@ -29,6 +29,7 @@ pub use types::{
 pub use writer::{PawnGeneratedSource, PawnSourceMapping, PawnWriter};
 
 use super::ir::{IrOpcode, IrTerminator, IrType, VisualIr};
+use super::structs::emit_variable_declaration_with_structs;
 
 use super::source_map::SourceMap;
 
@@ -254,7 +255,7 @@ pub fn validate_backend_input(
     // ---------------------------------------------------------------------
 
     for variable in &ir.globals {
-        if let Err(diagnostic) = emit_variable_declaration(variable) {
+        if let Err(diagnostic) = emit_variable_declaration_with_structs(variable, &ir.structs) {
             diagnostics.push(diagnostic.with_graph_context("project", None));
         }
     }
@@ -271,7 +272,7 @@ pub fn validate_backend_input(
         }
 
         for variable in &function.local_variables {
-            if let Err(diagnostic) = emit_variable_declaration(variable) {
+            if let Err(diagnostic) = emit_variable_declaration_with_structs(variable, &ir.structs) {
                 diagnostics.push(diagnostic.with_graph_context(graph_id.clone(), None));
             }
         }

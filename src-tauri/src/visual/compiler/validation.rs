@@ -2071,33 +2071,151 @@ pub fn validate_visual_ir(ir: &VisualIr, source_map: &SourceMap) -> Result<(), S
                     let variable_id = operation.variable_id.as_deref().ok_or_else(|| format!("Struct operation {} не содержит Variable ID", operation.source_node_id))?;
                     let (variable, owner_function_id) = variables_by_id.get(variable_id).ok_or_else(|| format!("Struct operation {} ссылается на неизвестную переменную {}", operation.source_node_id, variable_id))?;
                     if owner_function_id.as_deref().is_some_and(|owner| Some(owner) != current_function_id) { return fail_project(format!("Struct operation {} обращается к локальной переменной другой функции", operation.source_node_id)); }
-                    if variable.array_capacity.is_some() { return fail_project(format!("Struct operation {} пока не поддерживает Array Struct", operation.source_node_id)); }
                     let structure_id = variable.structure_id.as_deref().ok_or_else(|| format!("Переменная {} не является Structure Variable", variable.name))?;
                     let structure = ir.structs.iter().find(|structure| structure.id == structure_id).ok_or_else(|| format!("Не найдена структура {}", structure_id))?;
-                    let mut seen_fields = HashSet::new();
-                    if kind == "struct_break" && operation.pins.iter().any(|pin| pin.data_type == IrType::Execution) {
-                        return fail_project(format!("Break Struct {} не должен содержать Exec Pins", operation.source_node_id));
-                    }
-                    if kind == "struct_get" || kind == "struct_set" {
-                        let field_id = operation.pin_values.get("__structFieldId").filter(|id| !id.trim().is_empty()).ok_or_else(|| format!("Struct operation {} не содержит Field ID", operation.source_node_id))?;
-                        let field = structure.fields.iter().find(|field| &field.id == field_id).ok_or_else(|| format!("Struct operation {} ссылается на неизвестное поле {}", operation.source_node_id, field_id))?;
-                        if kind == "struct_get" { validate_ir_operation_pin_contract(operation, &[(field.name.clone(), field.data_type, IrPinDirection::Output)])?; }
-                        else { let expected = vec![("In".to_string(), IrType::Execution, IrPinDirection::Input), ("Value".to_string(), field.data_type, IrPinDirection::Input), ("Then".to_string(), IrType::Execution, IrPinDirection::Output)]; validate_ir_operation_pin_contract(operation, &expected)?; }
-                    } else {
-                        for pin in operation.pins.iter().filter(|pin| pin.data_type != IrType::Execution) {
-                            let key = format!("__structFieldId:{}", pin.id);
-                            let field_id = operation.pin_values.get(&key).filter(|id| !id.trim().is_empty()).ok_or_else(|| format!("Struct operation {}: pin {} не содержит Field ID", operation.source_node_id, pin.name))?;
-                            let field = structure.fields.iter().find(|field| &field.id == field_id).ok_or_else(|| format!("Struct operation {} ссылается на неизвестное поле {}", operation.source_node_id, field_id))?;
-                            let expected_direction = if kind == "struct_break" { IrPinDirection::Output } else { IrPinDirection::Input };
-                            if pin.direction != expected_direction || pin.name != field.name || pin.data_type != field.data_type { return fail_project(format!("Struct operation {}: pin {} не соответствует полю {}", operation.source_node_id, pin.name, field.name)); }
-                            if !seen_fields.insert(field.id.clone()) { return fail_project(format!("Struct operation {} повторяет поле {}", operation.source_node_id, field.name)); }
+
+                    // Struct Array использует один и тот же индексный ABI во всех четырёх операциях.
+                    // Scalar Structure не должен принимать Index, а массив обязан его содержать.
+                    let index_pins = operation.pins.iter().filter(|pin| pin.name == "Index").collect::<Vec<_>>();
+                    match variable.array_capacity {
+                        Some(capacity) if (1..=4096).contains(&capacity) => {
+                            if index_pins.len() != 1
+                                || index_pins[0].direction != IrPinDirection::Input
+                                || index_pins[0].data_type != IrType::Integer
+                            {
+                                return fail_project(format!(
+                                    "Struct Array operation {} должен содержать ровно один Integer Input Index",
+                                    operation.source_node_id
+                                ));
+                            }
                         }
-                        if seen_fields.len() != structure.fields.len() { return fail_project(format!("Struct operation {} содержит не все поля структуры {}", operation.source_node_id, structure.name)); }
+                        Some(_) => return fail_project(format!("Struct Array {} имеет недопустимую Capacity", variable.name)),
+                        None if !index_pins.is_empty() => {
+                            return fail_project(format!(
+                                "Scalar Struct operation {} не должен содержать Index",
+                                operation.source_node_id
+                            ));
+                        }
+                        None => {}
+                    }
+
+                    let pins_without_index = operation.pins.iter()
+                        .filter(|pin| pin.name != "Index")
+                        .collect::<Vec<_>>();
+                    let mut seen_fields = HashSet::new();
+
+                    if kind == "struct_get" || kind == "struct_set" {
+                        let field_id = operation.pin_values.get("__structFieldId")
+                            .filter(|id| !id.trim().is_empty())
+                            .ok_or_else(|| format!("Struct operation {} не содержит Field ID", operation.source_node_id))?;
+                        let field = structure.fields.iter().find(|field| &field.id == field_id)
+                            .ok_or_else(|| format!("Struct operation {} ссылается на неизвестное поле {}", operation.source_node_id, field_id))?;
+
+                        if kind == "struct_get" {
+                            if pins_without_index.len() != 1
+                                || pins_without_index[0].name != field.name
+                                || pins_without_index[0].data_type != field.data_type
+                                || pins_without_index[0].direction != IrPinDirection::Output
+                            {
+                                return fail_project(format!(
+                                    "Struct Get {} должен иметь единственный Output pin поля {}",
+                                    operation.source_node_id, field.name
+                                ));
+                            }
+                        } else {
+                            let expected = [
+                                ("In", IrType::Execution, IrPinDirection::Input),
+                                ("Value", field.data_type, IrPinDirection::Input),
+                                ("Then", IrType::Execution, IrPinDirection::Output),
+                            ];
+                            if pins_without_index.len() != expected.len()
+                                || !pins_without_index.iter().zip(expected.iter()).all(|(pin, expected)| {
+                                    pin.name == expected.0
+                                        && pin.data_type == expected.1
+                                        && pin.direction == expected.2
+                                })
+                            {
+                                return fail_project(format!(
+                                    "Struct Set {} содержит неверный контракт Exec/Value pins",
+                                    operation.source_node_id
+                                ));
+                            }
+                        }
+                    } else {
+                        let expected_direction = if kind == "struct_break" {
+                            IrPinDirection::Output
+                        } else {
+                            IrPinDirection::Input
+                        };
+
+                        for pin in pins_without_index.iter().filter(|pin| pin.data_type != IrType::Execution) {
+                            let key = format!("__structFieldId:{}", pin.id);
+                            let field_id = operation.pin_values.get(&key)
+                                .filter(|id| !id.trim().is_empty())
+                                .ok_or_else(|| format!(
+                                    "Struct operation {}: pin {} не содержит Field ID",
+                                    operation.source_node_id, pin.name
+                                ))?;
+                            let field = structure.fields.iter().find(|field| &field.id == field_id)
+                                .ok_or_else(|| format!(
+                                    "Struct operation {} ссылается на неизвестное поле {}",
+                                    operation.source_node_id, field_id
+                                ))?;
+
+                            if pin.direction != expected_direction
+                                || pin.name != field.name
+                                || pin.data_type != field.data_type
+                            {
+                                return fail_project(format!(
+                                    "Struct operation {}: pin {} не соответствует полю {}",
+                                    operation.source_node_id, pin.name, field.name
+                                ));
+                            }
+                            if !seen_fields.insert(field.id.clone()) {
+                                return fail_project(format!(
+                                    "Struct operation {} повторяет поле {}",
+                                    operation.source_node_id, field.name
+                                ));
+                            }
+                        }
+
+                        if seen_fields.len() != structure.fields.len() {
+                            return fail_project(format!(
+                                "Struct operation {} содержит не все поля структуры {}",
+                                operation.source_node_id, structure.name
+                            ));
+                        }
+
                         if kind == "struct_make" {
-                            let mut expected = vec![("In".to_string(), IrType::Execution, IrPinDirection::Input)];
-                            expected.extend(structure.fields.iter().map(|field| (field.name.clone(), field.data_type, IrPinDirection::Input)));
-                            expected.push(("Then".to_string(), IrType::Execution, IrPinDirection::Output));
-                            validate_ir_operation_pin_contract(operation, &expected)?;
+                            let mut expected = vec![
+                                ("In".to_string(), IrType::Execution, IrPinDirection::Input),
+                            ];
+                            expected.extend(structure.fields.iter().map(|field| {
+                                (field.name.clone(), field.data_type, IrPinDirection::Input)
+                            }));
+                            expected.push((
+                                "Then".to_string(),
+                                IrType::Execution,
+                                IrPinDirection::Output,
+                            ));
+
+                            if pins_without_index.len() != expected.len()
+                                || !pins_without_index.iter().zip(expected.iter()).all(|(pin, expected)| {
+                                    pin.name == expected.0
+                                        && pin.data_type == expected.1
+                                        && pin.direction == expected.2
+                                })
+                            {
+                                return fail_project(format!(
+                                    "Make Struct {} содержит неверный контракт pins",
+                                    operation.source_node_id
+                                ));
+                            }
+                        } else if pins_without_index.iter().any(|pin| pin.data_type == IrType::Execution) {
+                            return fail_project(format!(
+                                "Break Struct {} не должен содержать Exec Pins",
+                                operation.source_node_id
+                            ));
                         }
                     }
                 }
