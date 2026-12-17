@@ -6599,4 +6599,83 @@ mod visual_graph_io_tests {
     }
 
 
+    fn structure_handle_graph(target_container: Option<&str>) -> serde_json::Value {
+        let mut target_pin = serde_json::json!({
+            "id": "structure_in",
+            "name": "Structure",
+            "type": "integer",
+            "direction": "input"
+        });
+        if let Some(container_kind) = target_container {
+            target_pin["containerKind"] = serde_json::Value::String(container_kind.to_string());
+        }
+
+        serde_json::json!({
+            "nodes": [
+                {
+                    "id": "structure_get",
+                    "kind": "var_get",
+                    "title": "Get",
+                    "x": 0.0,
+                    "y": 0.0,
+                    "pins": [{
+                        "id": "structure_out",
+                        "name": "Structure",
+                        "type": "integer",
+                        "direction": "output",
+                        "containerKind": "structure"
+                    }]
+                },
+                {
+                    "id": "structure_set",
+                    "kind": "var_set",
+                    "title": "Set",
+                    "x": 200.0,
+                    "y": 0.0,
+                    "pins": [target_pin]
+                }
+            ],
+            "connections": [{
+                "id": "structure_connection",
+                "fromNode": "structure_get",
+                "fromPin": "structure_out",
+                "toNode": "structure_set",
+                "toPin": "structure_in"
+            }]
+        })
+    }
+
+    #[test]
+    fn accepts_structure_handle_connection() {
+        let graph = structure_handle_graph(Some("structure"));
+        let mut total_nodes = 0;
+        let mut total_connections = 0;
+
+        validate_visual_graph_graph(
+            &graph,
+            "test.structure",
+            &mut total_nodes,
+            &mut total_connections,
+        )
+        .expect("Structure Handle должен соединяться с Structure Handle");
+    }
+
+    #[test]
+    fn rejects_structure_handle_connection_to_single_pin() {
+        let graph = structure_handle_graph(None);
+        let mut total_nodes = 0;
+        let mut total_connections = 0;
+
+        let error = validate_visual_graph_graph(
+            &graph,
+            "test.structure",
+            &mut total_nodes,
+            &mut total_connections,
+        )
+        .expect_err("Structure Handle нельзя подключать к Single pin");
+
+        assert!(error.contains("Несовместимые container handles"));
+    }
+
+
 }
