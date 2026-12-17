@@ -2781,7 +2781,7 @@ impl ComparisonOperation {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_format_pattern, FormatSegment, PawnExpressionEmitter};
+    use super::{format_placeholder_type_is_supported, parse_format_pattern, FormatSegment, PawnExpressionEmitter};
 
     use crate::visual::compiler::backend::PawnSourceGenerator;
 
