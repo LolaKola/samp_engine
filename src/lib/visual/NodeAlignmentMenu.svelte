@@ -1,13 +1,4 @@
 <script lang="ts">
-  import AlignStartVertical from '@lucide/svelte/icons/align-start-vertical';
-  import AlignCenterVertical from '@lucide/svelte/icons/align-center-vertical';
-  import AlignEndVertical from '@lucide/svelte/icons/align-end-vertical';
-  import AlignStartHorizontal from '@lucide/svelte/icons/align-start-horizontal';
-  import AlignCenterHorizontal from '@lucide/svelte/icons/align-center-horizontal';
-  import AlignEndHorizontal from '@lucide/svelte/icons/align-end-horizontal';
-  import Rows3 from '@lucide/svelte/icons/rows-3';
-  import Columns3 from '@lucide/svelte/icons/columns-3';
-
   export type NodeAlignmentAction =
     | 'left' | 'center-x' | 'right'
     | 'top' | 'center-y' | 'bottom'
@@ -29,21 +20,21 @@
 
   const groups: {
     title: string;
-    items: { id: NodeAlignmentAction; label: string; icon: typeof AlignStartVertical; minimum?: number }[];
+    items: { id: NodeAlignmentAction; label: string; glyph: string; minimum?: number }[];
   }[] = [
     { title: 'Выравнивание по горизонтали', items: [
-      { id: 'left', label: 'По левому краю', icon: AlignStartVertical },
-      { id: 'center-x', label: 'По центру', icon: AlignCenterVertical },
-      { id: 'right', label: 'По правому краю', icon: AlignEndVertical }
+      { id: 'left', label: 'По левому краю', glyph: '←' },
+      { id: 'center-x', label: 'По центру', glyph: '↔' },
+      { id: 'right', label: 'По правому краю', glyph: '→' }
     ] },
     { title: 'Выравнивание по вертикали', items: [
-      { id: 'top', label: 'По верхнему краю', icon: AlignStartHorizontal },
-      { id: 'center-y', label: 'По середине', icon: AlignCenterHorizontal },
-      { id: 'bottom', label: 'По нижнему краю', icon: AlignEndHorizontal }
+      { id: 'top', label: 'По верхнему краю', glyph: '↑' },
+      { id: 'center-y', label: 'По середине', glyph: '↕' },
+      { id: 'bottom', label: 'По нижнему краю', glyph: '↓' }
     ] },
     { title: 'Распределение', items: [
-      { id: 'distribute-horizontal', label: 'Равномерно по горизонтали', icon: Columns3, minimum: 3 },
-      { id: 'distribute-vertical', label: 'Равномерно по вертикали', icon: Rows3, minimum: 3 }
+      { id: 'distribute-horizontal', label: 'Равномерно по горизонтали', glyph: '⇆', minimum: 3 },
+      { id: 'distribute-vertical', label: 'Равномерно по вертикали', glyph: '⇅', minimum: 3 }
     ] }
   ];
 
@@ -89,7 +80,7 @@
         disabled={nodeCount < (item.minimum ?? 2)}
         onclick={() => onAction(item.id)}
       >
-        <item.icon size={14} strokeWidth={1.8} />
+        <span class="menu-icon" aria-hidden="true">{item.glyph}</span>
         <span>{item.label}</span>
       </button>
     {/each}
@@ -151,7 +142,16 @@
     border-color: rgba(108, 151, 207, 0.25);
   }
   .alignment-menu button:disabled { opacity: 0.35; cursor: not-allowed; }
-  .alignment-menu button :global(svg) { color: #91b9e8; }
+  .menu-icon {
+    display: inline-grid;
+    place-items: center;
+    width: 16px;
+    flex: 0 0 16px;
+    color: #91b9e8;
+    font-size: 15px;
+    font-weight: 700;
+    line-height: 1;
+  }
   .menu-footer {
     padding: 8px 8px 3px;
     margin-top: 5px;
