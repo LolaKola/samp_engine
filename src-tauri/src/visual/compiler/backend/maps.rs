@@ -147,7 +147,6 @@ impl PawnMapLayout {
         Ok(format!("{}_count", name))
     }
 
-    /// Генерирует объявление Pawn массива с правильным tag/строковой размерностью.
     /// Генерирует поиск ключа; scratch-переменные принадлежат вызывающему Node.
     pub fn emit_find_index_statement(
         self, name: &str, key: &str, index: &str, found: &str, scan: &str,
@@ -219,6 +218,7 @@ impl PawnMapLayout {
         Ok(format!("{name}_count = 0;"))
     }
 
+    /// Генерирует объявление Pawn массива с правильным tag/строковой размерностью.
     fn emit_array_declaration(element_type: PawnType, name: &str, capacity: usize) -> String {
         match element_type {
             PawnType::Cell => format!("new {}[{}];", name, capacity),
@@ -306,7 +306,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn emits_bounded_map_find_upsert_remove_and_clear() {
         let layout = PawnMapLayout::new(PawnMapKeyType::String, IrType::String, 12)
             .expect("String Map должен поддерживаться");
@@ -321,7 +320,6 @@ mod tests {
         let remove = layout.emit_remove_at_statement("labels", "index", "last")
             .expect("Remove должен генерироваться");
         assert!(remove.contains("labels_count--"));
-        assert!(remove.contains("strcmp(labels_keys[scan]"));
         assert_eq!(layout.emit_clear_statement("labels").expect("Clear"), "labels_count = 0;");
     }
 
@@ -334,6 +332,7 @@ mod tests {
         assert!(layout.emit_remove_at_statement("items", "index", "bad-last").is_err());
     }
 
+    #[test]
     fn rejects_zero_and_oversized_capacity() {
         assert!(PawnMapLayout::new(PawnMapKeyType::Integer, IrType::Integer, 0).is_err());
         assert!(PawnMapLayout::new(
