@@ -955,17 +955,6 @@
     font-size: 11px;
     font-variant-numeric: tabular-nums;
   }
-  .array-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    padding: 8px;
-    margin: 6px 0 10px;
-    border: 1px solid var(--border-soft);
-    border-radius: 7px;
-    background: var(--bg-secondary);
-  }
-  .array-actions .subhead { width: 100%; margin: 0 0 3px; }
   .meta { font-size: 11.5px; color: var(--text-muted); margin-top: 4px; }
   .hint { font-size: 11px; color: var(--accent); margin-bottom: 6px; }
   .empty { font-size: 12px; color: var(--text-muted); padding: 8px 0; }

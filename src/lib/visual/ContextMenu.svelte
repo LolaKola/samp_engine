@@ -1608,8 +1608,7 @@
 
 
 
-  .array-target-empty,
-  .array-target-error {
+  .array-target-empty {
     padding: 7px 5px;
     color: #9b8ba9;
     font-size: 10px;

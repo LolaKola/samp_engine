@@ -606,6 +606,14 @@ export function syncVariableNodesInGraph(
       };
     }
 
+    // Array Set передаёт контейнер целиком, поэтому scalar literal
+    // предыдущего режима нужно удалить из pinValues.
+    if (isArray && node.kind === 'var_set' && pinValues?.[nextPin.id] !== undefined) {
+      const nextPinValues = { ...pinValues };
+      delete nextPinValues[nextPin.id];
+      pinValues = Object.keys(nextPinValues).length > 0 ? nextPinValues : undefined;
+    }
+
     return {
       ...node,
       subtitle: variable.name,

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { get } from 'svelte/store';
   import GraphNode from './GraphNode.svelte';
   import GraphToolbar from '$lib/features/visual/components/GraphToolbar.svelte';
   import GraphWireLayer from '$lib/features/visual/components/GraphWireLayer.svelte';
