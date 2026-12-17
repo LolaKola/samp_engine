@@ -32,6 +32,15 @@ pub enum VariableScope {
     Local,
 }
 
+/// Тип контейнерной ссылки, которую передаёт Data Pin.
+/// Single остаётся legacy-значением без containerKind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PinContainerKind {
+    Array,
+    Structure,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VisualPin {
     pub id: String,
@@ -41,6 +50,14 @@ pub struct VisualPin {
     pub pin_type: PinType,
 
     pub direction: PinDirection,
+
+    /// Контракт ссылки на контейнер; отсутствует у обычных scalar-пинов.
+    #[serde(default, rename = "containerKind", skip_serializing_if = "Option::is_none")]
+    pub container_kind: Option<PinContainerKind>,
+
+    /// Тип Blueprint Struct, передаваемый Structure Handle.
+    #[serde(default, rename = "structureId", skip_serializing_if = "Option::is_none")]
+    pub structure_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

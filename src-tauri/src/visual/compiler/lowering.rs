@@ -28,6 +28,8 @@ fn lower_pin(pin: &VisualPin) -> IrPin {
         name: pin.name.clone(),
         data_type: IrType::from(pin.pin_type),
         direction: IrPinDirection::from(pin.direction),
+        container_kind: pin.container_kind,
+        structure_id: pin.structure_id.clone(),
     }
 }
 
@@ -769,6 +771,8 @@ mod tests {
             name: name.to_string(),
             data_type,
             direction,
+            container_kind: None,
+            structure_id: None,
         }
     }
 
@@ -1170,6 +1174,25 @@ mod tests {
     }
 
     #[test]
+    fn lowers_typed_structure_handle_metadata_into_ir() {
+        // Structure identity должна пережить переход Visual Model -> Typed IR.
+        let pin = VisualPin {
+            id: "structure_ref".to_string(),
+            name: "Structure".to_string(),
+            pin_type: PinType::Wildcard,
+            direction: PinDirection::Input,
+            container_kind: Some(crate::visual::model::PinContainerKind::Structure),
+            structure_id: Some("player_stats".to_string()),
+        };
+
+        let lowered = lower_pin(&pin);
+
+        assert_eq!(lowered.container_kind, Some(crate::visual::model::PinContainerKind::Structure));
+        assert_eq!(lowered.structure_id.as_deref(), Some("player_stats"));
+        assert_eq!(lowered.id, "structure_ref");
+    }
+
+    #[test]
     fn lowers_missing_data_inputs_using_frontend_defaults() {
         let cases = [
             ("boolean", PinType::Boolean, "false"),
@@ -1189,6 +1212,8 @@ mod tests {
                 name: (*id).to_string(),
                 pin_type: *pin_type,
                 direction: PinDirection::Input,
+                container_kind: None,
+                structure_id: None,
             })
             .collect();
 

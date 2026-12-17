@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::visual::model::{PinDirection, PinType, VisualNode};
+use crate::visual::model::{PinContainerKind, PinDirection, PinType, VisualNode};
 
 /// Уникальная идентичность операции Visual IR.
 ///
@@ -326,6 +326,10 @@ pub struct IrPin {
     pub name: String,
     pub data_type: IrType,
     pub direction: IrPinDirection,
+    /// Тип контейнерной ссылки сохраняется после Lowering.
+    pub container_kind: Option<PinContainerKind>,
+    /// ID Blueprint Struct для Structure Handle.
+    pub structure_id: Option<String>,
 }
 
 /// Источник значения входного Data Pin.

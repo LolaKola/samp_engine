@@ -37,6 +37,8 @@ export interface Pin {
 
   /** Пин передаёт ссылку на контейнер, а не отдельное scalar-значение. */
   containerKind?: 'array' | 'structure';
+  /** ID объявления Blueprint Struct для типизированного Structure Handle. */
+  structureId?: string;
 }
 
 export interface GraphNode {
