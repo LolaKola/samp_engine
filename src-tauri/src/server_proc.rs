@@ -181,7 +181,13 @@ fn find_server_binary(root: &Path) -> Result<PathBuf, String> {
 
 fn server_log_path(root: &Path, create: bool) -> Result<Option<PathBuf>, String> {
     let root = canonical_project_root(root)?;
-    let logs_dir = root.join("logs");
+    let metadata_dir = root.join(".samp_engine");
+    let metadata = fs::symlink_metadata(&metadata_dir)
+        .map_err(|error| format!("Не удалось проверить .samp_engine: {error}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err("Каталог .samp_engine должен быть обычной папкой".into());
+    }
+    let logs_dir = metadata_dir.join("logs");
 
     let logs_metadata = match fs::symlink_metadata(&logs_dir) {
         Ok(metadata) => metadata,
@@ -189,11 +195,11 @@ fn server_log_path(root: &Path, create: bool) -> Result<Option<PathBuf>, String>
             match fs::create_dir(&logs_dir) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(format!("Не удалось создать logs: {error}")),
+                Err(error) => return Err(format!("Не удалось создать .samp_engine/logs: {error}")),
             }
 
             fs::symlink_metadata(&logs_dir)
-                .map_err(|e| format!("Не удалось проверить logs: {e}"))?
+                .map_err(|e| format!("Не удалось проверить .samp_engine/logs: {e}"))?
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(None);
@@ -202,11 +208,11 @@ fn server_log_path(root: &Path, create: bool) -> Result<Option<PathBuf>, String>
     };
 
     if logs_metadata.file_type().is_symlink() {
-        return Err("Папка logs не может быть символической ссылкой".into());
+        return Err("Папка .samp_engine/logs не может быть символической ссылкой".into());
     }
 
     if !logs_metadata.is_dir() {
-        return Err("logs не является папкой".into());
+        return Err(".samp_engine/logs не является папкой".into());
     }
 
     let canonical_logs = logs_dir

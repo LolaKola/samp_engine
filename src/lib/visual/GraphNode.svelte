@@ -1467,6 +1467,9 @@
   }
 
   .node-diagnostics {
+    user-select: text;
+    -webkit-user-select: text;
+    cursor: text;
     display: flex;
     flex-direction: column;
     gap: 4px;
@@ -1477,6 +1480,9 @@
   }
 
   .node-diagnostic {
+    user-select: text;
+    -webkit-user-select: text;
+    cursor: text;
     display: flex;
     align-items: flex-start;
     gap: 6px;
@@ -1498,6 +1504,9 @@
   }
 
   .node-diagnostic-message {
+    user-select: text;
+    -webkit-user-select: text;
+    cursor: text;
     min-width: 0;
     overflow-wrap: anywhere;
     white-space: normal;

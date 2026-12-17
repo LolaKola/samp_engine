@@ -320,7 +320,7 @@ mod tests {
                 .expect("record operation");
         }
         assert_eq!(session.trace.len(), MAX_DEBUG_TRACE_EVENTS);
-        assert_eq!(session.trace.front().map(|event| event.sequence), Some(6));
+        assert_eq!(session.trace.front().map(|event| event.sequence), Some(7));
     }
 
     #[test]

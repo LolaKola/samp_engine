@@ -460,10 +460,10 @@ pub fn create_project(
         "filterscripts",
         "includes",
         "scriptfiles",
-        "logs",
         "plugins",
         "pawno/include",
         ".samp_engine",
+        ".samp_engine/logs",
     ] {
         fs::create_dir_all(root.join(directory)).map_err(|error| {
             format!(
@@ -541,14 +541,14 @@ pub fn create_project(
     }
 
     fs::write(
-        root.join("logs/engine.log"),
+        root.join(".samp_engine/logs/engine.log"),
         format!("[{}] Project created\n", now_iso()),
     )
     .ok();
-    fs::write(root.join("logs/server.log"), "").ok();
-    fs::write(root.join("logs/compile.log"), "").ok();
+    fs::write(root.join(".samp_engine/logs/server.log"), "").ok();
+    fs::write(root.join(".samp_engine/logs/compile.log"), "").ok();
     // Отдельный постоянный журнал ошибок Blueprint и Pawn Compiler.
-    fs::write(root.join("logs/errors.log"), "").ok();
+    fs::write(root.join(".samp_engine/logs/errors.log"), "").ok();
     fs::write(
         root.join(".samp_engine/README.txt"),
         "Samp Engine project metadata.\nproject.json — settings\n",
@@ -1029,12 +1029,20 @@ pub fn append_log(root: &Path, file: &str, line: &str) -> Result<(), String> {
         return Err("Корень проекта не является папкой".into());
     }
 
-    let logs_dir = canonical_root.join("logs");
+    let metadata_dir = canonical_root.join(".samp_engine");
+
+    let metadata = fs::symlink_metadata(&metadata_dir)
+        .map_err(|error| format!("Не удалось проверить .samp_engine: {error}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err("Каталог .samp_engine должен быть обычной папкой проекта".into());
+    }
+
+    let logs_dir = metadata_dir.join("logs");
 
     match fs::symlink_metadata(&logs_dir) {
         Ok(metadata) => {
             if metadata.file_type().is_symlink() || !metadata.is_dir() {
-                return Err("Папка logs должна быть обычной папкой проекта".into());
+                return Err("Папка .samp_engine/logs должна быть обычной папкой проекта".into());
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -1047,7 +1055,7 @@ pub fn append_log(root: &Path, file: &str, line: &str) -> Result<(), String> {
     let logs_metadata = fs::symlink_metadata(&logs_dir).map_err(|e| e.to_string())?;
 
     if logs_metadata.file_type().is_symlink() || !logs_metadata.is_dir() {
-        return Err("Недопустимый путь к папке logs".into());
+        return Err("Недопустимый путь к .samp_engine/logs".into());
     }
 
     let path = logs_dir.join(file);
