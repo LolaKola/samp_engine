@@ -136,12 +136,31 @@ fn string_node_diagnostic(
     )
 }
 
+fn format_float_specifier(specifier: &str) -> Option<String> {
+    match specifier {
+        "" | "f" => Some("%f".to_string()),
+        "n0" => Some("%.0f".to_string()),
+        "n1" => Some("%.1f".to_string()),
+        "n2" => Some("%.2f".to_string()),
+        "n3" => Some("%.3f".to_string()),
+        "n4" => Some("%.4f".to_string()),
+        "n5" => Some("%.5f".to_string()),
+        "n6" => Some("%.6f".to_string()),
+        _ => None,
+    }
+}
+
+/// Проверяет, можно ли безопасно представить тип и спецификатор через Pawn format().
 fn format_placeholder_type_is_supported(data_type: IrType, specifier: &str) -> bool {
-    match (data_type, specifier) {
-        (IrType::Integer, "" | "n0" | "hh:mm") => true,
-        (IrType::Float, "" | "n0") => true,
-        (IrType::Boolean | IrType::String, "") => true,
-        _ => false,
+    match data_type {
+        IrType::Integer => matches!(specifier, "" | "d" | "i" | "n0" | "x" | "hex" | "b" | "bin" | "c" | "hh:mm"),
+        IrType::Float => format_float_specifier(specifier).is_some(),
+        IrType::Boolean => matches!(specifier, "" | "bool"),
+        IrType::String => matches!(specifier, "" | "s"),
+        IrType::Vector2 | IrType::Vector3 | IrType::Rotator | IrType::Transform => {
+            format_float_specifier(specifier).is_some()
+        }
+        IrType::Execution => false,
     }
 }
 
@@ -204,7 +223,14 @@ pub(super) fn validate_format_string_operation(
         }
         if !matches!(
             pin.data_type,
-            IrType::Integer | IrType::Float | IrType::Boolean | IrType::String
+            IrType::Integer
+                | IrType::Float
+                | IrType::Boolean
+                | IrType::String
+                | IrType::Vector2
+                | IrType::Vector3
+                | IrType::Rotator
+                | IrType::Transform
         ) {
             return Err(fail(format!(
                 "Тип {:?} пока не поддерживается Format String в Pawn",
@@ -973,6 +999,13 @@ impl PawnExpressionEmitter {
                 }
 
                 let item = self.resolve_named_input(operation, "Value")?;
+                if item.data_type != variable.data_type {
+                    return Err(self.operation_diagnostic(
+                        operation,
+                        "VISUAL_BACKEND_ARRAY_CONTAINS_VALUE_TYPE",
+                        "Тип Value должен совпадать с типом элемента массива",
+                    ));
+                }
                 let mut prelude = item.prelude;
                 let result = self.allocate_temp_name();
                 let index = self.allocate_temp_name();
@@ -1318,23 +1351,38 @@ impl PawnExpressionEmitter {
                             format_arguments.push(format!("(({} / 3600) % 24)", expression.value));
                             format_arguments.push(format!("(({} / 60) % 60)", expression.value));
                         }
-                        (IrType::Integer, "" | "n0") => {
+                        (IrType::Integer, "x" | "hex") => {
+                            format_template.push_str("%x");
+                            format_arguments.push(expression.value);
+                        }
+                        (IrType::Integer, "b" | "bin") => {
+                            format_template.push_str("%b");
+                            format_arguments.push(expression.value);
+                        }
+                        (IrType::Integer, "c") => {
+                            format_template.push_str("%c");
+                            format_arguments.push(expression.value);
+                        }
+                        (IrType::Integer, "" | "d" | "i" | "n0") => {
                             format_template.push_str("%d");
                             format_arguments.push(expression.value);
                         }
-                        (IrType::Float, "") => {
-                            format_template.push_str("%f");
+                        (IrType::Float, specifier) => {
+                            let pawn_specifier = format_float_specifier(specifier).ok_or_else(|| {
+                                self.operation_diagnostic(
+                                    operation,
+                                    "VISUAL_BACKEND_UNSUPPORTED_FORMAT_SPECIFIER",
+                                    format!("Float не поддерживает спецификатор '{}'", specifier),
+                                )
+                            })?;
+                            format_template.push_str(&pawn_specifier);
                             format_arguments.push(expression.value);
                         }
-                        (IrType::Float, "n0") => {
-                            format_template.push_str("%.0f");
-                            format_arguments.push(expression.value);
-                        }
-                        (IrType::String, "") => {
+                        (IrType::String, "" | "s") => {
                             format_template.push_str("%s");
                             format_arguments.push(expression.value);
                         }
-                        (IrType::Boolean, "") => {
+                        (IrType::Boolean, "" | "bool") => {
                             let boolean_buffer = if let Some(buffer) = boolean_cache.get(&cache_key) {
                                 buffer.clone()
                             } else {
@@ -1357,6 +1405,32 @@ impl PawnExpressionEmitter {
 
                             format_template.push_str("%s");
                             format_arguments.push(boolean_buffer);
+                        }
+                        (IrType::Vector2 | IrType::Vector3 | IrType::Rotator | IrType::Transform, specifier) => {
+                            // Составные значения в Pawn хранятся как Float-массивы.
+                            // Раскрываем компоненты в обычные аргументы format(), сохраняя порядок ABI.
+                            let component_count = match expression.data_type {
+                                IrType::Vector2 => 2,
+                                IrType::Vector3 | IrType::Rotator => 3,
+                                IrType::Transform => 9,
+                                _ => 0,
+                            };
+                            let pawn_specifier = format_float_specifier(specifier).ok_or_else(|| {
+                                self.operation_diagnostic(
+                                    operation,
+                                    "VISUAL_BACKEND_UNSUPPORTED_FORMAT_SPECIFIER",
+                                    format!("Составной тип не поддерживает спецификатор '{}'", specifier),
+                                )
+                            })?;
+                            format_template.push('(');
+                            for component in 0..component_count {
+                                if component > 0 {
+                                    format_template.push_str(", ");
+                                }
+                                format_template.push_str(&pawn_specifier);
+                                format_arguments.push(format!("{}[{}]", expression.value, component));
+                            }
+                            format_template.push(')');
                         }
                         _ => {
                             return Err(self.operation_diagnostic(
