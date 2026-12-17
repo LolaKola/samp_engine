@@ -4335,7 +4335,9 @@ mod visual_graph_io_tests {
         }]);
         assert!(validate_visual_graph_content(&value.to_string()).is_err());
         value["globals"][0]["structureId"] = serde_json::json!("struct_player");
-        value["globals"][0]["arrayCapacity"] = serde_json::json!(4);
+        // Массив структур теперь является допустимым ABI-контрактом.
+        // Проверяем отклонение только некорректной нулевой Capacity.
+        value["globals"][0]["arrayCapacity"] = serde_json::json!(0);
         assert!(validate_visual_graph_content(&value.to_string()).is_err());
     }
 
