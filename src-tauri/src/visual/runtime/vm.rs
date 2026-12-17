@@ -97,14 +97,15 @@ pub struct RuntimeExecutionResult {
 
 struct ExpressionEvaluator<'a> {
     graph: &'a IrGraph,
-    variables: &'a HashMap<String, RuntimeValue>,
+    // Runtime snapshot владеет переменными, чтобы VM могла безопасно обновлять их.
+    variables: HashMap<String, RuntimeValue>,
     values: HashMap<IrValueId, RuntimeValue>,
     active: Vec<IrValueId>,
 }
 
 impl<'a> ExpressionEvaluator<'a> {
-    fn new(graph: &'a IrGraph, variables: &'a HashMap<String, RuntimeValue>) -> Self {
-        Self { graph, variables, values: HashMap::new(), active: Vec::new() }
+    fn new(graph: &'a IrGraph, variables: &HashMap<String, RuntimeValue>) -> Self {
+        Self { graph, variables: variables.clone(), values: HashMap::new(), active: Vec::new() }
     }
 
     fn operand(&mut self, operand: &IrExpressionOperand, depth: usize) -> Result<RuntimeValue, String> {
@@ -267,7 +268,13 @@ pub fn execute_graph(
                 crate::visual::compiler::ir::IrDataInputSource::Literal { value } => IrExpressionOperand::Literal { data_type: input.data_type, value: value.clone() },
                 crate::visual::compiler::ir::IrDataInputSource::Unbound => IrExpressionOperand::Unbound { data_type: input.data_type },
             };
-            match evaluator.operand(&operand, 0) { Ok(value) => { variables.insert(variable_id.clone(), value); }, Err(error) => return failed_result(graph_id, error) }
+            match evaluator.operand(&operand, 0) {
+                Ok(value) => {
+                    variables.insert(variable_id.clone(), value.clone());
+                    evaluator.variables.insert(variable_id.clone(), value);
+                }
+                Err(error) => return failed_result(graph_id, error)
+            }
         }
 
         if matches!(&operation.opcode, IrOpcode::Print) {
