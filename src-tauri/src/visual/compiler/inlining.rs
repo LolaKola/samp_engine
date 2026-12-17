@@ -2348,14 +2348,14 @@ mod tests {
                 name: "Add".to_string(),
                 pure: true,
                 inputs: vec![
-                    IrPin { id: "a".to_string(), name: "a".to_string(), data_type: IrType::Integer, direction: IrPinDirection::Input 
+                    IrPin { id: "a".to_string(), name: "a".to_string(), data_type: IrType::Integer, direction: IrPinDirection::Input, 
                         container_kind: None,
                         structure_id: None,},
-                    IrPin { id: "b".to_string(), name: "b".to_string(), data_type: IrType::Integer, direction: IrPinDirection::Input 
+                    IrPin { id: "b".to_string(), name: "b".to_string(), data_type: IrType::Integer, direction: IrPinDirection::Input, 
                         container_kind: None,
                         structure_id: None,},
                 ],
-                outputs: vec![IrPin { id: "result".to_string(), name: "result".to_string(), data_type: IrType::Integer, direction: IrPinDirection::Output 
+                outputs: vec![IrPin { id: "result".to_string(), name: "result".to_string(), data_type: IrType::Integer, direction: IrPinDirection::Output, 
                     container_kind: None,
                     structure_id: None,}],
                 local_variables: Vec::new(),
@@ -2372,13 +2372,13 @@ mod tests {
                             title: "Entry".to_string(),
                             // Сначала Exec Then, затем параметры функции — как требует Visual IR contract.
                             pins: vec![
-                                IrPin { id: "then".to_string(), name: "Then".to_string(), data_type: IrType::Execution, direction: IrPinDirection::Output 
+                                IrPin { id: "then".to_string(), name: "Then".to_string(), data_type: IrType::Execution, direction: IrPinDirection::Output, 
                                     container_kind: None,
                                     structure_id: None,},
-                                IrPin { id: "a".to_string(), name: "a".to_string(), data_type: IrType::Integer, direction: IrPinDirection::Output 
+                                IrPin { id: "a".to_string(), name: "a".to_string(), data_type: IrType::Integer, direction: IrPinDirection::Output, 
                                     container_kind: None,
                                     structure_id: None,},
-                                IrPin { id: "b".to_string(), name: "b".to_string(), data_type: IrType::Integer, direction: IrPinDirection::Output 
+                                IrPin { id: "b".to_string(), name: "b".to_string(), data_type: IrType::Integer, direction: IrPinDirection::Output, 
                                     container_kind: None,
                                     structure_id: None,},
                             ],
@@ -2392,10 +2392,10 @@ mod tests {
                             title: "Return".to_string(),
                             // Exec In должен предшествовать выходным значениям функции.
                             pins: vec![
-                                IrPin { id: "in".to_string(), name: "In".to_string(), data_type: IrType::Execution, direction: IrPinDirection::Input 
+                                IrPin { id: "in".to_string(), name: "In".to_string(), data_type: IrType::Execution, direction: IrPinDirection::Input, 
                                     container_kind: None,
                                     structure_id: None,},
-                                IrPin { id: "result".to_string(), name: "result".to_string(), data_type: IrType::Integer, direction: IrPinDirection::Input 
+                                IrPin { id: "result".to_string(), name: "result".to_string(), data_type: IrType::Integer, direction: IrPinDirection::Input, 
                                     container_kind: None,
                                     structure_id: None,},
                             ],
@@ -2551,15 +2551,15 @@ mod tests {
             name: "Add".to_string(),
             pure: true,
             inputs: vec![
-                IrPin { id: "arg_a".into(), name: "a".into(), data_type: IrType::Integer, direction: IrPinDirection::Input 
+                IrPin { id: "arg_a".into(), name: "a".into(), data_type: IrType::Integer, direction: IrPinDirection::Input, 
                     container_kind: None,
                     structure_id: None,},
-                IrPin { id: "arg_b".into(), name: "b".into(), data_type: IrType::Integer, direction: IrPinDirection::Input 
+                IrPin { id: "arg_b".into(), name: "b".into(), data_type: IrType::Integer, direction: IrPinDirection::Input, 
                     container_kind: None,
                     structure_id: None,},
             ],
             outputs: vec![
-                IrPin { id: "result".into(), name: "result".into(), data_type: IrType::Integer, direction: IrPinDirection::Output 
+                IrPin { id: "result".into(), name: "result".into(), data_type: IrType::Integer, direction: IrPinDirection::Output, 
                     container_kind: None,
                     structure_id: None,},
             ],
@@ -2573,13 +2573,13 @@ mod tests {
             title: "Entry".into(),
             pins: vec![
                 // Exec-пин идёт первым, за ним — параметры сигнатуры.
-                IrPin { id: "then".into(), name: "Then".into(), data_type: IrType::Execution, direction: IrPinDirection::Output 
+                IrPin { id: "then".into(), name: "Then".into(), data_type: IrType::Execution, direction: IrPinDirection::Output, 
                     container_kind: None,
                     structure_id: None,},
-                IrPin { id: "entry_a".into(), name: "a".into(), data_type: IrType::Integer, direction: IrPinDirection::Output 
+                IrPin { id: "entry_a".into(), name: "a".into(), data_type: IrType::Integer, direction: IrPinDirection::Output, 
                     container_kind: None,
                     structure_id: None,},
-                IrPin { id: "entry_b".into(), name: "b".into(), data_type: IrType::Integer, direction: IrPinDirection::Output 
+                IrPin { id: "entry_b".into(), name: "b".into(), data_type: IrType::Integer, direction: IrPinDirection::Output, 
                     container_kind: None,
                     structure_id: None,},
             ],
@@ -2594,13 +2594,13 @@ mod tests {
             opcode: IrOpcode::Arithmetic(crate::visual::compiler::ir::ArithmeticOperation::Add),
             title: "Add".into(),
             pins: vec![
-                IrPin { id: "left".into(), name: "left".into(), data_type: IrType::Integer, direction: IrPinDirection::Input 
+                IrPin { id: "left".into(), name: "left".into(), data_type: IrType::Integer, direction: IrPinDirection::Input, 
                     container_kind: None,
                     structure_id: None,},
-                IrPin { id: "right".into(), name: "right".into(), data_type: IrType::Integer, direction: IrPinDirection::Input 
+                IrPin { id: "right".into(), name: "right".into(), data_type: IrType::Integer, direction: IrPinDirection::Input, 
                     container_kind: None,
                     structure_id: None,},
-                IrPin { id: "sum".into(), name: "sum".into(), data_type: IrType::Integer, direction: IrPinDirection::Output 
+                IrPin { id: "sum".into(), name: "sum".into(), data_type: IrType::Integer, direction: IrPinDirection::Output, 
                     container_kind: None,
                     structure_id: None,},
             ],
@@ -2625,10 +2625,10 @@ mod tests {
             title: "Return".into(),
             pins: vec![
                 // Exec-пин Return располагается перед возвращаемыми значениями.
-                IrPin { id: "in".into(), name: "In".into(), data_type: IrType::Execution, direction: IrPinDirection::Input 
+                IrPin { id: "in".into(), name: "In".into(), data_type: IrType::Execution, direction: IrPinDirection::Input, 
                     container_kind: None,
                     structure_id: None,},
-                IrPin { id: "return_result".into(), name: "result".into(), data_type: IrType::Integer, direction: IrPinDirection::Input 
+                IrPin { id: "return_result".into(), name: "result".into(), data_type: IrType::Integer, direction: IrPinDirection::Input, 
                     container_kind: None,
                     structure_id: None,},
             ],
@@ -2709,13 +2709,13 @@ mod tests {
             opcode: IrOpcode::FunctionCall { function_id: Some(function_id.clone()), symbol: "Add".into() },
             title: "Add".into(),
             pins: vec![
-                IrPin { id: "call_a".into(), name: "a".into(), data_type: IrType::Integer, direction: IrPinDirection::Input 
+                IrPin { id: "call_a".into(), name: "a".into(), data_type: IrType::Integer, direction: IrPinDirection::Input, 
                     container_kind: None,
                     structure_id: None,},
-                IrPin { id: "call_b".into(), name: "b".into(), data_type: IrType::Integer, direction: IrPinDirection::Input 
+                IrPin { id: "call_b".into(), name: "b".into(), data_type: IrType::Integer, direction: IrPinDirection::Input, 
                     container_kind: None,
                     structure_id: None,},
-                IrPin { id: "call_result".into(), name: "result".into(), data_type: IrType::Integer, direction: IrPinDirection::Output 
+                IrPin { id: "call_result".into(), name: "result".into(), data_type: IrType::Integer, direction: IrPinDirection::Output, 
                     container_kind: None,
                     structure_id: None,},
             ],
@@ -2916,19 +2916,19 @@ mod tests {
                 pins: vec![
                     // Порядок обязан соответствовать Function ABI: Exec In,
                     // параметры, Exec Then, затем возвращаемые значения.
-                    IrPin { id: "in".into(), name: "In".into(), data_type: IrType::Execution, direction: IrPinDirection::Input 
+                    IrPin { id: "in".into(), name: "In".into(), data_type: IrType::Execution, direction: IrPinDirection::Input, 
                         container_kind: None,
                         structure_id: None,},
-                    IrPin { id: "call_a".into(), name: "a".into(), data_type: IrType::Integer, direction: IrPinDirection::Input 
+                    IrPin { id: "call_a".into(), name: "a".into(), data_type: IrType::Integer, direction: IrPinDirection::Input, 
                         container_kind: None,
                         structure_id: None,},
-                    IrPin { id: "call_b".into(), name: "b".into(), data_type: IrType::Integer, direction: IrPinDirection::Input 
+                    IrPin { id: "call_b".into(), name: "b".into(), data_type: IrType::Integer, direction: IrPinDirection::Input, 
                         container_kind: None,
                         structure_id: None,},
-                    IrPin { id: "then".into(), name: "Then".into(), data_type: IrType::Execution, direction: IrPinDirection::Output 
+                    IrPin { id: "then".into(), name: "Then".into(), data_type: IrType::Execution, direction: IrPinDirection::Output, 
                         container_kind: None,
                         structure_id: None,},
-                    IrPin { id: "call_result".into(), name: "result".into(), data_type: IrType::Integer, direction: IrPinDirection::Output 
+                    IrPin { id: "call_result".into(), name: "result".into(), data_type: IrType::Integer, direction: IrPinDirection::Output, 
                         container_kind: None,
                         structure_id: None,},
                 ],
@@ -2981,13 +2981,13 @@ mod tests {
                 opcode: IrOpcode::Arithmetic(crate::visual::compiler::ir::ArithmeticOperation::Add),
                 title: "Consumer".into(),
                 pins: vec![
-                    IrPin { id: "a".into(), name: "A".into(), data_type: IrType::Integer, direction: IrPinDirection::Input 
+                    IrPin { id: "a".into(), name: "A".into(), data_type: IrType::Integer, direction: IrPinDirection::Input, 
                         container_kind: None,
                         structure_id: None,},
-                    IrPin { id: "b".into(), name: "B".into(), data_type: IrType::Integer, direction: IrPinDirection::Input 
+                    IrPin { id: "b".into(), name: "B".into(), data_type: IrType::Integer, direction: IrPinDirection::Input, 
                         container_kind: None,
                         structure_id: None,},
-                    IrPin { id: "result".into(), name: "Result".into(), data_type: IrType::Integer, direction: IrPinDirection::Output 
+                    IrPin { id: "result".into(), name: "Result".into(), data_type: IrType::Integer, direction: IrPinDirection::Output, 
                         container_kind: None,
                         structure_id: None,},
                 ],
@@ -3224,10 +3224,10 @@ mod tests {
 
         let caller = &mut ir.graphs[1];
         caller.operations[0].pins.extend([
-            IrPin { id: "in".into(), name: "In".into(), data_type: IrType::Execution, direction: IrPinDirection::Input 
+            IrPin { id: "in".into(), name: "In".into(), data_type: IrType::Execution, direction: IrPinDirection::Input, 
                 container_kind: None,
                 structure_id: None,},
-            IrPin { id: "then".into(), name: "Then".into(), data_type: IrType::Execution, direction: IrPinDirection::Output 
+            IrPin { id: "then".into(), name: "Then".into(), data_type: IrType::Execution, direction: IrPinDirection::Output, 
                 container_kind: None,
                 structure_id: None,},
         ]);
@@ -3236,7 +3236,7 @@ mod tests {
             id: OperationId { graph_id: "eventGraph".into(), node_id: "event".into(), ordinal: 0 },
             source_node_id: "event".into(), opcode: IrOpcode::Event { kind: "event_connect".into() },
             title: "Event".into(),
-            pins: vec![IrPin { id: "event_then".into(), name: "Then".into(), data_type: IrType::Execution, direction: IrPinDirection::Output 
+            pins: vec![IrPin { id: "event_then".into(), name: "Then".into(), data_type: IrType::Execution, direction: IrPinDirection::Output, 
                 container_kind: None,
                 structure_id: None,}],
             data_inputs: Vec::new(), pin_values: Default::default(), variable_id: None, function_id: None,
@@ -3244,7 +3244,7 @@ mod tests {
         let after = IrOperation {
             id: OperationId { graph_id: "eventGraph".into(), node_id: "after".into(), ordinal: 0 },
             source_node_id: "after".into(), opcode: IrOpcode::Return, title: "Return".into(),
-            pins: vec![IrPin { id: "in".into(), name: "In".into(), data_type: IrType::Execution, direction: IrPinDirection::Input 
+            pins: vec![IrPin { id: "in".into(), name: "In".into(), data_type: IrType::Execution, direction: IrPinDirection::Input, 
                 container_kind: None,
                 structure_id: None,}],
             data_inputs: Vec::new(), pin_values: Default::default(), variable_id: None, function_id: None,
@@ -3254,13 +3254,13 @@ mod tests {
             source_node_id: "consumer".into(),
             opcode: IrOpcode::Arithmetic(crate::visual::compiler::ir::ArithmeticOperation::Add), title: "Consumer".into(),
             pins: vec![
-                IrPin { id: "a".into(), name: "A".into(), data_type: IrType::Integer, direction: IrPinDirection::Input 
+                IrPin { id: "a".into(), name: "A".into(), data_type: IrType::Integer, direction: IrPinDirection::Input, 
                     container_kind: None,
                     structure_id: None,},
-                IrPin { id: "b".into(), name: "B".into(), data_type: IrType::Integer, direction: IrPinDirection::Input 
+                IrPin { id: "b".into(), name: "B".into(), data_type: IrType::Integer, direction: IrPinDirection::Input, 
                     container_kind: None,
                     structure_id: None,},
-                IrPin { id: "result".into(), name: "Result".into(), data_type: IrType::Integer, direction: IrPinDirection::Output 
+                IrPin { id: "result".into(), name: "Result".into(), data_type: IrType::Integer, direction: IrPinDirection::Output, 
                     container_kind: None,
                     structure_id: None,},
             ],
@@ -3429,15 +3429,15 @@ mod tests {
             name: "Parent".into(),
             pure: true,
             inputs: vec![
-                IrPin { id: "arg_a".into(), name: "a".into(), data_type: IrType::Integer, direction: IrPinDirection::Input 
+                IrPin { id: "arg_a".into(), name: "a".into(), data_type: IrType::Integer, direction: IrPinDirection::Input, 
                     container_kind: None,
                     structure_id: None,},
-                IrPin { id: "arg_b".into(), name: "b".into(), data_type: IrType::Integer, direction: IrPinDirection::Input 
+                IrPin { id: "arg_b".into(), name: "b".into(), data_type: IrType::Integer, direction: IrPinDirection::Input, 
                     container_kind: None,
                     structure_id: None,},
             ],
             outputs: vec![
-                IrPin { id: "result".into(), name: "result".into(), data_type: IrType::Integer, direction: IrPinDirection::Output 
+                IrPin { id: "result".into(), name: "result".into(), data_type: IrType::Integer, direction: IrPinDirection::Output, 
                     container_kind: None,
                     structure_id: None,},
             ],
@@ -3450,13 +3450,13 @@ mod tests {
             title: "Entry".into(),
             pins: vec![
                 // Exec-пин идёт первым, за ним — параметры сигнатуры.
-                IrPin { id: "then".into(), name: "Then".into(), data_type: IrType::Execution, direction: IrPinDirection::Output 
+                IrPin { id: "then".into(), name: "Then".into(), data_type: IrType::Execution, direction: IrPinDirection::Output, 
                     container_kind: None,
                     structure_id: None,},
-                IrPin { id: "entry_a".into(), name: "a".into(), data_type: IrType::Integer, direction: IrPinDirection::Output 
+                IrPin { id: "entry_a".into(), name: "a".into(), data_type: IrType::Integer, direction: IrPinDirection::Output, 
                     container_kind: None,
                     structure_id: None,},
-                IrPin { id: "entry_b".into(), name: "b".into(), data_type: IrType::Integer, direction: IrPinDirection::Output 
+                IrPin { id: "entry_b".into(), name: "b".into(), data_type: IrType::Integer, direction: IrPinDirection::Output, 
                     container_kind: None,
                     structure_id: None,},
             ],
@@ -3471,19 +3471,19 @@ mod tests {
             opcode: IrOpcode::FunctionCall { function_id: Some("fn_add".into()), symbol: "Add".into() },
             title: "Add".into(),
             pins: vec![
-                IrPin { id: "call_a".into(), name: "a".into(), data_type: IrType::Integer, direction: IrPinDirection::Input 
+                IrPin { id: "call_a".into(), name: "a".into(), data_type: IrType::Integer, direction: IrPinDirection::Input, 
                     container_kind: None,
                     structure_id: None,},
-                IrPin { id: "call_b".into(), name: "b".into(), data_type: IrType::Integer, direction: IrPinDirection::Input 
+                IrPin { id: "call_b".into(), name: "b".into(), data_type: IrType::Integer, direction: IrPinDirection::Input, 
                     container_kind: None,
                     structure_id: None,},
-                IrPin { id: "call_result".into(), name: "result".into(), data_type: IrType::Integer, direction: IrPinDirection::Output 
+                IrPin { id: "call_result".into(), name: "result".into(), data_type: IrType::Integer, direction: IrPinDirection::Output, 
                     container_kind: None,
                     structure_id: None,},
-                IrPin { id: "in".into(), name: "In".into(), data_type: IrType::Execution, direction: IrPinDirection::Input 
+                IrPin { id: "in".into(), name: "In".into(), data_type: IrType::Execution, direction: IrPinDirection::Input, 
                     container_kind: None,
                     structure_id: None,},
-                IrPin { id: "then".into(), name: "Then".into(), data_type: IrType::Execution, direction: IrPinDirection::Output 
+                IrPin { id: "then".into(), name: "Then".into(), data_type: IrType::Execution, direction: IrPinDirection::Output, 
                     container_kind: None,
                     structure_id: None,},
             ],
@@ -3506,10 +3506,10 @@ mod tests {
             title: "Return".into(),
             pins: vec![
                 // Exec-пин Return располагается перед возвращаемыми значениями.
-                IrPin { id: "in".into(), name: "In".into(), data_type: IrType::Execution, direction: IrPinDirection::Input 
+                IrPin { id: "in".into(), name: "In".into(), data_type: IrType::Execution, direction: IrPinDirection::Input, 
                     container_kind: None,
                     structure_id: None,},
-                IrPin { id: "return_result".into(), name: "result".into(), data_type: IrType::Integer, direction: IrPinDirection::Input 
+                IrPin { id: "return_result".into(), name: "result".into(), data_type: IrType::Integer, direction: IrPinDirection::Input, 
                     container_kind: None,
                     structure_id: None,},
             ],

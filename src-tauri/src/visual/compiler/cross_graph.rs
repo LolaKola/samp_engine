@@ -2426,10 +2426,10 @@ mod tests {
             structure_id: None,});
         let mut call_operation = call("eventGraph", "identity_call", "identity");
         call_operation.pins = vec![
-            IrPin { id: "argument".into(), name: "Value".into(), data_type: IrType::Integer, direction: IrPinDirection::Input 
+            IrPin { id: "argument".into(), name: "Value".into(), data_type: IrType::Integer, direction: IrPinDirection::Input, 
                 container_kind: None,
                 structure_id: None,},
-            IrPin { id: "result".into(), name: "Result".into(), data_type: IrType::Integer, direction: IrPinDirection::Output 
+            IrPin { id: "result".into(), name: "Result".into(), data_type: IrType::Integer, direction: IrPinDirection::Output, 
                 container_kind: None,
                 structure_id: None,},
         ];
