@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use crate::visual::model::{
-    PinType, VariableScope, VisualFunction, VisualPin, VisualProject, VisualVariable,
+    PinContainerKind, PinType, VariableScope, VisualFunction, VisualPin, VisualProject, VisualVariable,
 };
 
 use crate::visual::validator::parse_and_validate_visual_graph;
@@ -529,8 +529,44 @@ fn lower_graph(
             None
         };
 
+        // Structure Reference разрешается только из подключённого Structure Data Pin.
+        // Backend получает storage ID из источника соединения, а не из самой Struct-ноды.
+        let connected_structure_variable = if matches!(
+            node.kind.as_str(),
+            "struct_get" | "struct_set" | "struct_break"
+        ) {
+            let structure_input = node.pins.iter().find(|pin| {
+                pin.direction == crate::visual::model::PinDirection::Input
+                    && pin.name.eq_ignore_ascii_case("structure")
+                    && pin.container_kind == Some(PinContainerKind::Structure)
+            });
+
+            structure_input
+                .and_then(|pin| connections.iter().find(|edge| {
+                    edge.to_node == node.id && edge.to_pin == pin.id
+                }))
+                .and_then(|edge| {
+                    let source = node_index.get(edge.from_node.as_str()).copied()?;
+                    if source.kind != "var_get" {
+                        return None;
+                    }
+                    let source_pin = source.pins.iter().find(|pin| pin.id == edge.from_pin)?;
+                    if source_pin.container_kind != Some(PinContainerKind::Structure)
+                        || source_pin.structure_id.as_deref()
+                            != structure_input.and_then(|input| input.structure_id.as_deref())
+                    {
+                        return None;
+                    }
+                    source.var_id.clone()
+                })
+        } else {
+            None
+        };
+
         let variable_id = if node.kind.starts_with("array_") {
             connected_array_variable
+        } else if matches!(node.kind.as_str(), "struct_get" | "struct_set" | "struct_break") {
+            connected_structure_variable
         } else {
             node.var_id.clone()
         };
