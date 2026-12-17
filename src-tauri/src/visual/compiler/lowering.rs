@@ -546,6 +546,22 @@ fn lower_graph(
     // CONNECTIONS -> TYPED EDGES
     // ---------------------------------------------------------------------
 
+    // Используем уже разрешённые типы IR-пинов, а не только исходные VisualPin.
+    // Это важно для Wildcard Outputs Array For Each: их тип выведен из подключённого Array.
+    let lowered_pin_types = operations
+        .iter()
+        .map(|operation| {
+            (
+                operation.source_node_id.as_str(),
+                operation
+                    .pins
+                    .iter()
+                    .map(|pin| (pin.id.as_str(), pin.data_type))
+                    .collect::<HashMap<_, _>>(),
+            )
+        })
+        .collect::<HashMap<_, _>>();
+
     let mut edges = Vec::with_capacity(connections.len());
 
     for connection in connections {
@@ -581,12 +597,23 @@ fn lower_graph(
             .find(|pin| pin.id == connection.to_pin)
             .ok_or_else(|| format!("IR Lowering: не найден целевой пин {}", connection.to_pin))?;
 
-        if source_pin.pin_type != target_pin.pin_type
-            && target_pin.pin_type != PinType::Wildcard
-        {
+        let source_type = lowered_pin_types
+            .get(connection.from_node.as_str())
+            .and_then(|pins| pins.get(connection.from_pin.as_str()))
+            .copied()
+            .unwrap_or_else(|| IrType::from(source_pin.pin_type));
+        let target_type = lowered_pin_types
+            .get(connection.to_node.as_str())
+            .and_then(|pins| pins.get(connection.to_pin.as_str()))
+            .copied()
+            .unwrap_or_else(|| IrType::from(target_pin.pin_type));
+
+        if source_type != target_type {
             return Err(format!(
-                "IR Lowering: несовместимые типы соединения {}",
-                connection.id
+                "IR Lowering: несовместимые типы соединения {} ({:?} -> {:?})",
+                connection.id,
+                source_type,
+                target_type
             ));
         }
 
