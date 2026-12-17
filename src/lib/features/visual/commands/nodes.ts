@@ -125,15 +125,15 @@ export interface PinDragOrigin {
   pinId: string;
   pinType: PinType;
   direction: Pin['direction'];
-  /** Контейнер исходного значения: Array нельзя подменять Scalar pin. */
-  containerKind?: 'array';
+  /** Контейнер исходного значения: ссылки Array/Structure нельзя смешивать со scalar. */
+  containerKind?: 'array' | 'structure';
 }
 
 function resolveVariablePinContainer(
   currentProject: VisualProject,
   owner: GraphNode,
   pin: Pin
-): 'array' | undefined {
+): 'array' | 'structure' | undefined {
   if (pin.containerKind === 'array') return 'array';
 
   if (
@@ -157,6 +157,11 @@ function resolveVariablePinContainer(
         (variable?.arrayCapacity ?? 0) > 0)
     ) {
       return 'array';
+    }
+
+    // Structure Handle — отдельный тип Data Pin, а не scalar-значение.
+    if (variable?.containerKind === 'structure' || variable?.structureId) {
+      return 'structure';
     }
   }
 
@@ -182,7 +187,7 @@ function resolveVariablePinContainer(
 export function getConnectableNodeKinds(
   pinType: PinType,
   direction: Pin['direction'],
-  containerKind?: 'array'
+  containerKind?: 'array' | 'structure'
 ): string[] {
   const requiredDirection =
     direction === 'output'
@@ -785,6 +790,8 @@ export function addVariableGet(varId: string, x: number, y: number) {
   const t = v.type === 'exec' ? 'integer' : v.type;
   const isArray = v.containerKind === 'array' ||
     (v.containerKind === undefined && Number.isInteger(v.arrayCapacity) && (v.arrayCapacity ?? 0) > 0);
+  const isStructure = !isArray && (v.containerKind === 'structure' || Boolean(v.structureId));
+  const isStructure = !isArray && (v.containerKind === 'structure' || Boolean(v.structureId));
   // UE5-style pure Get node: compact, title Get, subtitle var name.
   // Array Get возвращает ссылку на контейнер, поэтому его пин квадратный.
   const node: GraphNode = {
@@ -795,7 +802,7 @@ export function addVariableGet(varId: string, x: number, y: number) {
     x,
     y,
     varId: v.id,
-    pins: [makeDataPin('output', t, v.name, isArray ? 'array' : undefined)]
+    pins: [makeDataPin('output', t, v.name, isArray ? 'array' : isStructure ? 'structure' : undefined)]
   };
   updateActiveGraph((nodes, connections) => ({
     nodes: [...nodes, node],
@@ -826,7 +833,7 @@ export function addVariableSet(varId: string, x: number, y: number) {
     varId: v.id,
     pins: [
       makeExecPin('input', 'In'),
-      makeDataPin('input', t, v.name, isArray ? 'array' : undefined),
+      makeDataPin('input', t, v.name, isArray ? 'array' : isStructure ? 'structure' : undefined),
       makeExecPin('output', 'Then')
     ]
   };
