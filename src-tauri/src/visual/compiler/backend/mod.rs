@@ -29,7 +29,7 @@ pub use types::{
 pub use writer::{PawnGeneratedSource, PawnSourceMapping, PawnWriter};
 
 use super::ir::{IrOpcode, IrTerminator, IrType, VisualIr};
-use super::structs::emit_variable_declaration_with_structs;
+use self::structs::emit_variable_declaration_with_structs;
 
 use super::source_map::SourceMap;
 
