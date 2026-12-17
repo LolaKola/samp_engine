@@ -16,6 +16,7 @@
 
   import ContextMenu from './ContextMenu.svelte';
   import SpawnNodeMenu from './SpawnNodeMenu.svelte';
+  import NodeAlignmentMenu, { type NodeAlignmentAction } from './NodeAlignmentMenu.svelte';
 
   import {
     project,
@@ -115,6 +116,9 @@
   };
 
   let ctx = $state<NodeGraphContextMenuState | null>(null);
+
+  // Контекстное меню выравнивания выбранной группы узлов.
+  let alignmentMenu = $state<{ x: number; y: number; nodeIds: string[] } | null>(null);
 
   /**
    * Ожидающее переподключение соединения.
@@ -860,6 +864,99 @@
     addFunctionCall(id, w.x, w.y);
   }
 
+  /**
+   * Выравнивает или распределяет выбранные узлы по фактическим размерам DOM.
+   * Все изменения объединяются в одну Undo-транзакцию.
+   */
+  function applyNodeAlignment(action: NodeAlignmentAction): void {
+    const menu = alignmentMenu;
+    if (!menu || menu.nodeIds.length < 2) return;
+
+    const selected = graph.nodes.filter((node) => menu.nodeIds.includes(node.id));
+    const measurements = selected.map((node) => {
+      const element = viewport?.querySelector<HTMLElement>(
+        `.node[data-node-id="${CSS.escape(node.id)}"]`
+      );
+      return {
+        node,
+        width: Math.max(1, element?.offsetWidth ?? 180),
+        height: Math.max(1, element?.offsetHeight ?? 90)
+      };
+    });
+    if (measurements.length < 2) return;
+
+    const minX = Math.min(...measurements.map((item) => item.node.x));
+    const minY = Math.min(...measurements.map((item) => item.node.y));
+    const maxRight = Math.max(...measurements.map((item) => item.node.x + item.width));
+    const maxBottom = Math.max(...measurements.map((item) => item.node.y + item.height));
+    const centerX = (minX + maxRight) / 2;
+    const centerY = (minY + maxBottom) / 2;
+    const positions = new Map<string, { x: number; y: number }>();
+
+    for (const item of measurements) {
+      positions.set(item.node.id, { x: item.node.x, y: item.node.y });
+    }
+
+    if (action === 'left' || action === 'right' || action === 'center-x') {
+      for (const item of measurements) {
+        const x = action === 'left'
+          ? minX
+          : action === 'right'
+            ? maxRight - item.width
+            : centerX - item.width / 2;
+        positions.set(item.node.id, { x, y: item.node.y });
+      }
+    } else if (action === 'top' || action === 'bottom' || action === 'center-y') {
+      for (const item of measurements) {
+        const y = action === 'top'
+          ? minY
+          : action === 'bottom'
+            ? maxBottom - item.height
+            : centerY - item.height / 2;
+        positions.set(item.node.id, { x: item.node.x, y });
+      }
+    } else if (action === 'distribute-horizontal' || action === 'distribute-vertical') {
+      if (measurements.length < 3) return;
+      const horizontal = action === 'distribute-horizontal';
+      const ordered = [...measurements].sort((a, b) => horizontal
+        ? a.node.x - b.node.x
+        : a.node.y - b.node.y
+      );
+      const totalSize = ordered.reduce((sum, item) => sum + (horizontal ? item.width : item.height), 0);
+      const firstStart = horizontal ? ordered[0].node.x : ordered[0].node.y;
+      const last = ordered[ordered.length - 1];
+      const lastEnd = horizontal ? last.node.x + last.width : last.node.y + last.height;
+      const gap = (lastEnd - firstStart - totalSize) / (ordered.length - 1);
+      let cursor = firstStart;
+      for (const item of ordered) {
+        positions.set(item.node.id, horizontal
+          ? { x: cursor, y: item.node.y }
+          : { x: item.node.x, y: cursor }
+        );
+        cursor += (horizontal ? item.width : item.height) + gap;
+      }
+    }
+
+    beginVisualHistoryTransaction();
+    try {
+      for (const item of measurements) {
+        const next = positions.get(item.node.id);
+        if (!next) continue;
+        const dx = next.x - item.node.x;
+        const dy = next.y - item.node.y;
+        if (Math.abs(dx) > 0.001 || Math.abs(dy) > 0.001) {
+          moveNodes(new Set([item.node.id]), dx, dy);
+        }
+      }
+    } finally {
+      endVisualHistoryTransaction();
+    }
+
+    alignmentMenu = null;
+    assistantStatus = 'Выравнивание узлов выполнено.';
+    scheduleWireGeometryRefresh();
+  }
+
   function onContextMenu(e: MouseEvent): void {
     lastPointerClient = {
       x: e.clientX,
@@ -870,15 +967,28 @@
 
     pinSpawnCtx = null;
     pinContextMenu = null;
+    ctx = null;
 
     const target = e.target instanceof Element
       ? e.target
       : null;
 
-    // Не открываем меню Canvas поверх Node.
-    if (target?.closest('.node')) {
+    const nodeElement = target?.closest<HTMLElement>('.node[data-node-id]');
+    if (nodeElement) {
+      const nodeId = nodeElement.dataset.nodeId;
+      if (!nodeId) return;
+
+      // ПКМ по уже выделенной ноде сохраняет мультивыбор, иначе выбирает только её.
+      if (!$selectedNodeIds.has(nodeId)) {
+        selectNodes(new Set([nodeId]));
+      }
+      const nodeIds = [...$selectedNodeIds];
+      if (nodeIds.length > 1) {
+        alignmentMenu = { x: e.clientX, y: e.clientY, nodeIds };
+      }
       return;
     }
+    alignmentMenu = null;
 
     // Проверяем, находится ли курсор над существующим Wire.
     const wireElement = target?.closest(
@@ -1689,7 +1799,7 @@
     Ctrl+C/V — копировать/вставить · Ctrl+D — дублировать ·
     Ctrl+Shift+L — авто-раскладка ·
     Delete — удалить · Alt+ЛКМ на пин — отсоединить ·
-    ПКМ на проводе — Wire Assistant ·
+    ПКМ по выделенным нодам — выравнивание · ПКМ на проводе — Wire Assistant ·
     СКМ/Alt — перемещение
   </div>
 </div>
@@ -1787,6 +1897,23 @@
       </div>
     {/if}
   </div>
+{/if}
+
+{#if alignmentMenu}
+  <button
+    class="alignment-menu-backdrop"
+    type="button"
+    aria-label="Закрыть меню выравнивания"
+    tabindex="-1"
+    onclick={() => (alignmentMenu = null)}
+  ></button>
+  <NodeAlignmentMenu
+    x={alignmentMenu.x}
+    y={alignmentMenu.y}
+    nodeCount={alignmentMenu.nodeIds.length}
+    onClose={() => (alignmentMenu = null)}
+    onAction={applyNodeAlignment}
+  />
 {/if}
 
 {#if ctx}
@@ -2029,6 +2156,13 @@
 
     font-size: 10px;
     line-height: 1.4;
+  }
+
+  .alignment-menu-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 229;
+    background: transparent;
   }
 
   .ctx-backdrop {
