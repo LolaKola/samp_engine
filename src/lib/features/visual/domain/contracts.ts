@@ -36,7 +36,7 @@ export interface Pin {
   dynamic?: boolean;
 
   /** Пин передаёт ссылку на контейнер, а не отдельное scalar-значение. */
-  containerKind?: 'array';
+  containerKind?: 'array' | 'structure';
 }
 
 export interface GraphNode {
