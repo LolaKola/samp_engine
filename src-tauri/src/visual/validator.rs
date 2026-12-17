@@ -425,6 +425,7 @@ fn validate_visual_graph_graph(
         String,
         std::collections::HashMap<String, (String, String, bool)>,
     >::new();
+    let mut node_kinds = std::collections::HashMap::<String, String>::new();
 
     for (index, node) in nodes.iter().enumerate() {
         let node_context = format!("{context}.nodes[{index}]");
@@ -547,6 +548,7 @@ fn validate_visual_graph_graph(
         if node_index.insert(id.to_string(), pin_index).is_some() {
             return Err(format!("Повторяющийся ID узла: {node_context}"));
         }
+        node_kinds.insert(id.to_string(), node_kind.to_string());
     }
 
     let connections =
@@ -558,6 +560,41 @@ fn validate_visual_graph_graph(
 
     if *total_connections > MAX_VISUAL_GRAPH_CONNECTIONS {
         return Err("Превышено общее количество связей визуального графа".into());
+    }
+
+    // Выводим тип элемента каждого Array Operation из подключённого Array Get.
+    // Wildcard Element/Value/Item должен иметь тот же тип в JSON Validator,
+    // Frontend Connection Resolver и Rust IR Lowering.
+    let mut array_element_types = std::collections::HashMap::<String, String>::new();
+
+    for connection in connections {
+        let Some(from_node) = connection.get("fromNode").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let Some(from_pin) = connection.get("fromPin").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let Some(to_node) = connection.get("toNode").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let Some(to_pin) = connection.get("toPin").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+
+        let source_kind = node_kinds.get(from_node).map(String::as_str).unwrap_or_default();
+        let target_kind = node_kinds.get(to_node).map(String::as_str).unwrap_or_default();
+        if source_kind != "var_get" || !target_kind.starts_with("array_") {
+            continue;
+        }
+
+        let source_pin = node_index.get(from_node).and_then(|pins| pins.get(from_pin));
+        let target_pin = node_index.get(to_node).and_then(|pins| pins.get(to_pin));
+
+        if let (Some(source_pin), Some(target_pin)) = (source_pin, target_pin) {
+            if source_pin.2 && target_pin.2 && source_pin.0 != "exec" && source_pin.0 != "wildcard" {
+                array_element_types.insert(to_node.to_string(), source_pin.0.clone());
+            }
+        }
     }
 
     let mut connection_ids = std::collections::HashSet::new();
@@ -642,11 +679,44 @@ fn validate_visual_graph_graph(
             ));
         }
 
-        let wildcard_input = target.0 == "wildcard" && source.0 != "exec";
+        let source_node_kind = node_kinds
+            .get(from_node)
+            .map(String::as_str)
+            .unwrap_or_default();
+        let target_node_kind = node_kinds
+            .get(to_node)
+            .map(String::as_str)
+            .unwrap_or_default();
 
-        if source.0 != target.0 && !wildcard_input {
+        // Wildcard Output Array Operation разрешается типом подключённого массива.
+        let source_type = if source.0 == "wildcard" && source_node_kind.starts_with("array_") {
+            array_element_types
+                .get(from_node)
+                .map(String::as_str)
+                .unwrap_or(source.0.as_str())
+        } else {
+            source.0.as_str()
+        };
+
+        // Item/Value wildcard Input также становится строгим после выбора массива.
+        // Сам Array handle остаётся ссылкой на контейнер и не превращается в scalar.
+        let target_type = if target.0 == "wildcard"
+            && !target.2
+            && target_node_kind.starts_with("array_")
+        {
+            array_element_types
+                .get(to_node)
+                .map(String::as_str)
+                .unwrap_or(target.0.as_str())
+        } else {
+            target.0.as_str()
+        };
+
+        let wildcard_input = target_type == "wildcard" && source_type != "exec";
+
+        if source_type != target_type && !wildcard_input {
             return Err(format!(
-                "Типы пинов связи не совпадают: {connection_context}"
+                "Типы пинов связи не совпадают: {connection_context} ({source_type} -> {target_type})"
             ));
         }
 
@@ -658,7 +728,7 @@ fn validate_visual_graph_graph(
             ));
         }
 
-        if source.0 == "wildcard" {
+        if source_type == "wildcard" {
             return Err(format!(
                 "Wildcard не может быть источником данных: {connection_context}"
             ));
