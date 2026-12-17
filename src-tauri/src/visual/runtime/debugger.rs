@@ -84,6 +84,12 @@ pub struct BlueprintDebugSession {
     pub trace: VecDeque<DebugTraceEvent>,
     pub next_sequence: u64,
     pub pause_on_next_operation: bool,
+    /// Операция, на которой сессия остановилась из-за breakpoint.
+    #[serde(default)]
+    pub paused_operation: Option<BlueprintBreakpointKey>,
+    /// Однократный пропуск breakpoint после Resume / Step.
+    #[serde(default)]
+    pub skip_breakpoint_once: Option<BlueprintBreakpointKey>,
 }
 
 impl BlueprintDebugSession {
@@ -100,6 +106,8 @@ impl BlueprintDebugSession {
             trace: VecDeque::new(),
             next_sequence: 1,
             pause_on_next_operation: false,
+            paused_operation: None,
+            skip_breakpoint_once: None,
         })
     }
 
@@ -148,6 +156,7 @@ impl BlueprintDebugSession {
             return Err("Only a paused debugger session can resume");
         }
         self.pause_on_next_operation = false;
+        self.skip_breakpoint_once = self.paused_operation.take();
         self.status = DebugSessionStatus::Running;
         Ok(())
     }
@@ -157,6 +166,7 @@ impl BlueprintDebugSession {
             return Err("Single-step requires a paused debugger session");
         }
         self.pause_on_next_operation = true;
+        self.skip_breakpoint_once = self.paused_operation.take();
         self.status = DebugSessionStatus::Running;
         Ok(())
     }
@@ -180,7 +190,16 @@ impl BlueprintDebugSession {
             return Err("Cannot record an operation while debugger is not running");
         }
 
-        let hit_breakpoint = self.has_breakpoint(&operation.graph_id, &operation.node_id);
+        let key = BlueprintBreakpointKey {
+            graph_id: operation.graph_id.clone(),
+            node_id: operation.node_id.clone(),
+        };
+        // После Resume/Step пропускаем ровно одно повторное посещение той же ноды.
+        let skip_current_breakpoint = self.skip_breakpoint_once.as_ref() == Some(&key);
+        if skip_current_breakpoint {
+            self.skip_breakpoint_once = None;
+        }
+        let hit_breakpoint = !skip_current_breakpoint && self.breakpoints.contains(&key);
         // Single-step останавливается после завершения операции, а не до её исполнения.
         let step_pause = self.pause_on_next_operation && completed;
         let kind = if hit_breakpoint {
@@ -197,6 +216,7 @@ impl BlueprintDebugSession {
 
         if hit_breakpoint || step_pause {
             self.pause_on_next_operation = false;
+            self.paused_operation = Some(key);
             self.status = DebugSessionStatus::Paused;
         }
 

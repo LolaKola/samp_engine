@@ -129,7 +129,9 @@ impl<'a> ExpressionEvaluator<'a> {
             .ok_or_else(|| format!("Expression IR не содержит значение {}:{}", id.node_id, id.pin_id))?;
         self.active.push(id.clone());
         let kind = expression.kind.clone();
-        let result = match kind {
+        // Closure гарантирует очистку active stack даже при ошибке вложенного operand.
+        let result = (|| -> Result<RuntimeValue, String> {
+            match kind {
             IrExpressionKind::VariableRead { variable_id } => {
                 let variable_id = variable_id.ok_or_else(|| format!("Variable Read {} не имеет variableId", id.node_id))?;
                 self.variables.get(&variable_id).cloned().ok_or_else(|| format!("Переменная {variable_id} не инициализирована"))
@@ -142,7 +144,8 @@ impl<'a> ExpressionEvaluator<'a> {
             }
             IrExpressionKind::EventParameter { parameter_name, .. } => Err(format!("Event parameter {parameter_name} не передан в Runtime Context")),
             IrExpressionKind::EntryParameter { parameter_name, .. } => Err(format!("Function parameter {parameter_name} не передан в Runtime Context")),
-        };
+            }
+        })();
         self.active.pop();
         let result = result?;
         self.values.insert(id.clone(), result.clone());
@@ -238,6 +241,8 @@ pub fn execute_graph(
     };
     let mut executed_nodes = 0usize;
     let mut effects = Vec::new();
+    // Остальные выходы Sequence выполняются после завершения текущей ветви.
+    let mut sequence_continuations: Vec<IrBlockId> = Vec::new();
     let mut evaluator = ExpressionEvaluator::new(graph, &variables);
 
     while executed_nodes < max_steps {
@@ -254,7 +259,7 @@ pub fn execute_graph(
         }
         executed_nodes += 1;
 
-        if matches!(operation.opcode, IrOpcode::SetVariable) {
+        if matches!(&operation.opcode, IrOpcode::SetVariable) {
             let Some(variable_id) = operation.variable_id.as_ref() else { return failed_result(graph_id, format!("Set Variable {} не имеет variableId", operation.source_node_id)); };
             let Some(input) = operation.data_inputs.first() else { return failed_result(graph_id, format!("Set Variable {} не имеет Data Input", operation.source_node_id)); };
             let operand = match &input.source {
@@ -265,7 +270,7 @@ pub fn execute_graph(
             match evaluator.operand(&operand, 0) { Ok(value) => { variables.insert(variable_id.clone(), value); }, Err(error) => return failed_result(graph_id, error) }
         }
 
-        if matches!(operation.opcode, IrOpcode::Print) {
+        if matches!(&operation.opcode, IrOpcode::Print) {
             if let Some(input) = operation.data_inputs.first() {
                 let operand = match &input.source {
                     crate::visual::compiler::ir::IrDataInputSource::Connection { source_node_id, source_pin_id } => IrExpressionOperand::Value(IrValueId { graph_id: graph_id.into(), node_id: source_node_id.clone(), pin_id: source_pin_id.clone() }),
@@ -287,10 +292,18 @@ pub fn execute_graph(
                 let condition = match evaluator.operand(condition, 0).and_then(|value| value.as_bool()) { Ok(value) => value, Err(error) => return failed_result(graph_id, error) };
                 if condition { then_target.as_ref() } else { else_target.as_ref() }.map(|target| target.block_id.clone())
             }
-            IrTerminator::Sequence { targets } | IrTerminator::Dispatch { targets } => targets.first().map(|target| target.block_id.clone()),
+            IrTerminator::Sequence { targets } => {
+                // Выполняем Exec Outputs по порядку, сохраняя остальные ветви как продолжения.
+                for target in targets.iter().skip(1).rev() {
+                    sequence_continuations.push(target.block_id.clone());
+                }
+                targets.first().map(|target| target.block_id.clone())
+            }
+            IrTerminator::Dispatch { targets } => targets.first().map(|target| target.block_id.clone()),
             IrTerminator::Return | IrTerminator::Exit => return RuntimeExecutionResult { status: RuntimeStatus::Completed, graph_id: graph_id.into(), executed_nodes, values: evaluator.values, variables, effects, error: None },
             IrTerminator::ForEach { .. } | IrTerminator::ForEachWithBreak { .. } | IrTerminator::ForLoop { .. } | IrTerminator::LoopBreak | IrTerminator::LoopContinue => return failed_result(graph_id, "Циклы CFG требуют Loop Frame runtime и пока не исполняются".into()),
         };
+        let next = next.or_else(|| sequence_continuations.pop());
         let Some(next) = next else { return RuntimeExecutionResult { status: RuntimeStatus::Completed, graph_id: graph_id.into(), executed_nodes, values: evaluator.values, variables, effects, error: None }; };
         current = next;
         // Новые значения Set Variable должны быть видны последующим выражениям.
