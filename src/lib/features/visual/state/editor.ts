@@ -1,4 +1,4 @@
-import { writable } from 'svelte/store';
+import { get, writable } from 'svelte/store';
 
 import type { PinType } from '../domain/contracts';
 
@@ -15,6 +15,52 @@ export const currentView = writable<GraphView>('event');
  * UI selection.
  */
 export const selectedNodeIds = writable<Set<string>>(new Set());
+
+// Точки останова адресуются парой Graph ID + Node ID и живут в состоянии редактора.
+export const visualBreakpoints = writable<Set<string>>(new Set());
+
+function breakpointKey(graphId: string, nodeId: string): string {
+  return JSON.stringify([graphId, nodeId]);
+}
+
+export function hasVisualBreakpoint(graphId: string, nodeId: string): boolean {
+  return get(visualBreakpoints).has(breakpointKey(graphId, nodeId));
+}
+
+export function addVisualBreakpoint(graphId: string, nodeId: string): boolean {
+  if (!graphId.trim() || !nodeId.trim()) return false;
+  const key = breakpointKey(graphId, nodeId);
+  let added = false;
+  visualBreakpoints.update((current) => {
+    if (current.has(key)) return current;
+    const next = new Set(current);
+    next.add(key);
+    added = true;
+    return next;
+  });
+  return added;
+}
+
+export function toggleVisualBreakpoint(graphId: string, nodeId: string): boolean {
+  if (!graphId.trim() || !nodeId.trim()) return false;
+  const key = breakpointKey(graphId, nodeId);
+  let enabled = false;
+  visualBreakpoints.update((current) => {
+    const next = new Set(current);
+    if (next.has(key)) {
+      next.delete(key);
+    } else {
+      next.add(key);
+      enabled = true;
+    }
+    return next;
+  });
+  return enabled;
+}
+
+export function clearVisualBreakpoints(): void {
+  visualBreakpoints.set(new Set());
+}
 
 export const selectedVarId = writable<string | null>(null);
 
