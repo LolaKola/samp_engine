@@ -141,12 +141,40 @@
     return sourcePin.type;
   });
 
+  // Format String сохраняет wildcard до подключения, а после Wire показывает
+  // реальный тип источника и использует соответствующий цвет пина.
+  const formatArgumentTypes = $derived.by(() => {
+    void $project;
+    void $currentView;
+
+    const resolved = new Map<string, PinType>();
+    if (node.kind !== 'format_string') return resolved;
+
+    const graph = getActiveGraph(get(project), get(currentView));
+    for (const connection of graph.connections) {
+      if (connection.toNode !== node.id) continue;
+      const targetPin = node.pins.find((pin) => pin.id === connection.toPin);
+      if (!targetPin || targetPin.dynamic !== true) continue;
+
+      const sourceNode = graph.nodes.find((item) => item.id === connection.fromNode);
+      const sourcePin = sourceNode?.pins.find((pin) => pin.id === connection.fromPin);
+      if (sourcePin && sourcePin.type !== 'exec' && sourcePin.type !== 'wildcard') {
+        resolved.set(targetPin.id, sourcePin.type);
+      }
+    }
+    return resolved;
+  });
+
   function displayPinType(pin: Pin): PinType {
     if (
       node.kind.startsWith('array_') &&
       (pin.containerKind === 'array' || pin.type === 'wildcard')
     ) {
       return arrayElementType;
+    }
+
+    if (node.kind === 'format_string' && pin.dynamic === true) {
+      return formatArgumentTypes.get(pin.id) ?? 'wildcard';
     }
 
     return pin.type;

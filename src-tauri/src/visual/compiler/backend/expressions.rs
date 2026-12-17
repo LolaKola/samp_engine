@@ -3286,6 +3286,31 @@ mod tests {
     }
 
     #[test]
+    fn format_string_supports_pawn_scalar_and_composite_types() {
+        // Проверяем спецификаторы, которые реально транслируются в Pawn format().
+        for specifier in ["", "d", "i", "n0", "x", "hex", "b", "bin", "c", "hh:mm"] {
+            assert!(format_placeholder_type_is_supported(IrType::Integer, specifier));
+        }
+        for specifier in ["", "f", "n0", "n1", "n2", "n3", "n4", "n5", "n6"] {
+            assert!(format_placeholder_type_is_supported(IrType::Float, specifier));
+            assert!(format_placeholder_type_is_supported(IrType::Vector2, specifier));
+            assert!(format_placeholder_type_is_supported(IrType::Vector3, specifier));
+            assert!(format_placeholder_type_is_supported(IrType::Rotator, specifier));
+            assert!(format_placeholder_type_is_supported(IrType::Transform, specifier));
+        }
+        assert!(format_placeholder_type_is_supported(IrType::Boolean, ""));
+        assert!(format_placeholder_type_is_supported(IrType::Boolean, "bool"));
+        assert!(format_placeholder_type_is_supported(IrType::String, ""));
+        assert!(format_placeholder_type_is_supported(IrType::String, "s"));
+
+        assert!(!format_placeholder_type_is_supported(IrType::Integer, "n2"));
+        assert!(!format_placeholder_type_is_supported(IrType::Float, "hh:mm"));
+        assert!(!format_placeholder_type_is_supported(IrType::String, "hex"));
+        assert!(!format_placeholder_type_is_supported(IrType::Execution, ""));
+    }
+
+
+    #[test]
     fn pawn_codegen_emits_format_string_and_append_nodes() {
         let mut project: serde_json::Value =
             serde_json::from_str(FIXTURE).expect("Fixture должен быть корректным JSON");
