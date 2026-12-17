@@ -337,11 +337,21 @@ pub fn validate_backend_input(
                 }
 
                 IrOpcode::Custom { kind } if kind == "struct_get" || kind == "struct_set" || kind == "struct_make" || kind == "struct_break" => {
-                    let valid = operation.variable_id.as_deref().and_then(|id| ir.globals.iter().chain(ir.functions.iter().flat_map(|function| function.local_variables.iter())).find(|variable| variable.id == id)).and_then(|variable| variable.structure_id.as_deref()).and_then(|id| ir.structs.iter().find(|structure| structure.id == id)).is_some_and(|structure| {
-                        if kind == "struct_get" || kind == "struct_set" { operation.pin_values.get("__structFieldId").is_some_and(|field_id| structure.fields.iter().any(|field| &field.id == field_id)) }
-                        else { operation.pins.iter().filter(|pin| pin.data_type != IrType::Execution).all(|pin| operation.pin_values.get(&format!("__structFieldId:{}", pin.id)).is_some_and(|field_id| structure.fields.iter().any(|field| &field.id == field_id))) }
+                    let variable = operation.variable_id.as_deref().and_then(|id| ir.globals.iter().chain(ir.functions.iter().flat_map(|function| function.local_variables.iter())).find(|variable| variable.id == id));
+                    let structure = variable.and_then(|variable| variable.structure_id.as_deref()).and_then(|id| ir.structs.iter().find(|structure| structure.id == id));
+                    let fields_valid = structure.is_some_and(|structure| {
+                        if kind == "struct_get" || kind == "struct_set" {
+                            operation.pin_values.get("__structFieldId").is_some_and(|field_id| structure.fields.iter().any(|field| &field.id == field_id))
+                        } else {
+                            operation.pins.iter().filter(|pin| pin.data_type != IrType::Execution && pin.name != "Index").all(|pin| operation.pin_values.get(&format!("__structFieldId:{}", pin.id)).is_some_and(|field_id| structure.fields.iter().any(|field| &field.id == field_id)))
+                        }
                     });
-                    (!valid).then(|| backend_diagnostic("VISUAL_BACKEND_INVALID_STRUCT_REFERENCE", "Struct operation содержит неизвестную переменную, структуру или поле"))
+                    let index_pin_count = operation.pins.iter().filter(|pin| pin.name == "Index" && pin.direction == super::ir::IrPinDirection::Input && pin.data_type == IrType::Integer).count();
+                    let index_valid = match variable.and_then(|variable| variable.array_capacity) {
+                        Some(_) => index_pin_count == 1,
+                        None => index_pin_count == 0,
+                    };
+                    (!(fields_valid && index_valid)).then(|| backend_diagnostic("VISUAL_BACKEND_INVALID_STRUCT_REFERENCE", "Struct operation содержит неизвестную переменную, структуру, поле или неверный Index Pin"))
                 }
 
                 IrOpcode::Custom { kind } => Some(backend_diagnostic(
