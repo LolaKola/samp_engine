@@ -181,6 +181,7 @@ fn find_server_binary(root: &Path) -> Result<PathBuf, String> {
 
 fn server_log_path(root: &Path, create: bool) -> Result<Option<PathBuf>, String> {
     let root = canonical_project_root(root)?;
+    crate::project::migrate_legacy_project_logs(&root)?;
     let metadata_dir = root.join(".samp_engine");
     let metadata = fs::symlink_metadata(&metadata_dir)
         .map_err(|error| format!("Не удалось проверить .samp_engine: {error}"))?;

@@ -1018,6 +1018,74 @@ fn validate_log_file_name(file: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Переносит старые журналы из корневой папки logs в .samp_engine/logs.
+/// Существующие новые файлы не перезаписываются, ссылки не разыменовываются.
+pub fn migrate_legacy_project_logs(root: &Path) -> Result<(), String> {
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|error| format!("Не удалось определить корень проекта: {error}"))?;
+    let metadata_dir = canonical_root.join(".samp_engine");
+    let metadata = fs::symlink_metadata(&metadata_dir)
+        .map_err(|error| format!("Не удалось проверить .samp_engine: {error}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err("Каталог .samp_engine должен быть обычной папкой проекта".into());
+    }
+
+    let destination = metadata_dir.join("logs");
+    match fs::symlink_metadata(&destination) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            return Err("Каталог .samp_engine/logs должен быть обычной папкой".into());
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(&destination).map_err(|error| error.to_string())?;
+        }
+        Err(error) => return Err(error.to_string()),
+    }
+
+    let legacy = canonical_root.join("logs");
+    let legacy_metadata = match fs::symlink_metadata(&legacy) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.to_string()),
+    };
+    if legacy_metadata.file_type().is_symlink() || !legacy_metadata.is_dir() {
+        return Err("Старая папка logs не является безопасной директорией".into());
+    }
+
+    for entry in fs::read_dir(&legacy).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !name.ends_with(".log") { continue; }
+        validate_log_file_name(name)?;
+
+        let source = entry.path();
+        let metadata = fs::symlink_metadata(&source).map_err(|error| error.to_string())?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(format!("Старый журнал {} не является обычным файлом", name));
+        }
+
+        let target = destination.join(name);
+        match fs::symlink_metadata(&target) {
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+        fs::rename(&source, &target)
+            .map_err(|error| format!("Не удалось перенести журнал {name}: {error}"))?;
+    }
+
+    // Удаляем старую папку только если после переноса она стала пустой.
+    match fs::remove_dir(&legacy) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("Не удалось завершить миграцию старых журналов: {error}")),
+    }
+    Ok(())
+}
+
 pub fn append_log(root: &Path, file: &str, line: &str) -> Result<(), String> {
     validate_log_file_name(file)?;
 
@@ -1037,6 +1105,7 @@ pub fn append_log(root: &Path, file: &str, line: &str) -> Result<(), String> {
         return Err("Каталог .samp_engine должен быть обычной папкой проекта".into());
     }
 
+    migrate_legacy_project_logs(&canonical_root)?;
     let logs_dir = metadata_dir.join("logs");
 
     match fs::symlink_metadata(&logs_dir) {
