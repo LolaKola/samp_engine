@@ -475,7 +475,7 @@ fn validate_visual_graph_graph(
 
     let mut node_index = std::collections::HashMap::<
         String,
-        std::collections::HashMap<String, (String, String, bool)>,
+        std::collections::HashMap<String, (String, String, String)>,
     >::new();
     let mut node_kinds = std::collections::HashMap::<String, String>::new();
 
@@ -543,7 +543,7 @@ fn validate_visual_graph_graph(
                 .get("containerKind")
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or_default();
-            if !container_kind.is_empty() && container_kind != "array" {
+            if !container_kind.is_empty() && !matches!(container_kind, "array" | "structure") {
                 return Err(format!("Неизвестный containerKind пина: {pin_context}"));
             }
             if container_kind == "array" {
@@ -556,7 +556,17 @@ fn validate_visual_graph_graph(
                 }
             }
 
-            if pin_index.insert(pin_id, (pin_type, direction, container_kind == "array")).is_some() {
+            if container_kind == "structure" {
+                let name = visual_graph_string_field(pin, "name", &pin_context, 256, false)?;
+                let valid_structure_pin =
+                    (matches!(node_kind, "var_get" | "var_set") && pin_type != "exec")
+                    || (node_kind.starts_with("struct_") && pin_type != "exec" && !name.is_empty());
+                if !valid_structure_pin {
+                    return Err(format!("containerKind=structure недопустим для этого пина: {pin_context}"));
+                }
+            }
+
+            if pin_index.insert(pin_id, (pin_type, direction, container_kind.to_string())).is_some() {
                 return Err(format!("Повторяющийся ID пина: {pin_context}"));
             }
         }
@@ -576,14 +586,14 @@ fn validate_visual_graph_graph(
                 }
 
                 // Значение может принадлежать только реально существующему пину.
-                let Some((_, _, is_array_handle)) = pin_index.get(pin_id) else {
+                let Some((_, _, container_kind)) = pin_index.get(pin_id) else {
                     return Err(format!(
                         "Значение ссылается на неизвестный пин: {node_context}.pinValues"
                     ));
                 };
-                if *is_array_handle {
+                if !container_kind.is_empty() {
                     return Err(format!(
-                        "Array handle не может содержать literal pinValue: {node_context}.pinValues"
+                        "Container handle не может содержать literal pinValue: {node_context}.pinValues"
                     ));
                 }
 
@@ -643,7 +653,7 @@ fn validate_visual_graph_graph(
         let target_pin = node_index.get(to_node).and_then(|pins| pins.get(to_pin));
 
         if let (Some(source_pin), Some(target_pin)) = (source_pin, target_pin) {
-            if source_pin.2 && target_pin.2 && source_pin.0 != "exec" && source_pin.0 != "wildcard" {
+            if source_pin.2 == "array" && target_pin.2 == "array" && source_pin.0 != "exec" && source_pin.0 != "wildcard" {
                 array_element_types.insert(to_node.to_string(), source_pin.0.clone());
             }
         }
@@ -753,7 +763,7 @@ fn validate_visual_graph_graph(
         // Item/Value wildcard Input также становится строгим после выбора массива.
         // Сам Array handle остаётся ссылкой на контейнер и не превращается в scalar.
         let target_type = if target.0 == "wildcard"
-            && !target.2
+            && target.2.is_empty()
             && target_node_kind.starts_with("array_")
         {
             array_element_types
@@ -772,11 +782,13 @@ fn validate_visual_graph_graph(
             ));
         }
 
-        // Array handle — отдельный вид данных: его нельзя передавать в Single pin.
-        // Вход Array Operation дополнительно проверяется по Array Variable Get ниже.
-        if source.2 && !target.2 {
+        // Контейнерные ссылки совместимы только с таким же видом handle.
+        // Это блокирует случайное соединение Structure/Array со scalar и друг с другом.
+        if source.2 != target.2 {
             return Err(format!(
-                "Array нельзя соединять с обычным Single pin: {connection_context}"
+                "Несовместимые container handles ({} -> {}): {connection_context}",
+                if source.2.is_empty() { "single" } else { source.2.as_str() },
+                if target.2.is_empty() { "single" } else { target.2.as_str() }
             ));
         }
 
