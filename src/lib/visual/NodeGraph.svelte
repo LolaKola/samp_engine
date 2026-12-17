@@ -17,17 +17,23 @@
   import ContextMenu from './ContextMenu.svelte';
   import SpawnNodeMenu from './SpawnNodeMenu.svelte';
   import NodeAlignmentMenu, { type NodeAlignmentAction } from './NodeAlignmentMenu.svelte';
+  import NodeContextMenu, { type NodeContextAction } from './NodeContextMenu.svelte';
 
   import {
     project,
     currentView,
     selectedNodeIds,
+    hasVisualBreakpoint,
+    addVisualBreakpoint,
+    toggleVisualBreakpoint,
     camera,
     linking,
     getActiveGraph,
     applyActiveGraphLayout,
     moveNodes,
     deleteSelected,
+    refreshSelectedNodes,
+    breakSelectedNodeLinks,
     copySelectedVisualNodes,
     pasteVisualNodes,
     duplicateSelectedVisualNodes,
@@ -119,6 +125,7 @@
 
   // Контекстное меню выравнивания выбранной группы узлов.
   let alignmentMenu = $state<{ x: number; y: number; nodeIds: string[] } | null>(null);
+  let nodeContextMenu = $state<{ x: number; y: number; nodeIds: string[] } | null>(null);
 
   /**
    * Ожидающее переподключение соединения.
@@ -957,6 +964,67 @@
     scheduleWireGeometryRefresh();
   }
 
+  function runNodeContextAction(action: NodeContextAction): void {
+    const menu = nodeContextMenu;
+    if (!menu) return;
+
+    if (action === 'delete') {
+      deleteSelected();
+      assistantStatus = 'Выбранные ноды удалены.';
+    } else if (action === 'cut') {
+      const copied = copySelectedVisualNodes();
+      if (copied > 0) {
+        deleteSelected();
+        assistantStatus = `Вырезано нод: ${copied}.`;
+      }
+    } else if (action === 'copy') {
+      const copied = copySelectedVisualNodes();
+      assistantStatus = copied > 0
+        ? `Скопировано нод: ${copied}.`
+        : 'Выбранные ноды нельзя скопировать.';
+    } else if (action === 'duplicate') {
+      const duplicated = duplicateSelectedVisualNodes();
+      assistantStatus = duplicated > 0
+        ? `Дублировано нод: ${duplicated}.`
+        : 'Не удалось дублировать выбранные ноды.';
+    } else if (action === 'refresh') {
+      const refreshed = refreshSelectedNodes();
+      assistantStatus = refreshed > 0
+        ? `Обновлено нод: ${refreshed}. Устаревшие связи удалены.`
+        : 'Для выбранных нод нет актуальных шаблонов обновления.';
+      scheduleWireGeometryRefresh();
+    } else if (action === 'break-links') {
+      const removed = breakSelectedNodeLinks();
+      assistantStatus = removed > 0
+        ? `Разорвано соединений: ${removed}.`
+        : 'У выбранных нод нет соединений.';
+      scheduleWireGeometryRefresh();
+    } else if (action === 'toggle-breakpoint') {
+      const nodeIds = menu.nodeIds;
+      let enabledCount = 0;
+      for (const nodeId of nodeIds) {
+        if (toggleVisualBreakpoint($currentView, nodeId)) enabledCount++;
+      }
+      assistantStatus = enabledCount > 0
+        ? `Добавлено точек останова: ${enabledCount}.`
+        : 'Точки останова сняты.';
+    } else if (action === 'add-breakpoint') {
+      let addedCount = 0;
+      for (const nodeId of menu.nodeIds) {
+        if (addVisualBreakpoint($currentView, nodeId)) addedCount++;
+      }
+      assistantStatus = addedCount > 0
+        ? `Добавлено точек останова: ${addedCount}.`
+        : 'У выбранных нод уже есть точки останова.';
+    } else if (action === 'alignment') {
+      if (menu.nodeIds.length > 1) {
+        alignmentMenu = { x: menu.x, y: menu.y, nodeIds: menu.nodeIds };
+      }
+    }
+
+    nodeContextMenu = null;
+  }
+
   function onContextMenu(e: MouseEvent): void {
     lastPointerClient = {
       x: e.clientX,
@@ -983,12 +1051,12 @@
         selectNodes(new Set([nodeId]));
       }
       const nodeIds = [...$selectedNodeIds];
-      if (nodeIds.length > 1) {
-        alignmentMenu = { x: e.clientX, y: e.clientY, nodeIds };
-      }
+      alignmentMenu = null;
+      nodeContextMenu = { x: e.clientX, y: e.clientY, nodeIds };
       return;
     }
     alignmentMenu = null;
+    nodeContextMenu = null;
 
     // Проверяем, находится ли курсор над существующим Wire.
     const wireElement = target?.closest(
@@ -1785,6 +1853,7 @@
 
         {node}
         selected={$selectedNodeIds.has(node.id)}
+        breakpoint={hasVisualBreakpoint($currentView, node.id)}
         diagnostics={diagnosticsByNode.get(node.id) ?? []}
         onSelect={(e) => selectNode(node, e)}
         onDragStart={(event) => startDrag(event, node)}
@@ -1897,6 +1966,24 @@
       </div>
     {/if}
   </div>
+{/if}
+
+{#if nodeContextMenu}
+  <button
+    class="alignment-menu-backdrop"
+    type="button"
+    aria-label="Закрыть контекстное меню ноды"
+    tabindex="-1"
+    onclick={() => (nodeContextMenu = null)}
+  ></button>
+  <NodeContextMenu
+    x={nodeContextMenu.x}
+    y={nodeContextMenu.y}
+    nodeCount={nodeContextMenu.nodeIds.length}
+    breakpointCount={nodeContextMenu.nodeIds.filter((nodeId) => hasVisualBreakpoint($currentView, nodeId)).length}
+    onClose={() => (nodeContextMenu = null)}
+    onAction={runNodeContextAction}
+  />
 {/if}
 
 {#if alignmentMenu}

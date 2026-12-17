@@ -30,6 +30,7 @@
   let {
     node,
     selected = false,
+    breakpoint = false,
     diagnostics = [],
     onSelect,
     onDragStart,
@@ -40,6 +41,7 @@
   }: {
     node: GraphNode;
     selected?: boolean;
+    breakpoint?: boolean;
     diagnostics?: VisualNodeDiagnostic[];
 
     onSelect: (e: MouseEvent) => void;
@@ -330,6 +332,7 @@
   class:is-event={isEvent}
   class:is-function={isFunctionNode}
   class:has-diagnostic={diagnostics.length > 0}
+  class:has-breakpoint={breakpoint}
   class:no-category={!nodeSettings.showCategory}
   class:no-subtitles={!nodeSettings.showSubtitles}
   class:no-pin-labels={!nodeSettings.showPinLabels}
@@ -368,6 +371,10 @@
   }}
 >
   <!-- ==================================================================== -->
+  {#if breakpoint}
+    <span class="breakpoint-marker" aria-label="Точка останова" title="Breakpoint">●</span>
+  {/if}
+
   <!-- DIAGNOSTIC MARKER                                                    -->
   <!-- ==================================================================== -->
 
@@ -1515,6 +1522,29 @@
   .node-diagnostic-more {
     color: #c4a9ad;
     font-size: 9px;
+  }
+
+  .breakpoint-marker {
+    position: absolute;
+    top: -9px;
+    left: -9px;
+    z-index: 7;
+    display: grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    color: #fff;
+    background: #d83a42;
+    border: 2px solid #171b24;
+    border-radius: 50%;
+    box-shadow: 0 0 0 1px rgba(255, 90, 90, 0.55), 0 2px 8px rgba(0, 0, 0, 0.45);
+    font-size: 10px;
+    line-height: 1;
+    pointer-events: none;
+  }
+
+  .node.has-breakpoint {
+    box-shadow: 0 0 0 1px rgba(216, 58, 66, 0.42), 0 7px 22px rgba(0, 0, 0, 0.38);
   }
 
   .diagnostic-marker {

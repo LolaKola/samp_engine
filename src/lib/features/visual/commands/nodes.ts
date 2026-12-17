@@ -1028,6 +1028,80 @@ export function moveNodes(ids: Set<string>, dx: number, dy: number) {
   }));
 }
 
+/**
+ * Обновляет выбранные стандартные ноды по актуальным шаблонам.
+ * Сохраняет ID совместимых пинов, значения и динамические входы.
+ * Связи с удалёнными или несовместимыми пинами безопасно удаляются.
+ */
+export function refreshSelectedNodes(): number {
+  const selectedIds = get(selectedNodeIds);
+  if (selectedIds.size === 0) return 0;
+
+  const activeGraph = getActiveGraph(get(project), get(currentView));
+  const refreshableIds = new Set(activeGraph.nodes
+    .filter((node) => selectedIds.has(node.id) && NODE_LIBRARY.some((item) => item.kind === node.kind))
+    .map((node) => node.id));
+  if (refreshableIds.size === 0) return 0;
+
+  const refreshedPinIds = new Map<string, Set<string>>();
+  let refreshedCount = 0;
+
+  updateActiveGraph((nodes, connections) => {
+    const nextNodes = nodes.map((node) => {
+      if (!refreshableIds.has(node.id)) return node;
+      const template = NODE_LIBRARY.find((item) => item.kind === node.kind);
+      if (!template) return node;
+
+      const templatePins = template.pins();
+      const consumed = new Set<string>();
+      const stablePins = templatePins.map((freshPin) => {
+        const previous = node.pins.find((pin) =>
+          !consumed.has(pin.id) &&
+          pin.name === freshPin.name &&
+          pin.direction === freshPin.direction
+        );
+        if (previous) consumed.add(previous.id);
+        return {
+          ...freshPin,
+          id: previous?.id ?? freshPin.id
+        };
+      });
+      const dynamicPins = node.pins.filter((pin) =>
+        pin.dynamic && !consumed.has(pin.id)
+      );
+      const pins = [...stablePins, ...dynamicPins];
+      const validPinIds = new Set(pins.map((pin) => pin.id));
+      refreshedPinIds.set(node.id, validPinIds);
+      refreshedCount++;
+
+      const pinValues = Object.fromEntries(
+        Object.entries(node.pinValues ?? {}).filter(([pinId]) =>
+          validPinIds.has(pinId) || pinId.startsWith('__structFieldId:')
+        )
+      );
+
+      return {
+        ...node,
+        title: template.title,
+        subtitle: template.subtitle ?? node.subtitle,
+        pins,
+        pinValues
+      };
+    });
+
+    const nextConnections = connections.filter((connection) => {
+      const fromPins = refreshedPinIds.get(connection.fromNode);
+      const toPins = refreshedPinIds.get(connection.toNode);
+      return (!fromPins || fromPins.has(connection.fromPin)) &&
+        (!toPins || toPins.has(connection.toPin));
+    });
+
+    return { nodes: nextNodes, connections: nextConnections };
+  });
+
+  return refreshedCount;
+}
+
 export function deleteSelected() {
   const ids = get(selectedNodeIds);
   if (ids.size === 0) return;

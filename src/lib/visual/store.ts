@@ -27,7 +27,12 @@ export {
   selectedFnId,
   detailsFocus,
   camera,
-  linking
+  linking,
+  visualBreakpoints,
+  hasVisualBreakpoint,
+  addVisualBreakpoint,
+  toggleVisualBreakpoint,
+  clearVisualBreakpoints
 } from '$lib/features/visual/state/editor';
 export type { GraphView } from '$lib/features/visual/state/editor';
 

@@ -143,6 +143,29 @@ export function disconnectPin(nodeId: string, pinId: string) {
   }));
 }
 
+/** Удаляет все Wire, которые входят в выбранные ноды или выходят из них. */
+export function breakSelectedNodeLinks(): number {
+  const selectedIds = get(selectedNodeIds);
+  if (selectedIds.size === 0) return 0;
+
+  const graph = getActiveGraph(get(project), get(currentView));
+  const removedCount = graph.connections.filter((connection) =>
+    selectedIds.has(connection.fromNode) || selectedIds.has(connection.toNode)
+  ).length;
+
+  if (removedCount === 0) return 0;
+
+  updateActiveGraph((nodes, connections) => ({
+    nodes,
+    connections: connections.filter((connection) =>
+      !selectedIds.has(connection.fromNode) &&
+      !selectedIds.has(connection.toNode)
+    )
+  }));
+
+  return removedCount;
+}
+
 export function tryConnect(
   fromNode: string,
   fromPin: string,

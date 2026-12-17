@@ -114,4 +114,5 @@ export function resetVisualEditorState(): void {
   camera.set({ x: 0, y: 0, zoom: 1 });
   linking.set(null);
   clearPendingVisualNodeFocus();
+  clearVisualBreakpoints();
 }
