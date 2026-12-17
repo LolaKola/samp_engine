@@ -196,10 +196,11 @@ impl BlueprintDebugSession {
         };
         // После Resume/Step пропускаем ровно одно повторное посещение той же ноды.
         let skip_current_breakpoint = self.skip_breakpoint_once.as_ref() == Some(&key);
-        if skip_current_breakpoint {
+        // Пропуск действует на всю операцию: вход и завершение, а не на один callback.
+        if skip_current_breakpoint && completed {
             self.skip_breakpoint_once = None;
         }
-        let hit_breakpoint = !skip_current_breakpoint && self.breakpoints.contains(&key);
+        let hit_breakpoint = !completed && !skip_current_breakpoint && self.breakpoints.contains(&key);
         // Single-step останавливается после завершения операции, а не до её исполнения.
         let step_pause = self.pause_on_next_operation && completed;
         let kind = if hit_breakpoint {
@@ -285,6 +286,22 @@ mod tests {
             session.trace.back().map(|event| &event.kind),
             Some(&DebugTraceKind::BreakpointHit)
         );
+    }
+
+    #[test]
+    fn resume_skips_the_breakpointed_operation_once() {
+        let mut session = BlueprintDebugSession::new("debug-resume-breakpoint").expect("valid session");
+        session.set_breakpoint(BlueprintBreakpoint {
+            graph_id: "eventGraph".into(),
+            node_id: "node_pause".into(),
+            enabled: true,
+        }).expect("valid breakpoint");
+        session.start().expect("start session");
+        assert!(session.record_operation(operation("eventGraph", "node_pause"), false).expect("hit breakpoint"));
+        session.resume().expect("resume session");
+        assert!(!session.record_operation(operation("eventGraph", "node_pause"), false).expect("skip same breakpoint"));
+        assert!(!session.record_operation(operation("eventGraph", "node_pause"), true).expect("complete operation"));
+        assert!(session.record_operation(operation("eventGraph", "node_pause"), false).expect("hit on next visit"));
     }
 
     #[test]
