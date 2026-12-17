@@ -371,6 +371,7 @@
                 <select value={field.type} aria-label={`Тип поля ${field.name}`} onchange={(event) => updateBlueprintStructField(selectedStruct.id, field.id, { type: (event.currentTarget as HTMLSelectElement).value as Exclude<PinType, 'exec' | 'wildcard'> })}>
                   {#each DATA_TYPES as type}<option value={type}>{PIN_LABELS[type]}</option>{/each}
                 </select>
+                <input class="sm struct-default" value={field.defaultValue ?? ''} aria-label={`Значение по умолчанию ${field.name}`} placeholder={field.type === 'string' ? 'Пустая строка' : field.type === 'boolean' ? 'false' : field.type === 'vector' || field.type === 'rotator' ? '0, 0, 0' : field.type === 'vector2d' ? '0, 0' : field.type === 'transform' ? '9 компонентов' : '0'} oninput={(event) => updateBlueprintStructField(selectedStruct.id, field.id, { defaultValue: (event.currentTarget as HTMLInputElement).value })} />
                 <button class="array-remove" type="button" disabled={selectedStruct.fields.length <= 1} aria-label={`Удалить поле ${field.name}`} onclick={() => removeBlueprintStructField(selectedStruct.id, field.id)}><Trash2 size={12} /></button>
               </div>
             {/each}
@@ -390,7 +391,7 @@
               <button type="button" class="array-add" onclick={() => createBlueprintStructBreakNode(selectedVar.id, selectedStruct.id)}><Plus size={12} /> Break Struct</button>
             </div>
           </div>
-          <div class="hint">Make Struct записывает значения всех полей в выбранный экземпляр через Exec. Break Struct выдаёт типизированные Data Outputs. Get/Set работают с отдельными полями.</div>
+          <div class="hint">Значения по умолчанию подставляются в новые Make Struct и обновляют только автозаполненные входы. Вручную заданные значения сохраняются. Make Struct записывает поля через Exec; Break выдаёт Data Outputs; Get/Set работают с отдельными полями.</div>
         {:else}
           <div class="hint">Для Structure Variable не выбрана структура.</div>
           <button class="array-add" type="button" onclick={() => updateVariable(selectedVar.id, { structureId: addBlueprintStruct(`${selectedVar.name}Data`) })}><Plus size={12} /> Создать структуру</button>

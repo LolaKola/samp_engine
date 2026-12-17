@@ -77,6 +77,24 @@ export function makeDataPin(dir: PinDirection, type: PinType, name: string): Pin
   return { id: uid('pin'), name, type, direction: dir };
 }
 
+/** Возвращает литерал по умолчанию для поля Blueprint Struct. */
+export function defaultStructFieldValue(
+  type: Exclude<PinType, 'exec' | 'wildcard'>,
+  explicitValue?: string
+): string {
+  if (explicitValue !== undefined) return explicitValue;
+  switch (type) {
+    case 'boolean': return 'false';
+    case 'integer': return '0';
+    case 'float': return '0.0';
+    case 'string': return '';
+    case 'vector':
+    case 'rotator': return '0.0, 0.0, 0.0';
+    case 'vector2d': return '0.0, 0.0';
+    case 'transform': return '0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0';
+  }
+}
+
 export interface NodeTemplate {
   kind: string;
   title: string;

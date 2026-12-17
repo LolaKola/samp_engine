@@ -1,7 +1,7 @@
 import { get } from 'svelte/store';
 
 import type { Connection, GraphNode, GraphStruct, GraphStructField, Pin, PinType, VisualProject } from '../domain/contracts';
-import { makeDataPin, makeExecPin, uid } from '../domain/types';
+import { defaultStructFieldValue, makeDataPin, makeExecPin, uid } from '../domain/types';
 import { currentView } from '../state/editor';
 import { beginVisualHistoryTransaction, endVisualHistoryTransaction, project } from '../state/project';
 import { updateActiveGraph } from './graph-context';
@@ -17,7 +17,12 @@ export function addBlueprintStruct(name = 'NewStruct'): string {
 
 /** Обновляет имя структуры, сохраняя стабильный ID. */
 export function updateBlueprintStruct(id: string, patch: Partial<Pick<GraphStruct, 'name'>>): void {
-  project.update((current) => ({ ...current, structs: (current.structs ?? []).map((structure) => structure.id === id ? { ...structure, ...patch, id: structure.id } : structure) }));
+  project.update((current) => {
+    const structs = (current.structs ?? []).map((structure) => structure.id === id ? { ...structure, ...patch, id: structure.id } : structure);
+    const structure = structs.find((item) => item.id === id);
+    // Переименование синхронно обновляет заголовки Make/Break во всех графах.
+    return structure ? synchronizeProjectStructNodes({ ...current, structs }, structure) : { ...current, structs };
+  });
 }
 
 /** Синхронизирует пины Make/Break после добавления или изменения полей. */
@@ -30,7 +35,7 @@ export function addBlueprintStructField(structId: string): void {
 }
 
 /** Меняет имя или тип поля без изменения его стабильного ID. */
-export function updateBlueprintStructField(structId: string, fieldId: string, patch: Partial<Pick<GraphStructField, 'name' | 'type'>>): void {
+export function updateBlueprintStructField(structId: string, fieldId: string, patch: Partial<Pick<GraphStructField, 'name' | 'type' | 'defaultValue'>>): void {
   project.update((current) => {
     const structs = (current.structs ?? []).map((structure) => structure.id !== structId ? structure : { ...structure, fields: structure.fields.map((field) => field.id === fieldId ? { ...field, ...patch, id: field.id } : field) });
     const structure = structs.find((item) => item.id === structId);
@@ -70,15 +75,28 @@ function synchronizeNode(node: GraphNode, structure: GraphStruct): GraphNode | n
   const direction = node.kind === 'struct_make' ? 'input' : 'output';
   const executionPins = node.pins.filter((pin) => pin.type === 'exec');
   const previous = new Map<string, Pin>();
+  const previousDefaults = new Map<string, string>();
   for (const pin of node.pins) {
     const fieldId = pinValues[`__structFieldId:${pin.id}`];
     if (fieldId) previous.set(fieldId, pin);
+    const previousDefault = pinValues[`__structFieldDefault:${pin.id}`];
+    if (previousDefault !== undefined) previousDefaults.set(pin.id, previousDefault);
     delete pinValues[`__structFieldId:${pin.id}`];
+    delete pinValues[`__structFieldDefault:${pin.id}`];
   }
   const fieldPins = structure.fields.map((field) => {
     const oldPin = previous.get(field.id);
     const pin = oldPin ? { ...oldPin, name: field.name, type: field.type } : makeDataPin(direction, field.type, field.name);
     pinValues[`__structFieldId:${pin.id}`] = field.id;
+    if (node.kind === 'struct_make') {
+      const nextDefault = defaultStructFieldValue(field.type, field.defaultValue);
+      const defaultKey = `__structFieldDefault:${pin.id}`;
+      const previousDefault = oldPin ? previousDefaults.get(oldPin.id) : undefined;
+      const previousLiteral = pinValues[pin.id];
+      // Автоматическое значение обновляется, пользовательский literal сохраняется.
+      if (previousLiteral === undefined || previousLiteral === previousDefault) pinValues[pin.id] = nextDefault;
+      pinValues[defaultKey] = nextDefault;
+    }
     return pin;
   });
   const pins = node.kind === 'struct_make'
@@ -163,6 +181,9 @@ export function createBlueprintStructMakeNode(variableId: string, structureId: s
     const pin = makeDataPin('input', field.type, field.name);
     pins.push(pin);
     pinValues[`__structFieldId:${pin.id}`] = field.id;
+    const defaultValue = defaultStructFieldValue(field.type, field.defaultValue);
+    pinValues[pin.id] = defaultValue;
+    pinValues[`__structFieldDefault:${pin.id}`] = defaultValue;
   }
   pins.push(makeExecPin('output', 'Then'));
   return addStructNode({ id: uid('node'), kind: 'struct_make', title: `Make ${context.structure.name}`, x, y, pins, varId: variableId, pinValues });

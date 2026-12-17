@@ -88,6 +88,8 @@ export interface GraphStructField {
   id: string;
   name: string;
   type: Exclude<PinType, 'exec' | 'wildcard'>;
+  /** Типизированное значение по умолчанию для входа Make Struct. */
+  defaultValue?: string;
 }
 
 /** Типизированная структура проекта; хранится в VisualProject JSON. */
