@@ -160,6 +160,7 @@ impl PawnMapLayout {
         };
         Ok(format!(
             "{index} = -1;\n{found} = false;\nfor ({scan} = 0; {scan} < {name}_count && {name}_count <= {capacity}; {scan}++) {{\n    if ({comparison}) {{\n        {index} = {scan};\n        {found} = true;\n        break;\n    }}\n}}"
+            capacity = self.capacity
         ))
     }
 
@@ -184,7 +185,7 @@ impl PawnMapLayout {
             _ => return Err(backend_diagnostic("VISUAL_BACKEND_MAP_UNSUPPORTED_VALUE_TYPE", "Map Upsert не поддерживает составные значения")),
         };
         Ok(format!(
-            "{index} = -1;\n{found} = false;\nfor ({scan} = 0; {scan} < {name}_count; {scan}++) {{\n    if ({comparison}) {{\n        {index} = {scan};\n        {found} = true;\n        break;\n    }}\n}}\nif ({found}) {{\n    {value_write}\n}} else if ({name}_count >= 0 && {name}_count < {capacity}) {{\n    {index} = {name}_count;\n    {key_write}\n    {value_write}\n    {name}_count++;\n}}",
+            "{index} = -1;\n{found} = false;\nfor ({scan} = 0; {scan} < {name}_count && {name}_count <= {capacity}; {scan}++) {{\n    if ({comparison}) {{\n        {index} = {scan};\n        {found} = true;\n        break;\n    }}\n}}\nif ({found}) {{\n    {value_write}\n}} else if ({name}_count >= 0 && {name}_count < {capacity}) {{\n    {index} = {name}_count;\n    {key_write}\n    {value_write}\n    {name}_count++;\n}}",
             capacity = self.capacity
         ))
     }
