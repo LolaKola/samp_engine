@@ -15,7 +15,6 @@
     addVariableSet,
     addFunctionCall,
     addNativeCall,
-    currentView,
     getInsertableNodeKinds,
     insertNodeIntoConnection,
     project
@@ -274,70 +273,45 @@
     );
   });
 
-  // Доступные цели: globals + locals только текущего Function Graph.
-  const availableArrays = $derived.by(() => {
-    const locals = $project.functions
-      .filter((fn) => fn.id === $currentView)
-      .flatMap((fn) => fn.localVariables);
-    return [...$project.globals, ...locals].filter((variable) => {
-      const isArray = variable.containerKind === 'array' ||
-        (variable.containerKind === undefined && Number.isInteger(variable.arrayCapacity));
-      return isArray && Number.isInteger(variable.arrayCapacity) && (variable.arrayCapacity ?? 0) > 0;
-    });
-  });
-
   const arrayOperations: {
     id: ArrayOperationKind;
     title: string;
     group: string;
     mode: 'EXEC' | 'PURE';
   }[] = [
-    {id:'add',title:'Add',group:'Mutation',mode:'EXEC'},
-    {id:'add_unique',title:'Add Unique',group:'Mutation',mode:'EXEC'},
-    {id:'insert',title:'Insert',group:'Mutation',mode:'EXEC'},
-    {id:'set',title:'Set',group:'Mutation',mode:'EXEC'},
-    {id:'remove_at',title:'Remove At',group:'Mutation',mode:'EXEC'},
-    {id:'remove_value',title:'Remove Item',group:'Mutation',mode:'EXEC'},
-    {id:'clear',title:'Clear',group:'Mutation',mode:'EXEC'},
-    {id:'swap',title:'Swap',group:'Algorithms',mode:'EXEC'},
-    {id:'reverse',title:'Reverse',group:'Algorithms',mode:'EXEC'},
-    {id:'shuffle',title:'Shuffle',group:'Algorithms',mode:'EXEC'},
-    {id:'get',title:'Get',group:'Access',mode:'PURE'},
-    {id:'length',title:'Length',group:'Access',mode:'PURE'},
-    {id:'is_valid_index',title:'Is Valid Index',group:'Access',mode:'PURE'},
-    {id:'contains',title:'Contains',group:'Search',mode:'PURE'},
-    {id:'find_index',title:'Find Index',group:'Search',mode:'PURE'},
-    {id:'random_index',title:'Random Index',group:'Search',mode:'PURE'}
+    { id: 'add', title: 'Add', group: 'Mutation', mode: 'EXEC' },
+    { id: 'add_unique', title: 'Add Unique', group: 'Mutation', mode: 'EXEC' },
+    { id: 'insert', title: 'Insert', group: 'Mutation', mode: 'EXEC' },
+    { id: 'set', title: 'Set', group: 'Mutation', mode: 'EXEC' },
+    { id: 'remove_at', title: 'Remove At', group: 'Mutation', mode: 'EXEC' },
+    { id: 'remove_value', title: 'Remove Item', group: 'Mutation', mode: 'EXEC' },
+    { id: 'clear', title: 'Clear', group: 'Mutation', mode: 'EXEC' },
+    { id: 'swap', title: 'Swap', group: 'Algorithms', mode: 'EXEC' },
+    { id: 'reverse', title: 'Reverse', group: 'Algorithms', mode: 'EXEC' },
+    { id: 'shuffle', title: 'Shuffle', group: 'Algorithms', mode: 'EXEC' },
+    { id: 'for_each', title: 'For Each', group: 'Iteration', mode: 'EXEC' },
+    { id: 'get', title: 'Get', group: 'Access', mode: 'PURE' },
+    { id: 'length', title: 'Length', group: 'Access', mode: 'PURE' },
+    { id: 'is_valid_index', title: 'Is Valid Index', group: 'Access', mode: 'PURE' },
+    { id: 'contains', title: 'Contains', group: 'Search', mode: 'PURE' },
+    { id: 'find_index', title: 'Find Index', group: 'Search', mode: 'PURE' },
+    { id: 'random_index', title: 'Random Index', group: 'Search', mode: 'PURE' }
   ];
 
   const visibleArrayOperations = $derived.by(() => {
     if (!q || q === 'array') return arrayOperations;
     return arrayOperations.filter((operation) =>
-      `${operation.title} ${operation.group} array ${operation.mode}`.toLowerCase().includes(q)
+      `${operation.title} ${operation.group} array ${operation.mode}`
+        .toLowerCase()
+        .includes(q)
     );
   });
 
-  let pendingArrayOperation = $state<ArrayOperationKind | null>(null);
-  let arraySelectionError = $state('');
-
-  function placeArray(variableId: string, operation: ArrayOperationKind): void {
-    const nodeId = addArrayOperation(variableId, operation, worldX, worldY);
-    if (!nodeId) {
-      arraySelectionError = 'Не удалось создать Array Node. Проверьте активный граф и доступность массива.';
-      return;
-    }
-    pendingArrayOperation = null;
-    arraySelectionError = '';
-    onClose();
-  }
-
   function selectArrayOperation(operation: ArrayOperationKind): void {
-    arraySelectionError = '';
-    if (availableArrays.length === 1) {
-      placeArray(availableArrays[0].id, operation);
-      return;
-    }
-    pendingArrayOperation = operation;
+    // Нода создаётся независимо от объявленных переменных.
+    // Реальный Array подключается отдельным Data Pin после размещения.
+    const nodeId = addArrayOperation(operation, worldX, worldY);
+    if (nodeId) onClose();
   }
 
   type Group = {
@@ -961,11 +935,7 @@
 
     {#if cat === 'Samp Engine' && !connectionId}
       {@const arraySubKey = 'sub:Samp Engine:Array'}
-      <button class="sub array-subcategory" onclick={() => {
-        pendingArrayOperation = null;
-        arraySelectionError = '';
-        toggle(arraySubKey);
-      }}>
+      <button class="sub array-subcategory" onclick={() => toggle(arraySubKey)}>
         {#if isOpen(arraySubKey)}
           <ChevronDown size={12} strokeWidth={2} />
         {:else}
@@ -976,47 +946,20 @@
       </button>
 
       {#if isOpen(arraySubKey)}
-        {#if pendingArrayOperation}
-          <div class="array-target-picker">
-            <div class="array-target-heading">
-              <span>Тип элементов · {arrayOperations.find((item) => item.id === pendingArrayOperation)?.title}</span>
-              <button type="button" class="array-target-cancel" onclick={() => {
-                pendingArrayOperation = null;
-                arraySelectionError = '';
-              }}>Назад</button>
-            </div>
-            {#if availableArrays.length === 0}
-              <div class="array-target-empty">
-                Создайте Array Variable с Capacity больше нуля. Выберите тип элементов; затем подключите выход Array Variable Get к входу Array нового узла.
-              </div>
-            {:else}
-              {#each availableArrays as array (array.id)}
-                <button type="button" class="item array-target-item" onclick={() => {
-                  if (pendingArrayOperation) placeArray(array.id, pendingArrayOperation);
-                }} title={`Создать типизированный узел для ${array.type}; после создания подключите Array Variable Get`}>
-                  <span class="ibar"></span>
-                  <span class="array-target-name">{array.name}</span>
-                  <span class="type-tag">{array.type}[{array.arrayCapacity}]</span>
-                </button>
-              {/each}
-            {/if}
-            {#if arraySelectionError}
-              <div class="array-target-error">{arraySelectionError}</div>
-            {/if}
-          </div>
-        {:else}
-          <div class="array-operation-list">
-            {#each visibleArrayOperations as operation (operation.id)}
-              <button type="button" class="item array-operation" style="--ic: #b58ad9"
-                onclick={() => selectArrayOperation(operation.id)}
-                title={`Создать функциональный Array Node: ${operation.title}`}>
-                <span class="ibar"></span>
-                <span>{operation.title}</span>
-                <span class="array-operation-group">{operation.mode}</span>
-              </button>
-            {/each}
-          </div>
-        {/if}
+        <div class="array-operation-list">
+          {#each visibleArrayOperations as operation (operation.id)}
+            <button type="button" class="item array-operation" style="--ic: #b58ad9"
+              onclick={() => selectArrayOperation(operation.id)}
+              title={`Создать Array Node: ${operation.title}`}>
+              <span class="ibar"></span>
+              <span>{operation.title}</span>
+              <span class="array-operation-group">{operation.mode}</span>
+            </button>
+          {/each}
+        </div>
+        <div class="array-target-empty">
+          Создайте операцию, затем подключите к квадратному входу Array выход Array Variable Get. Тип элемента определяется автоматически.
+        </div>
       {/if}
     {/if}
   {/each}
@@ -1655,45 +1598,15 @@
     letter-spacing: 0.6px;
   }
 
-  .array-target-picker {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    padding: 5px 6px 7px 34px;
-    margin: 2px 0 6px;
-    background: rgba(181, 138, 217, 0.055);
-    border: 1px solid rgba(181, 138, 217, 0.17);
-    border-radius: 8px;
-  }
 
-  .array-target-heading {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 4px 3px;
-    color: #cdb8e4;
-    font-size: 9px;
-    font-weight: 800;
-  }
 
-  .array-target-cancel {
-    padding: 3px 6px;
-    color: #aa96c2;
-    background: rgba(255, 255, 255, 0.04);
-    border: 1px solid rgba(181, 138, 217, 0.18) !important;
-    border-radius: 5px;
-    font-size: 9px;
-  }
 
-  .array-target-item { min-height: 30px; padding-left: 8px; }
 
-  .array-target-name {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
+
+
+
+
+
 
   .array-target-empty,
   .array-target-error {
@@ -1703,7 +1616,7 @@
     line-height: 1.45;
   }
 
-  .array-target-error { color: #efa0a0; }
+
 
   .include-library-status,
   .include-library-empty,

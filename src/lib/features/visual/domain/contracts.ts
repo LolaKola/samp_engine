@@ -34,6 +34,9 @@ export interface Pin {
    * динамической структуры математических узлов.
    */
   dynamic?: boolean;
+
+  /** Пин передаёт ссылку на контейнер, а не отдельное scalar-значение. */
+  containerKind?: 'array';
 }
 
 export interface GraphNode {

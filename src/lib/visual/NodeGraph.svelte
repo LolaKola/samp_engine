@@ -1024,11 +1024,26 @@
     // START WIRE DRAGGING
     // ========================================================================
 
+    const projectState = get(project);
+    const linkedVariable = node.kind === 'var_get' || node.kind === 'var_set'
+      ? [
+          ...projectState.globals,
+          ...projectState.functions.flatMap((fn) => fn.localVariables)
+        ].find((variable) => variable.id === node.varId)
+      : undefined;
+    const isArrayHandle = pin.containerKind === 'array' ||
+      (node.kind.startsWith('array_') && pin.name.toLowerCase() === 'array') ||
+      linkedVariable?.containerKind === 'array' ||
+      (linkedVariable?.containerKind === undefined &&
+        Number.isInteger(linkedVariable?.arrayCapacity) &&
+        (linkedVariable?.arrayCapacity ?? 0) > 0);
+
     const origin: PinDragOrigin = {
       nodeId: node.id,
       pinId: pin.id,
       pinType: pin.type,
-      direction: pin.direction
+      direction: pin.direction,
+      ...(isArrayHandle ? { containerKind: 'array' as const } : {})
     };
 
     linking.set({

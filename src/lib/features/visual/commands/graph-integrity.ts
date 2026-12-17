@@ -81,6 +81,11 @@ export function pruneGraphConnections(
       return false;
     }
 
+    // Явно типизированный Array handle не должен превращаться в Scalar wire.
+    if ((sourcePin.containerKind === 'array') !== (targetPin.containerKind === 'array')) {
+      return false;
+    }
+
     let targetPins = connectedInputs.get(connection.toNode);
 
     if (!targetPins) {
@@ -490,12 +495,32 @@ export function syncVariableNodesInGraph(
       node.kind === 'array_reverse' ||
       node.kind === 'array_shuffle'
     ) {
-      return { ...node, subtitle: variable.name };
+      const isArray = variable.containerKind === 'array' ||
+        (variable.containerKind === undefined &&
+          Number.isInteger(variable.arrayCapacity) &&
+          (variable.arrayCapacity ?? 0) > 0);
+      const pins = node.pins.map((pin) =>
+        pin.direction === 'input' && pin.name.toLowerCase() === 'array'
+          ? { ...pin, ...(isArray ? { containerKind: 'array' as const } : { containerKind: undefined }) }
+          : pin
+      );
+      return { ...node, subtitle: variable.name, pins };
     }
 
     if (node.kind === 'array_for_each') {
-      const pins = node.pins.map((pin) => pin.direction === 'output' && pin.name === 'Element'
-        ? { ...pin, type: dataType } : pin);
+      const isArray = variable.containerKind === 'array' ||
+        (variable.containerKind === undefined &&
+          Number.isInteger(variable.arrayCapacity) &&
+          (variable.arrayCapacity ?? 0) > 0);
+      const pins = node.pins.map((pin) => {
+        if (pin.direction === 'output' && pin.name === 'Element') {
+          return { ...pin, type: dataType };
+        }
+        if (pin.direction === 'input' && pin.name.toLowerCase() === 'array') {
+          return { ...pin, ...(isArray ? { containerKind: 'array' as const } : { containerKind: undefined }) };
+        }
+        return pin;
+      });
       return { ...node, subtitle: variable.name, pins };
     }
 
@@ -508,7 +533,14 @@ export function syncVariableNodesInGraph(
       node.kind === 'array_remove_value' ||
       node.kind === 'array_find_index'
     ) {
+      const isArray = variable.containerKind === 'array' ||
+        (variable.containerKind === undefined &&
+          Number.isInteger(variable.arrayCapacity) &&
+          (variable.arrayCapacity ?? 0) > 0);
       const pins = node.pins.map((pin) => {
+        if (pin.direction === 'input' && pin.name.toLowerCase() === 'array') {
+          return { ...pin, ...(isArray ? { containerKind: 'array' as const } : { containerKind: undefined }) };
+        }
         if (
           pin.direction === 'input' &&
           (pin.name === 'Value' || pin.name === 'Item')
@@ -545,10 +577,15 @@ export function syncVariableNodesInGraph(
 
     const previousPin = node.pins[pinIndex];
 
+    const isArray = variable.containerKind === 'array' ||
+      (variable.containerKind === undefined &&
+        Number.isInteger(variable.arrayCapacity) &&
+        (variable.arrayCapacity ?? 0) > 0);
     const nextPin: Pin = {
       ...previousPin,
       name: variable.name,
-      type: dataType
+      type: dataType,
+      ...(isArray ? { containerKind: 'array' as const } : { containerKind: undefined })
     };
 
     const pins = [...node.pins];

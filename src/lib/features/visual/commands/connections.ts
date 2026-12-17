@@ -3,7 +3,8 @@ import { get } from 'svelte/store';
 import type {
   Connection,
   GraphNode,
-  Pin
+  Pin,
+  VisualProject
 } from '../domain/contracts';
 import {
   canConnect,
@@ -20,6 +21,52 @@ import {
   updateActiveGraph
 } from './graph-context';
 import { selectNodes } from './selection';
+
+function isArrayVariable(variable: { containerKind?: string; arrayCapacity?: number }): boolean {
+  return variable.containerKind === 'array' ||
+    (variable.containerKind === undefined &&
+      Number.isInteger(variable.arrayCapacity) &&
+      (variable.arrayCapacity ?? 0) > 0);
+}
+
+function pinContainerKind(
+  owner: GraphNode,
+  pin: Pin,
+  projectState: VisualProject
+): 'single' | 'array' {
+  if (pin.containerKind === 'array') return 'array';
+
+  if (
+    owner.kind.startsWith('array_') &&
+    pin.direction === 'input' &&
+    pin.name.toLowerCase() === 'array'
+  ) {
+    return 'array';
+  }
+
+  if (owner.kind === 'var_get' || owner.kind === 'var_set') {
+    const variable = [
+      ...projectState.globals,
+      ...projectState.functions.flatMap((fn) => fn.localVariables)
+    ].find((item) => item.id === owner.varId);
+
+    if (variable && isArrayVariable(variable)) return 'array';
+  }
+
+  return 'single';
+}
+
+function canConnectGraphPins(
+  projectState: VisualProject,
+  sourceNode: GraphNode,
+  sourcePin: Pin,
+  targetNode: GraphNode,
+  targetPin: Pin
+): boolean {
+  return canConnect(sourcePin.type, targetPin.type) &&
+    pinContainerKind(sourceNode, sourcePin, projectState) ===
+      pinContainerKind(targetNode, targetPin, projectState);
+}
 
 export function disconnectPin(nodeId: string, pinId: string) {
   updateActiveGraph((nodes, connections) => ({
@@ -51,7 +98,7 @@ export function tryConnect(
   const pinB = b.pins.find((x) => x.id === toPin);
   if (!pinA || !pinB) return false;
   if (pinA.direction === pinB.direction) return false;
-  if (!canConnect(pinA.type, pinB.type)) return false;
+  if (!canConnectGraphPins(p, a, pinA, b, pinB)) return false;
 
   let fn = fromNode,
     fp = fromPin,
@@ -135,6 +182,15 @@ export function getInsertableNodeKinds(
     targetPin.direction !== 'input' ||
     !canConnect(sourcePin.type, targetPin.type)
   ) {
+    return [];
+  }
+
+  const projectState = get(project);
+  if (
+    pinContainerKind(sourceNode, sourcePin, projectState) === 'array' ||
+    pinContainerKind(targetNode, targetPin, projectState) === 'array'
+  ) {
+    // Array handle — не scalar wire; обычная промежуточная нода его не преобразует.
     return [];
   }
 
@@ -231,7 +287,7 @@ export function insertNodeIntoConnection(
     !targetPin ||
     sourcePin.direction !== 'output' ||
     targetPin.direction !== 'input' ||
-    !canConnect(sourcePin.type, targetPin.type)
+    !canConnectGraphPins(get(project), sourceNode, sourcePin, targetNode, targetPin)
   ) {
     return null;
   }
@@ -420,14 +476,13 @@ export function reconnectConnectionEndpoint(
   }
 
   if (endpoint === 'source') {
+    const targetNode = graph.nodes.find((node) => node.id === connection.toNode);
+    const targetPin = targetNode?.pins.find((pin) => pin.id === connection.toPin);
     if (
       selectedPin.direction !== 'output' ||
-      selectedPin.type !== (
-        graph.nodes
-          .find((node) => node.id === connection.toNode)
-          ?.pins.find((pin) => pin.id === connection.toPin)
-          ?.type
-      )
+      !targetNode ||
+      !targetPin ||
+      !canConnectGraphPins(get(project), selectedNode, selectedPin, targetNode, targetPin)
     ) {
       return false;
     }
@@ -446,14 +501,14 @@ export function reconnectConnectionEndpoint(
       return false;
     }
   } else {
-    const originalSourcePin = graph.nodes
-      .find((node) => node.id === connection.fromNode)
-      ?.pins.find((pin) => pin.id === connection.fromPin);
+    const originalSourceNode = graph.nodes.find((node) => node.id === connection.fromNode);
+    const originalSourcePin = originalSourceNode?.pins.find((pin) => pin.id === connection.fromPin);
 
     if (
       selectedPin.direction !== 'input' ||
+      !originalSourceNode ||
       !originalSourcePin ||
-      selectedPin.type !== originalSourcePin.type
+      !canConnectGraphPins(get(project), originalSourceNode, originalSourcePin, selectedNode, selectedPin)
     ) {
       return false;
     }

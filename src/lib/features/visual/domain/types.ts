@@ -73,8 +73,19 @@ export function makeExecPin(dir: PinDirection, name = dir === 'input' ? 'In' : '
   return { id: uid('pin'), name, type: 'exec', direction: dir };
 }
 
-export function makeDataPin(dir: PinDirection, type: PinType, name: string): Pin {
-  return { id: uid('pin'), name, type, direction: dir };
+export function makeDataPin(
+  dir: PinDirection,
+  type: PinType,
+  name: string,
+  containerKind?: 'array'
+): Pin {
+  return {
+    id: uid('pin'),
+    name,
+    type,
+    direction: dir,
+    ...(containerKind ? { containerKind } : {})
+  };
 }
 
 /** Возвращает литерал по умолчанию для поля Blueprint Struct. */

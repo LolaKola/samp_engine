@@ -26,6 +26,55 @@
 
   const DATA_TYPES: PinType[] = ['boolean', 'integer', 'float', 'string', 'vector', 'vector2d', 'rotator', 'transform'];
 
+  type CompositeDefaultGroup = {
+    title: string;
+    start: number;
+    axes: string[];
+  };
+
+  function compositeDefaultValues(type: PinType): string[] {
+    if (type === 'vector') return ['0.0', '0.0', '0.0'];
+    if (type === 'vector2d') return ['0.0', '0.0'];
+    if (type === 'rotator') return ['0.0', '0.0', '0.0'];
+    if (type === 'transform') {
+      return ['0.0', '0.0', '0.0', '0.0', '0.0', '0.0', '1.0', '1.0', '1.0'];
+    }
+    return [];
+  }
+
+  function compositeDefaultGroups(type: PinType): CompositeDefaultGroup[] {
+    if (type === 'vector') return [{ title: '', start: 0, axes: ['X', 'Y', 'Z'] }];
+    if (type === 'vector2d') return [{ title: '', start: 0, axes: ['X', 'Y'] }];
+    if (type === 'rotator') return [{ title: '', start: 0, axes: ['Xr', 'Yr', 'Zr'] }];
+    if (type === 'transform') {
+      return [
+        { title: 'Location', start: 0, axes: ['X', 'Y', 'Z'] },
+        { title: 'Rotation', start: 3, axes: ['Xr', 'Yr', 'Zr'] },
+        { title: 'Scale', start: 6, axes: ['X', 'Y', 'Z'] }
+      ];
+    }
+    return [];
+  }
+
+  function compositeComponentValue(type: PinType, serialized: string | undefined, index: number): string {
+    const defaults = compositeDefaultValues(type);
+    const parsed = (serialized ?? '').split(',').map((part) => part.trim());
+    const value = parsed[index];
+    return value !== undefined && value.length > 0 ? value : (defaults[index] ?? '0.0');
+  }
+
+  function updateCompositeComponent(index: number, rawValue: string): void {
+    if (!selectedVar) return;
+    const defaults = compositeDefaultValues(selectedVar.type);
+    if (index < 0 || index >= defaults.length) return;
+    const values = defaults.map((_, componentIndex) =>
+      compositeComponentValue(selectedVar.type, selectedVar.defaultValue, componentIndex)
+    );
+    // Пустой промежуточный ввод сохраняется как 0, чтобы Pawn literal не становился неполным.
+    values[index] = rawValue.trim().length > 0 ? rawValue : (defaults[index] ?? '0.0');
+    updateVariable(selectedVar.id, { defaultValue: values.join(', ') });
+  }
+
   function setVariableContainerKind(kind: 'single' | 'array' | 'map' | 'structure'): void {
     if (!selectedVar) return;
 
@@ -300,40 +349,20 @@
         />
       </label>
       {#if selectedContainerKind !== 'structure'}
-      <label class="field">
-        <span>Тип</span>
-        <select
-          value={selectedVar.type}
-          onchange={(e) =>
-            updateVariable(selectedVar.id, {
-              type: (e.target as HTMLSelectElement).value as PinType
-            })}
-        >
-          {#each DATA_TYPES as t}
-            <option value={t}>{PIN_LABELS[t]}</option>
-          {/each}
-        </select>
-      </label>
-      <label class="field">
-        <span>По умолчанию</span>
-        <input
-          value={selectedVar.defaultValue ?? ''}
-          placeholder={selectedVar.type === 'vector' || selectedVar.type === 'rotator' ? '0.0, 0.0, 0.0' : selectedVar.type === 'vector2d' ? '0.0, 0.0' : selectedVar.type === 'transform' ? 'Location XYZ, Rotation PYR, Scale XYZ' : ''}
-          oninput={(e) =>
-            updateVariable(selectedVar.id, {
-              defaultValue: (e.target as HTMLInputElement).value
-            })}
-        />
-      </label>
-      {#if selectedVar.type === 'vector'}
-        <div class="hint">Vector = 3× float (X, Y, Z)</div>
-      {:else if selectedVar.type === 'vector2d'}
-        <div class="hint">Vector2D = 2× float (X, Y)</div>
-      {:else if selectedVar.type === 'rotator'}
-        <div class="hint">Rotator = 3× Float (Pitch, Yaw, Roll; градусы)</div>
-      {:else if selectedVar.type === 'transform'}
-        <div class="hint">Transform = Location[3] + Rotation[3] + Scale[3] Float components</div>
-      {/if}
+        <label class="field">
+          <span>Тип</span>
+          <select
+            value={selectedVar.type}
+            onchange={(e) =>
+              updateVariable(selectedVar.id, {
+                type: (e.target as HTMLSelectElement).value as PinType
+              })}
+          >
+            {#each DATA_TYPES as t}
+              <option value={t}>{PIN_LABELS[t]}</option>
+            {/each}
+          </select>
+        </label>
       {/if}
       <label class="field">
         <span>Container Type</span>
@@ -347,6 +376,51 @@
           <option value="structure">Structure</option>
         </select>
       </label>
+      {#if selectedContainerKind === 'single'}
+        {#if ['vector', 'vector2d', 'rotator', 'transform'].includes(selectedVar.type)}
+          <div class="composite-defaults">
+            <div class="composite-defaults-title">По умолчанию</div>
+            {#each compositeDefaultGroups(selectedVar.type) as group}
+              <div class="composite-default-group">
+                {#if group.title}
+                  <div class="composite-group-title">{group.title}</div>
+                {/if}
+                <div class="composite-component-grid" style={`--component-count: ${group.axes.length}`}>
+                  {#each group.axes as axis, axisIndex}
+                    {@const componentIndex = group.start + axisIndex}
+                    <label class="composite-component">
+                      <span>{axis}</span>
+                      <input
+                        type="number"
+                        step="any"
+                        value={compositeComponentValue(selectedVar.type, selectedVar.defaultValue, componentIndex)}
+                        aria-label={`${group.title ? group.title + ' ' : ''}${axis} по умолчанию`}
+                        oninput={(event) => updateCompositeComponent(componentIndex, (event.currentTarget as HTMLInputElement).value)}
+                      />
+                    </label>
+                  {/each}
+                </div>
+              </div>
+            {/each}
+            {#if selectedVar.type === 'rotator'}
+              <div class="hint">Rotator хранит три угла в градусах.</div>
+            {:else if selectedVar.type === 'transform'}
+              <div class="hint">Transform: Location + Rotation + Scale. Начальный Scale равен 1 по каждой оси.</div>
+            {/if}
+          </div>
+        {:else}
+          <label class="field">
+            <span>По умолчанию</span>
+            <input
+              value={selectedVar.defaultValue ?? ''}
+              oninput={(e) =>
+                updateVariable(selectedVar.id, {
+                  defaultValue: (e.target as HTMLInputElement).value
+                })}
+            />
+          </label>
+        {/if}
+      {/if}
       {#if selectedContainerKind === 'map'}
         <div class="hint">Map metadata сохраняется в проекте. Pawn Codegen остаётся заблокированным до отдельной реализации Map ABI.</div>
       {:else if selectedContainerKind === 'structure'}
@@ -399,7 +473,7 @@
       {/if}
       {#if selectedContainerKind === 'array'}
         <label class="field">
-          <span>Capacity (1–4096)</span>
+          <span>Capacity (1–4096, статический Pawn ABI)</span>
           <input
             type="number"
             min="1"
@@ -435,7 +509,7 @@
           <button class="array-add" type="button" disabled={(selectedVar.arrayDefaultValues?.length ?? 0) >= (selectedVar.arrayCapacity ?? 0)} onclick={addArrayDefaultValue}>
             <Plus size={12} /> Добавить элемент
           </button>
-          <div class="hint">Значения проходят типизированную проверку Pawn Codegen. Runtime count устанавливается по количеству заданных элементов.</div>
+          <div class="hint">Массив размещается в статическом Pawn-хранилище фиксированного размера. 4096 — защитный предел текущего ABI; для большего размера потребуется отдельная стратегия динамического хранения.</div>
         </div>
         <div class="hint">
           Подключай массив к функциональным Array Operations через Data Pin Array;
@@ -823,6 +897,64 @@
   .array-remove:hover { color: var(--danger); }
   .array-add { align-self: flex-start; min-height: 26px; padding: 0 8px; font-size: 10px; }
   .array-add:disabled { opacity: 0.45; cursor: not-allowed; }
+  .composite-defaults {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 9px;
+    margin: 7px 0 10px;
+    border: 1px solid var(--border-soft);
+    border-radius: 7px;
+    background: var(--bg-secondary);
+  }
+  .composite-defaults-title {
+    color: var(--text-dim);
+    font-size: 10px;
+    font-weight: 750;
+  }
+  .composite-default-group {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .composite-group-title {
+    color: var(--accent);
+    font-size: 10px;
+    font-weight: 750;
+    letter-spacing: 0.2px;
+  }
+  .composite-component-grid {
+    display: grid;
+    grid-template-columns: repeat(var(--component-count, 3), minmax(0, 1fr));
+    gap: 6px;
+  }
+  .composite-component {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    padding: 4px 5px;
+    border: 1px solid var(--border-soft);
+    border-radius: 5px;
+    background: var(--bg-elevated);
+  }
+  .composite-component > span {
+    flex: 0 0 auto;
+    color: var(--text-muted);
+    font-size: 10px;
+    font-weight: 750;
+  }
+  .composite-component input {
+    width: 100%;
+    min-width: 0;
+    padding: 3px 2px;
+    border: 0;
+    outline: none;
+    background: transparent;
+    color: var(--text-primary);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+  }
   .array-actions {
     display: flex;
     flex-wrap: wrap;

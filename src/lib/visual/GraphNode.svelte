@@ -138,6 +138,37 @@
   // PIN VALUES
   // ==========================================================================
 
+  function isArrayPin(pin: Pin): boolean {
+    if (pin.containerKind === 'array') return true;
+
+    // Legacy Array Operations до появления containerKind.
+    if (
+      node.kind.startsWith('array_') &&
+      pin.direction === 'input' &&
+      pin.name.toLowerCase() === 'array'
+    ) {
+      return true;
+    }
+
+    // Старые Variable Get / Set определяем по метаданным Variable.
+    if (node.kind === 'var_get' || node.kind === 'var_set') {
+      const currentProject = get(project);
+      const variable = [
+        ...currentProject.globals,
+        ...currentProject.functions.flatMap((fn) => fn.localVariables)
+      ].find((item) => item.id === node.varId);
+
+      return Boolean(
+        variable?.containerKind === 'array' ||
+        (variable?.containerKind === undefined &&
+          Number.isInteger(variable?.arrayCapacity) &&
+          (variable?.arrayCapacity ?? 0) > 0)
+      );
+    }
+
+    return false;
+  }
+
   function pinVal(pin: Pin): string {
     return (
       node.pinValues?.[pin.id] ??
@@ -264,7 +295,7 @@
           <span
             class="pin"
             class:exec={pin.type === 'exec'}
-            class:array={node.kind.startsWith('array_') && pin.name === 'Array'}
+            class:array={isArrayPin(pin)}
             data-pin={pin.id}
             style={`--pc: ${PIN_COLORS[pin.type]}`}
           ></span>
@@ -318,13 +349,13 @@
         {#each inputs as pin (pin.id)}
           <div
             class="row"
-            class:has-value={pin.type !== 'exec' && !connectedPinIds.has(pin.id)}
+            class:has-value={pin.type !== 'exec' && !isArrayPin(pin) && !connectedPinIds.has(pin.id)}
           >
             <!-- svelte-ignore a11y_no_static_element_interactions -->
             <span
               class="pin"
               class:exec={pin.type === 'exec'}
-              class:array={node.kind.startsWith('array_') && pin.name === 'Array'}
+              class:array={isArrayPin(pin)}
               class:connected={connectedPinIds.has(pin.id)}
               data-pin={pin.id}
               style={`--pc: ${PIN_COLORS[pin.type]}`}
@@ -345,7 +376,7 @@
               </span>
             {/if}
 
-            {#if pin.type !== 'exec' && !connectedPinIds.has(pin.id)}
+            {#if pin.type !== 'exec' && !isArrayPin(pin) && !connectedPinIds.has(pin.id)}
               {#if pin.type === 'boolean'}
                 <input
                   type="checkbox"
@@ -457,7 +488,7 @@
             <span
               class="pin"
               class:exec={pin.type === 'exec'}
-              class:array={node.kind.startsWith('array_') && pin.name === 'Array'}
+              class:array={isArrayPin(pin)}
               data-pin={pin.id}
               style={`--pc: ${PIN_COLORS[pin.type]}`}
               oncontextmenu={(e) => {

@@ -52,7 +52,8 @@
     return new Set(
       getConnectableNodeKinds(
         origin.pinType,
-        origin.direction
+        origin.direction,
+        origin.containerKind
       )
     );
   });

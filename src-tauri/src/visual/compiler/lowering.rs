@@ -46,7 +46,9 @@ fn default_data_pin_value(pin_type: PinType) -> Option<&'static str> {
         PinType::Vector2d => Some("0.0, 0.0"),
         PinType::Rotator => Some("0.0, 0.0, 0.0"),
         PinType::Transform => Some("0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0"),
-        PinType::Wildcard => Some(""),
+        // Wildcard не создаёт пустой Literal: тип появится после подключения Array,
+        // а неподключённый параметр должен остаться Unbound.
+        PinType::Wildcard => None,
         PinType::Exec => None,
     }
 }
@@ -435,6 +437,31 @@ fn lower_graph(
             },
         );
 
+        // Тип элемента Array выводится из подключённого Array Variable Get.
+        // Такой тип используется для Wildcard Inputs и Outputs всей операции.
+        let array_element_type = if node.kind.starts_with("array_") {
+            let array_input = node.pins.iter().find(|pin| {
+                pin.direction == crate::visual::model::PinDirection::Input
+                    && pin.name.eq_ignore_ascii_case("array")
+            });
+            array_input
+                .and_then(|pin| connections.iter().find(|edge| {
+                    edge.to_node == node.id && edge.to_pin == pin.id
+                }))
+                .and_then(|edge| {
+                    let source = node_index.get(edge.from_node.as_str()).copied()?;
+                    if source.kind != "var_get" {
+                        return None;
+                    }
+                    source.pins.iter()
+                        .find(|pin| pin.id == edge.from_pin)
+                        .map(|pin| IrType::from(pin.pin_type))
+                })
+                .filter(|data_type| *data_type != IrType::Execution)
+        } else {
+            None
+        };
+
         let lowered_pins = node
             .pins
             .iter()
@@ -442,8 +469,8 @@ fn lower_graph(
                 let mut lowered = lower_pin(pin);
 
                 if pin.pin_type == PinType::Wildcard {
-                    // Wildcard получает тип подключённого Output до проверки IR.
-                    // Неподключённый параметр остаётся String literal.
+                    // Wildcard получает тип подключённого Output или элемента Array.
+                    // Если значение не задано, вход остаётся Unbound, а не пустым String literal.
                     let source_type = connections
                         .iter()
                         .find(|connection| {
@@ -460,6 +487,7 @@ fn lower_graph(
                                 })
                         })
                         .map(|source_pin| IrType::from(source_pin.pin_type))
+                        .or(array_element_type)
                         .unwrap_or(IrType::String);
 
                     lowered.data_type = source_type;

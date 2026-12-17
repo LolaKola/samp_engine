@@ -5,7 +5,8 @@ import type {
   GraphNode,
   GraphVariable,
   Pin,
-  PinType
+  PinType,
+  VisualProject
 } from '../domain/contracts';
 import {
   defaultValueFor,
@@ -124,6 +125,42 @@ export interface PinDragOrigin {
   pinId: string;
   pinType: PinType;
   direction: Pin['direction'];
+  /** Контейнер исходного значения: Array нельзя подменять Scalar pin. */
+  containerKind?: 'array';
+}
+
+function resolveVariablePinContainer(
+  currentProject: VisualProject,
+  owner: GraphNode,
+  pin: Pin
+): 'array' | undefined {
+  if (pin.containerKind === 'array') return 'array';
+
+  if (
+    owner.kind.startsWith('array_') &&
+    pin.direction === 'input' &&
+    pin.name.toLowerCase() === 'array'
+  ) {
+    return 'array';
+  }
+
+  if (owner.kind === 'var_get' || owner.kind === 'var_set') {
+    const variable = [
+      ...currentProject.globals,
+      ...currentProject.functions.flatMap((fn) => fn.localVariables)
+    ].find((item) => item.id === owner.varId);
+
+    if (
+      variable?.containerKind === 'array' ||
+      (variable?.containerKind === undefined &&
+        Number.isInteger(variable?.arrayCapacity) &&
+        (variable?.arrayCapacity ?? 0) > 0)
+    ) {
+      return 'array';
+    }
+  }
+
+  return undefined;
 }
 
 /**
@@ -144,7 +181,8 @@ export interface PinDragOrigin {
  */
 export function getConnectableNodeKinds(
   pinType: PinType,
-  direction: Pin['direction']
+  direction: Pin['direction'],
+  containerKind?: 'array'
 ): string[] {
   const requiredDirection =
     direction === 'output'
@@ -158,7 +196,8 @@ export function getConnectableNodeKinds(
       return pins.some(
         (pin) =>
           pin.direction === requiredDirection &&
-          pin.type === pinType
+          pin.type === pinType &&
+          (pin.containerKind ?? undefined) === containerKind
       );
     })
     .map((template) => template.kind);
@@ -203,7 +242,8 @@ export function addNodeConnectedToPin(
     !sourceNode ||
     !sourcePin ||
     sourcePin.type !== origin.pinType ||
-    sourcePin.direction !== origin.direction
+    sourcePin.direction !== origin.direction ||
+    resolveVariablePinContainer(currentProject, sourceNode, sourcePin) !== origin.containerKind
   ) {
     return null;
   }
@@ -227,7 +267,8 @@ export function addNodeConnectedToPin(
   const compatibleTemplatePin = templatePins.find(
     (pin) =>
       pin.direction === requiredDirection &&
-      pin.type === sourcePin.type
+      pin.type === sourcePin.type &&
+      (pin.containerKind ?? undefined) === resolveVariablePinContainer(currentProject, sourceNode, sourcePin)
   );
 
   if (!compatibleTemplatePin) {
@@ -742,7 +783,10 @@ export function addVariableGet(varId: string, x: number, y: number) {
   }
   if (!v) return;
   const t = v.type === 'exec' ? 'integer' : v.type;
-  // UE5-style pure Get node: compact, title Get, subtitle var name
+  const isArray = v.containerKind === 'array' ||
+    (v.containerKind === undefined && Number.isInteger(v.arrayCapacity) && (v.arrayCapacity ?? 0) > 0);
+  // UE5-style pure Get node: compact, title Get, subtitle var name.
+  // Array Get возвращает ссылку на контейнер, поэтому его пин квадратный.
   const node: GraphNode = {
     id: uid('node'),
     kind: 'var_get',
@@ -751,7 +795,7 @@ export function addVariableGet(varId: string, x: number, y: number) {
     x,
     y,
     varId: v.id,
-    pins: [makeDataPin('output', t, v.name)]
+    pins: [makeDataPin('output', t, v.name, isArray ? 'array' : undefined)]
   };
   updateActiveGraph((nodes, connections) => ({
     nodes: [...nodes, node],
@@ -770,6 +814,8 @@ export function addVariableSet(varId: string, x: number, y: number) {
   }
   if (!v) return;
   const t = v.type === 'exec' ? 'integer' : v.type;
+  const isArray = v.containerKind === 'array' ||
+    (v.containerKind === undefined && Number.isInteger(v.arrayCapacity) && (v.arrayCapacity ?? 0) > 0);
   const node: GraphNode = {
     id: uid('node'),
     kind: 'var_set',
@@ -780,7 +826,7 @@ export function addVariableSet(varId: string, x: number, y: number) {
     varId: v.id,
     pins: [
       makeExecPin('input', 'In'),
-      makeDataPin('input', t, v.name),
+      makeDataPin('input', t, v.name, isArray ? 'array' : undefined),
       makeExecPin('output', 'Then')
     ]
   };

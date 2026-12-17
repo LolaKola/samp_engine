@@ -423,7 +423,7 @@ fn validate_visual_graph_graph(
 
     let mut node_index = std::collections::HashMap::<
         String,
-        std::collections::HashMap<String, (String, String)>,
+        std::collections::HashMap<String, (String, String, bool)>,
     >::new();
 
     for (index, node) in nodes.iter().enumerate() {
@@ -479,14 +479,31 @@ fn validate_visual_graph_graph(
             let (pin_id, pin_type, direction) = validate_visual_graph_pin(pin, &pin_context)?;
 
             if pin_type == "wildcard"
-                && (node_kind != "format_string" || direction != "input")
+                && !((node_kind == "format_string" && direction == "input") || node_kind.starts_with("array_"))
             {
                 return Err(format!(
-                    "Wildcard разрешён только на входных аргументах Format String: {pin_context}"
+                    "Wildcard разрешён только на входных аргументах Format String и Array Operations: {pin_context}"
                 ));
             }
 
-            if pin_index.insert(pin_id, (pin_type, direction)).is_some() {
+            let container_kind = pin
+                .get("containerKind")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            if !container_kind.is_empty() && container_kind != "array" {
+                return Err(format!("Неизвестный containerKind пина: {pin_context}"));
+            }
+            if container_kind == "array" {
+                let name = visual_graph_string_field(pin, "name", &pin_context, 256, false)?;
+                let valid_array_pin =
+                    (node_kind.starts_with("array_") && direction == "input" && name.eq_ignore_ascii_case("array"))
+                    || (matches!(node_kind, "var_get" | "var_set") && pin_type != "exec");
+                if !valid_array_pin {
+                    return Err(format!("containerKind=array недопустим для этого пина: {pin_context}"));
+                }
+            }
+
+            if pin_index.insert(pin_id, (pin_type, direction, container_kind == "array")).is_some() {
                 return Err(format!("Повторяющийся ID пина: {pin_context}"));
             }
         }
@@ -506,9 +523,14 @@ fn validate_visual_graph_graph(
                 }
 
                 // Значение может принадлежать только реально существующему пину.
-                if !pin_index.contains_key(pin_id) {
+                let Some((_, _, is_array_handle)) = pin_index.get(pin_id) else {
                     return Err(format!(
                         "Значение ссылается на неизвестный пин: {node_context}.pinValues"
+                    ));
+                };
+                if *is_array_handle {
+                    return Err(format!(
+                        "Array handle не может содержать literal pinValue: {node_context}.pinValues"
                     ));
                 }
 
@@ -628,6 +650,14 @@ fn validate_visual_graph_graph(
             ));
         }
 
+        // Array handle — отдельный вид данных: его нельзя передавать в Single pin.
+        // Вход Array Operation дополнительно проверяется по Array Variable Get ниже.
+        if source.2 && !target.2 {
+            return Err(format!(
+                "Array нельзя соединять с обычным Single pin: {connection_context}"
+            ));
+        }
+
         if source.0 == "wildcard" {
             return Err(format!(
                 "Wildcard не может быть источником данных: {connection_context}"
@@ -695,8 +725,8 @@ fn validate_array_node_reference(
     let array_pin = array_pins[0];
     let array_pin_id = visual_graph_string_field(array_pin, "id", context, MAX_VISUAL_GRAPH_ID_BYTES, false)?;
     let array_type = visual_graph_string_field(array_pin, "type", context, 32, false)?;
-    if array_type == "exec" || array_type == "wildcard" {
-        return Err(format!("{context}: вход Array должен иметь конкретный тип элемента"));
+    if array_type == "exec" {
+        return Err(format!("{context}: вход Array не может иметь тип Exec"));
     }
 
     let connections = visual_graph_array_field(graph, "connections", context, MAX_VISUAL_GRAPH_CONNECTIONS)?;
@@ -739,8 +769,82 @@ fn validate_array_node_reference(
     if source_pin.get("direction").and_then(serde_json::Value::as_str) != Some("output") {
         return Err(format!("{context}: Array должен получать значение с Output Pin"));
     }
-    if source_pin.get("type").and_then(serde_json::Value::as_str) != Some(array_type) {
+    let source_type = source_pin.get("type").and_then(serde_json::Value::as_str).unwrap_or_default();
+    if source_type == "exec" || source_type == "wildcard" {
+        return Err(format!("{context}: источник Array должен иметь конкретный тип элемента"));
+    }
+    if array_type != "wildcard" && source_type != array_type {
         return Err(format!("{context}: тип Array Operation не совпадает с типом Array Variable"));
+    }
+
+    // Подключённые wildcard-параметры операции обязаны совпадать с типом элементов массива.
+    // Неподключённые параметры типизируются Lowering по тому же Array handle.
+    for (pin_index, candidate_pin) in pins.iter().enumerate() {
+        let candidate_context = format!("{context}.pins[{pin_index}]");
+        let candidate_id = visual_graph_string_field(
+            candidate_pin,
+            "id",
+            &candidate_context,
+            MAX_VISUAL_GRAPH_ID_BYTES,
+            false,
+        )?;
+        if candidate_id == array_pin_id {
+            continue;
+        }
+
+        let candidate_type = visual_graph_string_field(candidate_pin, "type", &candidate_context, 32, false)?;
+        let candidate_direction = visual_graph_string_field(candidate_pin, "direction", &candidate_context, 16, false)?;
+        if candidate_type != "wildcard" || candidate_direction != "input" {
+            continue;
+        }
+
+        let Some(element_edge) = connections.iter().find(|edge| {
+            edge.get("toNode").and_then(serde_json::Value::as_str)
+                == node.get("id").and_then(serde_json::Value::as_str)
+                && edge.get("toPin").and_then(serde_json::Value::as_str) == Some(candidate_id)
+        }) else {
+            continue;
+        };
+
+        let element_source_node_id = visual_graph_string_field(
+            element_edge,
+            "fromNode",
+            &candidate_context,
+            MAX_VISUAL_GRAPH_ID_BYTES,
+            false,
+        )?;
+        let element_source_pin_id = visual_graph_string_field(
+            element_edge,
+            "fromPin",
+            &candidate_context,
+            MAX_VISUAL_GRAPH_ID_BYTES,
+            false,
+        )?;
+        let element_source_node = nodes.iter().find(|candidate| {
+            candidate.get("id").and_then(serde_json::Value::as_str) == Some(element_source_node_id)
+        }).ok_or_else(|| format!("{candidate_context}: источник элемента Array не существует"))?;
+        let element_source_pins = visual_graph_array_field(
+            element_source_node,
+            "pins",
+            &candidate_context,
+            MAX_VISUAL_GRAPH_PINS,
+        )?;
+        let element_source_pin = element_source_pins.iter().find(|pin| {
+            pin.get("id").and_then(serde_json::Value::as_str) == Some(element_source_pin_id)
+        }).ok_or_else(|| format!("{candidate_context}: выходной пин элемента Array не существует"))?;
+        let element_source_type = visual_graph_string_field(
+            element_source_pin,
+            "type",
+            &candidate_context,
+            32,
+            false,
+        )?;
+
+        if element_source_type != source_type {
+            return Err(format!(
+                "{candidate_context}: тип параметра не совпадает с типом элементов Array"
+            ));
+        }
     }
 
     Ok(())
