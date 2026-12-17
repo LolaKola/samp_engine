@@ -791,7 +791,6 @@ export function addVariableGet(varId: string, x: number, y: number) {
   const isArray = v.containerKind === 'array' ||
     (v.containerKind === undefined && Number.isInteger(v.arrayCapacity) && (v.arrayCapacity ?? 0) > 0);
   const isStructure = !isArray && (v.containerKind === 'structure' || Boolean(v.structureId));
-  const isStructure = !isArray && (v.containerKind === 'structure' || Boolean(v.structureId));
   // UE5-style pure Get node: compact, title Get, subtitle var name.
   // Array Get возвращает ссылку на контейнер, поэтому его пин квадратный.
   const node: GraphNode = {
@@ -823,6 +822,7 @@ export function addVariableSet(varId: string, x: number, y: number) {
   const t = v.type === 'exec' ? 'integer' : v.type;
   const isArray = v.containerKind === 'array' ||
     (v.containerKind === undefined && Number.isInteger(v.arrayCapacity) && (v.arrayCapacity ?? 0) > 0);
+  const isStructure = !isArray && (v.containerKind === 'structure' || Boolean(v.structureId));
   const node: GraphNode = {
     id: uid('node'),
     kind: 'var_set',
