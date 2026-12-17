@@ -1062,6 +1062,36 @@ impl PawnControlFlowEmitter {
             operation, "VISUAL_BACKEND_ARRAY_VARIABLE_NOT_FOUND", format!("Array Variable '{}' не найдена", variable_id)))?;
         let capacity = variable.array_capacity.ok_or_else(|| self.operation_diagnostic(
             operation, "VISUAL_BACKEND_ARRAY_VARIABLE_REQUIRED", format!("Переменная '{}' не является bounded Array", variable.name)))?;
+
+        // Backend ABI фиксирует ровно шесть публичных пинов For Each Loop.
+        // Внутренний snapshot Length не является частью пользовательского контракта.
+        let expected_pins = [
+            ("In", IrType::Execution, IrPinDirection::Input),
+            ("Array", variable.data_type, IrPinDirection::Input),
+            ("Loop Body", IrType::Execution, IrPinDirection::Output),
+            ("Element", variable.data_type, IrPinDirection::Output),
+            ("Index", IrType::Integer, IrPinDirection::Output),
+            ("Completed", IrType::Execution, IrPinDirection::Output),
+        ];
+        let has_valid_pin_contract = operation.pins.len() == expected_pins.len()
+            && operation
+                .pins
+                .iter()
+                .zip(expected_pins.iter())
+                .all(|(pin, expected)| {
+                    pin.name == expected.0
+                        && pin.data_type == expected.1
+                        && pin.direction == expected.2
+                });
+
+        if !has_valid_pin_contract {
+            return Err(self.operation_diagnostic(
+                operation,
+                "VISUAL_BACKEND_ARRAY_FOREACH_PIN_CONTRACT",
+                "For Each Loop должен содержать ровно шесть pins в порядке: In, Array, Loop Body, Element, Index, Completed",
+            ));
+        }
+
         let layout = PawnArrayLayout::new(variable.data_type, capacity).map_err(|d|
             d.with_graph_context(self.graph.id.clone(), Some(operation.source_node_id.clone())))?;
         layout.emit_length_expression(&variable.name)?;
