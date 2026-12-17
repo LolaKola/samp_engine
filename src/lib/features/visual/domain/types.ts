@@ -77,7 +77,7 @@ export function makeDataPin(
   dir: PinDirection,
   type: PinType,
   name: string,
-  containerKind?: 'array'
+  containerKind?: 'array' | 'structure'
 ): Pin {
   return {
     id: uid('pin'),
