@@ -120,7 +120,7 @@ export function addArrayOperation(
     find_index: 'Find Index',
     remove_value: 'Remove Item',
     shuffle: 'Shuffle',
-    for_each: 'For Each'
+    for_each: 'For Each Loop'
   };
 
   const kind = kindByOperation[operation];
@@ -169,15 +169,15 @@ export function addArrayOperation(
         break;
     }
   } else if (operation === 'for_each') {
-    // Exec In расположен выше Array; выходы Exec отделены от Data Outputs.
+    // Контракт UE5 For Each Loop: вход, массив, тело, элемент, индекс, завершение.
+    // Длина массива остаётся внутренним snapshot backend и не занимает отдельный pin.
     pins.push(
       makeExecPin('input', 'In'),
       arrayInput(),
       makeExecPin('output', 'Loop Body'),
-      makeExecPin('output', 'Completed'),
       elementOutput('Element'),
       makeDataPin('output', 'integer', 'Index'),
-      makeDataPin('output', 'integer', 'Length')
+      makeExecPin('output', 'Completed')
     );
   } else {
     // Все изменяющие операции — impure: Exec In -> Array -> параметры -> Then.

@@ -289,7 +289,7 @@
     { id: 'swap', title: 'Swap', group: 'Algorithms', mode: 'EXEC' },
     { id: 'reverse', title: 'Reverse', group: 'Algorithms', mode: 'EXEC' },
     { id: 'shuffle', title: 'Shuffle', group: 'Algorithms', mode: 'EXEC' },
-    { id: 'for_each', title: 'For Each', group: 'Iteration', mode: 'EXEC' },
+    { id: 'for_each', title: 'For Each Loop', group: 'Iteration', mode: 'EXEC' },
     { id: 'get', title: 'Get', group: 'Access', mode: 'PURE' },
     { id: 'length', title: 'Length', group: 'Access', mode: 'PURE' },
     { id: 'is_valid_index', title: 'Is Valid Index', group: 'Access', mode: 'PURE' },

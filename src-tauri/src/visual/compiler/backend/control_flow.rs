@@ -1194,6 +1194,48 @@ mod tests {
 
 
     #[test]
+    fn rejects_array_for_each_nodes_with_legacy_or_invalid_pin_contracts() {
+        let mut project: serde_json::Value =
+            serde_json::from_str(ARRAY_FOR_EACH_FIXTURE).expect("Fixture должен быть корректным JSON");
+        let array_node = project["eventGraph"]["nodes"]
+            .as_array_mut()
+            .expect("Event Graph должен содержать nodes")
+            .iter_mut()
+            .find(|node| node["id"] == "array_each")
+            .expect("For Each Loop должен присутствовать");
+
+        array_node["pins"]
+            .as_array_mut()
+            .expect("For Each Loop должен содержать pins")
+            .push(serde_json::json!({
+                "id": "legacy_length_output",
+                "name": "Length",
+                "type": "integer",
+                "direction": "output"
+            }));
+
+        let json = serde_json::to_string(&project)
+            .expect("Некорректный For Each Project должен сериализоваться");
+        let lowered = lower_visual_project_json(&json)
+            .expect("Pin ABI проверяется Control Flow Backend, а не JSON Lowering");
+        let mut emitter = PawnControlFlowEmitter::new(
+            &lowered.ir,
+            "eventGraph",
+            &lowered.source_map,
+        )
+        .expect("For Each emitter должен создаться");
+        let mut writer = PawnWriter::new();
+
+        let error = emitter
+            .emit_entry("event_init", &mut writer, "    ")
+            .expect_err("Старый семи-пиновый контракт должен быть отклонён");
+        assert!(
+            format!("{error:?}").contains("VISUAL_BACKEND_ARRAY_FOREACH_PIN_CONTRACT"),
+            "Backend должен возвращать отдельный диагностический код: {error:?}"
+        );
+    }
+
+    #[test]
     fn emits_sequence_in_execution_pin_order() {
         let lowered =
             lower_visual_project_json(FIXTURE).expect("Fixture должен успешно lower-иться");

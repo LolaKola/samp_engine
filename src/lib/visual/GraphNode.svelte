@@ -3,7 +3,8 @@
 
   import type {
     GraphNode,
-    Pin
+    Pin,
+    PinType
   } from './types';
 
   import type {
@@ -94,6 +95,68 @@
     return set;
   });
 
+  // Wildcard Array pins получают реальный тип элемента после подключения Array Get.
+  // До подключения wildcard остаётся белым и не предлагает неверный literal editor.
+  const arrayElementType = $derived.by((): PinType => {
+    void $project;
+    void $currentView;
+
+    if (!node.kind.startsWith('array_')) {
+      return 'wildcard';
+    }
+
+    const graph = getActiveGraph(
+      get(project),
+      get(currentView)
+    );
+    const arrayInput = node.pins.find((pin) =>
+      pin.direction === 'input' &&
+      pin.name.toLowerCase() === 'array'
+    );
+
+    if (!arrayInput) {
+      return 'wildcard';
+    }
+
+    const connection = graph.connections.find((item) =>
+      item.toNode === node.id &&
+      item.toPin === arrayInput.id
+    );
+    const sourceNode = connection
+      ? graph.nodes.find((item) => item.id === connection.fromNode)
+      : undefined;
+    const sourcePin = sourceNode && connection
+      ? sourceNode.pins.find((pin) => pin.id === connection.fromPin)
+      : undefined;
+
+    if (
+      sourceNode?.kind !== 'var_get' ||
+      !sourcePin ||
+      sourcePin.type === 'exec' ||
+      sourcePin.type === 'wildcard'
+    ) {
+      return 'wildcard';
+    }
+
+    return sourcePin.type;
+  });
+
+  function displayPinType(pin: Pin): PinType {
+    if (
+      node.kind.startsWith('array_') &&
+      (pin.containerKind === 'array' || pin.type === 'wildcard')
+    ) {
+      return arrayElementType;
+    }
+
+    return pin.type;
+  }
+
+  function pinColor(pin: Pin): string {
+    const type = displayPinType(pin);
+    return type === 'wildcard' ? '#ffffff' : PIN_COLORS[type];
+  }
+
   const inputs = $derived(
     node.pins.filter(
       (pin) => pin.direction === 'input'
@@ -172,7 +235,7 @@
   function pinVal(pin: Pin): string {
     return (
       node.pinValues?.[pin.id] ??
-      defaultValueFor(pin.type)
+      defaultValueFor(displayPinType(pin))
     );
   }
 
@@ -297,7 +360,7 @@
             class:exec={pin.type === 'exec'}
             class:array={isArrayPin(pin)}
             data-pin={pin.id}
-            style={`--pc: ${PIN_COLORS[pin.type]}`}
+            style={`--pc: ${pinColor(pin)}`}
           ></span>
         </div>
       {/each}
@@ -347,18 +410,19 @@
 
       <div class="col in">
         {#each inputs as pin (pin.id)}
+          {@const effectiveType = displayPinType(pin)}
           <div
             class="row"
-            class:has-value={pin.type !== 'exec' && !isArrayPin(pin) && !connectedPinIds.has(pin.id)}
+            class:has-value={effectiveType !== 'exec' && effectiveType !== 'wildcard' && !isArrayPin(pin) && !connectedPinIds.has(pin.id)}
           >
             <!-- svelte-ignore a11y_no_static_element_interactions -->
             <span
               class="pin"
-              class:exec={pin.type === 'exec'}
+              class:exec={effectiveType === 'exec'}
               class:array={isArrayPin(pin)}
               class:connected={connectedPinIds.has(pin.id)}
               data-pin={pin.id}
-              style={`--pc: ${PIN_COLORS[pin.type]}`}
+              style={`--pc: ${pinColor(pin)}`}
               onmousedown={(e) => {
                 e.stopPropagation();
                 onPinDown(e, pin);
@@ -376,8 +440,8 @@
               </span>
             {/if}
 
-            {#if pin.type !== 'exec' && !isArrayPin(pin) && !connectedPinIds.has(pin.id)}
-              {#if pin.type === 'boolean'}
+            {#if effectiveType !== 'exec' && effectiveType !== 'wildcard' && !isArrayPin(pin) && !connectedPinIds.has(pin.id)}
+              {#if effectiveType === 'boolean'}
                 <input
                   type="checkbox"
                   class="pin-edit bool"
@@ -395,7 +459,7 @@
                   onmousedown={(e) => e.stopPropagation()}
                 />
 
-              {:else if pin.type === 'integer'}
+              {:else if effectiveType === 'integer'}
                 <input
                   type="number"
                   step="1"
@@ -409,7 +473,7 @@
                   onmousedown={(e) => e.stopPropagation()}
                 />
 
-              {:else if pin.type === 'float'}
+              {:else if effectiveType === 'float'}
                 <input
                   type="number"
                   step="any"
@@ -429,13 +493,13 @@
                   class="pin-edit wide"
                   value={pinVal(pin)}
                   placeholder={
-                    pin.type === 'vector'
+                    effectiveType === 'vector'
                       ? 'x, y, z'
-                      : pin.type === 'vector2d'
+                      : effectiveType === 'vector2d'
                         ? 'x, y'
-                        : pin.type === 'rotator'
+                        : effectiveType === 'rotator'
                           ? 'pitch, yaw, roll'
-                          : pin.type === 'transform'
+                          : effectiveType === 'transform'
                             ? 'location xyz, rotation pyr, scale xyz'
                             : ''
                   }
@@ -471,6 +535,7 @@
 
       <div class="col out">
         {#each outputs as pin (pin.id)}
+          {@const effectiveType = displayPinType(pin)}
           <!-- svelte-ignore a11y_no_static_element_interactions -->
           <div
             class="row out"
@@ -487,10 +552,10 @@
 
             <span
               class="pin"
-              class:exec={pin.type === 'exec'}
+              class:exec={effectiveType === 'exec'}
               class:array={isArrayPin(pin)}
               data-pin={pin.id}
-              style={`--pc: ${PIN_COLORS[pin.type]}`}
+              style={`--pc: ${pinColor(pin)}`}
               oncontextmenu={(e) => {
                 e.preventDefault();
                 e.stopPropagation();

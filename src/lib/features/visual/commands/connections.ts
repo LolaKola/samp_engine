@@ -8,6 +8,7 @@ import type {
 } from '../domain/contracts';
 import {
   canConnect,
+  defaultValueFor,
   NODE_LIBRARY,
   uid
 } from '../domain/types';
@@ -111,8 +112,35 @@ export function tryConnect(
     tp = fromPin;
   }
 
+  const arrayTargetNode = pinA.direction === 'input' ? a : b;
+  const arrayTargetPin = pinA.direction === 'input' ? pinA : pinB;
+  const arraySourcePin = pinA.direction === 'input' ? pinB : pinA;
+  const updatesArrayElementType =
+    arrayTargetNode.kind.startsWith('array_') &&
+    arrayTargetPin.direction === 'input' &&
+    arrayTargetPin.name.toLowerCase() === 'array' &&
+    resolvedArrayElementType(graph, arrayTargetNode) !== arraySourcePin.type;
+
   updateActiveGraph((nodes, connections) => ({
-    nodes,
+    nodes: updatesArrayElementType
+      ? nodes.map((node) => {
+          if (node.id !== arrayTargetNode.id) return node;
+
+          // При первом подключении/смене типа массива сбрасываем старые wildcard literals.
+          // После этого редактор создаёт корректный Boolean/Integer/Float/String input.
+          const pinValues = { ...(node.pinValues ?? {}) };
+          for (const pin of node.pins) {
+            if (
+              pin.direction === 'input' &&
+              pin.type === 'wildcard' &&
+              pin.name.toLowerCase() !== 'array'
+            ) {
+              pinValues[pin.id] = defaultValueFor(arraySourcePin.type);
+            }
+          }
+          return { ...node, pinValues };
+        })
+      : nodes,
     connections: [
       ...connections.filter((c) => !(c.toNode === tn && c.toPin === tp)),
       { id: uid('conn'), fromNode: fn, fromPin: fp, toNode: tn, toPin: tp }
