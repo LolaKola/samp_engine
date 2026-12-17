@@ -81,8 +81,9 @@ export function pruneGraphConnections(
       return false;
     }
 
-    // Явно типизированный Array handle не должен превращаться в Scalar wire.
-    if ((sourcePin.containerKind === 'array') !== (targetPin.containerKind === 'array')) {
+    // Контейнерные ссылки соединяются только с таким же ABI-контрактом.
+    // Single, Array и Structure не смешиваются даже при одинаковом базовом PinType.
+    if ((sourcePin.containerKind ?? 'single') !== (targetPin.containerKind ?? 'single')) {
       return false;
     }
 
@@ -581,11 +582,14 @@ export function syncVariableNodesInGraph(
       (variable.containerKind === undefined &&
         Number.isInteger(variable.arrayCapacity) &&
         (variable.arrayCapacity ?? 0) > 0);
+    const isStructure = variable.containerKind === 'structure' ||
+      (variable.containerKind === undefined && Boolean(variable.structureId));
+    const nextContainerKind = isArray ? 'array' : isStructure ? 'structure' : undefined;
     const nextPin: Pin = {
       ...previousPin,
       name: variable.name,
       type: dataType,
-      ...(isArray ? { containerKind: 'array' as const } : { containerKind: undefined })
+      ...(nextContainerKind ? { containerKind: nextContainerKind } : { containerKind: undefined })
     };
 
     const pins = [...node.pins];
