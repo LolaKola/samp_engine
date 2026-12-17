@@ -135,6 +135,7 @@ function resolveVariablePinContainer(
   pin: Pin
 ): 'array' | 'structure' | undefined {
   if (pin.containerKind === 'array') return 'array';
+  if (pin.containerKind === 'structure') return 'structure';
 
   if (
     owner.kind.startsWith('array_') &&
@@ -306,7 +307,8 @@ export function addNodeConnectedToPin(
   const createdPin = createdNode?.pins.find(
     (pin) =>
       pin.direction === requiredDirection &&
-      pin.type === sourcePin.type
+      pin.type === sourcePin.type &&
+      (pin.containerKind ?? undefined) === resolveVariablePinContainer(currentProject, sourceNode, sourcePin)
   );
 
   if (!createdNode || !createdPin) {
