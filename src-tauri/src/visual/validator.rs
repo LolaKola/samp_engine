@@ -457,6 +457,21 @@ fn validate_visual_graph_structs(
     Ok(struct_ids)
 }
 
+/// Сравнивает типовую идентичность Structure Handle.
+/// Legacy-графы без structureId остаются совместимыми, но если ID
+/// указан хотя бы с одной стороны, обе стороны обязаны совпадать.
+fn validate_structure_handle_identity(
+    source_structure_id: Option<&str>,
+    target_structure_id: Option<&str>,
+) -> Result<(), &'static str> {
+    match (source_structure_id, target_structure_id) {
+        (None, None) => Ok(()),
+        (Some(source), Some(target)) if source == target => Ok(()),
+        (Some(_), Some(_)) => Err("Structure Handle ссылаются на разные Blueprint Struct"),
+        _ => Err("Structure Handle должен иметь одинаковый structureId с обеих сторон"),
+    }
+}
+
 fn validate_visual_graph_graph(
     graph: &serde_json::Value,
     context: &str,
@@ -478,6 +493,8 @@ fn validate_visual_graph_graph(
         std::collections::HashMap<String, (String, String, String)>,
     >::new();
     let mut node_kinds = std::collections::HashMap::<String, String>::new();
+    // Идентичность Struct хранится отдельно, чтобы не менять legacy tuple pin-index.
+    let mut structure_pin_ids = std::collections::HashMap::<(String, String), String>::new();
 
     for (index, node) in nodes.iter().enumerate() {
         let node_context = format!("{context}.nodes[{index}]");
@@ -564,6 +581,20 @@ fn validate_visual_graph_graph(
                 if !valid_structure_pin {
                     return Err(format!("containerKind=structure недопустим для этого пина: {pin_context}"));
                 }
+            }
+
+            if pin.get("structureId").is_some() {
+                if container_kind != "structure" {
+                    return Err(format!("structureId разрешён только для Structure Handle: {pin_context}"));
+                }
+                let structure_id = visual_graph_string_field(
+                    pin,
+                    "structureId",
+                    &pin_context,
+                    MAX_VISUAL_GRAPH_ID_BYTES,
+                    false,
+                )?;
+                structure_pin_ids.insert((id.to_string(), pin_id.clone()), structure_id.to_string());
             }
 
             if pin_index.insert(pin_id, (pin_type, direction, container_kind.to_string())).is_some() {
@@ -790,6 +821,17 @@ fn validate_visual_graph_graph(
                 if source.2.is_empty() { "single" } else { source.2.as_str() },
                 if target.2.is_empty() { "single" } else { target.2.as_str() }
             ));
+        }
+
+        if source.2 == "structure" {
+            let source_structure_id = structure_pin_ids
+                .get(&(from_node.to_string(), from_pin.to_string()))
+                .map(String::as_str);
+            let target_structure_id = structure_pin_ids
+                .get(&(to_node.to_string(), to_pin.to_string()))
+                .map(String::as_str);
+            validate_structure_handle_identity(source_structure_id, target_structure_id)
+                .map_err(|message| format!("{message}: {connection_context}"))?;
         }
 
         if source_type == "wildcard" {
@@ -6643,6 +6685,25 @@ mod visual_graph_io_tests {
                 "toPin": "structure_in"
             }]
         })
+    }
+
+    #[test]
+    fn accepts_matching_structure_handle_identity() {
+        assert!(validate_structure_handle_identity(Some("player_stats"), Some("player_stats")).is_ok());
+    }
+
+    #[test]
+    fn rejects_different_structure_handle_identity() {
+        let error = validate_structure_handle_identity(Some("player_stats"), Some("vehicle_stats"))
+            .expect_err("Разные Blueprint Struct нельзя соединять");
+        assert!(error.contains("разные Blueprint Struct"));
+    }
+
+    #[test]
+    fn rejects_partial_structure_handle_identity() {
+        let error = validate_structure_handle_identity(Some("player_stats"), None)
+            .expect_err("Нельзя смешивать типизированный и legacy Structure Handle");
+        assert!(error.contains("одинаковый structureId"));
     }
 
     #[test]
