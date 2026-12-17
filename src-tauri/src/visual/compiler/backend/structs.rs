@@ -73,6 +73,10 @@ pub(super) fn emit_struct_instance_declaration(
             "VISUAL_BACKEND_INVALID_STRUCT_CAPACITY",
             "Capacity экземпляра Blueprint Struct должна быть больше нуля",
         )),
+        Some(capacity) if capacity > 4096 => Err(backend_diagnostic(
+            "VISUAL_BACKEND_INVALID_STRUCT_CAPACITY",
+            "Capacity массива Blueprint Struct не должна превышать 4096",
+        )),
         Some(capacity) => Ok(format!(
             "new {}[{}][E_{}];",
             instance_name, capacity, structure.name
@@ -90,7 +94,7 @@ pub(super) fn emit_variable_declaration_with_structs(
         return emit_variable_declaration(variable);
     };
 
-    if variable.array_capacity.is_some() || !variable.array_default_values.is_empty() || variable.default_value.is_some() {
+    if !variable.array_default_values.is_empty() || variable.default_value.is_some() {
         return Err(backend_diagnostic(
             "VISUAL_BACKEND_CONFLICTING_STRUCT_STORAGE",
             format!("Structure Variable {} содержит несовместимые scalar/array defaults", variable.name),
@@ -104,7 +108,7 @@ pub(super) fn emit_variable_declaration_with_structs(
         )
     })?;
 
-    emit_struct_instance_declaration(structure, &variable.name, None)
+    emit_struct_instance_declaration(structure, &variable.name, variable.array_capacity)
 }
 
 /// Возвращает Pawn-выражение доступа к полю экземпляра структуры.
@@ -199,6 +203,15 @@ mod tests {
             super::emit_variable_declaration_with_structs(&variable, std::slice::from_ref(&structure)).unwrap(),
             "new player_state[E_PlayerState];"
         );
+        let mut array_variable = variable.clone();
+        array_variable.name = "player_states".to_string();
+        array_variable.array_capacity = Some(32);
+        assert_eq!(
+            super::emit_variable_declaration_with_structs(&array_variable, std::slice::from_ref(&structure)).unwrap(),
+            "new player_states[32][E_PlayerState];"
+        );
+        array_variable.array_capacity = Some(4097);
+        assert!(super::emit_variable_declaration_with_structs(&array_variable, std::slice::from_ref(&structure)).is_err());
         let mut missing = variable;
         missing.structure_id = Some("struct_missing".to_string());
         assert!(super::emit_variable_declaration_with_structs(&missing, &[structure]).is_err());

@@ -261,11 +261,16 @@ fn validate_visual_graph_variable(
         if !known_struct_ids.contains(structure_id) {
             return Err(format!("Structure Variable ссылается на неизвестную Blueprint Struct: {context}"));
         }
-        if variable.get("arrayCapacity").is_some()
-            || variable.get("defaultValue").is_some()
+        if variable.get("defaultValue").is_some()
             || variable.get("arrayDefaultValues").and_then(serde_json::Value::as_array).is_some_and(|values| !values.is_empty())
         {
-            return Err(format!("Structure Variable содержит несовместимые scalar/array metadata: {context}"));
+            return Err(format!("Structure Variable содержит несовместимые scalar defaults: {context}"));
+        }
+        if let Some(capacity) = variable.get("arrayCapacity") {
+            let capacity = capacity.as_u64().ok_or_else(|| format!("arrayCapacity должен быть положительным целым числом: {context}"))?;
+            if capacity == 0 || capacity > 4096 {
+                return Err(format!("Capacity массива Blueprint Struct должна находиться в диапазоне 1..=4096: {context}"));
+            }
         }
     } else if variable.get("structureId").is_some() {
         return Err(format!("structureId допустим только для Structure Variable: {context}"));

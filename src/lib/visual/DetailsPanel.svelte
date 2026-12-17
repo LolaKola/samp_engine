@@ -437,6 +437,19 @@
             <span>Имя структуры</span>
             <input value={selectedStruct.name} oninput={(event) => updateBlueprintStruct(selectedStruct.id, { name: (event.currentTarget as HTMLInputElement).value })} />
           </label>
+          <label class="field">
+            <span>Хранение</span>
+            <select value={selectedVar.arrayCapacity ? 'array' : 'single'} onchange={(event) => updateVariable(selectedVar.id, { arrayCapacity: (event.currentTarget as HTMLSelectElement).value === 'array' ? (selectedVar.arrayCapacity ?? 16) : undefined, arrayDefaultValues: undefined })}>
+              <option value="single">Один экземпляр</option>
+              <option value="array">Массив структур</option>
+            </select>
+          </label>
+          {#if selectedVar.arrayCapacity}
+            <label class="field">
+              <span>Capacity массива структур (1–4096)</span>
+              <input type="number" min="1" max="4096" step="1" value={selectedVar.arrayCapacity} oninput={(event) => { const capacity = Number((event.currentTarget as HTMLInputElement).value); if (Number.isInteger(capacity) && capacity >= 1 && capacity <= 4096) updateVariable(selectedVar.id, { arrayCapacity: capacity }); }} />
+            </label>
+          {/if}
           <div class="struct-fields">
             <div class="array-defaults-heading"><span>Поля структуры</span><span>{selectedStruct.fields.length}</span></div>
             {#each selectedStruct.fields as field (field.id)}
@@ -451,6 +464,7 @@
             {/each}
             <button class="array-add" type="button" onclick={() => addBlueprintStructField(selectedStruct.id)}><Plus size={12} /> Добавить поле</button>
           </div>
+          {#if !selectedVar.arrayCapacity}
           <div class="struct-operations">
             <div class="array-defaults-heading"><span>Операции Blueprint</span><span>Pawn ABI</span></div>
             {#each selectedStruct.fields as field (field.id)}
@@ -466,6 +480,9 @@
             </div>
           </div>
           <div class="hint">Значения по умолчанию подставляются в новые Make Struct и обновляют только автозаполненные входы. Вручную заданные значения сохраняются. Make Struct записывает поля через Exec; Break выдаёт Data Outputs; Get/Set работают с отдельными полями.</div>
+          {:else}
+            <div class="hint">Массив структур размещается в статическом Pawn-хранилище вида имя[Capacity][E_Структура]. Индексированные Get/Set/Make/Break и Array Operations для структур будут подключены следующим этапом.</div>
+          {/if}
         {:else}
           <div class="hint">Для Structure Variable не выбрана структура.</div>
           <button class="array-add" type="button" onclick={() => updateVariable(selectedVar.id, { structureId: addBlueprintStruct(`${selectedVar.name}Data`) })}><Plus size={12} /> Создать структуру</button>

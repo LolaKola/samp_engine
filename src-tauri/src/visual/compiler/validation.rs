@@ -1581,12 +1581,12 @@ pub fn validate_visual_ir(ir: &VisualIr, source_map: &SourceMap) -> Result<(), S
                     variable.name, structure_id
                 ));
             }
-            if variable.array_capacity.is_some()
+            if variable.array_capacity.is_some_and(|capacity| capacity == 0 || capacity > 4096)
                 || !variable.array_default_values.is_empty()
                 || variable.default_value.is_some()
             {
                 return fail_project(format!(
-                    "Structure Variable {} содержит конфликтующие Array или scalar defaults",
+                    "Structure Variable {} содержит недопустимую Capacity или конфликтующие defaults",
                     variable.name
                 ));
             }
@@ -1701,12 +1701,12 @@ pub fn validate_visual_ir(ir: &VisualIr, source_map: &SourceMap) -> Result<(), S
                         variable.name, structure_id
                     ));
                 }
-                if variable.array_capacity.is_some()
+                if variable.array_capacity.is_some_and(|capacity| capacity == 0 || capacity > 4096)
                     || !variable.array_default_values.is_empty()
                     || variable.default_value.is_some()
                 {
                     return fail_project(format!(
-                        "Structure Variable {} содержит конфликтующие Array или scalar defaults",
+                        "Structure Variable {} содержит недопустимую Capacity или конфликтующие defaults",
                         variable.name
                     ));
                 }

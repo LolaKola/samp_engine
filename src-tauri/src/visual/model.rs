@@ -88,7 +88,7 @@ pub struct VisualGraph {
 
 /// Тип хранения Blueprint Variable.
 /// Single хранит одно значение, Array — ограниченный массив элементов.
-/// Map и Structure зарезервированы для отдельных backend ABI.
+/// Structure может хранить один экземпляр или bounded-массив экземпляров.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VariableContainerKind {
