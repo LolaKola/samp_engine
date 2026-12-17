@@ -168,6 +168,20 @@ fn validate_visual_graph_pin(
         return Err(format!("Недопустимое направление пина: {context}"));
     }
 
+    // Container Kind — часть ABI Data Pin, а не визуальная подсказка.
+    // Старые проекты без поля сохраняют scalar-контракт.
+    if let Some(container_kind) = pin.get("containerKind") {
+        let container_kind = container_kind
+            .as_str()
+            .ok_or_else(|| format!("containerKind пина должен быть строкой: {context}"))?;
+        if !matches!(container_kind, "array" | "structure") {
+            return Err(format!("Недопустимый containerKind Data Pin: {context}"));
+        }
+        if pin_type == "exec" {
+            return Err(format!("Exec Pin не может передавать контейнерную ссылку: {context}"));
+        }
+    }
+
     Ok((id.to_string(), pin_type.to_string(), direction.to_string()))
 }
 
