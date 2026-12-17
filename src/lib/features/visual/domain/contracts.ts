@@ -80,8 +80,10 @@ export interface GraphVariable {
   arrayCapacity?: number;
   /** Начальные элементы Array в порядке индексов. */
   arrayDefaultValues?: string[];
-  /** Тип ключа Map; поле используется после включения Map ABI. */
-  mapKeyType?: Exclude<PinType, 'exec' | 'wildcard'>;
+  /** Тип ключа Map; ABI поддерживает Boolean, Integer, Float и String keys. */
+  mapKeyType?: 'boolean' | 'integer' | 'float' | 'string';
+  /** Максимальное число пар Map в bounded Pawn storage (1–4096). */
+  mapCapacity?: number;
   /** ID объявления Blueprint Struct для enum-indexed Pawn storage. */
   structureId?: string;
 }

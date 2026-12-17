@@ -251,11 +251,6 @@ fn validate_visual_graph_variable(
         return Err(format!("Array Variable должен иметь arrayCapacity для текущего Pawn ABI: {context}"));
     }
 
-    // Map остаётся заблокированным до отдельного Map ABI.
-    if container_kind == "map" {
-        return Err(format!("Контейнер 'map' пока не поддерживается Pawn Codegen: {context}"));
-    }
-
     if container_kind == "structure" {
         let structure_id = visual_graph_string_field(variable, "structureId", context, MAX_VISUAL_GRAPH_ID_BYTES, false)?;
         if !known_struct_ids.contains(structure_id) {
@@ -281,6 +276,44 @@ fn validate_visual_graph_variable(
         if !matches!(key_type, "boolean" | "integer" | "float" | "string") {
             return Err(format!("Недопустимый тип ключа Map: {context}"));
         }
+    }
+
+    // Map имеет отдельный bounded-контракт и не может смешивать metadata
+    // с Array/Structure/Scalar defaults.
+    if container_kind == "map" {
+        let key_type = variable.get("mapKeyType")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| format!("Map Variable должен содержать mapKeyType: {context}"))?;
+        if !matches!(key_type, "boolean" | "integer" | "float" | "string") {
+            return Err(format!("Недопустимый тип ключа Map: {context}"));
+        }
+
+        let capacity = variable.get("mapCapacity")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| format!("Map Variable должен содержать положительный mapCapacity: {context}"))?;
+        if capacity == 0 || capacity > 4096 {
+            return Err(format!("mapCapacity должен находиться в диапазоне 1..=4096: {context}"));
+        }
+
+        if !matches!(variable_type, "boolean" | "integer" | "float" | "string") {
+            return Err(format!("Map Value Type должен быть Boolean, Integer, Float или String: {context}"));
+        }
+
+        if variable.get("arrayCapacity").is_some()
+            || variable.get("arrayDefaultValues").is_some()
+            || variable.get("structureId").is_some()
+            || variable.get("defaultValue").is_some()
+        {
+            return Err(format!("Map Variable содержит несовместимые Array/Structure/Scalar metadata: {context}"));
+        }
+
+        // Конфигурация Map уже валидируется, но Pawn Codegen не включаем,
+        // пока backend не генерирует Key/Value storage и операции целиком.
+        return Err(format!("Контейнер 'map' пока не поддерживается Pawn Codegen: {context}"));
+    }
+
+    if variable.get("mapCapacity").is_some() || variable.get("mapKeyType").is_some() {
+        return Err(format!("mapCapacity и mapKeyType допустимы только для Map Variable: {context}"));
     }
 
     if let Some(structure_id) = variable.get("structureId") {

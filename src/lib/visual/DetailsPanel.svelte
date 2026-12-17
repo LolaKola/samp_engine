@@ -85,10 +85,30 @@
         containerKind: 'array',
         structureId: undefined,
         mapKeyType: undefined,
+        mapCapacity: undefined,
         arrayCapacity: Number.isInteger(selectedVar.arrayCapacity) && (selectedVar.arrayCapacity ?? 0) > 0
           ? selectedVar.arrayCapacity
           : 16,
         defaultValue: undefined
+      });
+      return;
+    }
+
+    // Map пока хранится только как конфигурация проекта: codegen остаётся закрытым,
+    // пока не будет добавлен полный статический Key/Value ABI и набор операций.
+    if (kind === 'map') {
+      const scalarTypes: PinType[] = ['boolean', 'integer', 'float', 'string'];
+      updateVariable(selectedVar.id, {
+        containerKind: 'map',
+        type: scalarTypes.includes(selectedVar.type) ? selectedVar.type : 'integer',
+        structureId: undefined,
+        arrayCapacity: undefined,
+        arrayDefaultValues: undefined,
+        defaultValue: undefined,
+        mapKeyType: selectedVar.mapKeyType ?? 'integer',
+        mapCapacity: Number.isInteger(selectedVar.mapCapacity) && (selectedVar.mapCapacity ?? 0) >= 1 && (selectedVar.mapCapacity ?? 0) <= 4096
+          ? selectedVar.mapCapacity
+          : 64
       });
       return;
     }
@@ -102,6 +122,7 @@
         arrayCapacity: undefined,
         arrayDefaultValues: undefined,
         mapKeyType: undefined,
+        mapCapacity: undefined,
         defaultValue: undefined
       });
       return;
@@ -111,6 +132,7 @@
       containerKind: kind,
       structureId: undefined,
       mapKeyType: undefined,
+      mapCapacity: undefined,
       arrayCapacity: undefined,
       arrayDefaultValues: undefined
     });
@@ -358,7 +380,7 @@
                 type: (e.target as HTMLSelectElement).value as PinType
               })}
           >
-            {#each DATA_TYPES as t}
+            {#each (selectedContainerKind === 'map' ? (['boolean', 'integer', 'float', 'string'] as PinType[]) : DATA_TYPES) as t}
               <option value={t}>{PIN_LABELS[t]}</option>
             {/each}
           </select>
@@ -422,7 +444,35 @@
         {/if}
       {/if}
       {#if selectedContainerKind === 'map'}
-        <div class="hint">Map metadata сохраняется в проекте. Pawn Codegen остаётся заблокированным до отдельной реализации Map ABI.</div>
+        <label class="field">
+          <span>Тип ключа Map</span>
+          <select
+            value={selectedVar.mapKeyType ?? 'integer'}
+            onchange={(event) => updateVariable(selectedVar.id, { mapKeyType: (event.currentTarget as HTMLSelectElement).value as 'boolean' | 'integer' | 'float' | 'string' })}
+          >
+            <option value="boolean">Boolean</option>
+            <option value="integer">Integer</option>
+            <option value="float">Float</option>
+            <option value="string">String</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Capacity (1–4096, ограниченное число пар)</span>
+          <input
+            type="number"
+            min="1"
+            max="4096"
+            step="1"
+            value={selectedVar.mapCapacity ?? 64}
+            oninput={(event) => {
+              const capacity = Number((event.currentTarget as HTMLInputElement).value);
+              if (Number.isInteger(capacity) && capacity >= 1 && capacity <= 4096) {
+                updateVariable(selectedVar.id, { mapCapacity: capacity });
+              }
+            }}
+          />
+        </label>
+        <div class="hint">Map Value Type: {PIN_LABELS[selectedVar.type]}. Сейчас доступны Boolean, Integer, Float и String. Настройки сохраняются в проекте; Pawn Codegen остаётся заблокированным до реализации полного Map ABI.</div>
       {:else if selectedContainerKind === 'structure'}
         {#if selectedStruct}
           <label class="field">
