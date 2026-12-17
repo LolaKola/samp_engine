@@ -503,8 +503,8 @@ fn lower_graph(
 
         let opcode = IrOpcode::from_visual_node(node);
 
-        // Array Reference разрешается по входному Data Pin Array.
-        // Legacy varId остаётся fallback только для старых проектов.
+        // Array Reference разрешается исключительно через подключённый Data Pin Array.
+        // Это исключает скрытую привязку функциональной ноды к Variable ID.
         let connected_array_variable = if node.kind.starts_with("array_") {
             let array_input = node.pins.iter().find(|pin| {
                 pin.direction == crate::visual::model::PinDirection::Input
@@ -527,7 +527,11 @@ fn lower_graph(
             None
         };
 
-        let variable_id = connected_array_variable.or_else(|| node.var_id.clone());
+        let variable_id = if node.kind.starts_with("array_") {
+            connected_array_variable
+        } else {
+            node.var_id.clone()
+        };
 
         operations.push(IrOperation {
             id: operation_id,

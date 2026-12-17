@@ -815,9 +815,9 @@ fn validate_array_node_reference(
         return Ok(());
     }
 
-    // Старые проекты могут хранить прямую ссылку varId.
+    // Array всегда приходит через Data Pin: varId на самой операции запрещён.
     if node.get("varId").is_some() {
-        return Ok(());
+        return Err(format!("{context}: Array Operation не должен хранить прямой Variable ID; подключите Data Pin Array"));
     }
 
     let pins = visual_graph_array_field(node, "pins", context, MAX_VISUAL_GRAPH_PINS)?;
@@ -6478,6 +6478,32 @@ mod visual_graph_io_tests {
         let arrays = std::collections::HashSet::from(["items".to_string()]);
 
         assert!(validate_array_node_reference(&graph, node, "test.array_add", &arrays).is_ok());
+    }
+
+    #[test]
+    fn rejects_legacy_array_operation_variable_id_without_data_pin() {
+        let graph = serde_json::json!({
+            "nodes": [{
+                "id": "array_add",
+                "kind": "array_add",
+                "varId": "items",
+                "pins": [{
+                    "id": "array_in",
+                    "name": "Array",
+                    "type": "wildcard",
+                    "direction": "input"
+                }]
+            }],
+            "connections": []
+        });
+        let arrays = std::collections::HashSet::from(["items".to_string()]);
+        let error = validate_array_node_reference(
+            &graph,
+            &graph["nodes"][0],
+            "test.array_add",
+            &arrays
+        ).expect_err("Array Operation не должна обходить Data Pin через varId");
+        assert!(error.contains("не должен хранить прямой Variable ID"));
     }
 
     #[test]
