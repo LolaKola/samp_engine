@@ -2246,6 +2246,14 @@ fn validate_visual_execution_flow(graph: &serde_json::Value, context: &str) -> R
             false,
         )?;
 
+        let to_pin = visual_graph_string_field(
+            connection,
+            "toPin",
+            &connection_context,
+            MAX_VISUAL_GRAPH_ID_BYTES,
+            false,
+        )?;
+
         let source_node = node_index.get(from_node).ok_or_else(|| {
             format!("Не найден исходный узел Execution Flow: {connection_context}")
         })?;
@@ -2269,6 +2277,42 @@ fn validate_visual_execution_flow(graph: &serde_json::Value, context: &str) -> R
 
         // Data-соединения не влияют на Execution Flow.
         if source_type != "exec" {
+            continue;
+        }
+
+        // Break у For Each — отдельный Exec Input, который завершает
+        // структурированный цикл. Если считать его обычным переходом
+        // между узлами, корректная ветка Break образует ложный цикл:
+        // ForEach -> Body -> ... -> Branch -> ForEach.Break.
+        //
+        // Исключаем только этот конкретный тип управляющего ребра.
+        // Произвольные циклы между обычными Exec-узлами по-прежнему
+        // обнаруживаются алгоритмом Кана.
+        let target_node = node_index.get(to_node).ok_or_else(|| {
+            format!("Не найден целевой узел Execution Flow: {connection_context}")
+        })?;
+        let target_kind = target_node
+            .get("kind")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        let target_pins = visual_graph_array_field(
+            target_node,
+            "pins",
+            &format!("{context}.nodes.{to_node}"),
+            MAX_VISUAL_GRAPH_PINS,
+        )?;
+        let target_pin = target_pins
+            .iter()
+            .find(|pin| pin.get("id").and_then(serde_json::Value::as_str) == Some(to_pin))
+            .ok_or_else(|| format!("Не найден целевой Exec-пин: {connection_context}"))?;
+        let target_pin_name = target_pin
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+
+        if target_kind == "array_for_each_with_break"
+            && target_pin_name.eq_ignore_ascii_case("break")
+        {
             continue;
         }
 
@@ -5152,6 +5196,16 @@ mod visual_graph_io_tests {
         assert!(
             error.contains("цикл Execution Flow"),
             "Ожидалась ошибка цикла, получено: {error}"
+        );
+    }
+
+    #[test]
+    fn accepts_structured_array_for_each_break_cycle() {
+        let fixture = include_str!("../../../tests/fixtures/visual-array-for-each-break.json");
+
+        assert!(
+            validate_visual_graph_content(fixture).is_ok(),
+            "Break должен завершать For Each, не считаясь произвольным Execution Flow циклом"
         );
     }
 
