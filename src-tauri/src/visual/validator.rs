@@ -475,6 +475,7 @@ fn validate_structure_handle_identity(
 fn validate_visual_graph_graph(
     graph: &serde_json::Value,
     context: &str,
+    known_struct_ids: &std::collections::HashSet<String>,
     total_nodes: &mut usize,
     total_connections: &mut usize,
 ) -> Result<(), String> {
@@ -594,6 +595,11 @@ fn validate_visual_graph_graph(
                     MAX_VISUAL_GRAPH_ID_BYTES,
                     false,
                 )?;
+                if !known_struct_ids.contains(structure_id) {
+                    return Err(format!(
+                        "Structure Handle ссылается на неизвестную Blueprint Struct: {pin_context}"
+                    ));
+                }
                 structure_pin_ids.insert((id.to_string(), pin_id.clone()), structure_id.to_string());
             }
 
@@ -3353,6 +3359,7 @@ fn validate_visual_graph_value(value: &serde_json::Value) -> Result<(), String> 
     validate_visual_graph_graph(
         event_graph,
         "project.eventGraph",
+        &known_struct_ids,
         &mut total_nodes,
         &mut total_connections,
     )?;
@@ -3375,7 +3382,13 @@ fn validate_visual_graph_value(value: &serde_json::Value) -> Result<(), String> 
         validate_visual_graph_pin_array(&function, "inputs", &context)?;
         validate_visual_graph_pin_array(&function, "outputs", &context)?;
 
-        validate_visual_graph_graph(function, &context, &mut total_nodes, &mut total_connections)?;
+        validate_visual_graph_graph(
+            function,
+            &context,
+            &known_struct_ids,
+            &mut total_nodes,
+            &mut total_connections,
+        )?;
 
         let local_variables = visual_graph_array_field(
             function,
@@ -6707,6 +6720,25 @@ mod visual_graph_io_tests {
     }
 
     #[test]
+    fn rejects_unknown_structure_handle_reference() {
+        let mut graph = structure_handle_graph(Some("structure"));
+        graph["nodes"][0]["pins"][0]["structureId"] = serde_json::Value::String("missing_struct".to_string());
+        let known_struct_ids = std::collections::HashSet::from(["player_stats".to_string()]);
+        let mut total_nodes = 0;
+        let mut total_connections = 0;
+
+        let error = validate_visual_graph_graph(
+            &graph,
+            "test.structure",
+            &known_struct_ids,
+            &mut total_nodes,
+            &mut total_connections,
+        ).expect_err("Structure Handle не может ссылаться на отсутствующий Struct");
+
+        assert!(error.contains("неизвестную Blueprint Struct"));
+    }
+
+    #[test]
     fn accepts_structure_handle_connection() {
         let graph = structure_handle_graph(Some("structure"));
         let mut total_nodes = 0;
@@ -6715,6 +6747,7 @@ mod visual_graph_io_tests {
         validate_visual_graph_graph(
             &graph,
             "test.structure",
+            &std::collections::HashSet::new(),
             &mut total_nodes,
             &mut total_connections,
         )
@@ -6730,6 +6763,7 @@ mod visual_graph_io_tests {
         let error = validate_visual_graph_graph(
             &graph,
             "test.structure",
+            &std::collections::HashSet::new(),
             &mut total_nodes,
             &mut total_connections,
         )
