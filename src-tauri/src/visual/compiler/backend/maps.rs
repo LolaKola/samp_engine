@@ -159,7 +159,7 @@ impl PawnMapLayout {
             _ => format!("({}_keys[{}] == {})", name, scan, key),
         };
         Ok(format!(
-            "{index} = -1;\n{found} = false;\nfor ({scan} = 0; {scan} < {name}_count; {scan}++) {{\n    if ({comparison}) {{\n        {index} = {scan};\n        {found} = true;\n        break;\n    }}\n}}"
+            "{index} = -1;\n{found} = false;\nfor ({scan} = 0; {scan} < {name}_count && {name}_count <= {capacity}; {scan}++) {{\n    if ({comparison}) {{\n        {index} = {scan};\n        {found} = true;\n        break;\n    }}\n}}"
         ))
     }
 
