@@ -872,21 +872,9 @@ impl PawnArrayLayout {
             ));
         }
 
-        let comparison = match self.element_type {
-            PawnType::Cell | PawnType::Boolean | PawnType::Float => {
-                format!("{}[{}] == ({})", name, loop_variable, value_expression)
-            }
-            PawnType::String => format!(
-                "strcmp({}[{}], {}, true) == 0",
-                name, loop_variable, value_expression
-            ),
-            PawnType::Vector3 | PawnType::Vector2 | PawnType::Rotator | PawnType::Transform => {
-                return Err(backend_diagnostic(
-                    "VISUAL_BACKEND_ARRAY_CONTAINS_COMPOSITE_UNSUPPORTED",
-                    "Contains для составных элементов требует покомпонентного сравнения",
-                ));
-            }
-        };
+        // Используем единый comparator: scalar, String и aggregate сравниваются
+        // по своему Pawn ABI, включая каждый компонент Vector/Rotator/Transform.
+        let comparison = self.element_comparison(name, loop_variable, value_expression)?;
 
         Ok(format!(
             "new bool:{result} = false;\nfor (new {index} = 0; {index} < {name}_count; {index}++) {{\n    if ({comparison}) {{\n        {result} = true;\n        break;\n    }}\n}}",
@@ -1069,6 +1057,22 @@ mod tests {
         let random = layout.emit_random_index("items", "random_index").unwrap();
         assert!(random.contains("if (items_count > 0)"));
         assert!(random.contains("random_index = random(items_count);"));
+
+        // Aggregate Contains сравнивает каждый компонент, а не только первый cell.
+        for (element_type, component_count) in [
+            (IrType::Vector2, 2),
+            (IrType::Vector3, 3),
+            (IrType::Rotator, 3),
+            (IrType::Transform, 9),
+        ] {
+            let aggregate = PawnArrayLayout::new(element_type, 12).unwrap();
+            let generated = aggregate
+                .emit_contains("items", "candidate", "scan_index", "found")
+                .unwrap();
+            assert!(generated.contains("items[scan_index][0] == candidate[0]"));
+            assert!(generated.contains(&format!("items[scan_index][{}] == candidate[{}]", component_count - 1, component_count - 1)));
+            assert!(generated.contains("new bool:found = false;"));
+        }
     }
 
     #[test]
