@@ -506,6 +506,27 @@ fn compile_script_internal(
         let _ = append_log(&root_pb, "compile.log", &result.stderr);
     }
 
+    // Сохраняем ошибки отдельно от общего журнала сборки.
+    for diagnostic in result.diagnostics.iter().filter(|item| {
+        matches!(item.severity, crate::diagnostics::DiagnosticSeverity::Error)
+    }) {
+        let graph = diagnostic.graph_id.as_deref().unwrap_or("Pawn");
+        let node = diagnostic.node_id.as_deref().unwrap_or("без привязки к ноде");
+        let line = format!(
+            "[{:?}] [{}] graph={} node={} {}",
+            diagnostic.severity,
+            diagnostic.code.as_str(),
+            graph,
+            node,
+            diagnostic.message
+        );
+        let _ = append_log(&root_pb, "errors.log", &line);
+    }
+
+    if result.exit_code != 0 && result.diagnostics.is_empty() && !result.stderr.is_empty() {
+        let _ = append_log(&root_pb, "errors.log", &result.stderr);
+    }
+
     Ok(result)
 }
 

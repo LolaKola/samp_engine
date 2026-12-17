@@ -547,6 +547,8 @@ pub fn create_project(
     .ok();
     fs::write(root.join("logs/server.log"), "").ok();
     fs::write(root.join("logs/compile.log"), "").ok();
+    // Отдельный постоянный журнал ошибок Blueprint и Pawn Compiler.
+    fs::write(root.join("logs/errors.log"), "").ok();
     fs::write(
         root.join(".samp_engine/README.txt"),
         "Samp Engine project metadata.\nproject.json — settings\n",

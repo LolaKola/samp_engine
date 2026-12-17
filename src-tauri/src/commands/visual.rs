@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
 
+use crate::project::append_log;
 use crate::{codegen_rs, AppState};
 use crate::visual::compiler::persistent::prepare_project_cache_directory;
 use crate::visual::compiler::pipeline::{
@@ -158,7 +159,37 @@ pub fn generate_pawn_with_source_map_from_json(
 
     let cache_directory = prepare_project_cache_directory(Path::new(&project_root))
         .map_err(|error| format!("Не удалось подготовить compiler cache: {error:#}"))?;
-    compile_visual_project_json_with_cache_dir(&json, &cache_directory)
+
+    // Генерация логируется даже при ошибке: журнал остаётся в корне проекта.
+    let generated = compile_visual_project_json_with_cache_dir(&json, &cache_directory);
+    match generated {
+        Ok(source) => {
+            for diagnostic in source.diagnostics.iter().filter(|item| {
+                matches!(item.severity, crate::diagnostics::DiagnosticSeverity::Error)
+            }) {
+                let graph = diagnostic.graph_id.as_deref().unwrap_or("unknown");
+                let node = diagnostic.node_id.as_deref().unwrap_or("unknown");
+                let line = format!(
+                    "[{:?}] [{}] graph={} node={} {}",
+                    diagnostic.severity,
+                    diagnostic.code.as_str(),
+                    graph,
+                    node,
+                    diagnostic.message
+                );
+                let _ = append_log(Path::new(&project_root), "errors.log", &line);
+            }
+            Ok(source)
+        }
+        Err(error) => {
+            let _ = append_log(
+                Path::new(&project_root),
+                "errors.log",
+                &format!("[ERROR] Blueprint Codegen: {error}"),
+            );
+            Err(error)
+        }
+    }
 }
 
 use crate::visual::compiler::backend::PawnGeneratedSource;

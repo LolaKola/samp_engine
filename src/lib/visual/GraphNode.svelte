@@ -630,6 +630,28 @@
       </div>
     </div>
   {/if}
+
+  <!-- Диагностики выводятся внизу карточки, а не только в tooltip. -->
+  {#if diagnostics.length > 0}
+    <div class="node-diagnostics" role="status" aria-label="Ошибки этой ноды">
+      {#each diagnostics.slice(0, 3) as diagnostic, index (`${diagnostic.code}-${index}`)}
+        <div
+          class="node-diagnostic"
+          class:error={diagnostic.severity === 'error'}
+          class:warning={diagnostic.severity === 'warning'}
+          title={diagnostic.code}
+        >
+          <span class="node-diagnostic-severity">
+            {diagnostic.severity === 'error' ? 'ERROR' : diagnostic.severity === 'warning' ? 'WARNING' : diagnostic.severity.toUpperCase()}
+          </span>
+          <span class="node-diagnostic-message">{diagnostic.message}</span>
+        </div>
+      {/each}
+      {#if diagnostics.length > 3}
+        <div class="node-diagnostic-more">Ещё {diagnostics.length - 3} сообщений — см. Compiler Panel</div>
+      {/if}
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -1442,6 +1464,48 @@
       0 0 0 1px #ff8b45,
       0 0 0 3px rgba(229, 72, 77, 0.4),
       0 9px 28px rgba(0, 0, 0, 0.45);
+  }
+
+  .node-diagnostics {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 7px 9px;
+    border-top: 1px solid rgba(229, 72, 77, 0.35);
+    background: rgba(25, 16, 20, 0.96);
+    max-width: 360px;
+  }
+
+  .node-diagnostic {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    min-width: 0;
+    color: #ffd9d9;
+    font-size: 10px;
+    line-height: 1.35;
+  }
+
+  .node-diagnostic.warning {
+    color: #ffe4a3;
+  }
+
+  .node-diagnostic-severity {
+    flex: 0 0 auto;
+    font-size: 8px;
+    font-weight: 850;
+    letter-spacing: 0.35px;
+  }
+
+  .node-diagnostic-message {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+
+  .node-diagnostic-more {
+    color: #c4a9ad;
+    font-size: 9px;
   }
 
   .diagnostic-marker {
