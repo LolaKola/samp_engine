@@ -99,7 +99,7 @@
   $effect(() => {
     const activeTool = tool;
     if (!vkReady) return;
-    const mode = activeTool === 'move' ? 'move' : activeTool === 'rotate' ? 'rotate' : 'hidden';
+    const mode = activeTool === 'move' ? 'move' : activeTool === 'rotate' ? 'rotate' : activeTool === 'scale' ? 'scale' : 'hidden';
     mapEditorClient.setGizmoMode(mode).catch((error) => {
       console.error('map-editor gizmo mode sync', error);
     });
