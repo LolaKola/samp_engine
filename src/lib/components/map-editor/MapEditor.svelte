@@ -52,7 +52,7 @@
   let resizeStartY = 0;
   let resizeStartAssetHeight = 0;
   let sidebarPanelsHeight = $state(0);
-  let tool = $state<'select' | 'place'>('select');
+  let tool = $state<'select' | 'move' | 'rotate' | 'place'>('select');
   let assets = $state<AssetLists | null>(null);
   let assetErr = $state('');
   let loading = $state(false);
@@ -92,6 +92,16 @@
     if (!vkReady) return;
     mapEditorClient.setSelection(ids).catch((error) => {
       console.error('map-editor selection sync', error);
+    });
+  });
+
+  // Выбранный инструмент синхронизируется с render thread без пересоздания сцены.
+  $effect(() => {
+    const activeTool = tool;
+    if (!vkReady) return;
+    const mode = activeTool === 'move' ? 'move' : activeTool === 'rotate' ? 'rotate' : 'hidden';
+    mapEditorClient.setGizmoMode(mode).catch((error) => {
+      console.error('map-editor gizmo mode sync', error);
     });
   });
 
