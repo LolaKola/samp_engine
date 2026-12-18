@@ -845,6 +845,7 @@ fn load_asset_preview_object<'gpu>(
     root: &str,
     model: &str,
     txd_name: Option<&str>,
+    texture_cache: &mut scene::TextureCache<'gpu>,
     fallback_set: vk::DescriptorSet,
     descriptor_pool: vk::DescriptorPool,
     descriptor_set_layout: vk::DescriptorSetLayout,
@@ -861,6 +862,7 @@ fn load_asset_preview_object<'gpu>(
             fallback_set,
             descriptor_pool,
             descriptor_set_layout,
+            texture_cache,
             &|g, s, t| write_tex_set(g, s, t),
         )
     }));
@@ -896,6 +898,7 @@ fn process_renderer_command<'gpu>(
     scene_id: SceneId,
     cam: &Mutex<camera::Camera>,
     scenes: &mut SceneStore<SceneObject<'gpu>>,
+    texture_cache: &mut scene::TextureCache<'gpu>,
     selected_object_ids: &mut HashSet<String>,
     active_object_id: &mut Option<String>,
     locked_object_ids: &mut HashSet<String>,
@@ -980,6 +983,7 @@ fn process_renderer_command<'gpu>(
                         fallback_set,
                         descriptor_pool,
                         descriptor_set_layout,
+                        texture_cache,
                         &|g, set, texture| write_tex_set(g, set, texture),
                     )
                 }));
@@ -1053,6 +1057,7 @@ fn process_renderer_command<'gpu>(
                     fallback_set,
                     descriptor_pool,
                     descriptor_set_layout,
+                    texture_cache,
                     &|g, set, texture| write_tex_set(g, set, texture),
                 )
             }));
@@ -1154,6 +1159,7 @@ fn process_renderer_command<'gpu>(
                         &gta_root,
                         &model,
                         txd_name.as_deref(),
+                        texture_cache,
                         fallback_set,
                         descriptor_pool,
                         descriptor_set_layout,
@@ -1267,6 +1273,8 @@ fn run_render(
     write_tex_set(&gpu, all_sets[0], &cur_tex);
 
     let mut scenes: SceneStore<SceneObject<'_>> = SceneStore::default();
+    // Кеш принадлежит render thread и уничтожается до Vulkan Device.
+    let mut texture_cache = scene::TextureCache::new(512 * 1024 * 1024);
     let mut selected_object_ids = HashSet::<String>::new();
     let mut active_object_id: Option<String> = None;
     let mut locked_object_ids = HashSet::<String>::new();
@@ -1383,6 +1391,7 @@ fn run_render(
                     scene_id,
                     cam,
                     &mut scenes,
+                    &mut texture_cache,
                     &mut selected_object_ids,
                     &mut active_object_id,
                     &mut locked_object_ids,

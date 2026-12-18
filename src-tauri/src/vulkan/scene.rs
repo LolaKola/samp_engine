@@ -9,6 +9,65 @@ use anyhow::Result;
 use ash::vk;
 use cgmath::{Matrix4, SquareMatrix, Vector3};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+
+/// GPU-кеш текстур, принадлежащий render thread.
+///
+/// Активные SceneObject и deferred batches сохраняют Rc до завершения GPU fence.
+struct CachedGpuTexture<'gpu> {
+    texture: Rc<Texture<'gpu>>,
+    bytes: usize,
+    last_used: u64,
+}
+
+pub struct TextureCache<'gpu> {
+    entries: HashMap<String, CachedGpuTexture<'gpu>>,
+    max_bytes: usize,
+    current_bytes: usize,
+    clock: u64,
+}
+
+impl<'gpu> TextureCache<'gpu> {
+    pub fn new(max_bytes: usize) -> Self {
+        Self { entries: HashMap::new(), max_bytes, current_bytes: 0, clock: 0 }
+    }
+
+    fn get(&mut self, key: &str) -> Option<Rc<Texture<'gpu>>> {
+        self.clock = self.clock.saturating_add(1);
+        let entry = self.entries.get_mut(key)?;
+        entry.last_used = self.clock;
+        Some(Rc::clone(&entry.texture))
+    }
+
+    fn insert(&mut self, key: String, texture: Rc<Texture<'gpu>>) {
+        let bytes = (texture.width as usize).saturating_mul(texture.height as usize).saturating_mul(4);
+        if bytes == 0 || bytes > self.max_bytes { return; }
+
+        if let Some(previous) = self.entries.remove(&key) {
+            self.current_bytes = self.current_bytes.saturating_sub(previous.bytes);
+        }
+
+        while self.current_bytes.saturating_add(bytes) > self.max_bytes {
+            let oldest = self.entries.iter()
+                .filter(|(_, entry)| Rc::strong_count(&entry.texture) == 1)
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(key, _)| key.clone());
+
+            let Some(oldest_key) = oldest else {
+                // Все кешированные текстуры ещё используются сценой или GPU fence.
+                return;
+            };
+            if let Some(removed) = self.entries.remove(&oldest_key) {
+                self.current_bytes = self.current_bytes.saturating_sub(removed.bytes);
+            }
+        }
+
+        self.clock = self.clock.saturating_add(1);
+        self.current_bytes = self.current_bytes.saturating_add(bytes);
+        self.entries.insert(key, CachedGpuTexture { texture, bytes, last_used: self.clock });
+    }
+}
 
 /// Максимум костей на объект (для uniform buffer скининга)
 #[allow(dead_code)] // Зарезервировано для системы скелетной анимации.
@@ -143,7 +202,7 @@ pub struct SceneObject<'gpu> {
     _descriptor_sets: DescriptorSetCollection<'gpu>,
 
     pub geometries: Vec<SceneGeometry<'gpu>>,
-    _textures: Vec<Texture<'gpu>>,
+    _textures: Vec<Rc<Texture<'gpu>>>,
 
     pub pos: [f32; 3],
     pub rot: [f32; 3],
@@ -399,7 +458,7 @@ fn load_preview_txd_rasters(
     model: &str,
     preferred_txd: Option<&str>,
     wanted_textures: &HashSet<String>,
-) -> HashMap<String, txd_parser::TxdRaster> {
+) -> HashMap<String, (String, txd_parser::TxdRaster)> {
     let mut result = HashMap::new();
 
     if wanted_textures.is_empty() {
@@ -415,7 +474,7 @@ fn load_preview_txd_rasters(
                     let key = raster.name.to_lowercase();
 
                     if !key.is_empty() {
-                        result.entry(key).or_insert(raster);
+                        result.entry(key).or_insert_with(|| (candidate.to_string(), raster));
                     }
                 }
 
@@ -455,6 +514,7 @@ pub fn load_dff_to_scene<'gpu>(
     fallback_set: vk::DescriptorSet,
     descriptor_pool: vk::DescriptorPool,
     descriptor_set_layout: vk::DescriptorSetLayout,
+    texture_cache: &mut TextureCache<'gpu>,
     write_tex_set: &dyn Fn(&Gpu, vk::DescriptorSet, &Texture<'gpu>),
 ) -> Result<SceneObject<'gpu>> {
     load_dff_to_scene_with_txd(
@@ -466,6 +526,7 @@ pub fn load_dff_to_scene<'gpu>(
         fallback_set,
         descriptor_pool,
         descriptor_set_layout,
+        texture_cache,
         write_tex_set,
     )
 }
@@ -495,6 +556,7 @@ pub fn load_dff_to_scene_with_txd<'gpu>(
         .collect();
 
     let txd_rasters = load_preview_txd_rasters(root, model, txd_name, &wanted_textures);
+    let source_fingerprint = crate::asset_cache::model_sources_fingerprint(std::path::Path::new(root));
 
     // Ресурсы объявлены до DescriptorSetCollection.
     // При ошибке DescriptorSet будут освобождены раньше текстур.
@@ -551,36 +613,39 @@ pub fn load_dff_to_scene_with_txd<'gpu>(
                 if let Some(set) = texture_sets.get(&key) {
                     *set
                 } else {
-                    let resolved_set = if let Some(raster) = txd_rasters.get(&key) {
-                        match texture::create_texture_rgba(
-                            gpu,
-                            raster.width,
-                            raster.height,
-                            &raster.rgba,
-                        ) {
-                            Ok(gpu_texture) => {
-                                let set = descriptor_sets.allocate(descriptor_set_layout)?;
-
-                                write_tex_set(gpu, set, &gpu_texture);
-
-                                gpu_textures.push(gpu_texture);
-
-                                eprintln!(
-                                    "[scene] DFF {}: материал использует текстуру {}",
-                                    model, raster.name
-                                );
-
-                                set
+                    let resolved_set = if let Some((source_txd, raster)) = txd_rasters.get(&key) {
+                        // Один VkImage переиспользуется моделями с одинаковыми TXD и raster.
+                        let cache_key = format!(
+                            "{}:{}:{}:{}",
+                            root.to_ascii_lowercase(),
+                            source_txd.to_ascii_lowercase(),
+                            key,
+                            source_fingerprint
+                        );
+                        let shared_texture = if let Some(cached) = texture_cache.get(&cache_key) {
+                            Some(cached)
+                        } else {
+                            match texture::create_texture_rgba(gpu, raster.width, raster.height, &raster.rgba) {
+                                Ok(created) => {
+                                    let shared = Rc::new(created);
+                                    texture_cache.insert(cache_key, Rc::clone(&shared));
+                                    Some(shared)
+                                }
+                                Err(error) => {
+                                    eprintln!("[scene] Не удалось создать текстуру {} для {}: {}", texture_name, model, error);
+                                    None
+                                }
                             }
+                        };
 
-                            Err(error) => {
-                                eprintln!(
-                                    "[scene] Не удалось создать текстуру {} для {}: {}",
-                                    texture_name, model, error
-                                );
-
-                                fallback_set
-                            }
+                        if let Some(shared_texture) = shared_texture {
+                            let set = descriptor_sets.allocate(descriptor_set_layout)?;
+                            write_tex_set(gpu, set, &shared_texture);
+                            gpu_textures.push(shared_texture);
+                            eprintln!("[scene] DFF {}: материал использует текстуру {}", model, raster.name);
+                            set
+                        } else {
+                            fallback_set
                         }
                     } else {
                         eprintln!(
