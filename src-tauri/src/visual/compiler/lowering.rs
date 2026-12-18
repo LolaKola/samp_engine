@@ -1342,6 +1342,8 @@ mod tests {
                 {
                     "id": "child_entry",
                     "kind": "entry",
+                    "x": 80.0,
+                    "y": 80.0,
                     "title": "Child",
                     "subtitle": "Entry",
                     "pins": [
@@ -1352,6 +1354,8 @@ mod tests {
                 {
                     "id": "child_return",
                     "kind": "return",
+                    "x": 320.0,
+                    "y": 80.0,
                     "title": "Return",
                     "subtitle": "Child",
                     "pins": [
@@ -1387,6 +1391,8 @@ mod tests {
                 {
                     "id": "parent_entry",
                     "kind": "entry",
+                    "x": 80.0,
+                    "y": 80.0,
                     "title": "Parent",
                     "subtitle": "Entry",
                     "pins": [
@@ -1411,6 +1417,8 @@ mod tests {
                 {
                     "id": "parent_return",
                     "kind": "return",
+                    "x": 520.0,
+                    "y": 80.0,
                     "title": "Return",
                     "subtitle": "Parent",
                     "pins": [
