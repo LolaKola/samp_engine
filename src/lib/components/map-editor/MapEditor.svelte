@@ -95,6 +95,15 @@
     });
   });
 
+  // Блокировки синхронизируются отдельной лёгкой командой, без повторной загрузки DFF.
+  $effect(() => {
+    const ids = $sceneObjects.filter((object) => object.locked).map((object) => object.id);
+    if (!vkReady) return;
+    mapEditorClient.setLockedObjects(ids).catch((error) => {
+      console.error('map-editor locked objects sync', error);
+    });
+  });
+
   /** Начинает изменение ширины левой панели без потери размеров viewport. */
   function startSidebarResize(event: PointerEvent) {
     if (event.button !== 0) return;

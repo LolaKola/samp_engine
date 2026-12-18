@@ -155,12 +155,15 @@ struct ActiveGizmoDrag {
     axis: gizmo::GizmoAxis,
     start_ray: (Point3<f32>, Vector3<f32>),
     delta: f32,
+    /// Исходные world-матрицы всех перемещаемых объектов и потомков.
+    preview_objects: Vec<(String, Matrix4<f32>)>,
 }
 
 /// Определяет ось под курсором по экранной геометрии Move Gizmo.
 fn hit_test_move_gizmo(
     objects: &[SceneObject<'_>],
     selected_ids: &HashSet<String>,
+    locked_ids: &HashSet<String>,
     cursor_x: i32,
     cursor_y: i32,
     width: u32,
@@ -168,7 +171,9 @@ fn hit_test_move_gizmo(
     view_projection: Matrix4<f32>,
     eye: Vector3<f32>,
 ) -> Option<(String, Point3<f32>, gizmo::GizmoAxis, (Point3<f32>, Vector3<f32>))> {
-    let selected = objects.iter().find(|object| object.visible && selected_ids.contains(&object.id))?;
+    let selected = objects.iter().find(|object| {
+        object.visible && selected_ids.contains(&object.id) && !locked_ids.contains(&object.id)
+    })?;
     let world = selected.world_matrix();
     let pivot = Point3::new(world.w.x, world.w.y, world.w.z);
     let center = gizmo::project_point(view_projection, [pivot.x, pivot.y, pivot.z], width, height)?;
@@ -186,6 +191,81 @@ fn hit_test_move_gizmo(
     Some((selected.id.clone(), pivot, axis, ray))
 }
 
+/// Собирает базовые матрицы выбранных корней и их потомков.
+/// Заблокированные узлы остаются на месте, но обход продолжается к их детям.
+fn collect_gizmo_preview_objects(
+    objects: &[SceneObject<'_>],
+    selected_ids: &HashSet<String>,
+    locked_ids: &HashSet<String>,
+) -> Vec<(String, Matrix4<f32>)> {
+    let mut roots = Vec::new();
+
+    for object in objects.iter().filter(|object| {
+        selected_ids.contains(&object.id) && !locked_ids.contains(&object.id)
+    }) {
+        let mut parent_id = object.parent_id.as_deref();
+        let mut has_selected_ancestor = false;
+
+        while let Some(id) = parent_id {
+            if selected_ids.contains(id) {
+                has_selected_ancestor = true;
+                break;
+            }
+            parent_id = objects
+                .iter()
+                .find(|candidate| candidate.id == id)
+                .and_then(|parent| parent.parent_id.as_deref());
+        }
+
+        if !has_selected_ancestor {
+            roots.push(object.id.clone());
+        }
+    }
+
+    let mut stack = roots;
+    let mut visited = HashSet::new();
+    let mut preview = Vec::new();
+
+    while let Some(id) = stack.pop() {
+        if !visited.insert(id.clone()) {
+            continue;
+        }
+
+        if let Some(object) = objects.iter().find(|object| object.id == id) {
+            if !locked_ids.contains(&id) {
+                preview.push((id.clone(), object.world_transform));
+            }
+
+            // Даже если текущий узел locked, его незаблокированные потомки
+            // могут перемещаться независимо — так же работает state/scene.ts.
+            stack.extend(
+                objects
+                    .iter()
+                    .filter(|child| child.parent_id.as_deref() == Some(id.as_str()))
+                    .map(|child| child.id.clone()),
+            );
+        }
+    }
+
+    preview
+}
+
+/// Обновляет только world-матрицы; GPU buffers, descriptors и DFF не пересоздаются.
+fn apply_gizmo_preview(
+    objects: &mut [SceneObject<'_>],
+    baseline: &[(String, Matrix4<f32>)],
+    delta: Vector3<f32>,
+) {
+    for (id, original) in baseline {
+        if let Some(object) = objects.iter_mut().find(|object| object.id == *id) {
+            let mut world = *original;
+            world.w.x += delta.x;
+            world.w.y += delta.y;
+            world.w.z += delta.z;
+            object.world_transform = world;
+        }
+    }
+}
 
 /// Строит мировой луч по координатам нативного viewport.
 fn viewport_ray(
@@ -458,6 +538,14 @@ pub fn set_selection(handle: &VkHandle, ids: Vec<String>) -> Result<(), String> 
     handle.commands.submit(RendererCommand::SetSelection(ids)).map(|_| ())
 }
 
+/// Передаёт locked ID отдельно от scene replacement, не пересоздавая GPU-ресурсы.
+pub fn set_locked_objects(handle: &VkHandle, ids: Vec<String>) -> Result<(), String> {
+    if handle.scene != SceneId::Editor {
+        return Err("Блокировка доступна только в Editor Scene".into());
+    }
+    handle.commands.submit(RendererCommand::SetLockedObjects(ids)).map(|_| ())
+}
+
 /// Ставит reset камеры в render thread, сохраняя единого владельца scene state.
 pub fn reset_camera(handle: &VkHandle) -> Result<(), String> {
     handle
@@ -588,6 +676,7 @@ fn process_renderer_command<'gpu>(
     cam: &Mutex<camera::Camera>,
     scenes: &mut SceneStore<SceneObject<'gpu>>,
     selected_object_ids: &mut HashSet<String>,
+    locked_object_ids: &mut HashSet<String>,
     current_texture: &mut Texture<'gpu>,
     deferred_scene_objects: &mut DeferredDropQueue<Vec<SceneObject<'gpu>>>,
     frame_fences: &mut FrameFenceTracker,
@@ -601,6 +690,13 @@ fn process_renderer_command<'gpu>(
                 anyhow::bail!("SetSelection получена не для Editor Scene");
             }
             *selected_object_ids = ids.into_iter().collect();
+        }
+
+        RendererCommand::SetLockedObjects(ids) => {
+            if scene_id != SceneId::Editor {
+                anyhow::bail!("SetLockedObjects получена не для Editor Scene");
+            }
+            *locked_object_ids = ids.into_iter().collect();
         }
 
         RendererCommand::ReplaceScene(specs) => {
@@ -907,6 +1003,7 @@ fn run_render(
 
     let mut scenes: SceneStore<SceneObject<'_>> = SceneStore::default();
     let mut selected_object_ids = HashSet::<String>::new();
+    let mut locked_object_ids = HashSet::<String>::new();
     let mut active_gizmo_drag: Option<ActiveGizmoDrag> = None;
 
     let mut sc = swapchain::create_swapchain(&gpu, surface.handle, w, h, vk::SwapchainKHR::null())?;
@@ -1014,6 +1111,7 @@ fn run_render(
                     cam,
                     &mut scenes,
                     &mut selected_object_ids,
+                    &mut locked_object_ids,
                     &mut cur_tex,
                     &mut deferred_scene_objects,
                     &mut frame_fences,
@@ -1162,20 +1260,51 @@ fn run_render(
             match pointer.kind {
                 ViewportPointerKind::Down if scene_id == SceneId::Editor => {
                     if let Some((object_id, pivot, axis, start_ray)) = hit_test_move_gizmo(
-                        scenes.objects(scene_id), &selected_object_ids,
-                        pointer.x, pointer.y, sc.extent.width, sc.extent.height,
-                        view_proj, eye,
+                        scenes.objects(scene_id),
+                        &selected_object_ids,
+                        &locked_object_ids,
+                        pointer.x,
+                        pointer.y,
+                        sc.extent.width,
+                        sc.extent.height,
+                        view_proj,
+                        eye,
                     ) {
-                        active_gizmo_drag = Some(ActiveGizmoDrag { object_id, pivot, axis, start_ray, delta: 0.0 });
-                        gizmo_consumed_click = true;
+                        let preview_objects = collect_gizmo_preview_objects(
+                            scenes.objects(scene_id),
+                            &selected_object_ids,
+                            &locked_object_ids,
+                        );
+                        if !preview_objects.is_empty() {
+                            active_gizmo_drag = Some(ActiveGizmoDrag {
+                                object_id,
+                                pivot,
+                                axis,
+                                start_ray,
+                                delta: 0.0,
+                                preview_objects,
+                            });
+                            gizmo_consumed_click = true;
+                        }
                     }
                 }
                 ViewportPointerKind::Move => {
                     if let Some(drag) = active_gizmo_drag.as_mut() {
                         gizmo_consumed_click = true;
                         if let Some(ray) = viewport_ray(pointer.x, pointer.y, sc.extent.width, sc.extent.height, view_proj) {
-                            if let Some(delta) = gizmo::axis_drag_delta(drag.start_ray, ray, drag.pivot, drag.axis.vector()) {
+                            if let Some(delta) = gizmo::axis_drag_delta(
+                                drag.start_ray,
+                                ray,
+                                drag.pivot,
+                                drag.axis.vector(),
+                            ) {
                                 drag.delta = delta;
+                                let movement = drag.axis.vector() * delta;
+                                apply_gizmo_preview(
+                                    scenes.objects_mut(scene_id),
+                                    &drag.preview_objects,
+                                    movement,
+                                );
                             }
                         }
                     }
@@ -1186,6 +1315,14 @@ fn run_render(
                         let delta = viewport_ray(pointer.x, pointer.y, sc.extent.width, sc.extent.height, view_proj)
                             .and_then(|ray| gizmo::axis_drag_delta(drag.start_ray, ray, drag.pivot, drag.axis.vector()))
                             .unwrap_or(drag.delta);
+                        if delta.is_finite() {
+                            let movement = drag.axis.vector() * delta;
+                            apply_gizmo_preview(
+                                scenes.objects_mut(scene_id),
+                                &drag.preview_objects,
+                                movement,
+                            );
+                        }
                         if delta.is_finite() && delta.abs() > 1.0e-6 {
                             if let Some(callback) = on_gizmo_drag.as_ref() {
                                 let movement = drag.axis.vector() * delta;

@@ -55,6 +55,11 @@ export const rendererClient = {
     return invoke<void>('vk_set_selection', { ids });
   },
 
+  /** Передаёт заблокированные ID без пересоздания GPU-сцены. */
+  setEditorLockedObjects(ids: string[]): Promise<void> {
+    return invoke<void>('vk_set_locked_objects', { ids });
+  },
+
   loadEditorTexture(gtaRoot: string, txd: string): Promise<void> {
     return invoke<void>('vk_load_texture', { gtaRoot, txd });
   },

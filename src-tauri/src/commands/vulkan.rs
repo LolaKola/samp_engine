@@ -93,6 +93,20 @@ pub fn vk_set_selection(window: Window, ids: Vec<String>) -> Result<(), String> 
 }
 
 #[tauri::command]
+/// Передаёт Renderer список заблокированных объектов без перезагрузки DFF.
+pub fn vk_set_locked_objects(window: Window, ids: Vec<String>) -> Result<(), String> {
+    const MAX_SCENE_OBJECTS: usize = 256;
+    if ids.len() > MAX_SCENE_OBJECTS {
+        return Err(format!("Превышен лимит заблокированных объектов: {MAX_SCENE_OBJECTS}"));
+    }
+
+    let state = window.state::<AppState>();
+    let renderer_guard = state.renderer.lock().map_err(|error| error.to_string())?;
+    let vk = renderer_guard.as_ref().ok_or("Vulkan Renderer не запущен")?;
+    renderer::set_locked_objects(vk, ids)
+}
+
+#[tauri::command]
 pub fn vk_reset_camera(window: Window) -> Result<(), String> {
     let state = window.state::<AppState>();
     let guard = state.renderer.lock().map_err(|error| error.to_string())?;

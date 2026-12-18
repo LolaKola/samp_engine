@@ -44,6 +44,11 @@ export const mapEditorClient = {
     return rendererClient.setEditorSelection(ids);
   },
 
+  /** Синхронизирует блокировки объектов с hit testing Transform Gizmo. */
+  setLockedObjects(ids: string[]): Promise<void> {
+    return rendererClient.setEditorLockedObjects(ids);
+  },
+
   /** Сбрасывает камеру сцены. */
   resetCamera(): Promise<void> {
     return rendererClient.resetCamera();

@@ -179,6 +179,7 @@ pub fn run() {
             commands::vulkan::vk_spawn_object,
             commands::vulkan::vk_replace_scene,
             commands::vulkan::vk_set_selection,
+            commands::vulkan::vk_set_locked_objects,
             commands::vulkan::vk_reset_camera,
             commands::vulkan::vk_preview_object,
             commands::vulkan::vk_clear_asset_preview,
