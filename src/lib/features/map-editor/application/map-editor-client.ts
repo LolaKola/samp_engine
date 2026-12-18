@@ -50,7 +50,7 @@ export const mapEditorClient = {
   },
 
   /** Переключает визуальный режим Transform Gizmo. */
-  setGizmoMode(mode: 'hidden' | 'move' | 'rotate'): Promise<void> {
+  setGizmoMode(mode: 'hidden' | 'move' | 'rotate' | 'scale'): Promise<void> {
     return rendererClient.setEditorGizmoMode(mode);
   },
 
