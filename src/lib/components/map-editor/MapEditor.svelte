@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { appSettings } from '$lib/stores/app';
+  import { appSettings, type MapEditorSnapSettings } from '$lib/stores/app';
   import TexturePickerModal from '$lib/components/map-editor/asset-browser/TexturePickerModal.svelte';
   import EditorToolbar from '$lib/components/map-editor/toolbar/EditorToolbar.svelte';
   import EditorStatusBar from '$lib/components/map-editor/status-bar/EditorStatusBar.svelte';
@@ -127,7 +127,7 @@
 
   /** Сохраняет параметры Shift-привязки в настройках приложения. */
   function updateMapEditorSnapSettings(
-    patch: Partial<typeof $appSettings.mapEditorSnap>
+    patch: Partial<MapEditorSnapSettings>
   ) {
     appSettings.update((settings) => ({
       ...settings,
