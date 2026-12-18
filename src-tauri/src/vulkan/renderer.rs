@@ -420,6 +420,7 @@ fn process_renderer_command<'gpu>(
                 object.pos = spec.position;
                 object.rot = spec.rotation_deg.map(f32::to_radians);
                 object.scale = spec.scale;
+                object.visible = spec.visible;
                 replacement.push(object);
             }
 
@@ -1049,6 +1050,11 @@ fn run_render(
             }
 
             for object in scenes.objects(scene_id) {
+                // Скрытые объекты остаются загруженными, но пропускаются при записи draw calls.
+                if !object.visible {
+                    continue;
+                }
+
                 let model = object.world_matrix();
 
                 let mpc = MeshPc {
