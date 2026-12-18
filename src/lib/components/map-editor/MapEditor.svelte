@@ -91,8 +91,9 @@
   // Renderer хранит только ID, GPU-ресурсы остаются исключительно на render thread.
   $effect(() => {
     const ids = [...selectedObjectIds];
+    const activeId = $selectedSceneObjectId;
     if (!vkReady) return;
-    mapEditorClient.setSelection(ids).catch((error) => {
+    mapEditorClient.setSelection(ids, activeId).catch((error) => {
       console.error('map-editor selection sync', error);
     });
   });
