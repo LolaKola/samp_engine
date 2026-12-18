@@ -59,6 +59,9 @@
     <button class="tool-button" class:active={tool === 'rotate'} onclick={() => onToolChange('rotate')} title="Вращение (E)" aria-label="Вращение">
       <RotateCw size={15} />
     </button>
+    <button class="tool-button" class:active={tool === 'scale'} onclick={() => onToolChange('scale')} title="Масштабирование (R)" aria-label="Масштабирование">
+      <Scaling size={15} />
+    </button>
     <button class="tool-button" class:active={tool === 'place'} onclick={() => onToolChange('place')} title="Разместить объект" aria-label="Разместить объект">
       <Box size={15} />
     </button>
