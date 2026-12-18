@@ -204,6 +204,52 @@ export function toggleSceneObjectLock(id: string) {
   );
 }
 
+/** Применяет видимость к группе объектов одной операцией истории. */
+export function setSceneObjectsVisibility(ids: string[], visible: boolean) {
+  const targets = new Set(ids);
+  if (targets.size === 0) return;
+
+  sceneObjects.update((objects) =>
+    objects.map((object) =>
+      targets.has(object.id) ? { ...object, visible } : object
+    )
+  );
+}
+
+/** Применяет блокировку к группе объектов одной операцией истории. */
+export function setSceneObjectsLock(ids: string[], locked: boolean) {
+  const targets = new Set(ids);
+  if (targets.size === 0) return;
+
+  sceneObjects.update((objects) =>
+    objects.map((object) =>
+      targets.has(object.id) ? { ...object, locked } : object
+    )
+  );
+}
+
+/** Удаляет только незаблокированные объекты группы одной операцией истории. */
+export function removeSceneObjects(ids: string[]) {
+  const targets = new Set(ids);
+  if (targets.size === 0) return;
+
+  const removableIds = new Set(
+    get(sceneObjects)
+      .filter((object) => targets.has(object.id) && !object.locked)
+      .map((object) => object.id)
+  );
+  if (removableIds.size === 0) return;
+
+  sceneObjects.update((objects) =>
+    objects.filter((object) => !removableIds.has(object.id))
+  );
+
+  const selectedId = get(selectedSceneObjectId);
+  if (selectedId && removableIds.has(selectedId)) {
+    selectedSceneObjectId.set(null);
+  }
+}
+
 export function removeSceneObject(id: string) {
   const target = get(sceneObjects).find((object) => object.id === id);
   if (!target || target.locked) return;
