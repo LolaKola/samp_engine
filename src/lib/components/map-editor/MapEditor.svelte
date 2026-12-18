@@ -4,6 +4,7 @@
   import TexturePickerModal from '$lib/components/map-editor/asset-browser/TexturePickerModal.svelte';
   import EditorToolbar from '$lib/components/map-editor/toolbar/EditorToolbar.svelte';
   import EditorStatusBar from '$lib/components/map-editor/status-bar/EditorStatusBar.svelte';
+  import AssetBrowser from '$lib/components/map-editor/asset-browser/AssetBrowser.svelte';
   import { mapEditorClient, type AssetLists } from '$lib/features/map-editor';
 
   import {
@@ -158,14 +159,6 @@
     updateSceneObject(selectedObject.id, { scale: value });
   }
 
-  const list = $derived.by(() => {
-    if (!assets) return [] as string[];
-    const src =
-      assetTab === 'vehicles' ? assets.vehicles : assetTab === 'peds' ? assets.peds : assets.objects;
-    const q = filter.toLowerCase();
-    return (q ? src.filter((n) => n.toLowerCase().includes(q)) : src).slice(0, 1000);
-  });
-
   $effect(() => {
     void $appSettings.gta_sa_path;
     if ($appSettings.gta_sa_path && !assets && !loading) loadAssets();
@@ -224,40 +217,25 @@
 <div class="map">
   <!-- Левая панель: только ассеты -->
   <aside class="side">
-    <div class="list-head">
-      <span class="side-title">Ассеты GTA SA</span>
-      <button class="mini" onclick={loadAssets}>Reload</button>
-    </div>
-    {#if assetErr}<div class="err">{assetErr}</div>{/if}
-
-    <div class="tabs">
-      <button class:active={assetTab === 'objects'} onclick={() => (assetTab = 'objects')}>Obj</button>
-      <button class:active={assetTab === 'vehicles'} onclick={() => (assetTab = 'vehicles')}>Veh</button>
-      <button class:active={assetTab === 'peds'} onclick={() => (assetTab = 'peds')}>NPC</button>
-    </div>
-    <input placeholder="Поиск…" bind:value={filter} />
-
-    <div class="list">
-      {#each list as name}
-        <div
-          class="row"
-          draggable="true"
-          role="listitem"
-          ondragstart={(e) => {
-            e.dataTransfer?.setData('text/plain', name);
-            const p = parseAssetLabel(name);
-            placeName = p.name;
-            placeModelId = p.id;
-          }}
-          ondblclick={() => {
-            const p = parseAssetLabel(name);
-            place(p.name, p.id);
-          }}
-        >
-          {name}
-        </div>
-      {/each}
-    </div>
+    <AssetBrowser
+      {assets}
+      {assetErr}
+      {loading}
+      {filter}
+      {assetTab}
+      onReload={loadAssets}
+      onFilterChange={(value) => (filter = value)}
+      onTabChange={(value) => (assetTab = value)}
+      onAssetDragStart={(name) => {
+        const parsed = parseAssetLabel(name);
+        placeName = parsed.name;
+        placeModelId = parsed.id;
+      }}
+      onAssetPlace={(name) => {
+        const parsed = parseAssetLabel(name);
+        place(parsed.name, parsed.id);
+      }}
+    />
 
     <div class="placed">
       <div class="placed-head">На сцене ({$sceneObjects.length})</div>
