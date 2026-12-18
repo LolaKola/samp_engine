@@ -867,7 +867,7 @@ fn preview_falls_back_when_ide_txd_is_empty() {
 mod hierarchy_tests {
     use super::{scene_hierarchy_order, SceneObjectSpec};
     fn spec(id: &str, parent: Option<&str>) -> SceneObjectSpec {
-        SceneObjectSpec { id: id.into(), gta_root: String::new(), model: String::new(), position: [0.0; 3], rotation_deg: [0.0; 3], scale: 1.0, parent_id: parent.map(str::to_string), visible: true }
+        SceneObjectSpec { id: id.into(), gta_root: String::new(), model: String::new(), txd_name: None, position: [0.0; 3], rotation_deg: [0.0; 3], scale: 1.0, parent_id: parent.map(str::to_string), visible: true }
     }
     #[test] fn parent_is_ordered_before_child() {
         let v = vec![spec("child", Some("parent")), spec("parent", None)];
