@@ -1233,16 +1233,7 @@ fn run_render(
                                 1.0,
                             );
                         }
-                        if let Some(scale) = active_gizmo_scale.take() {
-                apply_gizmo_scale_preview(
-                    scenes.objects_mut(scene_id),
-                    &scale.preview_objects,
-                    scale.pivot,
-                    1.0,
-                );
-                gizmo_consumed_click = true;
-            }
-            if let Some(rotation) = active_gizmo_rotation.take() {
+                        if let Some(rotation) = active_gizmo_rotation.take() {
                             apply_gizmo_rotation_preview(
                                 scenes.objects_mut(scene_id),
                                 &rotation.preview_objects,
@@ -1391,6 +1382,15 @@ fn run_render(
         let mut gizmo_consumed_click = false;
         if pending_escape {
             gizmo_pointer_captured = false;
+            if let Some(scale) = active_gizmo_scale.take() {
+                apply_gizmo_scale_preview(
+                    scenes.objects_mut(scene_id),
+                    &scale.preview_objects,
+                    scale.pivot,
+                    1.0,
+                );
+                gizmo_consumed_click = true;
+            }
             if let Some(rotation) = active_gizmo_rotation.take() {
                 apply_gizmo_rotation_preview(
                     scenes.objects_mut(scene_id),
