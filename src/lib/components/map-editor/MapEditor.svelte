@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onMount } from 'svelte';
   import { appSettings } from '$lib/stores/app';
-      import Move from '@lucide/svelte/icons/move';
+  import Move from '@lucide/svelte/icons/move';
   import Box from '@lucide/svelte/icons/box';
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
   import Focus from '@lucide/svelte/icons/focus';
@@ -187,6 +187,11 @@
         const rect = await panelRect();
         status = `init ${rect.w}x${rect.h}…`;
         status = await mapEditorClient.initViewport(rect);
+        if (!alive) {
+          // Если компонент закрыли во время инициализации, сразу останавливаем HWND.
+          mapEditorClient.stopViewport().catch(() => {});
+          return;
+        }
         vkReady = true;
 
         setSceneRendererReady(true);
@@ -196,6 +201,7 @@
           mapEditorClient.loadTexture($appSettings.gta_sa_path, 'generic').catch(() => {});
         }
       } catch (e) {
+        if (!alive) return;
         status = `Vulkan error: ${e}`;
         vkReady = false;
         setSceneRendererReady(false);
@@ -213,13 +219,9 @@
     return () => {
       alive = false;
       ro?.disconnect();
+      setSceneRendererReady(false);
       mapEditorClient.stopViewport().catch(() => {});
     };
-  });
-
-  onDestroy(() => {
-    mapEditorClient.stopViewport().catch(() => {});
-    setSceneRendererReady(false)
   });
 </script>
 
