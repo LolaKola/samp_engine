@@ -518,8 +518,10 @@
 
     <Inspector
       selectedObject={selectedObject}
-      selectedCount={selectedObjectIds.length}
-      canEditSelection={$sceneObjects.some((object) => selectedObjectIds.includes(object.id) && !object.locked)}
+      selectedCount={selectedObjectIds.length || (selectedObject ? 1 : 0)}
+      canEditSelection={selectedObjectIds.length > 0
+        ? $sceneObjects.some((object) => selectedObjectIds.includes(object.id) && !object.locked)
+        : Boolean(selectedObject && !selectedObject.locked)}
       onUpdateAxis={updateSelectedAxis}
       onUpdateScale={updateSelectedScale}
       onResetTransform={resetSelectedTransform}
