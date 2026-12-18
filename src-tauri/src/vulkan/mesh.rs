@@ -2,6 +2,7 @@
 use crate::vulkan::init::Gpu;
 use anyhow::Result;
 use ash::vk;
+use std::cell::RefCell;
 
 /// Вершина: позиция + UV (20 байт)
 #[repr(C)]
@@ -38,10 +39,15 @@ pub struct GpuBuffer<'gpu> {
     device: &'gpu ash::Device,
     pub buffer: vk::Buffer,
     pub memory: vk::DeviceMemory,
+    upload: RefCell<Option<PendingBufferUpload<'gpu>>>,
 }
 
 impl Drop for GpuBuffer<'_> {
     fn drop(&mut self) {
+        if let Some(upload) = self.upload.get_mut().take() {
+            unsafe { if let Err(error) = upload.device.wait_for_fences(&[upload.fence], true, u64::MAX) { eprintln!("[vulkan] Не удалось дождаться mesh upload при Drop: {error:?}"); } }
+            drop(upload);
+        }
         unsafe {
             if self.buffer != vk::Buffer::null() {
                 self.device.destroy_buffer(self.buffer, None);
@@ -57,6 +63,29 @@ impl Drop for GpuBuffer<'_> {
 struct CommandPoolGuard<'gpu> {
     device: &'gpu ash::Device,
     pool: vk::CommandPool,
+}
+
+struct PendingBufferUpload<'gpu> {
+    device: &'gpu ash::Device,
+    fence: vk::Fence,
+    command_pool: vk::CommandPool,
+    _staging: GpuBuffer<'gpu>,
+}
+
+impl Drop for PendingBufferUpload<'_> {
+    fn drop(&mut self) { unsafe { self.device.destroy_fence(self.fence, None); self.device.destroy_command_pool(self.command_pool, None); } }
+}
+
+impl GpuBuffer<'_> {
+    pub fn is_ready(&self) -> bool {
+        let mut upload = self.upload.borrow_mut();
+        let Some(pending) = upload.as_ref() else { return true; };
+        match unsafe { pending.device.get_fence_status(pending.fence) } {
+            Ok(true) => { drop(upload.take()); true },
+            Ok(false) => false,
+            Err(error) => { eprintln!("[vulkan] Не удалось проверить mesh upload fence: {error:?}"); false }
+        }
+    }
 }
 
 impl Drop for CommandPoolGuard<'_> {
@@ -114,6 +143,7 @@ pub fn create_buffer<'gpu>(
         device: &gpu.device,
         buffer,
         memory: vk::DeviceMemory::null(),
+        upload: RefCell::new(None),
     };
 
     let requirements = unsafe { gpu.device.get_buffer_memory_requirements(buffer) };
@@ -138,56 +168,27 @@ pub fn create_buffer<'gpu>(
     Ok(resource)
 }
 
-/// Копия буфер→буфер через одноразовый командный буфер
-fn copy_buffer(gpu: &Gpu, src: vk::Buffer, dst: vk::Buffer, size: u64) -> Result<()> {
-    let pool = unsafe {
-        gpu.device.create_command_pool(
-            &vk::CommandPoolCreateInfo::default()
-                .queue_family_index(gpu.queue_family)
-                .flags(vk::CommandPoolCreateFlags::TRANSIENT),
-            None,
-        )?
-    };
-
-    let _pool_guard = CommandPoolGuard {
-        device: &gpu.device,
-        pool,
-    };
-
-    // Уничтожение CommandPool автоматически освобождает его CommandBuffer.
-    let cmd = unsafe {
-        gpu.device.allocate_command_buffers(
-            &vk::CommandBufferAllocateInfo::default()
-                .command_pool(pool)
-                .level(vk::CommandBufferLevel::PRIMARY)
-                .command_buffer_count(1),
-        )?
-    }[0];
-
+/// Копирует данные асинхронно; fence удерживает staging и command pool.
+fn submit_buffer_copy<'gpu>(gpu: &'gpu Gpu, staging: GpuBuffer<'gpu>, destination: GpuBuffer<'gpu>, size: u64) -> Result<GpuBuffer<'gpu>> {
+    let pool = unsafe { gpu.device.create_command_pool(&vk::CommandPoolCreateInfo::default().queue_family_index(gpu.queue_family).flags(vk::CommandPoolCreateFlags::TRANSIENT), None)? };
+    let pool_guard = CommandPoolGuard { device: &gpu.device, pool };
+    let allocated = unsafe { gpu.device.allocate_command_buffers(&vk::CommandBufferAllocateInfo::default().command_pool(pool).level(vk::CommandBufferLevel::PRIMARY).command_buffer_count(1))? };
+    let cmd = *allocated.first().ok_or_else(|| anyhow::anyhow!("Не удалось выделить mesh upload command buffer"))?;
     unsafe {
-        gpu.device.begin_command_buffer(
-            cmd,
-            &vk::CommandBufferBeginInfo::default()
-                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
-        )?;
-
-        gpu.device
-            .cmd_copy_buffer(cmd, src, dst, &[vk::BufferCopy::default().size(size)]);
-
+        gpu.device.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))?;
+        gpu.device.cmd_copy_buffer(cmd, staging.buffer, destination.buffer, &[vk::BufferCopy::default().size(size)]);
         gpu.device.end_command_buffer(cmd)?;
-
-        let commands = [cmd];
-
-        gpu.device.queue_submit(
-            gpu.queue,
-            &[vk::SubmitInfo::default().command_buffers(&commands)],
-            vk::Fence::null(),
-        )?;
-
-        gpu.device.queue_wait_idle(gpu.queue)?;
     }
-
-    Ok(())
+    let fence = unsafe { gpu.device.create_fence(&vk::FenceCreateInfo::default(), None)? };
+    let commands = [cmd];
+    let submits = [vk::SubmitInfo::default().command_buffers(&commands)];
+    if let Err(error) = unsafe { gpu.device.queue_submit(gpu.queue, &submits, fence) } {
+        unsafe { gpu.device.destroy_fence(fence, None); }
+        return Err(error.into());
+    }
+    std::mem::forget(pool_guard);
+    destination.upload.replace(Some(PendingBufferUpload { device: &gpu.device, fence, command_pool: pool, _staging: staging }));
+    Ok(destination)
 }
 
 /// Буфер в device-local памяти с загруженными данными (staging → copy)
@@ -227,12 +228,7 @@ pub fn create_buffer_with_data<'gpu>(
         vk::MemoryPropertyFlags::DEVICE_LOCAL,
     )?;
 
-    copy_buffer(gpu, staging.buffer, device_buffer.buffer, data.len() as u64)?;
-
-    // После queue_wait_idle staging можно безопасно освободить.
-    drop(staging);
-
-    Ok(device_buffer)
+    submit_buffer_copy(gpu, staging, device_buffer, data.len() as u64)
 }
 
 pub fn create_vertex_buffer<'gpu>(gpu: &'gpu Gpu, vertices: &[Vertex]) -> Result<GpuBuffer<'gpu>> {
