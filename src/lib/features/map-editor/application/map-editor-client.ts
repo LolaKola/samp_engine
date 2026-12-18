@@ -1,0 +1,56 @@
+import { invoke } from '@tauri-apps/api/core';
+import { rendererClient } from '$lib/features/vulkan';
+import type { NativeViewportBounds } from '$lib/features/vulkan';
+import type { AssetLists, TxdRaster } from '../domain/contracts';
+
+/**
+ * Единый application-клиент Map Editor.
+ * UI не вызывает Tauri IPC напрямую: команды Renderer делегируются
+ * существующему Vulkan-клиенту, а игровые каталоги — этому адаптеру.
+ */
+export const mapEditorClient = {
+  /** Загружает списки моделей GTA SA для Asset Browser. */
+  getAssetLists(gtaRoot: string): Promise<AssetLists> {
+    return invoke<AssetLists>('gta_asset_lists', { gtaRoot, imgPath: null });
+  },
+
+  /** Получает список растров указанной TXD-текстуры. */
+  listTextureRasters(gtaRoot: string, txd: string): Promise<TxdRaster[]> {
+    return invoke<TxdRaster[]>('vk_list_txd_rasters', { gtaRoot, txd });
+  },
+
+  /** Запускает нативный viewport редактора. */
+  initViewport(bounds: NativeViewportBounds): Promise<string> {
+    return rendererClient.initEditorViewport(bounds);
+  },
+
+  /** Синхронизирует размеры нативного viewport с DOM-контейнером. */
+  resizeViewport(bounds: NativeViewportBounds): Promise<void> {
+    return rendererClient.resizeEditorViewport(bounds);
+  },
+
+  /** Останавливает viewport и освобождает его нативные ресурсы. */
+  stopViewport(): Promise<void> {
+    return rendererClient.stopEditorViewport();
+  },
+
+  /** Меняет видимость нативного HWND при открытии модальных окон. */
+  setViewportVisible(visible: boolean): Promise<void> {
+    return rendererClient.setEditorVisible(visible);
+  },
+
+  /** Сбрасывает камеру сцены. */
+  resetCamera(): Promise<void> {
+    return rendererClient.resetCamera();
+  },
+
+  /** Загружает TXD в ресурсы основной сцены. */
+  loadTexture(gtaRoot: string, txd: string): Promise<void> {
+    return rendererClient.loadEditorTexture(gtaRoot, txd);
+  },
+
+  /** Применяет выбранный растр к основной сцене. */
+  applyTexture(gtaRoot: string, txd: string, rasterName: string): Promise<void> {
+    return rendererClient.applyEditorTexture(gtaRoot, txd, rasterName);
+  }
+};

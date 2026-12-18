@@ -1,5 +1,5 @@
 import { get, writable } from 'svelte/store';
-import { invoke } from '@tauri-apps/api/core';
+import { rendererClient } from '$lib/features/vulkan';
 
 export type Vec3 = [number, number, number];
 
@@ -66,7 +66,14 @@ function scheduleSceneSync(snapshot: SceneObject[]) {
       if (!rendererReady || version !== syncVersion) return;
 
       try {
-        await invoke('vk_replace_scene', { objects });
+        await rendererClient.replaceEditorScene(objects.map((object) => ({
+          id: object.id,
+          gtaRoot: object.gtaRoot,
+          model: object.model,
+          position: object.position as [number, number, number],
+          rotationDeg: object.rotationDeg as [number, number, number],
+          scale: object.scale
+        })));
 
         if (version === syncVersion) {
           sceneSyncError.set('');

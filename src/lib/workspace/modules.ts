@@ -19,7 +19,7 @@ import BookOpen from '@lucide/svelte/icons/book-open';
 // Рабочие панели.
 import EditorPanel from '$lib/components/panels/EditorPanel.svelte';
 import CompilerPanel from '$lib/components/panels/CompilerPanel.svelte';
-import MapPanel from '$lib/components/panels/MapPanel.svelte';
+import MapPanel from '$lib/components/map-editor/MapEditor.svelte';
 import ProjectPanel from '$lib/components/panels/ProjectPanel.svelte';
 import ServerPanel from '$lib/components/panels/ServerPanel.svelte';
 import SettingsPanel from '$lib/components/panels/SettingsPanel.svelte';

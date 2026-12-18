@@ -42,10 +42,10 @@ export type RendererRuntimeSnapshot = {
 /** DTO сцены в точности соответствует Rust SceneObjectSpec (snake_case). */
 export type RendererSceneObjectSpec = {
   id: string;
-  gta_root: string;
+  gtaRoot: string;
   model: string;
   position: [number, number, number];
-  rotation_deg: [number, number, number];
+  rotationDeg: [number, number, number];
   scale: number;
 };
 
