@@ -16,7 +16,10 @@
     onSelectionChange,
     onToggleVisibility,
     onToggleLock,
-    onDelete
+    onDelete,
+    onSetVisibility,
+    onSetLock,
+    onDeleteMany
   }: {
     objects: SceneObject[];
     selectedId: string | null;
@@ -26,6 +29,9 @@
     onToggleVisibility: (id: string) => void;
     onToggleLock: (id: string) => void;
     onDelete: (id: string) => void;
+    onSetVisibility: (ids: string[], visible: boolean) => void;
+    onSetLock: (ids: string[], locked: boolean) => void;
+    onDeleteMany: (ids: string[]) => void;
   } = $props();
 
   let contextMenu = $state<ContextMenuState>(null);
@@ -36,6 +42,9 @@
   const contextObject = $derived(
     objects.find((object) => object.id === contextMenu?.objectId) ?? null
   );
+  const selectedObjects = $derived(objects.filter((object) => selectedIds.includes(object.id)));
+  const hasVisibleSelected = $derived(selectedObjects.some((object) => object.visible));
+  const hasUnlockedSelected = $derived(selectedObjects.some((object) => !object.locked));
 
   /** Выделяет объект с поддержкой Ctrl/Cmd и Shift. */
   function handleObjectSelect(objectId: string, event: MouseEvent) {
@@ -209,6 +218,26 @@
     <span class="count">{objects.length}</span>
   </header>
 
+  {#if selectedObjects.length > 1}
+    <div class="selection-actions" aria-label="Действия с выделенными объектами">
+      <span class="selection-count">Выделено: {selectedObjects.length}</span>
+      <button type="button" onclick={() => onSetVisibility(selectedObjects.map((object) => object.id), !hasVisibleSelected)}>
+        {hasVisibleSelected ? 'Скрыть' : 'Показать'}
+      </button>
+      <button type="button" onclick={() => onSetLock(selectedObjects.map((object) => object.id), hasUnlockedSelected)}>
+        {hasUnlockedSelected ? 'Заблокировать' : 'Разблокировать'}
+      </button>
+      <button
+        type="button"
+        class="danger"
+        disabled={!hasUnlockedSelected}
+        onclick={() => onDeleteMany(selectedObjects.map((object) => object.id))}
+      >
+        Удалить
+      </button>
+    </div>
+  {/if}
+
   <div class="object-list">
     {#each objects as object (object.id)}
       <div
@@ -325,6 +354,35 @@
     text-align: center;
     font-variant-numeric: tabular-nums;
   }
+
+  .selection-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    padding: 0 9px 8px;
+  }
+  .selection-count {
+    flex: 1 0 100%;
+    color: var(--text-muted);
+    font-size: 9px;
+  }
+  .selection-actions button {
+    min-height: 25px;
+    padding: 3px 7px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: var(--bg-elevated);
+    color: var(--text-dim);
+    font: inherit;
+    font-size: 9px;
+  }
+  .selection-actions button:hover:not(:disabled) {
+    border-color: var(--accent);
+    color: var(--text);
+  }
+  .selection-actions button.danger { color: var(--danger, #e06c75); }
+  .selection-actions button:disabled { cursor: not-allowed; opacity: 0.4; }
 
   .object-list { flex: 1; min-height: 0; overflow: auto; padding: 2px 6px 8px; }
   .object-row {
