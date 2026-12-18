@@ -51,8 +51,8 @@ export const rendererClient = {
   },
 
   /** Передаёт ID выделенных объектов для Vulkan-подсветки. */
-  setEditorSelection(ids: string[]): Promise<void> {
-    return invoke<void>('vk_set_selection', { ids });
+  setEditorSelection(ids: string[], activeId: string | null): Promise<void> {
+    return invoke<void>('vk_set_selection', { ids, activeId });
   },
 
   /** Переключает отображение Move/Rotate/Scale Gizmo в Vulkan Renderer. */
