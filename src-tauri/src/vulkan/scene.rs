@@ -118,6 +118,12 @@ pub struct SceneObjectSpec {
     pub position: [f32; 3],
     pub rotation_deg: [f32; 3],
     pub scale: f32,
+    #[serde(default = "default_scene_object_visibility")]
+    pub visible: bool,
+}
+
+fn default_scene_object_visibility() -> bool {
+    true
 }
 
 /// Объект сцены.
@@ -133,6 +139,7 @@ pub struct SceneObject<'gpu> {
     pub pos: [f32; 3],
     pub rot: [f32; 3],
     pub scale: f32,
+    pub visible: bool,
 
     #[allow(dead_code)]
     pub name: String,
@@ -599,6 +606,7 @@ pub fn load_dff_to_scene_with_txd<'gpu>(
         pos,
         rot: [0.0, 0.0, 0.0],
         scale: 1.0,
+        visible: true,
 
         name: model.to_string(),
         skeleton: None,
