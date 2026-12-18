@@ -1,6 +1,7 @@
 //! Vulkan viewport: единственный владелец GPU handles и главный render loop.
 
 mod deferred;
+mod gizmo;
 mod lifecycle;
 mod queue;
 
@@ -1252,6 +1253,68 @@ fn run_render(
 
                 gpu.device
                     .cmd_draw_indexed(cmd, cube.index_count, 1, 0, 0, 0);
+            }
+
+            // --- Проход 3: Move Gizmo --- 
+            // Рисуем мировые оси поверх активного выделения; длина масштабируется камерой.
+            if scene_id == SceneId::Editor {
+                if let Some(selected) = scenes
+                    .objects(scene_id)
+                    .iter()
+                    .find(|object| object.visible && selected_object_ids.contains(&object.id))
+                {
+                    let world = selected.world_matrix();
+                    let center = Vector3::new(world.w.x, world.w.y, world.w.z);
+                    let gizmo_length = (eye - center).magnitude().max(0.5) * 0.14;
+                    let gizmo_radius = gizmo_length * 0.025;
+                    let axis_specs = [
+                        (gizmo::GizmoAxis::X, Matrix4::from_angle_y(cgmath::Rad(std::f32::consts::FRAC_PI_2))),
+                        (gizmo::GizmoAxis::Y, Matrix4::from_angle_x(cgmath::Rad(-std::f32::consts::FRAC_PI_2))),
+                        (gizmo::GizmoAxis::Z, Matrix4::identity()),
+                    ];
+
+                    let axis_sets = [all_sets[0]];
+                    gpu.device.cmd_bind_descriptor_sets(
+                        cmd,
+                        vk::PipelineBindPoint::GRAPHICS,
+                        mesh_pipeline.layout,
+                        0,
+                        &axis_sets,
+                        &[],
+                    );
+                    gpu.device.cmd_bind_vertex_buffers(
+                        cmd,
+                        0,
+                        &[cube.as_ref().ok_or_else(|| anyhow::anyhow!("Move Gizmo mesh is unavailable"))?.vbo.buffer],
+                        &[0u64],
+                    );
+                    let gizmo_mesh = cube.as_ref().ok_or_else(|| anyhow::anyhow!("Move Gizmo mesh is unavailable"))?;
+                    gpu.device.cmd_bind_index_buffer(
+                        cmd,
+                        gizmo_mesh.ebo.buffer,
+                        0,
+                        vk::IndexType::UINT32,
+                    );
+
+                    for (axis, rotation) in axis_specs {
+                        let direction = Vector3::from(axis.direction());
+                        let model = Matrix4::from_translation(center + direction * (gizmo_length * 0.5))
+                            * rotation
+                            * Matrix4::from_nonuniform_scale(gizmo_radius, gizmo_radius, gizmo_length * 0.5);
+                        let mpc = MeshPc {
+                            mvp: (view_proj * model).into(),
+                            color: axis.color(),
+                        };
+                        gpu.device.cmd_push_constants(
+                            cmd,
+                            mesh_pipeline.layout,
+                            vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+                            0,
+                            std::slice::from_raw_parts(&mpc as *const MeshPc as *const u8, 80),
+                        );
+                        gpu.device.cmd_draw_indexed(cmd, gizmo_mesh.index_count, 1, 0, 0, 0);
+                    }
+                }
             }
 
             for object in scenes.objects(scene_id) {
