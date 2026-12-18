@@ -28,6 +28,7 @@ pub enum AssetPreviewRequest {
 #[derive(Debug)]
 pub enum RendererCommand {
     ReplaceScene(Vec<SceneObjectSpec>),
+    SetSelection(Vec<String>),
     SpawnModel {
         gta_root: String,
         model: String,
