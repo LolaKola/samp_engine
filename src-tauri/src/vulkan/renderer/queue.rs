@@ -24,12 +24,21 @@ pub enum AssetPreviewRequest {
     Clear,
 }
 
+/// Режим отображения и взаимодействия Transform Gizmo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GizmoMode {
+    Hidden,
+    Move,
+    Rotate,
+}
+
 /// Все GPU-операции, поступающие извне, сериализуются этим enum.
 #[derive(Debug)]
 pub enum RendererCommand {
     ReplaceScene(Vec<SceneObjectSpec>),
     SetSelection(Vec<String>),
     SetLockedObjects(Vec<String>),
+    SetGizmoMode(GizmoMode),
     SpawnModel {
         gta_root: String,
         model: String,
