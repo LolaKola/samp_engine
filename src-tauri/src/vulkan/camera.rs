@@ -150,6 +150,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             WM_KEYDOWN if wparam.0 == 0x1B => {
                 if let Ok(mut c) = cam.lock() {
                     c.pending_escape = true;
+                    // Escape завершает gesture: последующий WM_LBUTTONUP не должен стать picking-кликом.
+                    c.click_start = None;
+                    c.pending_clicks.clear();
                 }
                 return LRESULT(0);
             }
