@@ -142,6 +142,21 @@ export const DEFAULT_BLUEPRINT_CANVAS_SETTINGS: BlueprintCanvasSettings = {
 };
 
 
+/** Сохранённые размеры панелей Map Editor. */
+export type MapEditorLayoutSettings = {
+  // Ширина левой панели ассетов в пикселях.
+  sidebarWidth: number;
+
+  // Высота браузера ассетов в пикселях.
+  assetBrowserHeight: number;
+};
+
+/** Размеры панелей Map Editor при первом запуске. */
+export const DEFAULT_MAP_EDITOR_LAYOUT_SETTINGS: MapEditorLayoutSettings = {
+  sidebarWidth: 300,
+  assetBrowserHeight: 320
+};
+
 export type AppSettings = {
   gta_sa_path: string;
 
@@ -153,6 +168,9 @@ export type AppSettings = {
 
   // Поведение Blueprint Canvas и перемещение нод.
   blueprintCanvas: BlueprintCanvasSettings;
+
+  // Геометрия панелей редактора карты.
+  mapEditorLayout: MapEditorLayoutSettings;
 };
 
 const SETTINGS_KEY = 'samp_engine_app_settings';
@@ -353,6 +371,37 @@ function normalizeBlueprintCanvasSettings(
   };
 }
 
+/**
+ * Проверяет сохранённые размеры панелей Map Editor.
+ * Ограничения защищают интерфейс от некорректных значений в localStorage.
+ */
+function normalizeMapEditorLayoutSettings(
+  value: unknown
+): MapEditorLayoutSettings {
+  const source =
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value)
+      ? value as Partial<MapEditorLayoutSettings>
+      : {};
+
+  return {
+    sidebarWidth: clampSetting(
+      source.sidebarWidth,
+      220,
+      420,
+      DEFAULT_MAP_EDITOR_LAYOUT_SETTINGS.sidebarWidth
+    ),
+
+    assetBrowserHeight: clampSetting(
+      source.assetBrowserHeight,
+      110,
+      600,
+      DEFAULT_MAP_EDITOR_LAYOUT_SETTINGS.assetBrowserHeight
+    )
+  };
+}
+
 // ============================================================================
 // LOAD SETTINGS
 // ============================================================================
@@ -394,6 +443,10 @@ function loadSettings(): AppSettings {
 
           blueprintCanvas: normalizeBlueprintCanvasSettings(
             stored.blueprintCanvas
+          ),
+
+          mapEditorLayout: normalizeMapEditorLayoutSettings(
+            stored.mapEditorLayout
           )
         };
       }
@@ -420,6 +473,10 @@ function loadSettings(): AppSettings {
 
     blueprintCanvas: {
       ...DEFAULT_BLUEPRINT_CANVAS_SETTINGS
+    },
+
+    mapEditorLayout: {
+      ...DEFAULT_MAP_EDITOR_LAYOUT_SETTINGS
     }
   };
 }
