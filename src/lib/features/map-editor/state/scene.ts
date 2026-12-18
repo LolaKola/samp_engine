@@ -289,13 +289,17 @@ export function setSceneObjectsParent(childIds: string[], parentId: string | nul
   const parent = parentId ? current.find((object) => object.id === parentId) : null;
   if (parentId && (!parent || parent.locked)) return false;
 
-  const targets = new Set(childIds.filter((id) => id !== parentId));
+  const byId = new Map(current.map((object) => [object.id, object]));
+  // Заблокированные и уже отсутствующие элементы пропускаются, остальные меняются атомарно.
+  const targets = new Set(childIds.filter((id) => {
+    const child = byId.get(id);
+    return id !== parentId && Boolean(child) && !child?.locked;
+  }));
   if (targets.size === 0) return false;
 
-  const byId = new Map(current.map((object) => [object.id, object]));
   for (const childId of targets) {
     const child = byId.get(childId);
-    if (!child || child.locked) return false;
+    if (!child) return false;
 
     // Родителем нельзя сделать самого себя или собственного потомка.
     let ancestor = parent;

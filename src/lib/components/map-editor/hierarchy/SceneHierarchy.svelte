@@ -58,8 +58,11 @@
       children.set(parentId, group);
     }
     const result: Array<{ object: SceneObject; depth: number }> = [];
+    const visited = new Set<string>();
     const visit = (parentId: string | null, depth: number) => {
       for (const object of children.get(parentId) ?? []) {
+        if (visited.has(object.id)) continue;
+        visited.add(object.id);
         result.push({ object, depth });
         visit(object.id, depth + 1);
       }
@@ -68,9 +71,12 @@
     return result;
   });
   const activeParent = $derived(objects.find((object) => object.id === selectedId) ?? null);
+  const attachableChildren = $derived(
+    selectedObjects.filter((object) => object.id !== activeParent?.id && !object.locked)
+  );
   const canAttachSelection = $derived(
-    selectedObjects.length > 1 && Boolean(activeParent) &&
-    selectedObjects.some((object) => object.id !== activeParent?.id)
+    selectedObjects.length > 1 && Boolean(activeParent && !activeParent.locked) &&
+    attachableChildren.length > 0
   );
   const hasVisibleSelected = $derived(selectedObjects.some((object) => object.visible));
   const hasUnlockedSelected = $derived(selectedObjects.some((object) => !object.locked));
@@ -286,7 +292,7 @@
       <div class="selection-actions hierarchy-actions">
         <span class="selection-count">Родитель: {activeParent.name}</span>
         <button type="button" onclick={() => {
-          const children = selectedIds.filter((id) => id !== activeParent.id);
+          const children = attachableChildren.map((object) => object.id);
           if (onSetParent(children, activeParent.id)) {
             onSelectionChange([activeParent.id, ...children]);
           }
