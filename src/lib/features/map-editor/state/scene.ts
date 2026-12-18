@@ -90,8 +90,29 @@ function scheduleSceneSync(snapshot: SceneObject[]) {
     });
 }
 
+/** Проверяет только поля, которые влияют на GPU-сцену. */
+function hasRendererChanges(previous: SceneObject[], next: SceneObject[]): boolean {
+  if (previous.length !== next.length) return true;
+
+  return next.some((object, index) => {
+    const old = previous[index];
+
+    return (
+      old.id !== object.id ||
+      old.gtaRoot !== object.gtaRoot ||
+      old.name !== object.name ||
+      old.position.some((value, axis) => value !== object.position[axis]) ||
+      old.rotationDeg.some((value, axis) => value !== object.rotationDeg[axis]) ||
+      old.scale !== object.scale ||
+      old.visible !== object.visible
+    );
+  });
+}
+
 sceneObjects.subscribe((next) => {
   if (next === previousScene) return;
+
+  const rendererChanged = hasRendererChanges(previousScene, next);
 
   if (!applyingHistory) {
     pushHistory(undoStack, previousScene);
@@ -102,7 +123,9 @@ sceneObjects.subscribe((next) => {
 
   publishHistory();
 
-  if (rendererReady) {
+  // Lock — редакторское ограничение: его переключение не должно
+  // пересоздавать GPU-ресурсы и перезагружать DFF-модели.
+  if (rendererReady && rendererChanged) {
     scheduleSceneSync(next);
   }
 });
