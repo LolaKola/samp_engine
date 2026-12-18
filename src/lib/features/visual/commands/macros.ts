@@ -1,8 +1,9 @@
 import { get } from 'svelte/store';
-import type { GraphFunction, GraphMacro } from '../domain/contracts';
-import { createFunctionEntryNodes, uid } from '../domain/types';
+import type { GraphFunction, GraphMacro, Pin, PinType } from '../domain/contracts';
+import { createFunctionEntryNodes, makeDataPin, uid } from '../domain/types';
 import { project } from '../state/project';
 import { currentView, nestedGraphPath, selectedNodeIds, selectedVarId, selectedFnId, detailsFocus } from '../state/editor';
+import { syncFunctionNodesInGraph } from './graph-integrity';
 
 /** Открывает самостоятельный Macro Graph в отдельной вкладке редактора. */
 export function focusMacro(id: string): boolean {
@@ -51,6 +52,114 @@ export function renameMacro(id: string, name: string): boolean {
   const macros = get(project).macros ?? [];
   if (!macros.some((macro) => macro.id === id)) return false;
   if (macros.some((macro) => macro.id !== id && macro.name.toLowerCase() === nextName.toLowerCase())) return false;
-  project.update((value) => ({ ...value, macros: (value.macros ?? []).map((macro) => macro.id === id ? { ...macro, name: nextName } : macro) }));
+  updateMacroMeta(id, { name: nextName });
+  return true;
+}
+
+/** Обновляет ABI Macro и синхронизирует Entry/Return с новой сигнатурой. */
+export function updateMacroMeta(
+  id: string,
+  patch: Partial<Pick<GraphMacro, 'name' | 'inputs' | 'outputs' | 'pure'>>
+): boolean {
+  const current = get(project);
+  const previous = (current.macros ?? []).find((macro) => macro.id === id);
+  if (!previous) return false;
+
+  const name = patch.name?.trim() ?? previous.name;
+  const inputs = patch.inputs ?? previous.inputs;
+  const outputs = patch.outputs ?? previous.outputs;
+  const pure = patch.pure ?? previous.pure;
+
+  if (!name || name.length > 64) return false;
+  if ((current.macros ?? []).some((macro) => macro.id !== id && macro.name.toLowerCase() === name.toLowerCase())) return false;
+  if (pure && outputs.length === 0) return false;
+  if (!validateMacroPins(inputs, 'input') || !validateMacroPins(outputs, 'output')) return false;
+
+  const next: GraphMacro = { ...previous, name, inputs, outputs, pure, id: previous.id };
+
+  // Переиспользуем проверенную синхронизацию Function Entry/Return:
+  // стабильные Pin ID сохраняют связи, удалённые/изменённые пины очищаются.
+  const synchronized = syncFunctionNodesInGraph(
+    previous,
+    previous as GraphFunction,
+    next as GraphFunction,
+    true
+  );
+
+  project.update((value) => ({
+    ...value,
+    macros: (value.macros ?? []).map((macro) => macro.id === id
+      ? { ...next, nodes: synchronized.nodes, connections: synchronized.connections }
+      : macro)
+  }));
+  return true;
+}
+
+/** Добавляет типизированный входной параметр Macro. */
+export function addMacroInput(id: string, name?: string, type: PinType = 'integer'): string | null {
+  return addMacroPin(id, 'input', name, type);
+}
+
+/** Добавляет типизированный выходной параметр Macro. */
+export function addMacroOutput(id: string, name?: string, type: PinType = 'integer'): string | null {
+  return addMacroPin(id, 'output', name, type);
+}
+
+function addMacroPin(id: string, direction: 'input' | 'output', requestedName?: string, type: PinType = 'integer'): string | null {
+  if (type === 'exec' || type === 'wildcard') return null;
+  const macro = (get(project).macros ?? []).find((item) => item.id === id);
+  if (!macro) return null;
+  const currentPins = direction === 'input' ? macro.inputs : macro.outputs;
+  const base = requestedName?.trim() || (direction === 'input' ? 'Input' : 'Output');
+  const used = new Set(currentPins.map((pin) => pin.name.toLowerCase()));
+  let name = base;
+  let suffix = 2;
+  while (used.has(name.toLowerCase())) name = `${base}_${suffix++}`;
+  const pin = makeDataPin(direction, type, name);
+  const nextPins = [...currentPins, pin];
+  const success = updateMacroMeta(id, direction === 'input' ? { inputs: nextPins } : { outputs: nextPins });
+  return success ? pin.id : null;
+}
+
+/** Изменяет имя/тип параметра, сохраняя его стабильный ID. */
+export function updateMacroPin(id: string, pinId: string, patch: Partial<Pick<Pin, 'name' | 'type'>>): boolean {
+  if (patch.type === 'exec' || patch.type === 'wildcard') return false;
+  const macro = (get(project).macros ?? []).find((item) => item.id === id);
+  if (!macro) return false;
+  for (const direction of ['input', 'output'] as const) {
+    const pins = direction === 'input' ? macro.inputs : macro.outputs;
+    if (!pins.some((pin) => pin.id === pinId)) continue;
+    const next = pins.map((pin) => pin.id === pinId ? { ...pin, ...patch, id: pin.id, direction } : pin);
+    return updateMacroMeta(id, direction === 'input' ? { inputs: next } : { outputs: next });
+  }
+  return false;
+}
+
+/** Удаляет параметр интерфейса; связанные рёбра Entry/Return удаляются безопасно. */
+export function removeMacroPin(id: string, pinId: string): boolean {
+  const macro = (get(project).macros ?? []).find((item) => item.id === id);
+  if (!macro) return false;
+  if (macro.inputs.some((pin) => pin.id === pinId)) {
+    return updateMacroMeta(id, { inputs: macro.inputs.filter((pin) => pin.id !== pinId) });
+  }
+  if (macro.outputs.some((pin) => pin.id === pinId)) {
+    const outputs = macro.outputs.filter((pin) => pin.id !== pinId);
+    // Pure Macro обязан иметь хотя бы один выход.
+    if (macro.pure && outputs.length === 0) return false;
+    return updateMacroMeta(id, { outputs });
+  }
+  return false;
+}
+
+function validateMacroPins(pins: Pin[], direction: 'input' | 'output'): boolean {
+  const ids = new Set<string>();
+  const names = new Set<string>();
+  for (const pin of pins) {
+    const name = pin.name.trim().toLowerCase();
+    if (!pin.id || !name || pin.direction !== direction || pin.type === 'exec' || pin.type === 'wildcard') return false;
+    if (ids.has(pin.id) || names.has(name)) return false;
+    ids.add(pin.id);
+    names.add(name);
+  }
   return true;
 }
