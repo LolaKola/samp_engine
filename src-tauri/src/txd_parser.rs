@@ -2,6 +2,7 @@
 //! Поддержка: DXT1/DXT3/DXT5 (распаковка в RGBA8 на CPU) + uncompressed 8888/888/1555/565/4444.
 //! Поддержка IMG VER2: смещения и размеры записей задаются в блоках по 2048 байт.
 use anyhow::{anyhow, Result};
+use bincode::Options;
 use serde::{Deserialize, Serialize};
 
 use crate::filesystem::{canonical_directory, resolve_directory_path, resolve_file_path};

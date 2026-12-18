@@ -1,3 +1,4 @@
+use bincode::Options;
 use crate::filesystem::{canonical_directory, resolve_directory_path, resolve_file_path};
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};

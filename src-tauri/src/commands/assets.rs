@@ -1,3 +1,4 @@
+use bincode::Options;
 use std::path::Path;
 
 use tauri::{AppHandle, State};
