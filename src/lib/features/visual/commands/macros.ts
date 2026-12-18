@@ -73,7 +73,7 @@ export function updateMacroMeta(
   if (!name || name.length > 64) return false;
   if ((current.macros ?? []).some((macro) => macro.id !== id && macro.name.toLowerCase() === name.toLowerCase())) return false;
   if (pure && outputs.length === 0) return false;
-  if (!validateMacroPins(inputs, 'input') || !validateMacroPins(outputs, 'output')) return false;
+  if (!validateMacroInterface(inputs, outputs)) return false;
 
   const next: GraphMacro = { ...previous, name, inputs, outputs, pure, id: previous.id };
 
@@ -151,15 +151,29 @@ export function removeMacroPin(id: string, pinId: string): boolean {
   return false;
 }
 
-function validateMacroPins(pins: Pin[], direction: 'input' | 'output'): boolean {
+function validateMacroInterface(inputs: Pin[], outputs: Pin[]): boolean {
   const ids = new Set<string>();
   const names = new Set<string>();
-  for (const pin of pins) {
-    const name = pin.name.trim().toLowerCase();
-    if (!pin.id || !name || pin.direction !== direction || pin.type === 'exec' || pin.type === 'wildcard') return false;
-    if (ids.has(pin.id) || names.has(name)) return false;
-    ids.add(pin.id);
-    names.add(name);
+
+  for (const [pins, direction] of [[inputs, 'input'], [outputs, 'output']] as const) {
+    for (const pin of pins) {
+      const normalizedName = pin.name.trim().toLowerCase();
+      if (
+        !pin.id ||
+        pin.id.length > 128 ||
+        !normalizedName ||
+        pin.name.length > 256 ||
+        pin.direction !== direction ||
+        pin.type === 'exec' ||
+        pin.type === 'wildcard'
+      ) return false;
+
+      // Вся сигнатура Macro использует единое пространство ID и имён.
+      if (ids.has(pin.id) || names.has(normalizedName)) return false;
+      ids.add(pin.id);
+      names.add(normalizedName);
+    }
   }
+
   return true;
 }

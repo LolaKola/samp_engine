@@ -15,7 +15,12 @@
     selectFunction,
     addMacro,
     removeMacro,
-    focusMacro
+    focusMacro,
+    updateMacroMeta,
+    addMacroInput,
+    addMacroOutput,
+    updateMacroPin,
+    removeMacroPin
   } from './store';
   import { PIN_COLORS, CATEGORY_COLORS, type PinType } from './types';
   import Plus from '@lucide/svelte/icons/plus';
@@ -39,6 +44,26 @@
   }
   function newMacro() {
     addMacro(`NewMacro_${($project.macros ?? []).length + 1}`);
+  }
+
+  // Активный Macro Asset выводится в инспекторе только при открытом Macro Graph.
+  const activeMacro = $derived(
+    $currentView.startsWith('macro:')
+      ? ($project.macros ?? []).find((item) => item.id === $currentView.slice('macro:'.length))
+      : undefined
+  );
+
+  const macroPinTypes: PinType[] = [
+    'boolean', 'integer', 'float', 'string',
+    'vector', 'vector2d', 'rotator', 'transform'
+  ];
+
+  function renameActiveMacro(name: string) {
+    if (activeMacro) updateMacroMeta(activeMacro.id, { name });
+  }
+
+  function changeMacroPin(pinId: string, patch: { name?: string; type?: PinType }) {
+    if (activeMacro) updateMacroPin(activeMacro.id, pinId, patch);
   }
 </script>
 
@@ -158,6 +183,91 @@
       <div class="empty">Нет глобальных</div>
     {/if}
   </section>
+
+  {#if activeMacro}
+    <section class="macro-inspector">
+      <div class="head">
+        <FunctionSquare size={14} strokeWidth={1.75} style="color: {CATEGORY_COLORS.Functions}" />
+        <span>Интерфейс Macro</span>
+      </div>
+
+      <label class="macro-field">
+        <span>Имя Macro</span>
+        <input
+          value={activeMacro.name}
+          maxlength="64"
+          aria-label="Имя Macro"
+          onchange={(event) => renameActiveMacro(event.currentTarget.value)}
+        />
+      </label>
+
+      <label class="macro-pure">
+        <input
+          type="checkbox"
+          checked={activeMacro.pure}
+          onchange={(event) => updateMacroMeta(activeMacro.id, { pure: event.currentTarget.checked })}
+        />
+        <span>Pure Macro</span>
+      </label>
+
+      <div class="macro-pin-heading">
+        <span>Входные параметры</span>
+        <button class="icon-btn" title="Добавить вход" onclick={() => addMacroInput(activeMacro.id)}>
+          <Plus size={14} />
+        </button>
+      </div>
+      {#each activeMacro.inputs as pin (pin.id)}
+        <div class="macro-pin-row">
+          <input
+            value={pin.name}
+            aria-label="Имя входного параметра"
+            onchange={(event) => changeMacroPin(pin.id, { name: event.currentTarget.value })}
+          />
+          <select
+            value={pin.type}
+            aria-label="Тип входного параметра"
+            onchange={(event) => changeMacroPin(pin.id, { type: event.currentTarget.value as PinType })}
+          >
+            {#each macroPinTypes as type}<option value={type}>{type}</option>{/each}
+          </select>
+          <button class="icon-btn danger" title="Удалить вход" onclick={() => removeMacroPin(activeMacro.id, pin.id)}>
+            <Trash2 size={13} />
+          </button>
+        </div>
+      {/each}
+      {#if activeMacro.inputs.length === 0}<div class="empty">Нет входных параметров</div>{/if}
+
+      <div class="macro-pin-heading">
+        <span>Выходные параметры</span>
+        <button class="icon-btn" title="Добавить выход" onclick={() => addMacroOutput(activeMacro.id)}>
+          <Plus size={14} />
+        </button>
+      </div>
+      {#each activeMacro.outputs as pin (pin.id)}
+        <div class="macro-pin-row">
+          <input
+            value={pin.name}
+            aria-label="Имя выходного параметра"
+            onchange={(event) => changeMacroPin(pin.id, { name: event.currentTarget.value })}
+          />
+          <select
+            value={pin.type}
+            aria-label="Тип выходного параметра"
+            onchange={(event) => changeMacroPin(pin.id, { type: event.currentTarget.value as PinType })}
+          >
+            {#each macroPinTypes as type}<option value={type}>{type}</option>{/each}
+          </select>
+          <button class="icon-btn danger" title="Удалить выход" onclick={() => removeMacroPin(activeMacro.id, pin.id)}>
+            <Trash2 size={13} />
+          </button>
+        </div>
+      {/each}
+      {#if activeMacro.outputs.length === 0}<div class="empty">Нет выходных параметров</div>{/if}
+      {#if activeMacro.pure && activeMacro.outputs.length === 0}
+        <div class="macro-warning">Pure Macro требует минимум один выход.</div>
+      {/if}
+    </section>
+  {/if}
 
   {#if $currentView !== 'event'}
     {@const fn = $project.functions.find((f) => f.id === $currentView)}
@@ -295,4 +405,15 @@
   .icon-btn:hover { background: var(--bg-hover); color: var(--text); }
   .icon-btn.danger:hover { color: var(--danger); }
   .empty { padding: 4px 8px; font-size: 11.5px; color: var(--text-muted); }
+  .macro-inspector { display: flex; flex-direction: column; gap: 8px; }
+  .macro-field { display: flex; flex-direction: column; gap: 4px; padding: 0 6px; color: var(--text-muted); font-size: 10px; }
+  .macro-field input, .macro-pin-row input, .macro-pin-row select {
+    min-width: 0; width: 100%; padding: 6px 7px; color: var(--text);
+    background: var(--bg-input); border: 1px solid var(--border-soft); border-radius: 5px;
+    font: inherit; font-size: 11px;
+  }
+  .macro-pure { display: flex; align-items: center; gap: 7px; padding: 0 7px; color: var(--text-dim); font-size: 11px; }
+  .macro-pin-heading { display: flex; align-items: center; justify-content: space-between; padding: 3px 6px 0; color: var(--text-muted); font-size: 10px; font-weight: 700; text-transform: uppercase; }
+  .macro-pin-row { display: grid; grid-template-columns: minmax(0, 1fr) 92px 26px; align-items: center; gap: 4px; }
+  .macro-warning { padding: 6px 8px; border-radius: 5px; color: var(--warning, #d9a441); background: var(--bg-hover); font-size: 10px; }
 </style>

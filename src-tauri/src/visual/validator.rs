@@ -206,6 +206,53 @@ fn validate_visual_graph_pin_array(
     Ok(())
 }
 
+/// Проверяет Macro ABI как единую сигнатуру, а не два независимых списка.
+/// ID уникальны точно, а имена — без учёта регистра между входами и выходами.
+fn validate_visual_macro_signature(
+    macro_asset: &serde_json::Value,
+    context: &str,
+) -> Result<(), String> {
+    let inputs = visual_graph_array_field(macro_asset, "inputs", context, MAX_VISUAL_GRAPH_PINS)?;
+    let outputs = visual_graph_array_field(macro_asset, "outputs", context, MAX_VISUAL_GRAPH_PINS)?;
+    let mut ids = std::collections::HashSet::new();
+    let mut names = std::collections::HashSet::new();
+
+    for (key, pins, expected_direction) in [
+        ("inputs", inputs, "input"),
+        ("outputs", outputs, "output"),
+    ] {
+        for (index, pin) in pins.iter().enumerate() {
+            let pin_context = format!("{context}.{key}[{index}]");
+            let (id, pin_type, direction) = validate_visual_graph_pin(pin, &pin_context)?;
+            let name = visual_graph_string_field(pin, "name", &pin_context, 256, false)?;
+
+            if pin_type == "exec" {
+                return Err(format!("Exec не допускается в Macro Data ABI: {pin_context}"));
+            }
+            if direction != expected_direction {
+                return Err(format!("Неверное направление Macro ABI пина: {pin_context}"));
+            }
+            if !ids.insert(id.to_string()) {
+                return Err(format!("Повторяющийся ID Macro ABI пина: {pin_context}"));
+            }
+            if !names.insert(name.to_ascii_lowercase()) {
+                return Err(format!("Повторяющееся имя Macro ABI пина: {pin_context}"));
+            }
+        }
+    }
+
+    let pure = macro_asset
+        .get("pure")
+        .map(|value| value.as_bool().ok_or_else(|| format!("{context}.pure должен быть boolean")))
+        .transpose()?
+        .unwrap_or(false);
+    if pure && outputs.is_empty() {
+        return Err(format!("Pure Macro должен иметь минимум один выход: {context}"));
+    }
+
+    Ok(())
+}
+
 fn validate_visual_graph_variable(
     variable: &serde_json::Value,
     context: &str,
@@ -3552,8 +3599,7 @@ fn validate_visual_graph_value(value: &serde_json::Value) -> Result<(), String> 
         }
 
         visual_graph_string_field(macro_asset, "name", &context, 256, false)?;
-        validate_visual_graph_pin_array(macro_asset, "inputs", &context)?;
-        validate_visual_graph_pin_array(macro_asset, "outputs", &context)?;
+        validate_visual_macro_signature(macro_asset, &context)?;
         validate_visual_graph_graph(
             macro_asset,
             &context,
@@ -7077,6 +7123,81 @@ mod visual_graph_io_tests {
         }]);
 
         assert!(validate_visual_graph_value(&value).is_ok());
+    }
+
+    #[test]
+    fn rejects_duplicate_macro_abi_names_across_input_and_output() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).expect("valid base project");
+        value["macros"] = serde_json::json!([{
+            "id": "macro_duplicate_names",
+            "name": "Duplicate Names",
+            "pure": false,
+            "inputs": [{
+                "id": "macro_in",
+                "name": "Value",
+                "type": "integer",
+                "direction": "input"
+            }],
+            "outputs": [{
+                "id": "macro_out",
+                "name": "value",
+                "type": "integer",
+                "direction": "output"
+            }],
+            "nodes": [],
+            "connections": [],
+            "localVariables": []
+        }]);
+
+        let error = validate_visual_graph_value(&value)
+            .expect_err("Macro ABI names must be unique regardless of direction");
+        assert!(error.contains("Повторяющееся имя Macro ABI пина"));
+    }
+
+    #[test]
+    fn rejects_pure_macro_without_output() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).expect("valid base project");
+        value["macros"] = serde_json::json!([{
+            "id": "macro_empty_pure",
+            "name": "Empty Pure",
+            "pure": true,
+            "inputs": [],
+            "outputs": [],
+            "nodes": [],
+            "connections": [],
+            "localVariables": []
+        }]);
+
+        let error = validate_visual_graph_value(&value)
+            .expect_err("Pure Macro must expose at least one output");
+        assert!(error.contains("Pure Macro должен иметь минимум один выход"));
+    }
+
+    #[test]
+    fn rejects_exec_pin_in_macro_data_abi() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).expect("valid base project");
+        value["macros"] = serde_json::json!([{
+            "id": "macro_exec_abi",
+            "name": "Invalid Exec ABI",
+            "pure": false,
+            "inputs": [{
+                "id": "macro_exec",
+                "name": "Flow",
+                "type": "exec",
+                "direction": "input"
+            }],
+            "outputs": [],
+            "nodes": [],
+            "connections": [],
+            "localVariables": []
+        }]);
+
+        let error = validate_visual_graph_value(&value)
+            .expect_err("Macro ABI only contains typed data parameters");
+        assert!(error.contains("Exec не допускается в Macro Data ABI"));
     }
 
     #[test]
