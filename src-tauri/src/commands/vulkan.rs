@@ -84,6 +84,14 @@ pub fn vk_replace_scene(window: Window, mut objects: Vec<SceneObjectSpec>) -> Re
 }
 
 #[tauri::command]
+/// Обновляет выделение Vulkan Renderer без пересоздания сцены.
+pub fn vk_set_selection(window: Window, ids: Vec<String>) -> Result<(), String> {
+    let state = window.state::<AppState>();
+    let renderer_guard = state.renderer.lock().map_err(|error| error.to_string())?;
+    let vk = renderer_guard.as_ref().ok_or("Vulkan Renderer не запущен")?;
+    renderer::set_selection(vk, ids)
+}
+
 pub fn vk_reset_camera(window: Window) -> Result<(), String> {
     let state = window.state::<AppState>();
     let guard = state.renderer.lock().map_err(|error| error.to_string())?;
