@@ -143,7 +143,7 @@ pub fn write_disk_cache(namespace: &str, key: &str, payload: &[u8], max_bytes: u
         file.sync_all()?;
         match std::fs::rename(&temp, &path) {
             Ok(()) => Ok(()),
-            Err(error) if path.exists() => {
+            Err(_error) if path.exists() => {
                 // Другой поток уже создал тот же неизменяемый ключ — его запись сохраняем.
                 let _ = std::fs::remove_file(&temp);
                 Ok(())

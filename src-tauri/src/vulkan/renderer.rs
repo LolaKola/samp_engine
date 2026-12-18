@@ -11,7 +11,7 @@ pub use queue::{AssetPreviewRequest, GizmoMode};
 
 use anyhow::{Context, Result};
 use ash::vk;
-use cgmath::{EuclideanSpace, InnerSpace, Matrix3, Matrix4, Point3, Rad, Rotation3, SquareMatrix, Transform, Vector3, Vector4};
+use cgmath::{EuclideanSpace, InnerSpace, Matrix3, Matrix4, Point3, Rad, SquareMatrix, Transform, Vector3, Vector4};
 use lifecycle::RendererLifecycle;
 use queue::{
     bounded_command_queue, RendererCommand, RendererCommandReceiver, RendererCommandSender,
@@ -1062,6 +1062,7 @@ fn process_renderer_command<'gpu>(
                     descriptor_pool,
                     descriptor_set_layout,
                     texture_cache,
+                    mesh_cache,
                     &|g, set, texture| write_tex_set(g, set, texture),
                 )
             }));
@@ -1353,7 +1354,6 @@ fn run_render(
     let mut frame = 0usize;
     let mut frame_fences = FrameFenceTracker::new(FRAMES).map_err(anyhow::Error::msg)?;
     let mut deferred_scene_objects = DeferredDropQueue::new(Arc::clone(&deferred_retirement));
-    let t0 = std::time::Instant::now();
     let mut msg = MSG::default();
     eprintln!("[vulkan] loop start");
 
