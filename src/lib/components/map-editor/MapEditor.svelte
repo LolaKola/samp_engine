@@ -5,6 +5,9 @@
   import EditorToolbar from '$lib/components/map-editor/toolbar/EditorToolbar.svelte';
   import EditorStatusBar from '$lib/components/map-editor/status-bar/EditorStatusBar.svelte';
   import AssetBrowser from '$lib/components/map-editor/asset-browser/AssetBrowser.svelte';
+  import SceneHierarchy from '$lib/components/map-editor/hierarchy/SceneHierarchy.svelte';
+  import Inspector from '$lib/components/map-editor/inspector/Inspector.svelte';
+  import type { SceneObject } from '$lib/features/map-editor/state/scene';
   import { mapEditorClient, type AssetLists } from '$lib/features/map-editor';
 
   import {
@@ -237,140 +240,17 @@
       }}
     />
 
-    <div class="placed">
-      <div class="placed-head">На сцене ({$sceneObjects.length})</div>
-      <div class="placed-list">
-        {#each $sceneObjects as o (o.id)}
-          <button
-            class="prow"
-            class:on={$selectedSceneObjectId === o.id}
-            onclick={() => selectSceneObject(o.id)}
-          >
-            <span>{o.name}</span>
-            <small>#{o.modelId}</small>
-          </button>
-        {/each}
+    <SceneHierarchy
+      objects={$sceneObjects}
+      selectedId={$selectedSceneObjectId}
+      onSelect={selectSceneObject}
+    />
 
-        {#if $sceneObjects.length === 0}
-          <div class="empty">Двойной клик по ассету →</div>
-        {/if}
-      </div>
-
-      {#if selectedObject}
-        <div class="object-transform">
-          <div class="placed-head">Трансформация</div>
-
-          <div class="transform-grid">
-            <label>
-              X
-              <input
-                type="number"
-                step="0.1"
-                value={selectedObject.position[0]}
-                onchange={(event) =>
-                  updateSelectedAxis(
-                    'position',
-                    0,
-                    Number((event.currentTarget as HTMLInputElement).value)
-                  )}
-              />
-            </label>
-
-            <label>
-              Y
-              <input
-                type="number"
-                step="0.1"
-                value={selectedObject.position[1]}
-                onchange={(event) =>
-                  updateSelectedAxis(
-                    'position',
-                    1,
-                    Number((event.currentTarget as HTMLInputElement).value)
-                  )}
-              />
-            </label>
-
-            <label>
-              Z
-              <input
-                type="number"
-                step="0.1"
-                value={selectedObject.position[2]}
-                onchange={(event) =>
-                  updateSelectedAxis(
-                    'position',
-                    2,
-                    Number((event.currentTarget as HTMLInputElement).value)
-                  )}
-              />
-            </label>
-          </div>
-
-          <div class="transform-grid">
-            <label>
-              RX°
-              <input
-                type="number"
-                step="1"
-                value={selectedObject.rotationDeg[0]}
-                onchange={(event) =>
-                  updateSelectedAxis(
-                    'rotationDeg',
-                    0,
-                    Number((event.currentTarget as HTMLInputElement).value)
-                  )}
-              />
-            </label>
-
-            <label>
-              RY°
-              <input
-                type="number"
-                step="1"
-                value={selectedObject.rotationDeg[1]}
-                onchange={(event) =>
-                  updateSelectedAxis(
-                    'rotationDeg',
-                    1,
-                    Number((event.currentTarget as HTMLInputElement).value)
-                  )}
-              />
-            </label>
-
-            <label>
-              RZ°
-              <input
-                type="number"
-                step="1"
-                value={selectedObject.rotationDeg[2]}
-                onchange={(event) =>
-                  updateSelectedAxis(
-                    'rotationDeg',
-                    2,
-                    Number((event.currentTarget as HTMLInputElement).value)
-                  )}
-              />
-            </label>
-          </div>
-
-          <label class="scale-field">
-            Масштаб
-            <input
-              type="number"
-              min="0.001"
-              max="1000"
-              step="0.1"
-              value={selectedObject.scale}
-              onchange={(event) =>
-                updateSelectedScale(
-                  Number((event.currentTarget as HTMLInputElement).value)
-                )}
-            />
-          </label>
-        </div>
-      {/if}
-    </div>
+    <Inspector
+      selectedObject={selectedObject}
+      onUpdateAxis={updateSelectedAxis}
+      onUpdateScale={updateSelectedScale}
+    />
 
     {#if showTexturePicker}
       <TexturePickerModal
