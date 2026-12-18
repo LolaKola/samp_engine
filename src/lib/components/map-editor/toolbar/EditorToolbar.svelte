@@ -4,6 +4,8 @@
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
   import Focus from '@lucide/svelte/icons/focus';
   import Trash2 from '@lucide/svelte/icons/trash-2';
+  import Undo2 from '@lucide/svelte/icons/undo-2';
+  import Redo2 from '@lucide/svelte/icons/redo-2';
   import ImageUp from '@lucide/svelte/icons/image-up';
 
   type EditorTool = 'select' | 'place';
@@ -15,6 +17,10 @@
     onResetCamera,
     onDeleteSelected,
     canDelete,
+    canUndo,
+    canRedo,
+    onUndo,
+    onRedo,
     txdName,
     onTxdNameChange,
     onLoadTexture,
@@ -27,6 +33,10 @@
     onResetCamera: () => void;
     onDeleteSelected: () => void;
     canDelete: boolean;
+    canUndo: boolean;
+    canRedo: boolean;
+    onUndo: () => void;
+    onRedo: () => void;
     txdName: string;
     onTxdNameChange: (value: string) => void;
     onLoadTexture: () => void;
@@ -53,6 +63,12 @@
     </button>
     <button class="tool-button" onclick={onResetCamera} title="Сбросить камеру" aria-label="Сбросить камеру">
       <Focus size={15} />
+    </button>
+    <button class="tool-button" onclick={onUndo} disabled={!canUndo} title="Отменить (Ctrl+Z)" aria-label="Отменить">
+      <Undo2 size={15} />
+    </button>
+    <button class="tool-button" onclick={onRedo} disabled={!canRedo} title="Повторить (Ctrl+Shift+Z)" aria-label="Повторить">
+      <Redo2 size={15} />
     </button>
     <button class="tool-button danger" onclick={onDeleteSelected} disabled={!canDelete} title="Удалить выбранный объект" aria-label="Удалить выбранный объект">
       <Trash2 size={15} />
