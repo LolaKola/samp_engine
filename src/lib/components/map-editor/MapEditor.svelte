@@ -434,6 +434,7 @@
     let alive = true;
     let unlistenPicked: (() => void) | null = null;
     let unlistenGizmo: (() => void) | null = null;
+    let unlistenGizmoRotate: (() => void) | null = null;
 
     // Выбор приходит из Win32/Vulkan viewport, а не из DOM WebView.
     listen<{ objectId: string | null; additive: boolean }>('map-editor-object-picked', (event) => {
@@ -492,6 +493,35 @@
       console.error('map-editor-gizmo-translated listener', error);
     });
 
+    listen<{
+      objectId: string;
+      axis: [number, number, number];
+      angleRadians: number;
+    }>('map-editor-gizmo-rotated', (event) => {
+      if (!alive) return;
+      const { objectId, axis, angleRadians } = event.payload;
+      const active = $sceneObjects.find((object) => object.id === objectId);
+      if (
+        !active ||
+        active.locked ||
+        !axis.every(Number.isFinite) ||
+        !Number.isFinite(angleRadians)
+      ) return;
+
+      // Итоговый угол применяется один раз, поэтому весь drag — одна Undo-запись.
+      rotateSceneObjectsWorld(
+        getTransformTargetIds(),
+        objectId,
+        axis,
+        angleRadians
+      );
+    }).then((unlisten) => {
+      if (alive) unlistenGizmoRotate = unlisten;
+      else unlisten();
+    }).catch((error) => {
+      console.error('map-editor-gizmo-rotated listener', error);
+    });
+
     // Горячие клавиши истории активны только вне полей ввода.
     window.addEventListener('keydown', handleHistoryKeydown);
 
@@ -536,6 +566,7 @@
       alive = false;
       unlistenPicked?.();
       unlistenGizmo?.();
+      unlistenGizmoRotate?.();
       window.removeEventListener('keydown', handleHistoryKeydown);
       ro?.disconnect();
       setSceneRendererReady(false);
