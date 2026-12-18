@@ -186,6 +186,28 @@ export function updateSceneObject(
   );
 }
 
+/** Обновляет трансформацию группы одной записью истории, пропуская заблокированные объекты. */
+export function updateSceneObjects(
+  ids: string[],
+  patch: Partial<Pick<SceneObject, 'position' | 'rotationDeg' | 'scale'>>
+) {
+  const targets = new Set(ids);
+  if (targets.size === 0 || Object.keys(patch).length === 0) return;
+
+  sceneObjects.update((objects) =>
+    objects.map((object) => {
+      if (!targets.has(object.id) || object.locked) return object;
+
+      return {
+        ...object,
+        ...patch,
+        position: patch.position ? [...patch.position] : object.position,
+        rotationDeg: patch.rotationDeg ? [...patch.rotationDeg] : object.rotationDeg
+      };
+    })
+  );
+}
+
 /** Переключает видимость объекта; состояние синхронизируется с Vulkan Renderer. */
 export function toggleSceneObjectVisibility(id: string) {
   sceneObjects.update((objects) =>
