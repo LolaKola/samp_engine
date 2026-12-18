@@ -202,6 +202,55 @@ fn ray_triangle(
 }
 
 /// Возвращает ближайший видимый объект; локальные лучи учитывают Parent/Child и scale.
+
+#[cfg(test)]
+mod picking_tests {
+    use super::{ray_triangle, viewport_ray};
+    use cgmath::{Matrix4, Point3, Vector3};
+
+    #[test]
+    fn ray_triangle_returns_nearest_positive_intersection() {
+        let distance = ray_triangle(
+            Point3::new(0.25, 0.25, 1.0),
+            Vector3::new(0.0, 0.0, -1.0),
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        );
+
+        assert!((distance.unwrap_or_default() - 1.0).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn ray_triangle_rejects_points_outside_triangle() {
+        let distance = ray_triangle(
+            Point3::new(1.5, 1.5, 1.0),
+            Vector3::new(0.0, 0.0, -1.0),
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+        );
+
+        assert!(distance.is_none());
+    }
+
+    #[test]
+    fn viewport_ray_rejects_coordinates_outside_viewport() {
+        assert!(viewport_ray(-1, 0, 100, 100, Matrix4::identity()).is_none());
+        assert!(viewport_ray(100, 0, 100, 100, Matrix4::identity()).is_none());
+    }
+
+    #[test]
+    fn viewport_ray_builds_a_normalized_center_ray() {
+        let (origin, direction) = viewport_ray(50, 50, 100, 100, Matrix4::identity())
+            .expect("identity projection should produce a valid ray");
+
+        assert!(origin.x.abs() < 1.0e-6);
+        assert!(origin.y.abs() < 1.0e-6);
+        assert!((direction.magnitude() - 1.0).abs() < 1.0e-6);
+    }
+}
+
 fn pick_scene_object(
     objects: &[SceneObject<'_>],
     ray_origin: Point3<f32>,
