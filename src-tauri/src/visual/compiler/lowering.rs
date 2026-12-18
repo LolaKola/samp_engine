@@ -840,6 +840,144 @@ fn expand_collapsed_nodes_in_graph(
     Ok(boundary_map)
 }
 
+/// Преобразует Macro Call в обычный Function Call до типизированного Lowering.
+///
+/// Macro Asset имеет тот же Entry/Return ABI, что и Blueprint Function. Поэтому
+/// мы компилируем его как синтетическую функцию: существующие CFG, Data Flow,
+/// оптимизатор, Pawn Backend и SourceMap работают без отдельного macro-opcode.
+fn expand_macro_calls_in_project_document(document: &mut serde_json::Value) -> Result<(), String> {
+    let macro_assets = document
+        .get("macros")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    if macro_assets.is_empty() {
+        return Ok(());
+    }
+
+    let mut used_function_ids = document
+        .get("functions")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|function| function.get("id").and_then(serde_json::Value::as_str))
+        .map(str::to_string)
+        .collect::<std::collections::HashSet<_>>();
+
+    let mut contracts = HashMap::<String, (String, bool)>::new();
+    for (index, macro_asset) in macro_assets.iter().enumerate() {
+        let context = format!("project.macros[{index}]");
+        let macro_id = macro_asset
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| format!("{context}: отсутствует ID Macro Asset"))?;
+        let pure = macro_asset
+            .get("pure")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+
+        let base_id = format!("__samp_engine_macro__{macro_id}");
+        let mut function_id = base_id.clone();
+        let mut suffix = 2usize;
+        while !used_function_ids.insert(function_id.clone()) {
+            function_id = format!("{base_id}_{suffix}");
+            suffix = suffix.saturating_add(1);
+        }
+        contracts.insert(macro_id.to_string(), (function_id, pure));
+    }
+
+    fn rewrite_graph(
+        graph: &mut serde_json::Value,
+        contracts: &HashMap<String, (String, bool)>,
+        context: &str,
+    ) -> Result<(), String> {
+        let nodes = graph
+            .get_mut("nodes")
+            .and_then(serde_json::Value::as_array_mut)
+            .ok_or_else(|| format!("{context}: отсутствует массив nodes при Macro Expansion"))?;
+
+        for (index, node) in nodes.iter_mut().enumerate() {
+            let node_context = format!("{context}.nodes[{index}]");
+            if let Some(nested_graph) = node.get_mut("nestedGraph") {
+                rewrite_graph(nested_graph, contracts, &format!("{node_context}.nestedGraph"))?;
+            }
+
+            if node.get("kind").and_then(serde_json::Value::as_str) != Some("macro_call") {
+                continue;
+            }
+
+            let macro_id = node
+                .get("macroId")
+                .and_then(serde_json::Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| format!("{node_context}: Macro Call не содержит macroId"))?;
+            let (function_id, pure) = contracts
+                .get(macro_id)
+                .ok_or_else(|| format!("{node_context}: Macro Asset {macro_id} не найден"))?;
+
+            let object = node
+                .as_object_mut()
+                .ok_or_else(|| format!("{node_context}: Macro Call должен быть JSON-объектом"))?;
+            object.insert("kind".to_string(), serde_json::Value::String("call".to_string()));
+            object.insert("functionId".to_string(), serde_json::Value::String(function_id.clone()));
+            object.insert(
+                "subtitle".to_string(),
+                serde_json::Value::String(if *pure { "Pure" } else { "Function" }.to_string()),
+            );
+            object.remove("macroId");
+        }
+        Ok(())
+    }
+
+    if let Some(event_graph) = document.get_mut("eventGraph") {
+        rewrite_graph(event_graph, &contracts, "project.eventGraph")?;
+    }
+
+    if let Some(functions) = document.get_mut("functions").and_then(serde_json::Value::as_array_mut) {
+        for (index, function) in functions.iter_mut().enumerate() {
+            rewrite_graph(function, &contracts, &format!("project.functions[{index}]"))?;
+        }
+    }
+
+    let synthetic_functions = {
+        let Some(macros) = document.get_mut("macros").and_then(serde_json::Value::as_array_mut) else {
+            return Ok(());
+        };
+        for (index, macro_asset) in macros.iter_mut().enumerate() {
+            rewrite_graph(macro_asset, &contracts, &format!("project.macros[{index}]"))?;
+        }
+
+        // Macro Assets становятся внутренними функциями компилятора. Исходный
+        // список macros остаётся в VisualProject для сохранения метаданных ABI.
+        let mut synthetic_functions = Vec::with_capacity(macros.len());
+        for macro_asset in macros.iter() {
+            let macro_id = macro_asset
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| "Macro Expansion: Macro Asset без ID".to_string())?;
+            let (function_id, _) = contracts
+                .get(macro_id)
+                .ok_or_else(|| format!("Macro Expansion: потерян контракт {macro_id}"))?;
+            let mut function = macro_asset.clone();
+            let object = function
+                .as_object_mut()
+                .ok_or_else(|| format!("Macro Expansion: Macro Asset {macro_id} должен быть объектом"))?;
+            object.insert("id".to_string(), serde_json::Value::String(function_id.clone()));
+            synthetic_functions.push(function);
+        }
+        synthetic_functions
+    };
+
+    let functions = document
+        .get_mut("functions")
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or_else(|| "Macro Expansion: отсутствует массив functions".to_string())?;
+    functions.extend(synthetic_functions);
+
+    Ok(())
+}
+
 /// Выполняет полную проверку VisualProject и преобразует его
 /// в типизированный Graph IR.
 ///
@@ -860,6 +998,16 @@ pub fn lower_visual_project_json(content: &str) -> Result<LoweredVisualProject, 
             expand_collapsed_nodes_in_graph(function, 0)?;
         }
     }
+    // Macro Graphs тоже могут содержать Collapse to Nodes / вложенные контейнеры.
+    if let Some(macros) = document.get_mut("macros").and_then(serde_json::Value::as_array_mut) {
+        for macro_asset in macros {
+            expand_collapsed_nodes_in_graph(macro_asset, 0)?;
+        }
+    }
+
+    // Превращаем Macro Call в Function Call, а Macro Assets — во внутренние
+    // функции. Это подключает макросы к уже существующему Typed IR и Pawn Backend.
+    expand_macro_calls_in_project_document(&mut document)?;
 
     let project: VisualProject = serde_json::from_value(document)
         .map_err(|error| format!("IR Lowering: ошибка модели VisualProject: {error}"))?;
@@ -1104,6 +1252,101 @@ mod tests {
 
         let result = expand_collapsed_nodes_in_graph(&mut graph, 0);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn macro_calls_lower_to_internal_function_calls_with_source_ownership() {
+        let mut document: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/visual-codegen-integration.json"
+        ))
+        .expect("Integration fixture должен быть валидным JSON");
+
+        let macro_asset = serde_json::json!({
+            "id": "macro_notify",
+            "name": "Notify",
+            "pure": false,
+            "inputs": [],
+            "outputs": [],
+            "nodes": [
+                {
+                    "id": "macro_entry",
+                    "kind": "entry",
+                    "title": "Notify",
+                    "subtitle": "Entry",
+                    "x": 80.0,
+                    "y": 80.0,
+                    "pins": [{ "id": "macro_entry_then", "name": "Then", "type": "exec", "direction": "output" }],
+                    "pinValues": {}
+                },
+                {
+                    "id": "macro_return",
+                    "kind": "return",
+                    "title": "Return",
+                    "subtitle": "Notify",
+                    "x": 320.0,
+                    "y": 80.0,
+                    "pins": [{ "id": "macro_return_in", "name": "In", "type": "exec", "direction": "input" }],
+                    "pinValues": {}
+                }
+            ],
+            "connections": [{
+                "id": "macro_entry_to_return",
+                "fromNode": "macro_entry",
+                "fromPin": "macro_entry_then",
+                "toNode": "macro_return",
+                "toPin": "macro_return_in"
+            }],
+            "localVariables": []
+        });
+        document["macros"] = serde_json::json!([macro_asset]);
+        document["eventGraph"]["nodes"].as_array_mut().expect("nodes array").push(
+            serde_json::json!({
+                "id": "macro_call_notify",
+                "kind": "macro_call",
+                "title": "Notify",
+                "subtitle": "Macro",
+                "macroId": "macro_notify",
+                "x": 1800.0,
+                "y": 80.0,
+                "pins": [
+                    { "id": "macro_call_in", "name": "In", "type": "exec", "direction": "input" },
+                    { "id": "macro_call_then", "name": "Then", "type": "exec", "direction": "output" }
+                ],
+                "pinValues": {}
+            })
+        );
+
+        let lowered = lower_visual_project_json(&document.to_string())
+            .expect("Macro Call должен пройти полное преобразование в Typed IR");
+        let macro_function_id = "__samp_engine_macro__macro_notify";
+        assert!(lowered.ir.functions.iter().any(|function| function.id == macro_function_id));
+        assert!(lowered.ir.graphs.iter().any(|graph| {
+            graph.id == format!("function:{macro_function_id}")
+        }));
+
+        let macro_call = lowered.ir.graphs[0]
+            .operations
+            .iter()
+            .find(|operation| operation.source_node_id == "macro_call_notify")
+            .expect("Macro Call должен стать IR Operation");
+        assert!(matches!(
+            &macro_call.opcode,
+            IrOpcode::FunctionCall { function_id: Some(id), .. } if id == macro_function_id
+        ));
+        assert_eq!(
+            lowered.source_map.get(&macro_call.id).map(|origin| origin.node_id.as_str()),
+            Some("macro_call_notify")
+        );
+
+        let macro_entry_id = OperationId {
+            graph_id: format!("function:{macro_function_id}"),
+            node_id: "macro_entry".to_string(),
+            ordinal: 0,
+        };
+        assert_eq!(
+            lowered.source_map.get(&macro_entry_id).map(|origin| origin.node_id.as_str()),
+            Some("macro_entry")
+        );
     }
 
     #[test]
