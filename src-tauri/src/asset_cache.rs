@@ -33,7 +33,7 @@ fn ensure_cache_directory(parent: &Path, name: &str) -> Result<PathBuf, String> 
 }
 
 /// Настраивает постоянное хранилище активного проекта:
-/// .samp_engine/cache/{meshs,textures,catalog}.
+/// .samp_engine/cache/{meshes,textures,catalog,thumbnails}.
 pub fn configure_project_cache(project_root: Option<&Path>) -> Result<(), String> {
     let slot = PROJECT_CACHE_ROOT.get_or_init(|| RwLock::new(None));
     let Some(project_root) = project_root else {
@@ -49,7 +49,7 @@ pub fn configure_project_cache(project_root: Option<&Path>) -> Result<(), String
 
     let metadata = ensure_cache_directory(&root, ".samp_engine")?;
     let cache = ensure_cache_directory(&metadata, "cache")?;
-    for namespace in ["meshs", "textures", "catalog"] {
+    for namespace in ["meshes", "textures", "catalog", "thumbnails"] {
         ensure_cache_directory(&cache, namespace)?;
     }
 
@@ -57,7 +57,8 @@ pub fn configure_project_cache(project_root: Option<&Path>) -> Result<(), String
     let manifest = serde_json::json!({
         "schemaVersion": 1,
         "format": "samp-engine-asset-cache",
-        "directories": ["meshs", "textures", "catalog"]
+        "directories": ["meshes", "textures", "catalog", "thumbnails"],
+        "legacyDirectories": ["meshs"]
     });
     let manifest_path = cache.join("cache.json");
     let manifest_temp = cache.join(format!("cache.json.{}.tmp", std::process::id()));
@@ -75,11 +76,13 @@ pub fn configure_project_cache(project_root: Option<&Path>) -> Result<(), String
 
 /// Возвращает безопасный путь бинарной записи. Ключ преобразуется в хеш, а не в имя файла.
 fn disk_cache_path(namespace: &str, key: &str) -> Option<PathBuf> {
-    if !matches!(namespace, "meshs" | "textures" | "catalog") {
+    if !matches!(namespace, "meshes" | "meshs" | "textures" | "catalog" | "thumbnails") {
         return None;
     }
     let root = PROJECT_CACHE_ROOT.get()?.read().ok()?.clone()?;
-    let directory = root.join(namespace);
+    // Старое имя meshs оставляем алиасом, чтобы не потерять уже созданные кеши.
+    let directory_name = if namespace == "meshs" { "meshes" } else { namespace };
+    let directory = root.join(directory_name);
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     key.hash(&mut hasher);
     Some(directory.join(format!("{:016x}.bin", hasher.finish())))
