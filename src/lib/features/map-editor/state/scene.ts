@@ -445,6 +445,108 @@ export function translateSceneObjectsWorld(ids: string[], activeId: string, next
   });
 }
 
+/** Поворачивает выбранные корневые ветви вокруг мирового pivot одной записью Undo. */
+export function rotateSceneObjectsWorld(
+  ids: string[],
+  activeId: string,
+  axis: Vec3,
+  angleRadians: number
+) {
+  const targets = new Set(ids);
+  const axisLength = Math.hypot(axis[0], axis[1], axis[2]);
+  if (
+    targets.size === 0 ||
+    !axis.every(Number.isFinite) ||
+    !Number.isFinite(angleRadians) ||
+    axisLength < 1e-8 ||
+    Math.abs(angleRadians) < 1e-10
+  ) return;
+
+  sceneObjects.update((objects) => {
+    const byId = new Map(objects.map((object) => [object.id, object]));
+    const active = byId.get(activeId);
+    if (!active || active.locked || !targets.has(activeId)) return objects;
+
+    const normalizedAxis = axis.map((value) => value / axisLength) as Vec3;
+    const [ax, ay, az] = normalizedAxis;
+    const cosine = Math.cos(angleRadians);
+    const sine = Math.sin(angleRadians);
+    const oneMinusCosine = 1 - cosine;
+
+    // Матрица вращения Rodrigues в row-major формате.
+    const rotation = [
+      [cosine + ax * ax * oneMinusCosine, ax * ay * oneMinusCosine - az * sine, ax * az * oneMinusCosine + ay * sine, 0],
+      [ay * ax * oneMinusCosine + az * sine, cosine + ay * ay * oneMinusCosine, ay * az * oneMinusCosine - ax * sine, 0],
+      [az * ax * oneMinusCosine - ay * sine, az * ay * oneMinusCosine + ax * sine, cosine + az * az * oneMinusCosine, 0],
+      [0, 0, 0, 1]
+    ];
+
+    const pivot = active.position;
+    const translationToPivot = [
+      [1, 0, 0, pivot[0]],
+      [0, 1, 0, pivot[1]],
+      [0, 0, 1, pivot[2]],
+      [0, 0, 0, 1]
+    ];
+    const translationFromPivot = [
+      [1, 0, 0, -pivot[0]],
+      [0, 1, 0, -pivot[1]],
+      [0, 0, 1, -pivot[2]],
+      [0, 0, 0, 1]
+    ];
+    const aroundPivot = multiplyMatrix4(
+      multiplyMatrix4(translationToPivot, rotation),
+      translationFromPivot
+    );
+
+    // Вращаем только корни выбранных ветвей; потомки получают ту же мировую матрицу один раз.
+    const roots = objects.filter((object) => {
+      if (!targets.has(object.id) || object.locked) return false;
+      let parentId = object.parentId;
+      while (parentId) {
+        if (targets.has(parentId)) return false;
+        parentId = byId.get(parentId)?.parentId ?? null;
+      }
+      return true;
+    });
+    if (roots.length === 0) return objects;
+
+    const affectedIds = new Set<string>();
+    const visit = (parentId: string) => {
+      for (const child of objects) {
+        if (child.parentId !== parentId || affectedIds.has(child.id)) continue;
+        affectedIds.add(child.id);
+        visit(child.id);
+      }
+    };
+    for (const root of roots) {
+      affectedIds.add(root.id);
+      visit(root.id);
+    }
+
+    let changed = false;
+    const nextObjects = objects.map((object) => {
+      if (!affectedIds.has(object.id) || object.locked) return object;
+      const rotatedWorld = multiplyMatrix4(aroundPivot, composeWorldMatrix(object));
+      const transform = decomposeLocalMatrix(rotatedWorld);
+      const next = {
+        ...object,
+        position: transform.position,
+        rotationDeg: transform.rotationDeg,
+        scale: transform.scale
+      };
+      if (
+        next.position.some((value, index) => Math.abs(value - object.position[index]) > 1e-8) ||
+        next.rotationDeg.some((value, index) => Math.abs(value - object.rotationDeg[index]) > 1e-8) ||
+        Math.abs(next.scale - object.scale) > 1e-8
+      ) changed = true;
+      return next;
+    });
+
+    return changed ? nextObjects : objects;
+  });
+}
+
 /** Переключает видимость объекта; состояние синхронизируется с Vulkan Renderer. */
 export function toggleSceneObjectVisibility(id: string) {
   sceneObjects.update((objects) =>
