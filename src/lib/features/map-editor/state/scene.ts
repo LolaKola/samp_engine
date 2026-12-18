@@ -1,5 +1,6 @@
 import { get, writable } from 'svelte/store';
 import { rendererClient } from '$lib/features/vulkan';
+import type { RendererSceneObjectSpec } from '$lib/features/vulkan';
 
 export type Vec3 = [number, number, number];
 
