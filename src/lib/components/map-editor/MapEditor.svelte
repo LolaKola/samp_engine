@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { listen } from '@tauri-apps/api/event';
   import { appSettings } from '$lib/stores/app';
   import TexturePickerModal from '$lib/components/map-editor/asset-browser/TexturePickerModal.svelte';
   import EditorToolbar from '$lib/components/map-editor/toolbar/EditorToolbar.svelte';
@@ -10,14 +9,16 @@
   import Inspector from '$lib/components/map-editor/inspector/Inspector.svelte';
   import ViewportHost from '$lib/components/map-editor/viewport/ViewportHost.svelte';
   import type { SceneObject } from '$lib/features/map-editor/state/scene';
-  import { mapEditorClient, type AssetLists } from '$lib/features/map-editor';
+  import { mapEditorClient, bindMapEditorNativeEvents, type AssetLists } from '$lib/features/map-editor';
 
   import {
     sceneObjects,
     selectedSceneObjectId,
+    selectedSceneObjectIds,
     sceneSyncError,
     addSceneObject,
     selectSceneObject,
+    setSceneObjectSelection,
     updateSceneObjects,
     translateSceneObjectsWorld,
     rotateSceneObjectsWorld,
@@ -61,8 +62,6 @@
   let filter = $state('');
   let status = $state('Vulkan…');
   let assetTab = $state<'objects' | 'vehicles' | 'peds'>('objects');
-  // Иерархия хранит полный набор выделения, а общий store — активный объект Inspector.
-  let selectedObjectIds = $state<string[]>([]);
   let placeName = $state('object');
   let placeModelId = $state(0);
   let vkReady = $state(false);
@@ -76,21 +75,21 @@
   // Синхронизируем выделение с внешними действиями: добавлением, удалением и Undo/Redo.
   $effect(() => {
     const existingIds = new Set($sceneObjects.map((object) => object.id));
-    const validIds = selectedObjectIds.filter((id) => existingIds.has(id));
+    const validIds = $selectedSceneObjectIds.filter((id) => existingIds.has(id));
     const activeId = $selectedSceneObjectId;
 
     if (activeId && !validIds.includes(activeId)) {
-      selectedObjectIds = [...validIds, activeId];
+      setSceneObjectSelection([...validIds, activeId], activeId);
     } else if (!activeId && validIds.length > 0) {
-      selectedObjectIds = [];
-    } else if (validIds.length !== selectedObjectIds.length) {
-      selectedObjectIds = validIds;
+      setSceneObjectSelection([], null);
+    } else if (validIds.length !== $selectedSceneObjectIds.length) {
+      setSceneObjectSelection(validIds, activeId);
     }
   });
 
   // Renderer хранит только ID, GPU-ресурсы остаются исключительно на render thread.
   $effect(() => {
-    const ids = [...selectedObjectIds];
+    const ids = [...$selectedSceneObjectIds];
     const activeId = $selectedSceneObjectId;
     if (!vkReady) return;
     mapEditorClient.setSelection(ids, activeId).catch((error) => {
@@ -365,14 +364,14 @@
     });
 
     // Новый объект становится единственным выделенным, не наследуя старую группу.
-    selectedObjectIds = [objectId];
+    setSceneObjectSelection([objectId], objectId);
     status = `Добавлен объект: ${n}`;
   }
 
   /** Возвращает ID группы или активного объекта для изменения трансформации. */
   function getTransformTargetIds(): string[] {
-    return selectedObjectIds.length > 1
-      ? selectedObjectIds
+    return $selectedSceneObjectIds.length > 1
+      ? $selectedSceneObjectIds
       : selectedObject
         ? [selectedObject.id]
         : [];
@@ -435,113 +434,14 @@
   onMount(() => {
     let ro: ResizeObserver | null = null;
     let alive = true;
-    let unlistenPicked: (() => void) | null = null;
-    let unlistenGizmo: (() => void) | null = null;
-    let unlistenGizmoRotate: (() => void) | null = null;
-    let unlistenGizmoScale: (() => void) | null = null;
+    let unlistenNativeEvents: (() => void) | null = null;
 
-    // Выбор приходит из Win32/Vulkan viewport, а не из DOM WebView.
-    listen<{ objectId: string | null; additive: boolean }>('map-editor-object-picked', (event) => {
-      if (!alive) return;
-      const { objectId, additive } = event.payload;
-
-      if (!objectId) {
-        if (!additive) {
-          selectedObjectIds = [];
-          selectSceneObject(null);
-        }
-        return;
-      }
-
-      if (!additive) {
-        selectedObjectIds = [objectId];
-        selectSceneObject(objectId);
-        return;
-      }
-
-      const alreadySelected = selectedObjectIds.includes(objectId);
-      const nextIds = alreadySelected
-        ? selectedObjectIds.filter((id) => id !== objectId)
-        : [...selectedObjectIds, objectId];
-
-      selectedObjectIds = nextIds;
-      selectSceneObject(alreadySelected
-        ? (nextIds[nextIds.length - 1] ?? null)
-        : objectId);
-    }).then((unlisten) => {
-      if (alive) unlistenPicked = unlisten;
-      else unlisten();
+    // Единый адаптер принимает native picking и завершение gizmo drag из Vulkan.
+    bindMapEditorNativeEvents().then((unlisten) => {
+      if (alive) unlistenNativeEvents = unlisten;
+      else void unlisten();
     }).catch((error) => {
-      console.error('map-editor-object-picked listener', error);
-    });
-
-    listen<{ objectId: string; delta: [number, number, number] }>(
-      'map-editor-gizmo-translated',
-      (event) => {
-        if (!alive) return;
-        const { objectId, delta } = event.payload;
-        const active = $sceneObjects.find((object) => object.id === objectId);
-        if (!active || active.locked || !delta.every(Number.isFinite)) return;
-
-        // Применяем итоговое смещение один раз: весь drag становится одной записью Undo.
-        translateSceneObjectsWorld(getTransformTargetIds(), objectId, [
-          active.position[0] + delta[0],
-          active.position[1] + delta[1],
-          active.position[2] + delta[2]
-        ]);
-      }
-    ).then((unlisten) => {
-      if (alive) unlistenGizmo = unlisten;
-      else unlisten();
-    }).catch((error) => {
-      console.error('map-editor-gizmo-translated listener', error);
-    });
-
-    listen<{
-      objectId: string;
-      axis: [number, number, number];
-      angleRadians: number;
-    }>('map-editor-gizmo-rotated', (event) => {
-      if (!alive) return;
-      const { objectId, axis, angleRadians } = event.payload;
-      const active = $sceneObjects.find((object) => object.id === objectId);
-      if (
-        !active ||
-        active.locked ||
-        !axis.every(Number.isFinite) ||
-        !Number.isFinite(angleRadians)
-      ) return;
-
-      // Итоговый угол применяется один раз, поэтому весь drag — одна Undo-запись.
-      rotateSceneObjectsWorld(
-        getTransformTargetIds(),
-        objectId,
-        axis,
-        angleRadians
-      );
-    }).then((unlisten) => {
-      if (alive) unlistenGizmoRotate = unlisten;
-      else unlisten();
-    }).catch((error) => {
-      console.error('map-editor-gizmo-rotated listener', error);
-    });
-
-    listen<{ objectId: string; factor: number }>(
-      'map-editor-gizmo-scaled',
-      (event) => {
-        if (!alive) return;
-        const { objectId, factor } = event.payload;
-        const active = $sceneObjects.find((object) => object.id === objectId);
-        if (!active || active.locked || !Number.isFinite(factor) || factor <= 0) return;
-
-        // Фиксируем итоговый uniform factor одной записью истории после завершения drag.
-        scaleSceneObjectsWorld(getTransformTargetIds(), objectId, factor);
-      }
-    ).then((unlisten) => {
-      if (alive) unlistenGizmoScale = unlisten;
-      else unlisten();
-    }).catch((error) => {
-      console.error('map-editor-gizmo-scaled listener', error);
+      console.error('map-editor native events', error);
     });
 
     // Горячие клавиши истории активны только вне полей ввода.
@@ -586,10 +486,7 @@
 
     return () => {
       alive = false;
-      unlistenPicked?.();
-      unlistenGizmo?.();
-      unlistenGizmoRotate?.();
-      unlistenGizmoScale?.();
+      unlistenNativeEvents?.();
       window.removeEventListener('keydown', handleHistoryKeydown);
       ro?.disconnect();
       setSceneRendererReady(false);
@@ -651,9 +548,9 @@
         <SceneHierarchy
           objects={$sceneObjects}
           selectedId={$selectedSceneObjectId}
-          selectedIds={selectedObjectIds}
+          selectedIds={$selectedSceneObjectIds}
           onSelect={selectSceneObject}
-          onSelectionChange={(ids) => (selectedObjectIds = ids)}
+          onSelectionChange={(ids) => setSceneObjectSelection(ids, ids[ids.length - 1] ?? null)}
           onToggleVisibility={toggleSceneObjectVisibility}
           onToggleLock={toggleSceneObjectLock}
           onDelete={removeSceneObject}
@@ -668,9 +565,9 @@
 
     <Inspector
       selectedObject={selectedObject}
-      selectedCount={selectedObjectIds.length || (selectedObject ? 1 : 0)}
-      canEditSelection={selectedObjectIds.length > 0
-        ? $sceneObjects.some((object) => selectedObjectIds.includes(object.id) && !object.locked)
+      selectedCount={$selectedSceneObjectIds.length || (selectedObject ? 1 : 0)}
+      canEditSelection={$selectedSceneObjectIds.length > 0
+        ? $sceneObjects.some((object) => $selectedSceneObjectIds.includes(object.id) && !object.locked)
         : Boolean(selectedObject && !selectedObject.locked)}
       onUpdateAxis={updateSelectedAxis}
       onUpdateScale={updateSelectedScale}
