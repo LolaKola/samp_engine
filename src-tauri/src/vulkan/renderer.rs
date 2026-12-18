@@ -251,7 +251,8 @@ fn collect_gizmo_preview_objects(
         let mut has_selected_ancestor = false;
 
         while let Some(id) = parent_id {
-            if selected_ids.contains(id) {
+            // Locked-родитель не входит в перемещаемую группу: выбранный ребёнок становится корнем.
+            if selected_ids.contains(id) && !locked_ids.contains(id) {
                 has_selected_ancestor = true;
                 break;
             }
