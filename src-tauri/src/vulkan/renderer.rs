@@ -148,6 +148,7 @@ impl Drop for VkHandle {
 pub type PickCallback = Arc<dyn Fn(Option<String>, bool) + Send + Sync>;
 pub type GizmoDragCallback = Arc<dyn Fn(String, [f32; 3]) + Send + Sync>;
 pub type GizmoRotateCallback = Arc<dyn Fn(String, [f32; 3], f32) + Send + Sync>;
+pub type GizmoScaleCallback = Arc<dyn Fn(String, f32) + Send + Sync>;
 
 /// Состояние одного перетаскивания мировой оси.
 struct ActiveGizmoDrag {
@@ -157,6 +158,15 @@ struct ActiveGizmoDrag {
     start_ray: (Point3<f32>, Vector3<f32>),
     delta: f32,
     /// Исходные world-матрицы всех перемещаемых объектов и потомков.
+    preview_objects: Vec<(String, Matrix4<f32>)>,
+}
+
+/// Состояние равномерного масштабирования выбранной группы.
+struct ActiveGizmoScale {
+    object_id: String,
+    pivot: Point3<f32>,
+    start_y: i32,
+    factor: f32,
     preview_objects: Vec<(String, Matrix4<f32>)>,
 }
 
@@ -281,6 +291,24 @@ fn collect_gizmo_preview_objects(
     }
 
     preview
+}
+
+/// Применяет равномерный масштаб вокруг pivot к исходным world-матрицам.
+fn apply_gizmo_scale_preview(
+    objects: &mut [SceneObject<'_>],
+    baseline: &[(String, Matrix4<f32>)],
+    pivot: Point3<f32>,
+    factor: f32,
+) {
+    let around_pivot = Matrix4::from_translation(pivot.to_vec())
+        * Matrix4::from_scale(factor)
+        * Matrix4::from_translation(-pivot.to_vec());
+
+    for (id, original) in baseline {
+        if let Some(object) = objects.iter_mut().find(|object| object.id == *id) {
+            object.world_transform = around_pivot * *original;
+        }
+    }
 }
 
 /// Обновляет только world-матрицы; GPU buffers, descriptors и DFF не пересоздаются.
@@ -455,6 +483,7 @@ pub fn start_on_hwnd(
     on_pick: Option<PickCallback>,
     on_gizmo_drag: Option<GizmoDragCallback>,
     on_gizmo_rotate: Option<GizmoRotateCallback>,
+    on_gizmo_scale: Option<GizmoScaleCallback>,
 ) -> Result<VkHandle> {
     let stop = Arc::new(AtomicBool::new(false));
     let resized = Arc::new(AtomicBool::new(true));
@@ -471,6 +500,7 @@ pub fn start_on_hwnd(
     let on_pick_thread = on_pick.clone();
     let on_gizmo_drag_thread = on_gizmo_drag.clone();
     let on_gizmo_rotate_thread = on_gizmo_rotate.clone();
+    let on_gizmo_scale_thread = on_gizmo_scale.clone();
 
     let thread = std::thread::Builder::new()
         .name("vk-render".into())
@@ -489,6 +519,7 @@ pub fn start_on_hwnd(
                     on_pick_thread,
                     on_gizmo_drag_thread,
                     on_gizmo_rotate_thread,
+                    on_gizmo_scale_thread,
                 )
             }));
 
@@ -997,6 +1028,7 @@ fn run_render(
     on_pick: Option<PickCallback>,
     on_gizmo_drag: Option<GizmoDragCallback>,
     on_gizmo_rotate: Option<GizmoRotateCallback>,
+    on_gizmo_scale: Option<GizmoScaleCallback>,
 ) -> Result<()> {
     let gpu = init_gpu().context("init_gpu")?;
     let surface = create_surface(&gpu, hwnd.0 as isize).context("create_surface")?;
@@ -1060,6 +1092,7 @@ fn run_render(
     let mut gizmo_mode = GizmoMode::Hidden;
     let mut active_gizmo_drag: Option<ActiveGizmoDrag> = None;
     let mut active_gizmo_rotation: Option<ActiveGizmoRotation> = None;
+    let mut active_gizmo_scale: Option<ActiveGizmoScale> = None;
     // Удерживает click capture между кадрами, пока кольцо Rotate нажато.
     let mut gizmo_pointer_captured = false;
 
@@ -1192,7 +1225,24 @@ fn run_render(
                     // Смена инструмента отменяет незавершённый drag без события commit.
                     if mode_changed {
                         gizmo_pointer_captured = false;
-                        if let Some(rotation) = active_gizmo_rotation.take() {
+                        if let Some(scale) = active_gizmo_scale.take() {
+                            apply_gizmo_scale_preview(
+                                scenes.objects_mut(scene_id),
+                                &scale.preview_objects,
+                                scale.pivot,
+                                1.0,
+                            );
+                        }
+                        if let Some(scale) = active_gizmo_scale.take() {
+                apply_gizmo_scale_preview(
+                    scenes.objects_mut(scene_id),
+                    &scale.preview_objects,
+                    scale.pivot,
+                    1.0,
+                );
+                gizmo_consumed_click = true;
+            }
+            if let Some(rotation) = active_gizmo_rotation.take() {
                             apply_gizmo_rotation_preview(
                                 scenes.objects_mut(scene_id),
                                 &rotation.preview_objects,
@@ -1459,9 +1509,62 @@ fn run_render(
                                 }
                             }
                         }
+                    } else if gizmo_mode == GizmoMode::Scale {
+                        // Центральный куб включает равномерное масштабирование группы.
+                        if let Some(selected) = scenes.objects(scene_id).iter().find(|object| {
+                            object.visible
+                                && selected_object_ids.contains(&object.id)
+                                && !locked_object_ids.contains(&object.id)
+                        }) {
+                            let world = selected.world_matrix();
+                            let pivot = Point3::new(world.w.x, world.w.y, world.w.z);
+                            let center = gizmo::project_point(
+                                view_proj,
+                                [pivot.x, pivot.y, pivot.z],
+                                sc.extent.width,
+                                sc.extent.height,
+                            );
+                            if center.is_some_and(|point| {
+                                let dx = pointer.x as f32 - point.x;
+                                let dy = pointer.y as f32 - point.y;
+                                dx * dx + dy * dy <= 14.0 * 14.0
+                            }) {
+                                let preview_objects = collect_gizmo_preview_objects(
+                                    scenes.objects(scene_id),
+                                    &selected_object_ids,
+                                    &locked_object_ids,
+                                );
+                                if !preview_objects.is_empty() {
+                                    gizmo_pointer_captured = true;
+                                    gizmo_consumed_click = true;
+                                    active_gizmo_scale = Some(ActiveGizmoScale {
+                                        object_id: selected.id.clone(),
+                                        pivot,
+                                        start_y: pointer.y,
+                                        factor: 1.0,
+                                        preview_objects,
+                                    });
+                                }
+                            }
+                        }
                     }
                 }
                 ViewportPointerKind::Move => {
+                    if let Some(scale) = active_gizmo_scale.as_mut() {
+                        gizmo_consumed_click = true;
+                        // Экспоненциальная шкала симметрична: вверх увеличивает, вниз уменьшает.
+                        let exponent = (scale.start_y - pointer.y) as f32 * 0.01;
+                        let factor = exponent.exp().clamp(0.01, 100.0);
+                        if factor.is_finite() {
+                            scale.factor = factor;
+                            apply_gizmo_scale_preview(
+                                scenes.objects_mut(scene_id),
+                                &scale.preview_objects,
+                                scale.pivot,
+                                factor,
+                            );
+                        }
+                    }
                     if let Some(rotation) = active_gizmo_rotation.as_mut() {
                         gizmo_consumed_click = true;
                         if let Some(ray) = viewport_ray(
@@ -1518,6 +1621,24 @@ fn run_render(
                     if gizmo_pointer_captured {
                         gizmo_pointer_captured = false;
                         gizmo_consumed_click = true;
+                    }
+                    if let Some(scale) = active_gizmo_scale.take() {
+                        gizmo_consumed_click = true;
+                        let exponent = (scale.start_y - pointer.y) as f32 * 0.01;
+                        let factor = exponent.exp().clamp(0.01, 100.0);
+                        if factor.is_finite() {
+                            apply_gizmo_scale_preview(
+                                scenes.objects_mut(scene_id),
+                                &scale.preview_objects,
+                                scale.pivot,
+                                factor,
+                            );
+                            if (factor - 1.0).abs() > 1.0e-6 {
+                                if let Some(callback) = on_gizmo_scale.as_ref() {
+                                    callback(scale.object_id, factor);
+                                }
+                            }
+                        }
                     }
                     if let Some(rotation) = active_gizmo_rotation.take() {
                         gizmo_consumed_click = true;
@@ -1830,6 +1951,25 @@ fn run_render(
                             gpu.device.cmd_push_constants(cmd, mesh_pipeline.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, std::slice::from_raw_parts(&mpc as *const MeshPc as *const u8, 80));
                             gpu.device.cmd_draw_indexed(cmd, gizmo_mesh.index_count, 1, 0, 0, 0);
                         }
+                    } else if gizmo_mode == GizmoMode::Scale {
+                        // Центральный куб — единый uniform-scale handle, чтобы не создавать shear
+                        // в текущей модели трансформаций с uniform scale.
+                        let active = active_gizmo_scale.is_some();
+                        let radius = gizmo_length * if active { 0.105 } else { 0.085 };
+                        let model = Matrix4::from_translation(center)
+                            * Matrix4::from_scale(radius);
+                        let mpc = MeshPc {
+                            mvp: (view_proj * model).into(),
+                            color: if active { [1.0, 0.95, 0.18, 1.0] } else { [0.92, 0.92, 0.95, 1.0] },
+                        };
+                        gpu.device.cmd_push_constants(
+                            cmd,
+                            mesh_pipeline.layout,
+                            vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+                            0,
+                            std::slice::from_raw_parts(&mpc as *const MeshPc as *const u8, 80),
+                        );
+                        gpu.device.cmd_draw_indexed(cmd, gizmo_mesh.index_count, 1, 0, 0, 0);
                     } else if gizmo_mode == GizmoMode::Rotate {
                         // Кольца собраны из 48 ориентированных сегментов; отдельные GPU-буферы не нужны.
                         let ring_radius = gizmo_length * 0.72;
