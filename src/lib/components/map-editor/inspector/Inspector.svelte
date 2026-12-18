@@ -1,8 +1,6 @@
 <script lang="ts">
   import type { SceneObject } from '$lib/features/map-editor/state/scene';
 
-  type Axis = 0 | 1 | 2;
-
   let {
     selectedObject,
     selectedCount = 0,
@@ -74,51 +72,6 @@
       <p class="locked-notice" role="status">Все выбранные объекты заблокированы.</p>
     {/if}
 
-    <div class="property-group">
-      <div class="group-heading">
-        <span>Вращение</span>
-        <div class="group-actions">
-          <small>DEGREES</small>
-          <button type="button" disabled={!canEditSelection} onclick={() => onResetTransform('rotationDeg')} aria-label="Сбросить вращение">Сбросить</button>
-        </div>
-      </div>
-      <div class="axis-grid">
-        {#each ['X', 'Y', 'Z'] as axis, index}
-          <label class="axis-field">
-            <span class:axis-x={index === 0} class:axis-y={index === 1} class:axis-z={index === 2}>{axis}</span>
-            <input
-              type="number"
-              disabled={!canEditSelection}
-              step="1"
-              value={selectedObject.rotationDeg[index as Axis]}
-              onchange={(event) => onUpdateAxis('rotationDeg', index as Axis, Number(event.currentTarget.value))}
-            />
-          </label>
-        {/each}
-      </div>
-    </div>
-
-    <div class="property-group scale-group">
-      <div class="group-heading">
-        <span>Масштаб</span>
-        <div class="group-actions">
-          <small>UNIFORM</small>
-          <button type="button" disabled={!canEditSelection} onclick={() => onResetTransform('scale')} aria-label="Сбросить масштаб">Сбросить</button>
-        </div>
-      </div>
-      <label class="scale-field">
-        <input
-          type="number"
-          disabled={!canEditSelection}
-          min="0.001"
-          max="1000"
-          step="0.1"
-          value={selectedObject.scale}
-          onchange={(event) => onUpdateScale(Number(event.currentTarget.value))}
-        />
-        <span>×</span>
-      </label>
-    </div>
   {:else}
     <div class="empty-inspector">
       <span class="empty-mark">◎</span>

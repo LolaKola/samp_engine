@@ -693,8 +693,7 @@
         ? $sceneObjects.some((object) => $selectedSceneObjectIds.includes(object.id) && !object.locked)
         : Boolean(selectedObject && !selectedObject.locked)}
       onUpdateAxis={updateSelectedAxis}
-      onUpdateScale={updateSelectedScale}
-      onResetTransform={resetSelectedTransform}
+      onResetPosition={() => resetSelectedTransform('position')}
     />    
   </div>
 
