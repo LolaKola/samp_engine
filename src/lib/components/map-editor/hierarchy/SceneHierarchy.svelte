@@ -21,12 +21,11 @@
     <span class="count">{objects.length}</span>
   </header>
 
-  <div class="object-list" role="list">
+  <div class="object-list">
     {#each objects as object (object.id)}
       <button
         class="object-row"
         class:selected={selectedId === object.id}
-        role="listitem"
         aria-current={selectedId === object.id ? 'true' : undefined}
         onclick={() => onSelect(object.id)}
         title={object.name}
