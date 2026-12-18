@@ -2,6 +2,7 @@
 //! Поддержка: DXT1/DXT3/DXT5 (распаковка в RGBA8 на CPU) + uncompressed 8888/888/1555/565/4444.
 //! Поддержка IMG VER2: смещения и размеры записей задаются в блоках по 2048 байт.
 use anyhow::{anyhow, Result};
+use serde::{Deserialize, Serialize};
 
 use crate::filesystem::{canonical_directory, resolve_directory_path, resolve_file_path};
 use std::path::{Component, Path, PathBuf};
@@ -10,7 +11,7 @@ const IMG_SECTOR_SIZE: u64 = 2048;
 const MAX_IMG_ENTRIES: usize = 100_000;
 const MAX_TXD_ENTRY_SIZE: u64 = 32 * 1024 * 1024;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TxdRaster {
     pub name: String,
     pub width: u32,
@@ -651,13 +652,38 @@ pub fn load_txd_rasters(gta_root: &str, txd: &str) -> Result<Vec<TxdRaster>> {
         }
     }
 
+    const DISK_BUDGET: u64 = 512 * 1024 * 1024;
+    if let Some(bytes) = crate::asset_cache::read_disk_cache("textures", &key, DISK_BUDGET) {
+        use bincode::Options;
+        if let Ok(rasters) = bincode::DefaultOptions::new()
+            .with_limit(DISK_BUDGET)
+            .deserialize::<Vec<TxdRaster>>(&bytes)
+        {
+            let weight = rasters.iter().fold(0usize, |total, raster| {
+                total.saturating_add(raster.rgba.len()).saturating_add(raster.name.len())
+            });
+            if let Ok(mut guard) = cache.lock() {
+                guard.insert(key.clone(), rasters.clone(), weight);
+            }
+            return Ok(rasters);
+        }
+    }
+
     let rasters = load_txd_rasters_uncached(&root.to_string_lossy(), &stem)?;
     let weight = rasters.iter().fold(0usize, |total, raster| {
         total.saturating_add(raster.rgba.len()).saturating_add(raster.name.len())
     });
 
     if let Ok(mut guard) = cache.lock() {
-        guard.insert(key, rasters.clone(), weight);
+        guard.insert(key.clone(), rasters.clone(), weight);
+    }
+
+    // На диск сохраняются уже декодированные RGBA-данные без повторной DXT-декомпрессии.
+    if let Ok(bytes) = bincode::DefaultOptions::new()
+        .with_limit(512 * 1024 * 1024)
+        .serialize(&rasters)
+    {
+        crate::asset_cache::write_disk_cache("textures", &key, &bytes, 512 * 1024 * 1024);
     }
 
     Ok(rasters)

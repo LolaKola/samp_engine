@@ -10,6 +10,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 use tauri::{Emitter, Manager, Window};
 
+use crate::asset_cache;
 use crate::dff_parser;
 use crate::txd_parser;
 
@@ -231,6 +232,10 @@ fn init_vulkan_for_scene(
     scene_id: SceneId,
 ) -> Result<String, String> {
     let state = window.state::<AppState>();
+
+    // Постоянный кеш привязан к активному проекту, а не к каталогу GTA SA.
+    let project_root = state.active_project_root()?;
+    asset_cache::configure_project_cache(project_root.as_deref())?;
 
     // Гарантируем, что одновременно существует только один Renderer.
     let mut renderer_guard = state.renderer.lock().map_err(|e| e.to_string())?;

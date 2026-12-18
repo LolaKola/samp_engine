@@ -24,8 +24,42 @@ pub fn list_gta_img(gta_root: String, path: String) -> Result<Vec<gta_assets::Im
 pub fn gta_asset_lists(
     gta_root: String,
     img_path: Option<String>,
+    state: State<'_, AppState>,
 ) -> Result<gta_assets::AssetLists, String> {
-    let (_s, _e, lists) = gta_assets::scan_and_list(Path::new(&gta_root), img_path.as_deref())?;
+    let gta_path = Path::new(&gta_root);
+    let project_root = state.inner().active_project_root()?;
+    if let Some(root) = project_root.as_deref() {
+        // Asset Browser может запрашивать список до запуска Vulkan Renderer.
+        crate::asset_cache::configure_project_cache(Some(root))?;
+    }
+
+    let canonical_gta = gta_path.canonicalize().map_err(|error| format!("Некорректный путь GTA: {error}"))?;
+    let fingerprint = gta_assets::asset_catalog_fingerprint(&canonical_gta);
+    let key = format!(
+        "asset-lists-v1:{}:{}:{}",
+        canonical_gta.to_string_lossy().to_ascii_lowercase(),
+        fingerprint,
+        img_path.as_deref().unwrap_or_default().to_ascii_lowercase()
+    );
+
+    const CATALOG_BUDGET: u64 = 128 * 1024 * 1024;
+    if let Some(bytes) = crate::asset_cache::read_disk_cache("catalog", &key, CATALOG_BUDGET) {
+        use bincode::Options;
+        if let Ok(lists) = bincode::DefaultOptions::new()
+            .with_limit(CATALOG_BUDGET)
+            .deserialize::<gta_assets::AssetLists>(&bytes)
+        {
+            return Ok(lists);
+        }
+    }
+
+    let (_scan, _entries, lists) = gta_assets::scan_and_list(&canonical_gta, img_path.as_deref())?;
+    if let Ok(bytes) = bincode::DefaultOptions::new()
+        .with_limit(CATALOG_BUDGET)
+        .serialize(&lists)
+    {
+        crate::asset_cache::write_disk_cache("catalog", &key, &bytes, CATALOG_BUDGET as usize);
+    }
 
     Ok(lists)
 }

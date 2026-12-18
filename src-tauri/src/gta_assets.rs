@@ -2,14 +2,14 @@
 use crate::filesystem::{
     canonical_directory, resolve_absolute_file_path, resolve_directory_path, resolve_file_path,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const MAX_IMG_ENTRIES: usize = 100_000;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GtaScan {
     pub root: String,
     pub found_gta: bool,
@@ -18,7 +18,7 @@ pub struct GtaScan {
     pub data_dir: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImgEntry {
     pub name: String,
     pub offset: u32,
@@ -26,7 +26,7 @@ pub struct ImgEntry {
     pub kind: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IdeObject {
     pub id: i32,
     pub model: String,
@@ -34,7 +34,7 @@ pub struct IdeObject {
     pub category: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AssetLists {
     pub objects: Vec<String>,
     pub vehicles: Vec<String>,
@@ -504,6 +504,35 @@ fn ide_sources_fingerprint(root: &Path) -> String {
 
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     records.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+
+/// Отпечаток исходников Asset Catalog: IDE, IMG и моделей GTA.
+pub fn asset_catalog_fingerprint(root: &Path) -> String {
+    use std::hash::{Hash, Hasher};
+
+    let mut records = Vec::<(String, u64, u128)>::new();
+    for directory in [root.join("models"), root.join("data"), root.to_path_buf()] {
+        let Ok(entries) = fs::read_dir(&directory) else { continue; };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(file_type) = entry.file_type() else { continue; };
+            if file_type.is_symlink() || !file_type.is_file() { continue; }
+            let extension = path.extension().and_then(|value| value.to_str()).unwrap_or_default();
+            if !extension.eq_ignore_ascii_case("img") { continue; }
+            let Ok(metadata) = entry.metadata() else { continue; };
+            let modified = metadata.modified().ok()
+                .and_then(|value| value.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|value| value.as_nanos()).unwrap_or_default();
+            records.push((path.to_string_lossy().to_ascii_lowercase(), metadata.len(), modified));
+        }
+    }
+    records.sort();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    records.hash(&mut hasher);
+    ide_sources_fingerprint(root).hash(&mut hasher);
+    crate::asset_cache::model_sources_fingerprint(root).hash(&mut hasher);
     format!("{:016x}", hasher.finish())
 }
 

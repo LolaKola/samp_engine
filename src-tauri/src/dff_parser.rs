@@ -1,5 +1,5 @@
 use crate::filesystem::{canonical_directory, resolve_directory_path, resolve_file_path};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
 const MAX_IMG_ENTRIES: usize = 100_000;
@@ -30,7 +30,7 @@ const ID_GEOMETRYLIST: u32 = 0x1A;
 #[allow(dead_code)]
 const ID_BINMESH: u32 = 0x50E;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DffMesh {
     pub name: String,
     pub positions: Vec<f32>, // xyz xyz ...
@@ -43,7 +43,7 @@ pub struct DffMesh {
 }
 
 /// Модель = все геометрии + имена текстур из материалов.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DffModel {
     pub meshes: Vec<DffMesh>,
     pub texture_names: Vec<String>,
@@ -846,10 +846,34 @@ pub fn load_dff_model(gta_root: &Path, model_name: &str) -> Result<DffModel, Str
     let stem = normalize_dff_stem(model_name)?;
     let fingerprint = crate::asset_cache::model_sources_fingerprint(&root);
     let key = format!("{}:{}:{}", root.to_string_lossy().to_ascii_lowercase(), stem, fingerprint);
+    // Сначала проверяем память, затем постоянный кеш проекта.
     let cache = CACHE.get_or_init(|| Mutex::new(crate::asset_cache::WeightedLruCache::new(CACHE_BUDGET)));
 
     if let Ok(mut guard) = cache.lock() {
         if let Some(model) = guard.get(&key) {
+            return Ok(model);
+        }
+    }
+
+    const DISK_BUDGET: u64 = 256 * 1024 * 1024;
+    if let Some(bytes) = crate::asset_cache::read_disk_cache("meshs", &key, DISK_BUDGET) {
+        use bincode::Options;
+        if let Ok(model) = bincode::DefaultOptions::new()
+            .with_limit(DISK_BUDGET)
+            .deserialize::<DffModel>(&bytes)
+        {
+            let weight = model.meshes.iter().fold(0usize, |total, mesh| {
+                total
+                    .saturating_add(mesh.positions.len().saturating_mul(std::mem::size_of::<f32>()))
+                    .saturating_add(mesh.normals.len().saturating_mul(std::mem::size_of::<f32>()))
+                    .saturating_add(mesh.uvs.len().saturating_mul(std::mem::size_of::<f32>()))
+                    .saturating_add(mesh.indices.len().saturating_mul(std::mem::size_of::<u32>()))
+                    .saturating_add(mesh.triangle_materials.len().saturating_mul(std::mem::size_of::<u16>()))
+                    .saturating_add(mesh.material_texture_names.iter().flatten().map(String::len).sum::<usize>())
+            }).saturating_add(model.texture_names.iter().map(String::len).sum::<usize>());
+            if let Ok(mut guard) = cache.lock() {
+                guard.insert(key.clone(), model.clone(), weight);
+            }
             return Ok(model);
         }
     }
@@ -866,7 +890,15 @@ pub fn load_dff_model(gta_root: &Path, model_name: &str) -> Result<DffModel, Str
     }).saturating_add(model.texture_names.iter().map(String::len).sum::<usize>());
 
     if let Ok(mut guard) = cache.lock() {
-        guard.insert(key, model.clone(), weight);
+        guard.insert(key.clone(), model.clone(), weight);
+    }
+
+    // Бинарный кеш сохраняет уже разобранную геометрию между запусками редактора.
+    if let Ok(bytes) = bincode::DefaultOptions::new()
+        .with_limit(256 * 1024 * 1024)
+        .serialize(&model)
+    {
+        crate::asset_cache::write_disk_cache("meshs", &key, &bytes, 256 * 1024 * 1024);
     }
 
     Ok(model)
