@@ -1,6 +1,14 @@
 
 <script lang="ts">
     import { activeModule } from '$lib/stores/app';
+    import Github from '@lucide/svelte/icons/github';
+    import Heart from '@lucide/svelte/icons/heart';
+    import {
+        SAMP_ENGINE_GITHUB_URL,
+        SAMP_ENGINE_HELP_URL,
+        openSampEngineExternalLink,
+        type SampEngineExternalLink
+    } from '$lib/utils/external-links';
 
     import {
         workspaceLayoutState,
@@ -30,6 +38,13 @@
     );
 
     const SettingsIcon = WORKSPACE_SETTINGS_MODULE.icon;
+
+    /** Открывает внешнюю ссылку в браузере операционной системы. */
+    function openExternalLink(url: SampEngineExternalLink): void {
+        void openSampEngineExternalLink(url).catch((error: unknown) => {
+            console.error('Не удалось открыть внешнюю ссылку Samp Engine:', error);
+        });
+    }
 </script>
 
 <nav
@@ -125,6 +140,35 @@
                 {WORKSPACE_SETTINGS_MODULE.label}
             </span>
         </button>
+
+        <!-- Только GitHub и Помочь располагаются в одной горизонтальной строке. -->
+        <div class="social-actions" aria-label="Ссылки на проект">
+            <button
+                type="button"
+                class="nav-item social-item"
+                aria-label="GitHub"
+                title="Открыть GitHub репозиторий"
+                onclick={() => openExternalLink(SAMP_ENGINE_GITHUB_URL)}
+            >
+                <span class="social-icon github-icon">
+                    <Github size={16} strokeWidth={2} />
+                </span>
+                <span class="label">GitHub</span>
+            </button>
+
+            <button
+                type="button"
+                class="nav-item social-item"
+                aria-label="Помочь"
+                title="Как помочь проекту"
+                onclick={() => openExternalLink(SAMP_ENGINE_HELP_URL)}
+            >
+                <span class="social-icon heart-icon">
+                    <Heart size={16} strokeWidth={2.2} />
+                </span>
+                <span class="label">Помочь</span>
+            </button>
+        </div>
 
         <div class="sidebar-footer">
             <span class="footer-dot"></span>
@@ -396,6 +440,49 @@
         min-height: 39px;
     }
 
+    /* Две внешние кнопки всегда образуют одну горизонтальную строку. */
+    .social-actions {
+        display: flex;
+        align-items: stretch;
+        gap: 6px;
+        min-width: 0;
+    }
+
+    .social-item {
+        display: flex;
+        flex: 1 1 0;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        min-width: 0;
+        min-height: 35px;
+        padding: 0 6px;
+        color: var(--text-dim);
+        border-color: var(--border-soft);
+        background: rgba(255, 255, 255, 0.025);
+    }
+
+    .social-item .label {
+        flex: 0 1 auto;
+        font-size: 10px;
+    }
+
+    .social-icon {
+        display: grid;
+        flex: 0 0 17px;
+        place-items: center;
+        width: 17px;
+        height: 17px;
+    }
+
+    .github-icon {
+        color: #ffffff;
+    }
+
+    .heart-icon {
+        color: #ef4444;
+    }
+
     .sidebar-footer {
         display: flex;
         align-items: center;
@@ -508,6 +595,23 @@
         justify-content: center;
 
         min-height: 42px;
+    }
+
+    /* GitHub и Помочь остаются горизонтальной парой и в компактном режиме. */
+    .sidebar.compact .social-actions {
+        flex-direction: row;
+        gap: 4px;
+    }
+
+    .sidebar.compact .social-item {
+        flex: 1 1 0;
+        justify-content: center;
+        min-height: 39px;
+        padding: 0;
+    }
+
+    .sidebar.compact .social-item .social-icon {
+        margin: 0;
     }
 
     /* Нижний статус превращается в один индикатор. */

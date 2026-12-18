@@ -8,6 +8,14 @@
     import ChevronRight from '@lucide/svelte/icons/chevron-right';
     import Clock from '@lucide/svelte/icons/clock';
     import ArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
+    import Github from '@lucide/svelte/icons/github';
+    import Heart from '@lucide/svelte/icons/heart';
+
+    import {
+        SAMP_ENGINE_GITHUB_URL,
+        SAMP_ENGINE_HELP_URL,
+        openSampEngineExternalLink
+    } from '$lib/utils/external-links';
 
     import {
         createProject,
@@ -208,6 +216,15 @@
 
         return d.toLocaleString();
     }
+
+    /** Открывает страницу проекта или инструкцию по участию в разработке. */
+    async function openProjectLink(url: typeof SAMP_ENGINE_GITHUB_URL | typeof SAMP_ENGINE_HELP_URL): Promise<void> {
+        try {
+            await openSampEngineExternalLink(url);
+        } catch (e) {
+            error = String(e);
+        }
+    }
 </script>
 
 <div class="start">
@@ -247,6 +264,28 @@
           <div class="icon-box"><Box size={18} /></div>
           <span class="text"><b>Быстрый старт</b><small>Без папки на диске</small></span>
           <ChevronRight size={16} class="chev" />
+        </button>
+      </div>
+
+      <div class="community-actions" aria-label="Ссылки на проект">
+        <button
+          type="button"
+          class="community-action"
+          onclick={() => openProjectLink(SAMP_ENGINE_GITHUB_URL)}
+          title="Открыть GitHub репозиторий"
+        >
+          <Github size={17} strokeWidth={2} class="github-icon" />
+          <span>GitHub</span>
+        </button>
+
+        <button
+          type="button"
+          class="community-action"
+          onclick={() => openProjectLink(SAMP_ENGINE_HELP_URL)}
+          title="Как помочь проекту"
+        >
+          <Heart size={17} strokeWidth={2.2} class="heart-icon" />
+          <span>Помочь</span>
         </button>
       </div>
 
@@ -482,6 +521,48 @@
   .action :global(.chev) {
       color: var(--text-muted);
       transition: transform 0.15s ease, color 0.15s ease;
+  }
+
+  /* GitHub и Помочь располагаются рядом под основными действиями. */
+  .community-actions {
+    display: flex;
+    align-items: stretch;
+    gap: 9px;
+    margin-top: 12px;
+  }
+
+  .community-action {
+    display: inline-flex;
+    flex: 1 1 0;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-width: 0;
+    min-height: 38px;
+    padding: 7px 12px;
+    border: 1px solid var(--border-soft);
+    border-radius: var(--radius);
+    color: var(--text-dim);
+    background: var(--bg-panel);
+    font-size: 11.5px;
+    font-weight: 600;
+    transition: background 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
+  }
+
+  .community-action:hover {
+    transform: translateY(-1px);
+    border-color: var(--border);
+    background: var(--bg-elevated);
+  }
+
+  .community-action :global(.github-icon) {
+    color: #ffffff;
+    flex-shrink: 0;
+  }
+
+  .community-action :global(.heart-icon) {
+    color: #ef4444;
+    flex-shrink: 0;
   }
 
   .err { margin-top: 14px; padding: 10px 14px; border-radius: var(--radius); font-size: 12px; color: #ffb4b0; background: rgba(229, 72, 77, 0.1); border: 1px solid rgba(229, 72, 77, 0.3); }
