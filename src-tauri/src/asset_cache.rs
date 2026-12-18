@@ -88,28 +88,41 @@ fn disk_cache_path(namespace: &str, key: &str) -> Option<PathBuf> {
 /// Читает запись кеша с проверкой формата и верхнего лимита размера.
 pub fn read_disk_cache(namespace: &str, key: &str, max_bytes: u64) -> Option<Vec<u8>> {
     let path = disk_cache_path(namespace, key)?;
-    let metadata = std::fs::symlink_metadata(&path).ok()?;
-    if metadata.file_type().is_symlink() || !metadata.is_file()
-        || metadata.len() < DISK_CACHE_HEADER_SIZE as u64
-        || metadata.len() > max_bytes.saturating_add(DISK_CACHE_HEADER_SIZE as u64)
-    {
-        return None;
+    let result = (|| -> Option<Vec<u8>> {
+        let metadata = std::fs::symlink_metadata(&path).ok()?;
+        if metadata.file_type().is_symlink() || !metadata.is_file()
+            || metadata.len() < DISK_CACHE_HEADER_SIZE as u64
+            || metadata.len() > max_bytes.saturating_add(DISK_CACHE_HEADER_SIZE as u64)
+        {
+            return None;
+        }
+
+        let mut file = std::fs::File::open(&path).ok()?;
+        let mut header = [0u8; DISK_CACHE_HEADER_SIZE];
+        file.read_exact(&mut header).ok()?;
+        if &header[..8] != DISK_CACHE_MAGIC {
+            return None;
+        }
+        let payload_len = u64::from_le_bytes(header[8..16].try_into().ok()?);
+        if payload_len > max_bytes || payload_len != metadata.len().saturating_sub(DISK_CACHE_HEADER_SIZE as u64) {
+            return None;
+        }
+
+        let mut payload = vec![0u8; usize::try_from(payload_len).ok()?];
+        file.read_exact(&mut payload).ok()?;
+        Some(payload)
+    })();
+
+    if result.is_none() {
+        // Повреждённую запись удаляем, чтобы следующая успешная загрузка могла её пересоздать.
+        if let Ok(metadata) = std::fs::symlink_metadata(&path) {
+            if metadata.is_file() && !metadata.file_type().is_symlink() {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
     }
 
-    let mut file = std::fs::File::open(&path).ok()?;
-    let mut header = [0u8; DISK_CACHE_HEADER_SIZE];
-    file.read_exact(&mut header).ok()?;
-    if &header[..8] != DISK_CACHE_MAGIC {
-        return None;
-    }
-    let payload_len = u64::from_le_bytes(header[8..16].try_into().ok()?);
-    if payload_len > max_bytes || payload_len != metadata.len().saturating_sub(DISK_CACHE_HEADER_SIZE as u64) {
-        return None;
-    }
-
-    let mut payload = vec![0u8; usize::try_from(payload_len).ok()?];
-    file.read_exact(&mut payload).ok()?;
-    Some(payload)
+    result
 }
 
 /// Атомарно записывает бинарный кеш. Ошибка кеширования не должна ломать загрузку ресурса.
