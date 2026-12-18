@@ -167,6 +167,8 @@ struct ActiveGizmoScale {
     pivot: Point3<f32>,
     start_y: i32,
     factor: f32,
+    min_factor: f32,
+    max_factor: f32,
     preview_objects: Vec<(String, Matrix4<f32>)>,
 }
 
@@ -1535,15 +1537,31 @@ fn run_render(
                                     &locked_object_ids,
                                 );
                                 if !preview_objects.is_empty() {
-                                    gizmo_pointer_captured = true;
-                                    gizmo_consumed_click = true;
-                                    active_gizmo_scale = Some(ActiveGizmoScale {
-                                        object_id: selected.id.clone(),
-                                        pivot,
-                                        start_y: pointer.y,
-                                        factor: 1.0,
-                                        preview_objects,
-                                    });
+                                    // Ограничиваем общий factor так, чтобы каждый объект группы
+                                    // оставался в диапазоне scale, который принимает Scene IPC.
+                                    let min_factor = preview_objects.iter().filter_map(|(id, _)| {
+                                        scenes.objects(scene_id).iter()
+                                            .find(|object| object.id == *id)
+                                            .map(|object| 0.001 / object.scale)
+                                    }).fold(0.01_f32, f32::max);
+                                    let max_factor = preview_objects.iter().filter_map(|(id, _)| {
+                                        scenes.objects(scene_id).iter()
+                                            .find(|object| object.id == *id)
+                                            .map(|object| 1000.0 / object.scale)
+                                    }).fold(100.0_f32, f32::min);
+                                    if min_factor <= max_factor {
+                                        gizmo_pointer_captured = true;
+                                        gizmo_consumed_click = true;
+                                        active_gizmo_scale = Some(ActiveGizmoScale {
+                                            object_id: selected.id.clone(),
+                                            pivot,
+                                            start_y: pointer.y,
+                                            factor: 1.0,
+                                            min_factor,
+                                            max_factor,
+                                            preview_objects,
+                                        });
+                                    }
                                 }
                             }
                         }
@@ -1554,7 +1572,7 @@ fn run_render(
                         gizmo_consumed_click = true;
                         // Экспоненциальная шкала симметрична: вверх увеличивает, вниз уменьшает.
                         let exponent = (scale.start_y - pointer.y) as f32 * 0.01;
-                        let factor = exponent.exp().clamp(0.01, 100.0);
+                        let factor = exponent.exp().clamp(scale.min_factor, scale.max_factor);
                         if factor.is_finite() {
                             scale.factor = factor;
                             apply_gizmo_scale_preview(
@@ -1625,7 +1643,7 @@ fn run_render(
                     if let Some(scale) = active_gizmo_scale.take() {
                         gizmo_consumed_click = true;
                         let exponent = (scale.start_y - pointer.y) as f32 * 0.01;
-                        let factor = exponent.exp().clamp(0.01, 100.0);
+                        let factor = exponent.exp().clamp(scale.min_factor, scale.max_factor);
                         if factor.is_finite() {
                             apply_gizmo_scale_preview(
                                 scenes.objects_mut(scene_id),
