@@ -11,6 +11,7 @@
     | 'alignment'
     | 'collapse-function'
     | 'collapse-nodes'
+    | 'collapse-macro'
     | 'expand-node';
 
   let {
@@ -84,7 +85,7 @@
     <span class="menu-icon">ƒ</span>
     <span>Collapse to Function</span>
   </button>
-  <button type="button" role="menuitem" disabled title="Macro Graph ещё не добавлен в модель проекта">
+  <button type="button" role="menuitem" onclick={() => invoke('collapse-macro')}>
     <span class="menu-icon">◇</span>
     <span>Collapse to Macro</span>
   </button>

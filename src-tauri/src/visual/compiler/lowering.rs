@@ -741,7 +741,7 @@ fn expand_collapsed_nodes_in_graph(
 
     for node in nodes {
         let kind = node.get("kind").and_then(serde_json::Value::as_str).unwrap_or_default();
-        if kind != "collapsed_nodes" {
+        if !matches!(kind, "collapsed_nodes" | "macro") {
             expanded_nodes.push(node);
             continue;
         }
@@ -749,28 +749,28 @@ fn expand_collapsed_nodes_in_graph(
         let node_id = node
             .get("id")
             .and_then(serde_json::Value::as_str)
-            .ok_or_else(|| "Collapse to Nodes: у контейнера отсутствует ID".to_string())?
+            .ok_or_else(|| "Collapse to Nodes/Macro: у контейнера отсутствует ID".to_string())?
             .to_string();
         let mut nested_graph = node
             .get("nestedGraph")
             .cloned()
-            .ok_or_else(|| format!("Collapse to Nodes {node_id}: отсутствует nestedGraph"))?;
+            .ok_or_else(|| format!("Collapse to Nodes/Macro {node_id}: отсутствует nestedGraph"))?;
 
         let nested_boundaries = expand_collapsed_nodes_in_graph(&mut nested_graph, depth + 1)?;
         let nested_nodes = nested_graph
             .get("nodes")
             .and_then(serde_json::Value::as_array)
             .cloned()
-            .ok_or_else(|| format!("Collapse to Nodes {node_id}: nestedGraph.nodes повреждён"))?;
+            .ok_or_else(|| format!("Collapse to Nodes/Macro {node_id}: nestedGraph.nodes повреждён"))?;
         let nested_connections = nested_graph
             .get("connections")
             .and_then(serde_json::Value::as_array)
             .cloned()
-            .ok_or_else(|| format!("Collapse to Nodes {node_id}: nestedGraph.connections повреждён"))?;
+            .ok_or_else(|| format!("Collapse to Nodes/Macro {node_id}: nestedGraph.connections повреждён"))?;
         let mappings = node
             .get("nestedPinMappings")
             .and_then(serde_json::Value::as_object)
-            .ok_or_else(|| format!("Collapse to Nodes {node_id}: отсутствует nestedPinMappings"))?;
+            .ok_or_else(|| format!("Collapse to Nodes/Macro {node_id}: отсутствует nestedPinMappings"))?;
 
         for (outer_pin_id, mapping) in mappings {
             let inner_node_id = mapping
@@ -1017,6 +1017,43 @@ mod tests {
         assert_eq!(connections[0]["toPin"], "inner_in");
         assert_eq!(connections[1]["fromNode"], "inner");
         assert_eq!(connections[1]["fromPin"], "inner_out");
+    }
+
+    #[test]
+    fn expands_macro_graph_container_and_restores_boundary_links() {
+        let mut graph = serde_json::json!({
+            "nodes": [
+                { "id": "source", "kind": "var_get" },
+                {
+                    "id": "macro_node",
+                    "kind": "macro",
+                    "nestedGraph": {
+                        "nodes": [{ "id": "macro_body", "kind": "print" }],
+                        "connections": []
+                    },
+                    "nestedPinMappings": {
+                        "macro_input": { "nodeId": "macro_body", "pinId": "body_input" }
+                    }
+                },
+                { "id": "sink", "kind": "print" }
+            ],
+            "connections": [
+                { "id": "macro_link", "fromNode": "source", "fromPin": "out", "toNode": "macro_node", "toPin": "macro_input" }
+            ]
+        });
+
+        expand_collapsed_nodes_in_graph(&mut graph, 0)
+            .expect("Macro Graph должен раскрываться перед Typed IR");
+
+        let nodes = graph["nodes"].as_array().expect("nodes array");
+        assert_eq!(nodes.len(), 3);
+        assert!(nodes.iter().any(|node| node["id"] == "macro_body"));
+        assert!(!nodes.iter().any(|node| node["id"] == "macro_node"));
+
+        let connections = graph["connections"].as_array().expect("connections array");
+        assert_eq!(connections.len(), 1);
+        assert_eq!(connections[0]["toNode"], "macro_body");
+        assert_eq!(connections[0]["toPin"], "body_input");
     }
 
     #[test]

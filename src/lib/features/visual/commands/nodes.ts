@@ -1138,7 +1138,7 @@ export function deleteSelected() {
 // ============================================================================
 
 /** Сворачивает выбранные ноды во вложенный граф, сохраняя каждый внешний провод. */
-export function collapseSelectedNodesToNodes(): { ok: boolean; message: string } {
+function collapseSelectedNodesIntoContainer(kind: 'collapsed_nodes' | 'macro', title: string): { ok: boolean; message: string } {
   const view = get(currentView);
   const selected = get(selectedNodeIds);
   const current = get(project);
@@ -1216,8 +1216,8 @@ export function collapseSelectedNodesToNodes(): { ok: boolean; message: string }
   const minY = Math.min(...selectedNodes.map((node) => node.y));
   const collapsed: GraphNode = {
     id: uid('node'),
-    kind: 'collapsed_nodes',
-    title: 'Collapsed Nodes',
+    kind,
+    title,
     subtitle: selectedNodes.length + ' Nodes',
     x: minX,
     y: minY,
@@ -1271,10 +1271,20 @@ export function collapseSelectedNodesToNodes(): { ok: boolean; message: string }
     endVisualHistoryTransaction();
   }
 
-  return { ok: true, message: 'Свёрнуто нод: ' + selectedNodes.length + '. Внешние Data/Exec связи сохранены.' };
+  return { ok: true, message: (kind === 'macro' ? 'Создан Macro Graph: ' : 'Свёрнуто нод: ') + selectedNodes.length + '. Внешние Data/Exec связи сохранены.' };
 }
 
-/** Разворачивает один Collapse to Nodes и восстанавливает исходные связи. */
+/** Создаёт из выделения самостоятельный Macro Graph-контейнер. */
+export function collapseSelectedNodesToNodes(): { ok: boolean; message: string } {
+  return collapseSelectedNodesIntoContainer('collapsed_nodes', 'Collapsed Nodes');
+}
+
+/** Создаёт Macro Graph с теми же контрактами входов/выходов и внешних связей. */
+export function collapseSelectedNodesToMacro(): { ok: boolean; message: string } {
+  return collapseSelectedNodesIntoContainer('macro', 'Macro');
+}
+
+/** Разворачивает один Collapse to Nodes или Macro Graph и восстанавливает связи. */
 export function expandSelectedCollapsedNode(): { ok: boolean; message: string } {
   const view = get(currentView);
   const selected = get(selectedNodeIds);
@@ -1283,7 +1293,7 @@ export function expandSelectedCollapsedNode(): { ok: boolean; message: string } 
   const current = get(project);
   const graph = getActiveGraph(current, view);
   const collapsed = graph.nodes.find((node) => selected.has(node.id));
-  if (!collapsed || collapsed.kind !== 'collapsed_nodes' || !collapsed.nestedGraph) {
+  if (!collapsed || !['collapsed_nodes', 'macro'].includes(collapsed.kind) || !collapsed.nestedGraph) {
     return { ok: false, message: 'Выбранный узел не содержит вложенного графа.' };
   }
 

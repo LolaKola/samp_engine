@@ -363,7 +363,7 @@
   }}
   ondblclick={(e) => {
     if (
-      node.kind === 'collapsed_nodes' &&
+      (node.kind === 'collapsed_nodes' || node.kind === 'macro') &&
       node.nestedGraph &&
       onOpenNested
     ) {
@@ -475,7 +475,7 @@
 
           {#if node.kind === 'call'}
             <span class="open-function-hint" title="Открыть функцию двойным кликом">↗</span>
-          {:else if node.kind === 'collapsed_nodes'}
+          {:else if node.kind === 'collapsed_nodes' || node.kind === 'macro'}
             <span class="open-function-hint" title="Открыть вложенный граф двойным кликом">▣</span>
           {/if}
         </div>

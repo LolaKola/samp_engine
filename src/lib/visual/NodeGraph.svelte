@@ -47,6 +47,7 @@
     addFunctionCall,
     collapseSelectedNodesToFunction,
     collapseSelectedNodesToNodes,
+    collapseSelectedNodesToMacro,
     expandSelectedCollapsedNode,
     focusFunction,
     beginVisualHistoryTransaction,
@@ -298,7 +299,7 @@
     for (let index = 0; index < $nestedGraphPath.length; index++) {
       const container = nodes.find((node) => node.id === $nestedGraphPath[index]);
       if (!container?.nestedGraph) break;
-      items.push({ label: container.title || 'Collapsed Nodes', depth: index + 1 });
+      items.push({ label: container.title || (container.kind === 'macro' ? 'Macro' : 'Collapsed Nodes'), depth: index + 1 });
       nodes = container.nestedGraph.nodes;
     }
     return items;
@@ -995,6 +996,10 @@
 
     if (action === 'collapse-nodes') {
       const result = collapseSelectedNodesToNodes();
+      assistantStatus = result.message;
+      if (result.ok) scheduleWireGeometryRefresh();
+    } else if (action === 'collapse-macro') {
+      const result = collapseSelectedNodesToMacro();
       assistantStatus = result.message;
       if (result.ok) scheduleWireGeometryRefresh();
     } else if (action === 'expand-node') {
@@ -2055,7 +2060,7 @@
     x={nodeContextMenu.x}
     y={nodeContextMenu.y}
     nodeCount={nodeContextMenu.nodeIds.length}
-    canExpand={nodeContextMenu.nodeIds.length === 1 && graph.nodes.some((node) => node.id === nodeContextMenu?.nodeIds[0] && node.kind === 'collapsed_nodes')}
+    canExpand={nodeContextMenu.nodeIds.length === 1 && graph.nodes.some((node) => node.id === nodeContextMenu?.nodeIds[0] && (node.kind === 'collapsed_nodes' || node.kind === 'macro'))}
     breakpointCount={nodeContextMenu.nodeIds.filter((nodeId) => hasVisualBreakpoint($currentView, nodeId)).length}
     onClose={() => (nodeContextMenu = null)}
     onAction={runNodeContextAction}

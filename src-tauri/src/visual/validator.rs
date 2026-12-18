@@ -552,7 +552,7 @@ fn validate_visual_graph_graph(
             if pin_type == "wildcard"
                 && !((node_kind == "format_string" && direction == "input")
                     || node_kind.starts_with("array_")
-                    || node_kind == "collapsed_nodes")
+                    || matches!(node_kind, "collapsed_nodes" | "macro"))
             {
                 return Err(format!(
                     "Wildcard разрешён только на входных аргументах Format String и Array Operations: {pin_context}"
@@ -571,7 +571,7 @@ fn validate_visual_graph_graph(
                 let valid_array_pin =
                     (node_kind.starts_with("array_") && direction == "input" && name.eq_ignore_ascii_case("array"))
                     || (matches!(node_kind, "var_get" | "var_set") && pin_type != "exec")
-                    || node_kind == "collapsed_nodes";
+                    || matches!(node_kind, "collapsed_nodes" | "macro");
                 if !valid_array_pin {
                     return Err(format!("containerKind=array недопустим для этого пина: {pin_context}"));
                 }
@@ -582,7 +582,7 @@ fn validate_visual_graph_graph(
                 let valid_structure_pin =
                     (matches!(node_kind, "var_get" | "var_set") && pin_type != "exec")
                     || (node_kind.starts_with("struct_") && pin_type != "exec" && !name.is_empty())
-                    || node_kind == "collapsed_nodes";
+                    || matches!(node_kind, "collapsed_nodes" | "macro");
                 if !valid_structure_pin {
                     return Err(format!("containerKind=structure недопустим для этого пина: {pin_context}"));
                 }
