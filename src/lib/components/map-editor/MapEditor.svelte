@@ -482,8 +482,7 @@
       </div>
 
       <!-- Разделитель управляет высотой браузера ассетов и иерархии. -->
-      <button
-        type="button"
+      <div
         class="sidebar-panel-splitter"
         class:active={resizingSidebarPanels}
         role="separator"
@@ -499,7 +498,7 @@
         onpointercancel={stopSidebarPanelsResize}
         onlostpointercapture={stopSidebarPanelsResize}
         onkeydown={handleSidebarPanelsSplitterKeydown}
-      ></button>
+      ></div>
 
       <div class="hierarchy-panel">
         <SceneHierarchy
@@ -546,8 +545,7 @@
     {/if}
   </aside>
 
-  <button
-    type="button"
+  <div
     class="panel-splitter"
     class:active={resizingSidebar}
     role="separator"
@@ -563,7 +561,7 @@
     onpointercancel={stopSidebarResize}
     onlostpointercapture={stopSidebarResize}
     onkeydown={handleSidebarSplitterKeydown}
-  ></button>
+  ></div>
 
   <!-- Правая колонка: тулбар + вьюпорт + статус-бар -->
   <div class="viewport-col">
