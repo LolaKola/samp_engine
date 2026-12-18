@@ -3,9 +3,7 @@ import { get } from 'svelte/store';
 import {
   sceneObjects,
   selectedSceneObjectIds,
-  selectedSceneObjectId,
   selectSceneObject,
-  setSceneObjectSelection,
   toggleSceneObjectSelection,
   translateSceneObjectsWorld,
   rotateSceneObjectsWorld,
@@ -66,7 +64,7 @@ export async function bindMapEditorNativeEvents(): Promise<UnlistenFn> {
       if (!delta.every(Number.isFinite)) return;
 
       const ids = get(selectedSceneObjectIds);
-      const activeId = get(selectedSceneObjectId) ?? objectId;
+      const activeId = objectId;
       if (!ids.includes(objectId) && objectId !== activeId) return;
 
       const active = get(sceneObjects).find((object) => object.id === activeId);
@@ -87,7 +85,7 @@ export async function bindMapEditorNativeEvents(): Promise<UnlistenFn> {
       if (!axis.every(Number.isFinite) || !Number.isFinite(angleRadians)) return;
 
       const ids = get(selectedSceneObjectIds);
-      const activeId = get(selectedSceneObjectId) ?? objectId;
+      const activeId = objectId;
       if (!ids.includes(objectId) && objectId !== activeId) return;
 
       const targets = ids.length > 0 ? ids : [objectId];
@@ -101,7 +99,7 @@ export async function bindMapEditorNativeEvents(): Promise<UnlistenFn> {
       if (!Number.isFinite(factor) || factor <= 0) return;
 
       const ids = get(selectedSceneObjectIds);
-      const activeId = get(selectedSceneObjectId) ?? objectId;
+      const activeId = objectId;
       if (!ids.includes(objectId) && objectId !== activeId) return;
 
       const targets = ids.length > 0 ? ids : [objectId];
