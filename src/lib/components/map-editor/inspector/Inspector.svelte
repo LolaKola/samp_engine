@@ -8,12 +8,14 @@
     selectedObject,
     onUpdateAxis,
     onUpdateScale,
-    onResetTransform
+    onResetTransform,
+    onResetAllTransforms
   }: {
     selectedObject: SceneObject | null;
     onUpdateAxis: (field: TransformField, axis: Axis, value: number) => void;
     onUpdateScale: (value: number) => void;
     onResetTransform: (field: TransformField | 'scale') => void;
+    onResetAllTransforms: () => void;
   } = $props();
 </script>
 
@@ -36,6 +38,32 @@
         <small>Модель #{selectedObject.modelId}</small>
       </div>
     </div>
+
+    <div class="object-actions">
+      <button
+        type="button"
+        class="reset-all-button"
+        disabled={selectedObject.locked}
+        onclick={onResetAllTransforms}
+      >
+        Сбросить всю трансформацию
+      </button>
+    </div>
+
+    <div class="metadata-group" aria-label="Метаданные объекта">
+      <div class="metadata-row">
+        <span>ID объекта</span>
+        <code title={selectedObject.id}>{selectedObject.id}</code>
+      </div>
+      <div class="metadata-row">
+        <span>Каталог GTA</span>
+        <code title={selectedObject.gtaRoot}>{selectedObject.gtaRoot}</code>
+      </div>
+    </div>
+
+    {#if selectedObject.locked}
+      <p class="locked-notice" role="status">Объект заблокирован. Трансформацию нельзя изменять.</p>
+    {/if}
 
     <div class="property-group">
       <div class="group-heading">
@@ -149,6 +177,73 @@
   .object-meta { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
   .object-meta strong { overflow: hidden; color: var(--text); font-size: 10.5px; text-overflow: ellipsis; white-space: nowrap; }
   .object-meta small { color: var(--text-muted); font-size: 9px; }
+
+  .object-actions {
+    display: flex;
+    justify-content: flex-end;
+    padding: 0 10px 8px;
+  }
+  .reset-all-button {
+    padding: 4px 7px;
+    border: 1px solid var(--border-soft);
+    border-radius: 5px;
+    background: var(--bg-elevated);
+    color: var(--text-dim);
+    font: inherit;
+    font-size: 9px;
+    cursor: pointer;
+  }
+  .reset-all-button:hover:not(:disabled) {
+    border-color: var(--accent);
+    color: var(--text);
+  }
+  .reset-all-button:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
+  }
+  .reset-all-button:focus-visible {
+    outline: 1px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .metadata-group {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 7px 10px 9px;
+    border-top: 1px solid var(--border-soft);
+    border-bottom: 1px solid var(--border-soft);
+    background: color-mix(in srgb, var(--bg-elevated) 45%, transparent);
+  }
+  .metadata-row {
+    display: grid;
+    grid-template-columns: 72px minmax(0, 1fr);
+    align-items: start;
+    gap: 7px;
+    min-width: 0;
+    font-size: 9px;
+  }
+  .metadata-row > span {
+    color: var(--text-muted);
+  }
+  .metadata-row code {
+    overflow: hidden;
+    color: var(--text-dim);
+    font-family: var(--font-mono, monospace);
+    font-size: 9px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    user-select: text;
+  }
+  .locked-notice {
+    margin: 8px 10px 0;
+    padding: 6px 7px;
+    border: 1px solid var(--border-soft);
+    border-radius: 5px;
+    color: var(--text-muted);
+    font-size: 9px;
+    line-height: 1.4;
+  }
 
   .property-group { padding: 8px 10px 9px; border-top: 1px solid var(--border-soft); }
   .group-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 7px; color: var(--text-dim); font-size: 10px; font-weight: 650; }
