@@ -110,7 +110,7 @@
 
   <footer class="browser-footer">
     <span>{filteredAssets.length} из {sourceAssets.length} элементов</span>
-    <span>Перетащите на сцену или дважды нажмите</span>
+    <span>Нажмите или перетащите на сцену</span>
   </footer>
 </section>
 
