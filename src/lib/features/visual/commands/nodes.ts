@@ -1131,3 +1131,246 @@ export function deleteSelected() {
  * они являются структурными точками входа графов, и их
  * дублирование может создать повторные определения Pawn callbacks.
  */
+
+
+// ============================================================================
+// COLLAPSE TO NODES / EXPAND NODE
+// ============================================================================
+
+/** Сворачивает выбранные ноды во вложенный граф, сохраняя каждый внешний провод. */
+export function collapseSelectedNodesToNodes(): { ok: boolean; message: string } {
+  const view = get(currentView);
+  const selected = get(selectedNodeIds);
+  const current = get(project);
+  if (selected.size === 0) return { ok: false, message: 'Сначала выделите ноды.' };
+
+  const graph = getActiveGraph(current, view);
+  const selectedNodes = graph.nodes.filter((node) => selected.has(node.id));
+  if (selectedNodes.length !== selected.size) return { ok: false, message: 'Выделение содержит отсутствующие ноды.' };
+  if (selectedNodes.some((node) =>
+    node.kind === 'entry' || node.kind === 'return' || node.kind.startsWith('event_')
+  )) {
+    return { ok: false, message: 'Entry, Return и Event Nodes нельзя сворачивать.' };
+  }
+  if (selectedNodes.some((node) => node.kind === 'collapsed_nodes')) {
+    return { ok: false, message: 'Сначала разверните уже свёрнутый узел.' };
+  }
+
+  const selectedIds = new Set(selectedNodes.map((node) => node.id));
+  const nodeIndex = new Map(graph.nodes.map((node) => [node.id, node]));
+  const resolvePin = (nodeId: string, pinId: string) =>
+    nodeIndex.get(nodeId)?.pins.find((pin) => pin.id === pinId);
+
+  const incoming = graph.connections.filter((edge) =>
+    !selectedIds.has(edge.fromNode) && selectedIds.has(edge.toNode)
+  );
+  const outgoing = graph.connections.filter((edge) =>
+    selectedIds.has(edge.fromNode) && !selectedIds.has(edge.toNode)
+  );
+  const internal = graph.connections.filter((edge) =>
+    selectedIds.has(edge.fromNode) && selectedIds.has(edge.toNode)
+  );
+
+  const pins: Pin[] = [];
+  const nestedPinMappings: Record<string, { nodeId: string; pinId: string }> = {};
+  const incomingPinByTarget = new Map<string, Pin>();
+  const outgoingPinBySource = new Map<string, Pin>();
+
+  for (const edge of incoming) {
+    const source = resolvePin(edge.fromNode, edge.fromPin);
+    const target = resolvePin(edge.toNode, edge.toPin);
+    if (!source || !target || source.type !== target.type ||
+      (source.containerKind ?? undefined) !== (target.containerKind ?? undefined) ||
+      source.structureId !== target.structureId) {
+      return { ok: false, message: 'Обнаружено некорректное внешнее входное соединение.' };
+    }
+    const key = edge.toNode + ':' + edge.toPin;
+    let outer = incomingPinByTarget.get(key);
+    if (!outer) {
+      outer = { ...target, id: uid('pin'), direction: 'input', name: target.name };
+      pins.push(outer);
+      incomingPinByTarget.set(key, outer);
+      nestedPinMappings[outer.id] = { nodeId: edge.toNode, pinId: edge.toPin };
+    }
+  }
+
+  for (const edge of outgoing) {
+    const source = resolvePin(edge.fromNode, edge.fromPin);
+    const target = resolvePin(edge.toNode, edge.toPin);
+    if (!source || !target || source.type !== target.type ||
+      (source.containerKind ?? undefined) !== (target.containerKind ?? undefined) ||
+      source.structureId !== target.structureId) {
+      return { ok: false, message: 'Обнаружено некорректное внешнее выходное соединение.' };
+    }
+    const key = edge.fromNode + ':' + edge.fromPin;
+    let outer = outgoingPinBySource.get(key);
+    if (!outer) {
+      outer = { ...source, id: uid('pin'), direction: 'output', name: source.name };
+      pins.push(outer);
+      outgoingPinBySource.set(key, outer);
+      nestedPinMappings[outer.id] = { nodeId: edge.fromNode, pinId: edge.fromPin };
+    }
+  }
+
+  const minX = Math.min(...selectedNodes.map((node) => node.x));
+  const minY = Math.min(...selectedNodes.map((node) => node.y));
+  const collapsed: GraphNode = {
+    id: uid('node'),
+    kind: 'collapsed_nodes',
+    title: 'Collapsed Nodes',
+    subtitle: selectedNodes.length + ' Nodes',
+    x: minX,
+    y: minY,
+    pins,
+    pinValues: {},
+    nestedGraph: {
+      nodes: selectedNodes.map((node) => ({
+        ...node,
+        pins: node.pins.map((pin) => ({ ...pin })),
+        pinValues: { ...(node.pinValues ?? {}) }
+      })),
+      connections: internal.map((edge) => ({ ...edge }))
+    },
+    nestedPinMappings
+  };
+
+  const nextConnections: Connection[] = graph.connections.filter((edge) =>
+    !selectedIds.has(edge.fromNode) && !selectedIds.has(edge.toNode)
+  );
+  for (const edge of incoming) {
+    const outer = incomingPinByTarget.get(edge.toNode + ':' + edge.toPin);
+    if (!outer) return { ok: false, message: 'Не удалось создать входной интерфейс вложенного графа.' };
+    nextConnections.push({
+      id: uid('conn'),
+      fromNode: edge.fromNode,
+      fromPin: edge.fromPin,
+      toNode: collapsed.id,
+      toPin: outer.id
+    });
+  }
+  for (const edge of outgoing) {
+    const outer = outgoingPinBySource.get(edge.fromNode + ':' + edge.fromPin);
+    if (!outer) return { ok: false, message: 'Не удалось создать выходной интерфейс вложенного графа.' };
+    nextConnections.push({
+      id: uid('conn'),
+      fromNode: collapsed.id,
+      fromPin: outer.id,
+      toNode: edge.toNode,
+      toPin: edge.toPin
+    });
+  }
+
+  beginVisualHistoryTransaction();
+  try {
+    project.update((p) => {
+      if (view === 'event') {
+        return {
+          ...p,
+          eventGraph: {
+            ...p.eventGraph,
+            nodes: [...p.eventGraph.nodes.filter((node) => !selectedIds.has(node.id)), collapsed],
+            connections: nextConnections
+          }
+        };
+      }
+      return {
+        ...p,
+        functions: p.functions.map((fn) => fn.id === view
+          ? {
+              ...fn,
+              nodes: [...fn.nodes.filter((node) => !selectedIds.has(node.id)), collapsed],
+              connections: nextConnections
+            }
+          : fn)
+      };
+    });
+    selectedNodeIds.set(new Set([collapsed.id]));
+  } finally {
+    endVisualHistoryTransaction();
+  }
+
+  return { ok: true, message: 'Свёрнуто нод: ' + selectedNodes.length + '. Внешние Data/Exec связи сохранены.' };
+}
+
+/** Разворачивает один Collapse to Nodes и восстанавливает исходные связи. */
+export function expandSelectedCollapsedNode(): { ok: boolean; message: string } {
+  const view = get(currentView);
+  const selected = get(selectedNodeIds);
+  if (selected.size !== 1) return { ok: false, message: 'Для Expand Node выберите ровно один свёрнутый узел.' };
+
+  const current = get(project);
+  const graph = getActiveGraph(current, view);
+  const collapsed = graph.nodes.find((node) => selected.has(node.id));
+  if (!collapsed || collapsed.kind !== 'collapsed_nodes' || !collapsed.nestedGraph) {
+    return { ok: false, message: 'Выбранный узел не содержит вложенного графа.' };
+  }
+
+  const mapping = collapsed.nestedPinMappings ?? {};
+  const outerConnections = graph.connections.filter((edge) =>
+    edge.fromNode === collapsed.id || edge.toNode === collapsed.id
+  );
+  const restoredConnections: Connection[] = [];
+  for (const edge of outerConnections) {
+    if (edge.fromNode === collapsed.id) {
+      const endpoint = mapping[edge.fromPin];
+      if (!endpoint) return { ok: false, message: 'Не найден внутренний Output для внешнего соединения.' };
+      restoredConnections.push({
+        ...edge,
+        fromNode: endpoint.nodeId,
+        fromPin: endpoint.pinId
+      });
+    } else {
+      const endpoint = mapping[edge.toPin];
+      if (!endpoint) return { ok: false, message: 'Не найден внутренний Input для внешнего соединения.' };
+      restoredConnections.push({
+        ...edge,
+        toNode: endpoint.nodeId,
+        toPin: endpoint.pinId
+      });
+    }
+  }
+
+  const restoredNodes = collapsed.nestedGraph.nodes.map((node) => ({
+    ...node,
+    pins: node.pins.map((pin) => ({ ...pin })),
+    pinValues: { ...(node.pinValues ?? {}) }
+  }));
+  const restoredIds = new Set(restoredNodes.map((node) => node.id));
+  const remainingNodes = graph.nodes.filter((node) => node.id !== collapsed.id);
+  if (remainingNodes.some((node) => restoredIds.has(node.id))) {
+    return { ok: false, message: 'Невозможно развернуть граф: обнаружен конфликт ID нод.' };
+  }
+
+  const nextConnections = [
+    ...graph.connections.filter((edge) => edge.fromNode !== collapsed.id && edge.toNode !== collapsed.id),
+    ...collapsed.nestedGraph.connections.map((edge) => ({ ...edge })),
+    ...restoredConnections
+  ];
+
+  beginVisualHistoryTransaction();
+  try {
+    project.update((p) => {
+      if (view === 'event') {
+        return {
+          ...p,
+          eventGraph: {
+            ...p.eventGraph,
+            nodes: [...remainingNodes, ...restoredNodes],
+            connections: nextConnections
+          }
+        };
+      }
+      return {
+        ...p,
+        functions: p.functions.map((fn) => fn.id === view
+          ? { ...fn, nodes: [...remainingNodes, ...restoredNodes], connections: nextConnections }
+          : fn)
+      };
+    });
+    selectedNodeIds.set(new Set(restoredNodes.map((node) => node.id)));
+  } finally {
+    endVisualHistoryTransaction();
+  }
+
+  return { ok: true, message: 'Восстановлено нод: ' + restoredNodes.length + '.' };
+}

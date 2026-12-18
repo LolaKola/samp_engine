@@ -713,6 +713,133 @@ fn lower_graph(
     Ok(lowered_graph)
 }
 
+
+/// Разворачивает Collapse to Nodes в обычные операции перед Typed IR.
+/// Вложенные графы не попадают в Pawn ABI: они становятся прозрачными группами узлов.
+fn expand_collapsed_nodes_in_graph(
+    graph: &mut serde_json::Value,
+    depth: usize,
+) -> Result<HashMap<(String, String), (String, String)>, String> {
+    if depth > 64 {
+        return Err("Collapse to Nodes: превышена максимальная глубина вложенности".into());
+    }
+
+    let nodes = graph
+        .get("nodes")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .ok_or_else(|| "Collapse to Nodes: отсутствует массив nodes".to_string())?;
+    let connections = graph
+        .get("connections")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .ok_or_else(|| "Collapse to Nodes: отсутствует массив connections".to_string())?;
+
+    let mut expanded_nodes = Vec::<serde_json::Value>::new();
+    let mut expanded_connections = Vec::<serde_json::Value>::new();
+    let mut boundary_map = HashMap::<(String, String), (String, String)>::new();
+
+    for node in nodes {
+        let kind = node.get("kind").and_then(serde_json::Value::as_str).unwrap_or_default();
+        if kind != "collapsed_nodes" {
+            expanded_nodes.push(node);
+            continue;
+        }
+
+        let node_id = node
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| "Collapse to Nodes: у контейнера отсутствует ID".to_string())?
+            .to_string();
+        let mut nested_graph = node
+            .get("nestedGraph")
+            .cloned()
+            .ok_or_else(|| format!("Collapse to Nodes {node_id}: отсутствует nestedGraph"))?;
+
+        let nested_boundaries = expand_collapsed_nodes_in_graph(&mut nested_graph, depth + 1)?;
+        let nested_nodes = nested_graph
+            .get("nodes")
+            .and_then(serde_json::Value::as_array)
+            .cloned()
+            .ok_or_else(|| format!("Collapse to Nodes {node_id}: nestedGraph.nodes повреждён"))?;
+        let nested_connections = nested_graph
+            .get("connections")
+            .and_then(serde_json::Value::as_array)
+            .cloned()
+            .ok_or_else(|| format!("Collapse to Nodes {node_id}: nestedGraph.connections повреждён"))?;
+        let mappings = node
+            .get("nestedPinMappings")
+            .and_then(serde_json::Value::as_object)
+            .ok_or_else(|| format!("Collapse to Nodes {node_id}: отсутствует nestedPinMappings"))?;
+
+        for (outer_pin_id, mapping) in mappings {
+            let inner_node_id = mapping
+                .get("nodeId")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| format!("Collapse to Nodes {node_id}: некорректный nodeId mapping"))?;
+            let inner_pin_id = mapping
+                .get("pinId")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| format!("Collapse to Nodes {node_id}: некорректный pinId mapping"))?;
+            let resolved = nested_boundaries
+                .get(&(inner_node_id.to_string(), inner_pin_id.to_string()))
+                .cloned()
+                .unwrap_or_else(|| (inner_node_id.to_string(), inner_pin_id.to_string()));
+            boundary_map.insert((node_id.clone(), outer_pin_id.clone()), resolved);
+        }
+
+        expanded_nodes.extend(nested_nodes);
+        expanded_connections.extend(nested_connections);
+    }
+
+    for mut connection in connections {
+        for endpoint in ["from", "to"] {
+            let node_key = format!("{endpoint}Node");
+            let pin_key = format!("{endpoint}Pin");
+            let node_id = connection
+                .get(&node_key)
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| format!("Collapse to Nodes: connection без {node_key}"))?
+                .to_string();
+            let pin_id = connection
+                .get(&pin_key)
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| format!("Collapse to Nodes: connection без {pin_key}"))?
+                .to_string();
+
+            if let Some((resolved_node, resolved_pin)) =
+                boundary_map.get(&(node_id.clone(), pin_id.clone()))
+            {
+                let object = connection
+                    .as_object_mut()
+                    .ok_or_else(|| "Collapse to Nodes: connection должен быть объектом".to_string())?;
+                object.insert(node_key, serde_json::Value::String(resolved_node.clone()));
+                object.insert(pin_key, serde_json::Value::String(resolved_pin.clone()));
+            } else if expanded_nodes.iter().any(|node| {
+                node.get("id").and_then(serde_json::Value::as_str) == Some(node_id.as_str())
+            }) {
+                // Обычная конечная точка остаётся без изменений.
+            } else {
+                return Err(format!(
+                    "Collapse to Nodes: не удалось разрешить endpoint {node_id}:{pin_id}"
+                ));
+            }
+        }
+        expanded_connections.push(connection);
+    }
+
+    *graph
+        .get_mut("nodes")
+        .ok_or_else(|| "Collapse to Nodes: nodes отсутствует".to_string())? =
+        serde_json::Value::Array(expanded_nodes);
+    *graph
+        .get_mut("connections")
+        .ok_or_else(|| "Collapse to Nodes: connections отсутствует".to_string())? =
+        serde_json::Value::Array(expanded_connections);
+
+    Ok(boundary_map)
+}
+
 /// Выполняет полную проверку VisualProject и преобразует его
 /// в типизированный Graph IR.
 ///
@@ -722,7 +849,17 @@ fn lower_graph(
 pub fn lower_visual_project_json(content: &str) -> Result<LoweredVisualProject, String> {
     // JSON ограниченно разбирается и полностью проверяется один раз.
     // Десериализуем типизированную модель из того же Value, не повторяя parse строки.
-    let document = parse_and_validate_visual_graph(content)?;
+    let mut document = parse_and_validate_visual_graph(content)?;
+
+    // Перед Lowering раскрываем вложенные группы, сохраняя исходные Node/Pin ID.
+    if let Some(event_graph) = document.get_mut("eventGraph") {
+        expand_collapsed_nodes_in_graph(event_graph, 0)?;
+    }
+    if let Some(functions) = document.get_mut("functions").and_then(serde_json::Value::as_array_mut) {
+        for function in functions {
+            expand_collapsed_nodes_in_graph(function, 0)?;
+        }
+    }
 
     let project: VisualProject = serde_json::from_value(document)
         .map_err(|error| format!("IR Lowering: ошибка модели VisualProject: {error}"))?;

@@ -57,6 +57,11 @@ export interface GraphNode {
 
   /** Значения пинов и стабильные Struct Field ID (__structFieldId:<pinId>). */
   pinValues?: Record<string, string>;
+
+  /** Вложенный граф узла Collapse to Nodes. */
+  nestedGraph?: { nodes: GraphNode[]; connections: Connection[] };
+  /** Внешний Pin ID -> исходный внутренний Node/Pin. */
+  nestedPinMappings?: Record<string, { nodeId: string; pinId: string }>;
 }
 
 export interface Connection {

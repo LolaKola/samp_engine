@@ -42,6 +42,8 @@
     disconnectPin,
     addFunctionCall,
     collapseSelectedNodesToFunction,
+    collapseSelectedNodesToNodes,
+    expandSelectedCollapsedNode,
     focusFunction,
     beginVisualHistoryTransaction,
     endVisualHistoryTransaction,
@@ -969,7 +971,15 @@
     const menu = nodeContextMenu;
     if (!menu) return;
 
-    if (action === 'collapse-function') {
+    if (action === 'collapse-nodes') {
+      const result = collapseSelectedNodesToNodes();
+      assistantStatus = result.message;
+      if (result.ok) scheduleWireGeometryRefresh();
+    } else if (action === 'expand-node') {
+      const result = expandSelectedCollapsedNode();
+      assistantStatus = result.message;
+      if (result.ok) scheduleWireGeometryRefresh();
+    } else if (action === 'collapse-function') {
       const result = collapseSelectedNodesToFunction();
       assistantStatus = result.message;
       if (result.ok) scheduleWireGeometryRefresh();
@@ -1985,6 +1995,7 @@
     x={nodeContextMenu.x}
     y={nodeContextMenu.y}
     nodeCount={nodeContextMenu.nodeIds.length}
+    canExpand={nodeContextMenu.nodeIds.length === 1 && graph.nodes.some((node) => node.id === nodeContextMenu?.nodeIds[0] && node.kind === 'collapsed_nodes')}
     breakpointCount={nodeContextMenu.nodeIds.filter((nodeId) => hasVisualBreakpoint($currentView, nodeId)).length}
     onClose={() => (nodeContextMenu = null)}
     onAction={runNodeContextAction}

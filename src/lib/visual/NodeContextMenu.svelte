@@ -9,13 +9,16 @@
     | 'toggle-breakpoint'
     | 'add-breakpoint'
     | 'alignment'
-    | 'collapse-function';
+    | 'collapse-function'
+    | 'collapse-nodes'
+    | 'expand-node';
 
   let {
     x,
     y,
     nodeCount,
     breakpointCount,
+    canExpand,
     onClose,
     onAction
   }: {
@@ -23,6 +26,7 @@
     y: number;
     nodeCount: number;
     breakpointCount: number;
+    canExpand: boolean;
     onClose: () => void;
     onAction: (action: NodeContextAction) => void;
   } = $props();
@@ -68,9 +72,13 @@
   </div>
 
   <div class="menu-section">Collapse</div>
-  <button type="button" role="menuitem" disabled title="Сначала реализуем безопасное преобразование границ графа">
+  <button type="button" role="menuitem" onclick={() => invoke('collapse-nodes')}>
     <span class="menu-icon">▣</span>
     <span>Collapse to Nodes</span>
+  </button>
+  <button type="button" role="menuitem" disabled={!canExpand} onclick={() => invoke('expand-node')}>
+    <span class="menu-icon">↗</span>
+    <span>Expand Node</span>
   </button>
   <button type="button" role="menuitem" onclick={() => invoke('collapse-function')}>
     <span class="menu-icon">ƒ</span>
