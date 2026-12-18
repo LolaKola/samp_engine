@@ -1581,7 +1581,7 @@ fn run_render(
             }
 
             // --- Проход 3: Transform Gizmo ---
-            // Move рисует стрелки, Rotate — три кольца из коротких сегментов кубической геометрии.
+            // Геометрия gizmo рисуется поверх мешей; размер зависит от дистанции камеры.
             if scene_id == SceneId::Editor {
                 if let Some(selected) = scenes
                     .objects(scene_id)
@@ -1591,130 +1591,58 @@ fn run_render(
                     let world = selected.world_matrix();
                     let center = Vector3::new(world.w.x, world.w.y, world.w.z);
                     let gizmo_length = (eye - center).magnitude().max(0.5) * 0.14;
+                    let axis_sets = [all_sets[0]];
+                    gpu.device.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, mesh_pipeline.layout, 0, &axis_sets, &[]);
+                    let gizmo_mesh = cube.as_ref().ok_or_else(|| anyhow::anyhow!("Transform Gizmo mesh is unavailable"))?;
+                    gpu.device.cmd_bind_vertex_buffers(cmd, 0, &[gizmo_mesh.vbo.buffer], &[0u64]);
+                    gpu.device.cmd_bind_index_buffer(cmd, gizmo_mesh.ebo.buffer, 0, vk::IndexType::UINT32);
 
                     if *gizmo_mode == GizmoMode::Move {
-            if scene_id == SceneId::Editor && *gizmo_mode == GizmoMode::Move {
-                if let Some(selected) = scenes
-                    .objects(scene_id)
-                    .iter()
-                    .find(|object| object.visible && selected_object_ids.contains(&object.id))
-                {
-                    let world = selected.world_matrix();
-                    let center = Vector3::new(world.w.x, world.w.y, world.w.z);
-                    let gizmo_length = (eye - center).magnitude().max(0.5) * 0.14;
-                    let gizmo_radius = gizmo_length * 0.025;
-                    let axis_specs = [
-                        (gizmo::GizmoAxis::X, Matrix4::from_angle_y(cgmath::Rad(std::f32::consts::FRAC_PI_2))),
-                        (gizmo::GizmoAxis::Y, Matrix4::from_angle_x(cgmath::Rad(-std::f32::consts::FRAC_PI_2))),
-                        (gizmo::GizmoAxis::Z, Matrix4::identity()),
-                    ];
-
-                    let axis_sets = [all_sets[0]];
-                    gpu.device.cmd_bind_descriptor_sets(
-                        cmd,
-                        vk::PipelineBindPoint::GRAPHICS,
-                        mesh_pipeline.layout,
-                        0,
-                        &axis_sets,
-                        &[],
-                    );
-                    gpu.device.cmd_bind_vertex_buffers(
-                        cmd,
-                        0,
-                        &[cube.as_ref().ok_or_else(|| anyhow::anyhow!("Move Gizmo mesh is unavailable"))?.vbo.buffer],
-                        &[0u64],
-                    );
-                    let gizmo_mesh = cube.as_ref().ok_or_else(|| anyhow::anyhow!("Move Gizmo mesh is unavailable"))?;
-                    gpu.device.cmd_bind_index_buffer(
-                        cmd,
-                        gizmo_mesh.ebo.buffer,
-                        0,
-                        vk::IndexType::UINT32,
-                    );
-
-                    for (axis, rotation) in axis_specs {
-                        let axis_direction = axis.direction();
-                        let direction = Vector3::new(axis_direction[0], axis_direction[1], axis_direction[2]);
-                        let axis_is_active = active_gizmo_drag
-                            .as_ref()
-                            .is_some_and(|drag| drag.axis == axis);
-                        // Активная ось становится жёлтой и толще, остальные сохраняют базовые цвета.
-                        let axis_radius = if axis_is_active {
-                            gizmo_radius * 1.45
-                        } else {
-                            gizmo_radius
-                        };
-                        let model = Matrix4::from_translation(center + direction * (gizmo_length * 0.5))
-                            * rotation
-                            * Matrix4::from_nonuniform_scale(axis_radius, axis_radius, gizmo_length * 0.5);
-                        let mpc = MeshPc {
-                            mvp: (view_proj * model).into(),
-                            color: if axis_is_active {
-                                [1.0, 0.95, 0.18, 1.0]
-                            } else {
-                                axis.color()
-                            },
-                        };
-                        gpu.device.cmd_push_constants(
-                            cmd,
-                            mesh_pipeline.layout,
-                            vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
-                            0,
-                            std::slice::from_raw_parts(&mpc as *const MeshPc as *const u8, 80),
-                        );
-                        gpu.device.cmd_draw_indexed(cmd, gizmo_mesh.index_count, 1, 0, 0, 0);
-                    }
-                }
-            }
-
-
+                        let gizmo_radius = gizmo_length * 0.025;
+                        let axis_specs = [
+                            (gizmo::GizmoAxis::X, Matrix4::from_angle_y(cgmath::Rad(std::f32::consts::FRAC_PI_2))),
+                            (gizmo::GizmoAxis::Y, Matrix4::from_angle_x(cgmath::Rad(-std::f32::consts::FRAC_PI_2))),
+                            (gizmo::GizmoAxis::Z, Matrix4::identity()),
+                        ];
+                        for (axis, rotation) in axis_specs {
+                            let direction = axis.vector();
+                            let axis_is_active = active_gizmo_drag.as_ref().is_some_and(|drag| drag.axis == axis);
+                            let axis_radius = if axis_is_active { gizmo_radius * 1.45 } else { gizmo_radius };
+                            let model = Matrix4::from_translation(center + direction * (gizmo_length * 0.5))
+                                * rotation
+                                * Matrix4::from_nonuniform_scale(axis_radius, axis_radius, gizmo_length * 0.5);
+                            let mpc = MeshPc {
+                                mvp: (view_proj * model).into(),
+                                color: if axis_is_active { [1.0, 0.95, 0.18, 1.0] } else { axis.color() },
+                            };
+                            gpu.device.cmd_push_constants(cmd, mesh_pipeline.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, std::slice::from_raw_parts(&mpc as *const MeshPc as *const u8, 80));
+                            gpu.device.cmd_draw_indexed(cmd, gizmo_mesh.index_count, 1, 0, 0, 0);
+                        }
                     } else if *gizmo_mode == GizmoMode::Rotate {
-                        let gizmo_radius = gizmo_length * 0.72;
-                        let segment_half_length = gizmo_radius * std::f32::consts::PI / 48.0 * 1.15;
+                        // Кольца собраны из 48 ориентированных сегментов; отдельные GPU-буферы не нужны.
+                        let ring_radius = gizmo_length * 0.72;
+                        let segment_half_length = ring_radius * std::f32::consts::PI / 48.0 * 1.15;
                         let thickness = gizmo_length * 0.012;
                         let ring_specs = [
                             (gizmo::GizmoAxis::X, Vector3::new(0.0, 1.0, 0.0), Vector3::new(0.0, 0.0, 1.0)),
                             (gizmo::GizmoAxis::Y, Vector3::new(1.0, 0.0, 0.0), Vector3::new(0.0, 0.0, 1.0)),
                             (gizmo::GizmoAxis::Z, Vector3::new(1.0, 0.0, 0.0), Vector3::new(0.0, 1.0, 0.0)),
                         ];
-                        let axis_sets = [all_sets[0]];
-                        gpu.device.cmd_bind_descriptor_sets(
-                            cmd,
-                            vk::PipelineBindPoint::GRAPHICS,
-                            mesh_pipeline.layout,
-                            0,
-                            &axis_sets,
-                            &[],
-                        );
-                        let gizmo_mesh = cube.as_ref().ok_or_else(|| anyhow::anyhow!("Rotate Gizmo mesh is unavailable"))?;
-                        gpu.device.cmd_bind_vertex_buffers(cmd, 0, &[gizmo_mesh.vbo.buffer], &[0u64]);
-                        gpu.device.cmd_bind_index_buffer(cmd, gizmo_mesh.ebo.buffer, 0, vk::IndexType::UINT32);
-
                         for (axis, basis_u, basis_v) in ring_specs {
                             let normal = axis.vector();
                             for segment in 0..48 {
                                 let angle = std::f32::consts::TAU * segment as f32 / 48.0;
                                 let radial = basis_u * angle.cos() + basis_v * angle.sin();
                                 let tangent = -basis_u * angle.sin() + basis_v * angle.cos();
-                                let midpoint = center + radial * gizmo_radius;
-                                // Матрица задаёт локальные X/Y/Z куба как normal/radial/tangent.
+                                let midpoint = center + radial * ring_radius;
                                 let model = Matrix4::from_cols(
                                     Vector4::new(normal.x, normal.y, normal.z, 0.0),
                                     Vector4::new(radial.x, radial.y, radial.z, 0.0),
                                     Vector4::new(tangent.x, tangent.y, tangent.z, 0.0),
                                     Vector4::new(midpoint.x, midpoint.y, midpoint.z, 1.0),
                                 ) * Matrix4::from_nonuniform_scale(thickness, thickness, segment_half_length);
-                                let mpc = MeshPc {
-                                    mvp: (view_proj * model).into(),
-                                    color: axis.color(),
-                                };
-                                gpu.device.cmd_push_constants(
-                                    cmd,
-                                    mesh_pipeline.layout,
-                                    vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
-                                    0,
-                                    std::slice::from_raw_parts(&mpc as *const MeshPc as *const u8, 80),
-                                );
+                                let mpc = MeshPc { mvp: (view_proj * model).into(), color: axis.color() };
+                                gpu.device.cmd_push_constants(cmd, mesh_pipeline.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, std::slice::from_raw_parts(&mpc as *const MeshPc as *const u8, 80));
                                 gpu.device.cmd_draw_indexed(cmd, gizmo_mesh.index_count, 1, 0, 0, 0);
                             }
                         }
