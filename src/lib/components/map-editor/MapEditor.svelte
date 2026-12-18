@@ -17,7 +17,6 @@
     sceneSyncError,
     addSceneObject,
     selectSceneObject,
-    updateSceneObject,
     updateSceneObjects,
     removeSceneObject,
     toggleSceneObjectVisibility,
