@@ -19,6 +19,8 @@
     selectSceneObject,
     updateSceneObject,
     removeSceneObject,
+    toggleSceneObjectVisibility,
+    toggleSceneObjectLock,
     setSceneRendererReady,
     canUndoScene,
     canRedoScene,
@@ -426,6 +428,8 @@
           objects={$sceneObjects}
           selectedId={$selectedSceneObjectId}
           onSelect={selectSceneObject}
+          onToggleVisibility={toggleSceneObjectVisibility}
+          onToggleLock={toggleSceneObjectLock}
         />
       </div>
     </div>
@@ -483,7 +487,7 @@
       onDeleteSelected={() => {
         if ($selectedSceneObjectId) removeSceneObject($selectedSceneObjectId);
       }}
-      canDelete={Boolean($selectedSceneObjectId)}
+      canDelete={Boolean(selectedObject && !selectedObject.locked)}
       canUndo={$canUndoScene}
       canRedo={$canRedoScene}
       onUndo={undoScene}
