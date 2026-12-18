@@ -1,6 +1,7 @@
 //! Vulkan viewport: единственный владелец GPU handles и главный render loop.
 
 mod deferred;
+#[path = "gizmo.rs"]
 mod gizmo;
 mod lifecycle;
 mod queue;
