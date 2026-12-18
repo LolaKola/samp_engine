@@ -246,7 +246,9 @@ export function removeSceneObjects(ids: string[]) {
 
   const selectedId = get(selectedSceneObjectId);
   if (selectedId && removableIds.has(selectedId)) {
-    selectedSceneObjectId.set(null);
+    // Если активный объект удалён, сохраняем выделение оставшихся заблокированных объектов.
+    const remainingSelected = get(sceneObjects).find((object) => targets.has(object.id));
+    selectedSceneObjectId.set(remainingSelected?.id ?? null);
   }
 }
 
