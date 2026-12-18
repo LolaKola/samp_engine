@@ -80,7 +80,7 @@ function invertMatrix4(matrix: number[][]): number[][] {
 }
 
 /** Разбирает uniform-scale TRS обратно в локальные координаты и Euler XYZ. */
-function decomposeLocalMatrix(matrix: number[][]): Pick<RendererSceneObject, 'position' | 'rotationDeg' | 'scale'> {
+function decomposeLocalMatrix(matrix: number[][]): Pick<RendererSceneObjectSpec, 'position' | 'rotationDeg' | 'scale'> {
   const columns = [0, 1, 2].map((column) =>
     Math.hypot(matrix[0][column], matrix[1][column], matrix[2][column])
   );
