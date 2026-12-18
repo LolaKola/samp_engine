@@ -19,7 +19,7 @@
     updateSceneObject,
     removeSceneObject,
     setSceneRendererReady
-  } from '$lib/stores/scene';
+  } from '$lib/features/map-editor/state/scene';
 
   let showTexturePicker = $state(false);
   let pickerTxdName = $state('');
