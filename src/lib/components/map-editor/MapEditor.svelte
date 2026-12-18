@@ -86,6 +86,15 @@
     }
   });
 
+  // Renderer хранит только ID, GPU-ресурсы остаются исключительно на render thread.
+  $effect(() => {
+    const ids = [...selectedObjectIds];
+    if (!vkReady) return;
+    mapEditorClient.setSelection(ids).catch((error) => {
+      console.error('map-editor selection sync', error);
+    });
+  });
+
   /** Начинает изменение ширины левой панели без потери размеров viewport. */
   function startSidebarResize(event: PointerEvent) {
     if (event.button !== 0) return;
