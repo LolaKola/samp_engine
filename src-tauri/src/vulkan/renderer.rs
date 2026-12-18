@@ -1602,7 +1602,8 @@ fn run_render(
                     );
 
                     for (axis, rotation) in axis_specs {
-                        let direction = Vector3::from(axis.direction());
+                        let axis_direction = axis.direction();
+                        let direction = Vector3::new(axis_direction[0], axis_direction[1], axis_direction[2]);
                         let axis_is_active = active_gizmo_drag
                             .as_ref()
                             .is_some_and(|drag| drag.axis == axis);
