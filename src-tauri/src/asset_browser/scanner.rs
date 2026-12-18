@@ -44,7 +44,7 @@ pub enum AssetSource {
     },
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AssetEntry {
     pub id: String,
     pub source_id: usize,
@@ -62,7 +62,7 @@ pub struct AssetEntry {
     pub category: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AssetCatalogRoot {
     pub id: usize,
     pub label: String,
@@ -70,7 +70,7 @@ pub struct AssetCatalogRoot {
     pub asset_count: usize,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AssetCatalog {
     pub root: String,
     pub roots: Vec<AssetCatalogRoot>,
