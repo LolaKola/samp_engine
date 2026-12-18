@@ -114,7 +114,7 @@ pub fn pick_axis(
 #[cfg(test)]
 mod tests {
     use super::{distance_to_segment, pick_axis, project_point, GizmoAxis, ScreenPoint};
-    use cgmath::Matrix4;
+    use cgmath::{Matrix4, SquareMatrix};
 
     #[test]
     fn projection_maps_identity_center_to_viewport_center() {
