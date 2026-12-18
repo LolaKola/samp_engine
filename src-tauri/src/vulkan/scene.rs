@@ -273,6 +273,13 @@ pub struct SceneObject<'gpu> {
 }
 
 impl SceneObject<'_> {
+    /// Отложенная TXD не должна попадать в draw calls до завершения upload.
+    pub fn textures_ready(&self) -> bool {
+        self._textures.iter().all(|texture| texture.is_ready())
+    }
+}
+
+impl SceneObject<'_> {
     /// Локальная матрица объекта; порядок операций совместим с прежним Renderer.
     pub fn local_matrix(&self) -> Matrix4<f32> {
         Matrix4::from_translation(Vector3::new(self.pos[0], self.pos[1], self.pos[2] + 1.0))
@@ -692,7 +699,7 @@ pub fn load_dff_to_scene_with_txd<'gpu>(
                         let shared_texture = if let Some(cached) = texture_cache.get(&cache_key) {
                             Some(cached)
                         } else {
-                            match texture::create_texture_rgba(gpu, raster.width, raster.height, &raster.rgba) {
+                            match texture::create_texture_rgba_async(gpu, raster.width, raster.height, &raster.rgba) {
                                 Ok(created) => {
                                     let shared = Rc::new(created);
                                     texture_cache.insert(cache_key, Rc::clone(&shared));
