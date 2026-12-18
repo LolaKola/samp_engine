@@ -1233,7 +1233,7 @@ fn run_render(
         unsafe { gpu.device.reset_fences(&[frame_sync.fences[frame]])? };
 
         let cmd = cmds[frame];
-        let (view_proj, eye, pending_click, pointer_events) = {
+        let (view_proj, eye, pending_click, pointer_events, pending_escape) = {
             let mut c = cam
                 .lock()
                 .map_err(|error| anyhow::anyhow!("Camera mutex poisoned: {error}"))?;
