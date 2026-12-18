@@ -2077,6 +2077,12 @@ fn run_render(
                     continue;
                 }
 
+                // Пока TXD копируется в GPU, пропускаем только эту модель.
+                // Остальная сцена продолжает рендериться без ожидания queue/device idle.
+                if !object.textures_ready() {
+                    continue;
+                }
+
                 let model = object.world_matrix();
 
                 let mpc = MeshPc {
