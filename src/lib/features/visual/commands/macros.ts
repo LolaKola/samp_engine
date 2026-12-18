@@ -1,6 +1,6 @@
 import { get } from 'svelte/store';
 import type { GraphFunction, GraphMacro, Pin, PinType } from '../domain/contracts';
-import { createFunctionEntryNodes, makeDataPin, uid } from '../domain/types';
+import { createFunctionEntryNodes, makeDataPin, makeExecPin, uid } from '../domain/types';
 import { project } from '../state/project';
 import { currentView, nestedGraphPath, selectedNodeIds, selectedVarId, selectedFnId, detailsFocus } from '../state/editor';
 import { syncFunctionNodesInGraph } from './graph-integrity';
@@ -86,12 +86,55 @@ export function updateMacroMeta(
     true
   );
 
-  project.update((value) => ({
-    ...value,
-    macros: (value.macros ?? []).map((macro) => macro.id === id
-      ? { ...next, nodes: synchronized.nodes, connections: synchronized.connections }
-      : macro)
-  }));
+  project.update((value) => {
+    // Обновляем ABI во всех графах, чтобы каждый существующий вызов оставался синхронным.
+    const syncCalls = (nodes: GraphMacro['nodes'], connections: GraphMacro['connections']) => {
+      const nextNodes = nodes.map((node) => {
+        if (node.kind !== 'macro_call' || node.macroId !== id) return node;
+        const expected: Pin[] = [
+          ...(pure ? [] : [makeExecPin('input', 'In')]),
+          ...inputs.map((pin) => ({ ...makeDataPin('input', pin.type, pin.name), macroPinId: pin.id })),
+          ...(pure ? [] : [makeExecPin('output', 'Then')]),
+          ...outputs.map((pin) => ({ ...makeDataPin('output', pin.type, pin.name), macroPinId: pin.id }))
+        ];
+        const consumed = new Set<string>();
+        const pins = expected.map((pin) => {
+          const previousPin = node.pins.find((candidate) =>
+            !consumed.has(candidate.id) &&
+            ((pin.macroPinId && candidate.macroPinId === pin.macroPinId) ||
+              (!pin.macroPinId && candidate.name === pin.name && candidate.direction === pin.direction)) &&
+            candidate.direction === pin.direction &&
+            candidate.type === pin.type
+          );
+          const synchronizedPin = previousPin ? { ...pin, id: previousPin.id } : pin;
+          consumed.add(synchronizedPin.id);
+          return synchronizedPin;
+        });
+        return { ...node, title: name, subtitle: pure ? 'Pure Macro' : 'Macro', pins };
+      });
+      const pinIds = new Map<string, Set<string>>();
+      for (const node of nextNodes) {
+        pinIds.set(node.id, new Set(node.pins.map((pin) => pin.id)));
+      }
+      const nextConnections = connections.filter((edge) =>
+        pinIds.get(edge.fromNode)?.has(edge.fromPin) === true &&
+        pinIds.get(edge.toNode)?.has(edge.toPin) === true
+      );
+      return { nodes: nextNodes, connections: nextConnections };
+    };
+
+    const synchronizedTarget = syncCalls(synchronized.nodes, synchronized.connections);
+    const updatedMacro = { ...next, ...synchronizedTarget };
+    const eventGraph = syncCalls(value.eventGraph.nodes, value.eventGraph.connections);
+    return {
+      ...value,
+      eventGraph: { ...value.eventGraph, ...eventGraph },
+      functions: value.functions.map((fn) => ({ ...fn, ...syncCalls(fn.nodes, fn.connections) })),
+      macros: (value.macros ?? []).map((macro) => macro.id === id
+        ? updatedMacro
+        : { ...macro, ...syncCalls(macro.nodes, macro.connections) })
+    };
+  });
   return true;
 }
 

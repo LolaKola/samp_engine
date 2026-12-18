@@ -20,7 +20,8 @@
     addMacroInput,
     addMacroOutput,
     updateMacroPin,
-    removeMacroPin
+    removeMacroPin,
+    addMacroCall
   } from './store';
   import { PIN_COLORS, CATEGORY_COLORS, type PinType } from './types';
   import Plus from '@lucide/svelte/icons/plus';
@@ -154,6 +155,7 @@
           <span class="function-name">{macro.name}</span>
           {#if macro.pure}<span class="pure-chip">PURE</span>{/if}
         </button>
+        <button class="icon-btn" title={`Создать вызов ${macro.name}`} aria-label={`Создать вызов ${macro.name}`} onclick={() => addMacroCall(macro.id, 160, 160)}><Plus size={13} /></button>
         <button class="icon-btn danger" title="Удалить Macro Asset" aria-label={`Удалить Macro Asset ${macro.name}`} onclick={() => removeMacro(macro.id)}><Trash2 size={13} /></button>
       </div>
     {/each}

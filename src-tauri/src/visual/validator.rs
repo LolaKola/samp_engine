@@ -594,6 +594,16 @@ fn validate_visual_graph_graph(
             MAX_VISUAL_GRAPH_ID_BYTES,
         )?;
 
+        visual_graph_optional_string_field(
+            node,
+            "macroId",
+            &node_context,
+            MAX_VISUAL_GRAPH_ID_BYTES,
+        )?;
+        if node.get("macroId").is_some() && node_kind != "macro_call" {
+            return Err(format!("Узел {node_context} содержит macroId, но не является Macro Call"));
+        }
+
         let pins = visual_graph_array_field(node, "pins", &node_context, MAX_VISUAL_GRAPH_PINS)?;
 
         let mut pin_index = std::collections::HashMap::new();
@@ -3450,6 +3460,101 @@ pub(crate) fn parse_and_validate_visual_graph(content: &str) -> Result<serde_jso
 ///
 /// Эта функция не занимается вводом/выводом и может повторно использоваться
 /// compiler pipeline без повторного чтения исходной JSON-строки.
+/// Проверяет Macro Call ABI во всех графах и запрещает циклические зависимости.
+fn validate_visual_macro_calls(
+    event_graph: &serde_json::Value,
+    functions: &[serde_json::Value],
+    macros: &[serde_json::Value],
+) -> Result<(), String> {
+    let mut contracts = std::collections::HashMap::<String, VisualFunctionContract>::new();
+    for (index, asset) in macros.iter().enumerate() {
+        let context = format!("project.macros[{index}]");
+        let id = visual_graph_string_field(asset, "id", &context, MAX_VISUAL_GRAPH_ID_BYTES, false)?;
+        let name = visual_graph_string_field(asset, "name", &context, 256, false)?;
+        let pure = asset.get("pure").and_then(serde_json::Value::as_bool).unwrap_or(false);
+        let inputs = read_visual_function_signature(asset, "inputs", &context, "input")?;
+        let outputs = read_visual_function_signature(asset, "outputs", &context, "output")?;
+        if pure && outputs.is_empty() {
+            return Err(format!("Pure Macro {name} должен иметь минимум один Output Pin"));
+        }
+        contracts.insert(id.to_string(), VisualFunctionContract { name: name.to_string(), pure, inputs, outputs });
+    }
+
+    fn scan(
+        graph: &serde_json::Value,
+        context: &str,
+        owner: Option<&str>,
+        contracts: &std::collections::HashMap<String, VisualFunctionContract>,
+        dependencies: &mut std::collections::HashMap<String, Vec<String>>,
+    ) -> Result<(), String> {
+        let nodes = visual_graph_array_field(graph, "nodes", context, MAX_VISUAL_GRAPH_NODES)?;
+        for (index, node) in nodes.iter().enumerate() {
+            let node_context = format!("{context}.nodes[{index}]");
+            if node.get("kind").and_then(serde_json::Value::as_str) == Some("macro_call") {
+                let macro_id = node.get("macroId").and_then(serde_json::Value::as_str)
+                    .filter(|value| !value.trim().is_empty())
+                    .ok_or_else(|| format!("Macro Call {node_context} не содержит обязательный macroId"))?;
+                let contract = contracts.get(macro_id)
+                    .ok_or_else(|| format!("Неизвестный Macro Asset {macro_id}: {node_context}"))?;
+                let mut expected = Vec::new();
+                if !contract.pure { expected.push(expected_visual_node_pin("In", "exec", "input")); }
+                append_visual_signature_pins(&mut expected, &contract.inputs, "input");
+                if !contract.pure { expected.push(expected_visual_node_pin("Then", "exec", "output")); }
+                append_visual_signature_pins(&mut expected, &contract.outputs, "output");
+                validate_visual_node_pin_layout(node, &node_context, &expected)?;
+                let title = visual_graph_string_field(node, "title", &node_context, 256, false)?;
+                if title != contract.name {
+                    return Err(format!("Имя Macro Call {node_context} не соответствует Macro Asset {}", contract.name));
+                }
+                if let Some(owner_id) = owner {
+                    if contracts.get(owner_id).is_some_and(|owner_contract| owner_contract.pure) && !contract.pure {
+                        return Err(format!("Pure Macro {owner_id} не может вызывать Impure Macro {}", contract.name));
+                    }
+                    dependencies.entry(owner_id.to_string()).or_default().push(macro_id.to_string());
+                }
+            }
+            // Вложенные Collapse to Nodes тоже входят в граф зависимостей Macro.
+            if let Some(nested_graph) = node.get("nestedGraph") {
+                scan(nested_graph, &format!("{node_context}.nestedGraph"), owner, contracts, dependencies)?;
+            }
+        }
+        Ok(())
+    }
+
+    let mut dependencies = std::collections::HashMap::<String, Vec<String>>::new();
+    scan(event_graph, "project.eventGraph", None, &contracts, &mut dependencies)?;
+    for (index, function) in functions.iter().enumerate() {
+        scan(function, &format!("project.functions[{index}]"), None, &contracts, &mut dependencies)?;
+    }
+    for (index, asset) in macros.iter().enumerate() {
+        let context = format!("project.macros[{index}]");
+        let id = visual_graph_string_field(asset, "id", &context, MAX_VISUAL_GRAPH_ID_BYTES, false)?;
+        scan(asset, &context, Some(id), &contracts, &mut dependencies)?;
+    }
+
+    fn visit(
+        id: &str,
+        dependencies: &std::collections::HashMap<String, Vec<String>>,
+        visiting: &mut std::collections::HashSet<String>,
+        visited: &mut std::collections::HashSet<String>,
+    ) -> Result<(), String> {
+        if visited.contains(id) { return Ok(()); }
+        if !visiting.insert(id.to_string()) {
+            return Err(format!("Обнаружена циклическая зависимость Macro Asset: {id}"));
+        }
+        if let Some(targets) = dependencies.get(id) {
+            for target in targets { visit(target, dependencies, visiting, visited)?; }
+        }
+        visiting.remove(id);
+        visited.insert(id.to_string());
+        Ok(())
+    }
+    let mut visiting = std::collections::HashSet::new();
+    let mut visited = std::collections::HashSet::new();
+    for id in contracts.keys() { visit(id, &dependencies, &mut visiting, &mut visited)?; }
+    Ok(())
+}
+
 fn validate_visual_graph_value(value: &serde_json::Value) -> Result<(), String> {
     if !value.is_object() {
         return Err("Корень визуального графа должен быть JSON-объектом".into());
@@ -3783,6 +3888,8 @@ fn validate_visual_graph_value(value: &serde_json::Value) -> Result<(), String> 
     // - Return nodes;
     // - порядок, имена, типы и направления параметров.
     validate_visual_function_interfaces(event_graph, functions)?;
+    // Macro Call обязан соответствовать ABI и не создавать циклические зависимости.
+    validate_visual_macro_calls(event_graph, functions, macros)?;
 
     // ------------------------------------------------------------------------
     // 12. VALIDATE VARIABLE NODE CONTRACTS
@@ -7232,4 +7339,78 @@ mod visual_graph_io_tests {
         assert!(error.contains("Повторяющийся ID Macro Asset"));
     }
 
+}
+
+
+#[cfg(test)]
+mod macro_call_contract_tests {
+    use super::validate_visual_macro_calls;
+    use serde_json::{json, Value};
+
+    fn output_pin(id: &str) -> Value {
+        json!({ "id": id, "name": "Result", "type": "integer", "direction": "output" })
+    }
+
+    fn call_node(target_id: &str, target_name: &str) -> Value {
+        json!({
+            "id": format!("call_{target_id}"),
+            "kind": "macro_call",
+            "title": target_name,
+            "macroId": target_id,
+            "x": 0.0,
+            "y": 0.0,
+            "pins": [output_pin("call_result")]
+        })
+    }
+
+    fn macro_asset(id: &str, name: &str, nodes: Vec<Value>) -> Value {
+        json!({
+            "id": id,
+            "name": name,
+            "pure": true,
+            "inputs": [],
+            "outputs": [output_pin("asset_result")],
+            "nodes": nodes,
+            "connections": [],
+            "localVariables": []
+        })
+    }
+
+    #[test]
+    fn rejects_macro_call_with_unknown_asset_id() {
+        let event = json!({ "nodes": [call_node("missing_macro", "Missing")] });
+        let error = validate_visual_macro_calls(&event, &[], &[])
+            .expect_err("unknown macro references must fail");
+        assert!(error.contains("Неизвестный Macro Asset"));
+    }
+
+    #[test]
+    fn rejects_macro_call_with_wrong_abi() {
+        let mut call = call_node("macro_one", "MacroOne");
+        call["pins"] = json!([]);
+        let event = json!({ "nodes": [call] });
+        let macros = vec![macro_asset("macro_one", "MacroOne", vec![])];
+        let error = validate_visual_macro_calls(&event, &[], &macros)
+            .expect_err("a call with missing ABI pins must fail");
+        assert!(error.contains("Неверное количество пинов"));
+    }
+
+    #[test]
+    fn rejects_recursive_macro_dependency() {
+        let first = macro_asset("macro_a", "MacroA", vec![call_node("macro_b", "MacroB")]);
+        let second = macro_asset("macro_b", "MacroB", vec![call_node("macro_a", "MacroA")]);
+        let event = json!({ "nodes": [] });
+        let error = validate_visual_macro_calls(&event, &[], &[first, second])
+            .expect_err("recursive macro graph must fail");
+        assert!(error.contains("циклическая зависимость Macro Asset"));
+    }
+
+    #[test]
+    fn accepts_acyclic_macro_dependency() {
+        let first = macro_asset("macro_a", "MacroA", vec![call_node("macro_b", "MacroB")]);
+        let second = macro_asset("macro_b", "MacroB", vec![]);
+        let event = json!({ "nodes": [] });
+        validate_visual_macro_calls(&event, &[], &[first, second])
+            .expect("acyclic macro graph should pass");
+    }
 }

@@ -941,6 +941,36 @@ export function addFunctionCall(
 }
 
 /**
+ * Создаёт вызов переиспользуемого Macro Asset с ABI-пинами из определения.
+ * ID пинов вызова независимы от ID интерфейса Macro Asset.
+ */
+export function addMacroCall(macroId: string, x: number, y: number): string | null {
+  const macro = (get(project).macros ?? []).find((item) => item.id === macroId);
+  if (!macro || (macro.pure && macro.outputs.length === 0)) return null;
+
+  const pins: Pin[] = [
+    ...(macro.pure ? [] : [makeExecPin('input', 'In')]),
+    ...macro.inputs.map((pin) => ({ ...makeDataPin('input', pin.type, pin.name), macroPinId: pin.id })),
+    ...(macro.pure ? [] : [makeExecPin('output', 'Then')]),
+    ...macro.outputs.map((pin) => ({ ...makeDataPin('output', pin.type, pin.name), macroPinId: pin.id }))
+  ];
+  const node: GraphNode = {
+    id: uid('node'),
+    kind: 'macro_call',
+    title: macro.name,
+    subtitle: macro.pure ? 'Pure Macro' : 'Macro',
+    x,
+    y,
+    macroId: macro.id,
+    pins
+  };
+
+  updateActiveGraph((nodes, connections) => ({ nodes: [...nodes, node], connections }));
+  selectNodes(new Set([node.id]));
+  return node.id;
+}
+
+/**
  * Применяет рассчитанные координаты к активному Visual Graph.
  *
  * Важно:

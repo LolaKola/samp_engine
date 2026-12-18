@@ -39,6 +39,8 @@ export interface Pin {
   containerKind?: 'array' | 'structure';
   /** ID объявления Blueprint Struct для типизированного Structure Handle. */
   structureId?: string;
+  /** Стабильный ID параметра Macro Asset для синхронизации Macro Call. */
+  macroPinId?: string;
 }
 
 export interface GraphNode {
@@ -54,6 +56,8 @@ export interface GraphNode {
 
   varId?: string;
   functionId?: string;
+  /** ID устойчивого Macro Asset, вызываемого этой нодой. */
+  macroId?: string;
 
   /** Значения пинов и стабильные Struct Field ID (__structFieldId:<pinId>). */
   pinValues?: Record<string, string>;
