@@ -55,7 +55,7 @@ export const rendererClient = {
     return invoke<void>('vk_set_selection', { ids });
   },
 
-  /** Переключает отображение Move/Rotate Gizmo в Vulkan Renderer. */
+  /** Переключает отображение Move/Rotate/Scale Gizmo в Vulkan Renderer. */
   setEditorGizmoMode(mode: 'hidden' | 'move' | 'rotate' | 'scale'): Promise<void> {
     return invoke<void>('vk_set_gizmo_mode', { mode });
   },
