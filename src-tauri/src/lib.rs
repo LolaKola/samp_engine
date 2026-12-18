@@ -2,6 +2,7 @@ mod app;
 pub use app::{AppState, ProjectSessionPhase, ProjectSessionSnapshot};
 
 mod asset_browser;
+mod asset_cache;
 mod codegen_rs;
 mod compile;
 mod filesystem;

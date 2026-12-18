@@ -802,7 +802,7 @@ fn collect_model_img_files(root: &Path, models: &Path) -> Vec<PathBuf> {
 }
 
 /// Загрузка модели (геометрия + имена текстур) из loose-файла или IMG.
-pub fn load_dff_model(gta_root: &Path, model_name: &str) -> Result<DffModel, String> {
+fn load_dff_model_uncached(gta_root: &Path, model_name: &str) -> Result<DffModel, String> {
     let root = canonical_directory(gta_root)?;
     let models = resolve_directory_path(&root, "models", false)?;
 
@@ -832,6 +832,44 @@ pub fn load_dff_model(gta_root: &Path, model_name: &str) -> Result<DffModel, Str
     }
 
     Err(last_err)
+}
+
+
+/// Загружает DFF через ограниченный CPU-кеш распарсенной геометрии.
+pub fn load_dff_model(gta_root: &Path, model_name: &str) -> Result<DffModel, String> {
+    use std::sync::{Mutex, OnceLock};
+
+    static CACHE: OnceLock<Mutex<crate::asset_cache::WeightedLruCache<String, DffModel>>> = OnceLock::new();
+    const CACHE_BUDGET: usize = 192 * 1024 * 1024;
+
+    let root = canonical_directory(gta_root)?;
+    let stem = normalize_dff_stem(model_name)?;
+    let fingerprint = crate::asset_cache::model_sources_fingerprint(&root);
+    let key = format!("{}:{}:{}", root.to_string_lossy().to_ascii_lowercase(), stem, fingerprint);
+    let cache = CACHE.get_or_init(|| Mutex::new(crate::asset_cache::WeightedLruCache::new(CACHE_BUDGET)));
+
+    if let Ok(mut guard) = cache.lock() {
+        if let Some(model) = guard.get(&key) {
+            return Ok(model);
+        }
+    }
+
+    let model = load_dff_model_uncached(&root, &stem)?;
+    let weight = model.meshes.iter().fold(0usize, |total, mesh| {
+        total
+            .saturating_add(mesh.positions.len().saturating_mul(std::mem::size_of::<f32>()))
+            .saturating_add(mesh.normals.len().saturating_mul(std::mem::size_of::<f32>()))
+            .saturating_add(mesh.uvs.len().saturating_mul(std::mem::size_of::<f32>()))
+            .saturating_add(mesh.indices.len().saturating_mul(std::mem::size_of::<u32>()))
+            .saturating_add(mesh.triangle_materials.len().saturating_mul(std::mem::size_of::<u16>()))
+            .saturating_add(mesh.material_texture_names.iter().flatten().map(String::len).sum::<usize>())
+    }).saturating_add(model.texture_names.iter().map(String::len).sum::<usize>());
+
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, model.clone(), weight);
+    }
+
+    Ok(model)
 }
 
 /// Старая сигнатура: возвращает самую крупную геометрию модели.

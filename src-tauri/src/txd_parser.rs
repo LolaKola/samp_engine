@@ -530,7 +530,7 @@ fn collect_model_img_files(root: &Path, models: &Path) -> Vec<PathBuf> {
 }
 
 /// Найти TXD в models/*.img (или loose-файл) и распарсить
-pub fn load_txd_rasters(gta_root: &str, txd: &str) -> Result<Vec<TxdRaster>> {
+fn load_txd_rasters_uncached(gta_root: &str, txd: &str) -> Result<Vec<TxdRaster>> {
     let root = canonical_directory(Path::new(gta_root)).map_err(anyhow::Error::msg)?;
 
     let models = resolve_directory_path(&root, "models", false).map_err(anyhow::Error::msg)?;
@@ -629,6 +629,38 @@ pub fn load_txd_rasters(gta_root: &str, txd: &str) -> Result<Vec<TxdRaster>> {
     }
 
     Err(anyhow!("TXD не найден: {txd} (искали: {:?})", targets))
+}
+
+
+/// Загружает TXD через ограниченный CPU-кеш декодированных RGBA-растров.
+pub fn load_txd_rasters(gta_root: &str, txd: &str) -> Result<Vec<TxdRaster>> {
+    use std::sync::{Mutex, OnceLock};
+
+    static CACHE: OnceLock<Mutex<crate::asset_cache::WeightedLruCache<String, Vec<TxdRaster>>>> = OnceLock::new();
+    const CACHE_BUDGET: usize = 256 * 1024 * 1024;
+
+    let root = canonical_directory(Path::new(gta_root)).map_err(anyhow::Error::msg)?;
+    let stem = normalize_txd_stem(txd).map_err(anyhow::Error::msg)?;
+    let fingerprint = crate::asset_cache::model_sources_fingerprint(&root);
+    let key = format!("{}:{}:{}", root.to_string_lossy().to_ascii_lowercase(), stem, fingerprint);
+    let cache = CACHE.get_or_init(|| Mutex::new(crate::asset_cache::WeightedLruCache::new(CACHE_BUDGET)));
+
+    if let Ok(mut guard) = cache.lock() {
+        if let Some(rasters) = guard.get(&key) {
+            return Ok(rasters);
+        }
+    }
+
+    let rasters = load_txd_rasters_uncached(&root.to_string_lossy(), &stem)?;
+    let weight = rasters.iter().fold(0usize, |total, raster| {
+        total.saturating_add(raster.rgba.len()).saturating_add(raster.name.len())
+    });
+
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, rasters.clone(), weight);
+    }
+
+    Ok(rasters)
 }
 
 #[derive(Debug, Clone)]
