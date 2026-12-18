@@ -69,6 +69,60 @@ impl<'gpu> TextureCache<'gpu> {
     }
 }
 
+/// Запись GPU-кеша одной геометрии: общий VBO и набор EBO по материалам.
+struct CachedGpuGeometry<'gpu> {
+    vertex_buffer: Rc<GpuBuffer<'gpu>>,
+    index_buffers: Vec<Rc<GpuBuffer<'gpu>>>,
+    bytes: usize,
+    last_used: u64,
+}
+
+/// Кеш GPU-геометрии принадлежит render thread.
+/// Активные сцены удерживают Rc, поэтому вытеснение не уничтожает используемые буферы.
+pub struct MeshCache<'gpu> {
+    entries: HashMap<String, CachedGpuGeometry<'gpu>>,
+    max_bytes: usize,
+    current_bytes: usize,
+    clock: u64,
+}
+
+impl<'gpu> MeshCache<'gpu> {
+    pub fn new(max_bytes: usize) -> Self {
+        Self { entries: HashMap::new(), max_bytes, current_bytes: 0, clock: 0 }
+    }
+
+    fn get(&mut self, key: &str) -> Option<(Rc<GpuBuffer<'gpu>>, Vec<Rc<GpuBuffer<'gpu>>>)> {
+        self.clock = self.clock.saturating_add(1);
+        let entry = self.entries.get_mut(key)?;
+        entry.last_used = self.clock;
+        Some((Rc::clone(&entry.vertex_buffer), entry.index_buffers.clone()))
+    }
+
+    fn insert(&mut self, key: String, vertex_buffer: Rc<GpuBuffer<'gpu>>,
+        index_buffers: Vec<Rc<GpuBuffer<'gpu>>>, bytes: usize) {
+        if bytes == 0 || bytes > self.max_bytes { return; }
+        if let Some(previous) = self.entries.remove(&key) {
+            self.current_bytes = self.current_bytes.saturating_sub(previous.bytes);
+        }
+        while self.current_bytes.saturating_add(bytes) > self.max_bytes {
+            let oldest = self.entries.iter()
+                .filter(|(_, entry)| Rc::strong_count(&entry.vertex_buffer) == 1
+                    && entry.index_buffers.iter().all(|buffer| Rc::strong_count(buffer) == 1))
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(key, _)| key.clone());
+            let Some(oldest_key) = oldest else { return; };
+            if let Some(removed) = self.entries.remove(&oldest_key) {
+                self.current_bytes = self.current_bytes.saturating_sub(removed.bytes);
+            }
+        }
+        self.clock = self.clock.saturating_add(1);
+        self.current_bytes = self.current_bytes.saturating_add(bytes);
+        self.entries.insert(key, CachedGpuGeometry {
+            vertex_buffer, index_buffers, bytes, last_used: self.clock,
+        });
+    }
+}
+
 /// Максимум костей на объект (для uniform buffer скининга)
 #[allow(dead_code)] // Зарезервировано для системы скелетной анимации.
 pub const MAX_BONES: usize = 64;
@@ -105,7 +159,7 @@ impl Skeleton {
 
 /// Один материал геометрии: отдельный Index Buffer и DescriptorSet.
 pub struct SceneSubmesh<'gpu> {
-    pub index_buffer: GpuBuffer<'gpu>,
+    pub index_buffer: Rc<GpuBuffer<'gpu>>;
     pub index_count: u32,
     pub descriptor_set: vk::DescriptorSet,
     /// CPU-копия индексов для точного ray-triangle picking.
@@ -114,7 +168,7 @@ pub struct SceneSubmesh<'gpu> {
 
 /// Geometry использует общий Vertex Buffer для всех своих материалов.
 pub struct SceneGeometry<'gpu> {
-    pub vertex_buffer: GpuBuffer<'gpu>,
+    pub vertex_buffer: Rc<GpuBuffer<'gpu>>;
     /// Позиции в том же нормализованном локальном пространстве, что и GPU VBO.
     pub cpu_vertices: Vec<[f32; 3]>,
     pub submeshes: Vec<SceneSubmesh<'gpu>>,
@@ -515,6 +569,7 @@ pub fn load_dff_to_scene<'gpu>(
     descriptor_pool: vk::DescriptorPool,
     descriptor_set_layout: vk::DescriptorSetLayout,
     texture_cache: &mut TextureCache<'gpu>,
+    mesh_cache: &mut MeshCache<'gpu>,
     write_tex_set: &dyn Fn(&Gpu, vk::DescriptorSet, &Texture<'gpu>),
 ) -> Result<SceneObject<'gpu>> {
     load_dff_to_scene_with_txd(
@@ -527,6 +582,7 @@ pub fn load_dff_to_scene<'gpu>(
         descriptor_pool,
         descriptor_set_layout,
         texture_cache,
+        mesh_cache,
         write_tex_set,
     )
 }
@@ -541,6 +597,7 @@ pub fn load_dff_to_scene_with_txd<'gpu>(
     descriptor_pool: vk::DescriptorPool,
     descriptor_set_layout: vk::DescriptorSetLayout,
     texture_cache: &mut TextureCache<'gpu>,
+    mesh_cache: &mut MeshCache<'gpu>,
     write_tex_set: &dyn Fn(&Gpu, vk::DescriptorSet, &Texture<'gpu>),
 ) -> Result<SceneObject<'gpu>> {
     let dff = dff_parser::load_dff_model(std::path::Path::new(root), model)
@@ -602,10 +659,19 @@ pub fn load_dff_to_scene_with_txd<'gpu>(
             anyhow::bail!("Геометрия #{geometry_index} не содержит Submesh");
         }
 
-        // Один Vertex Buffer на всю Geometry.
-        let vertex_buffer = mesh::create_vertex_buffer(gpu, &vertices)?;
+        // Ключ учитывает GTA root, версию исходников, модель и геометрию.
+        let mesh_key = format!("{}:{}:{}:{}", root.to_ascii_lowercase(),
+            model.to_ascii_lowercase(), source_fingerprint, geometry_index);
+        let cached_buffers = mesh_cache.get(&mesh_key);
+        let (vertex_buffer, cached_index_buffers) = if let Some((vertex, indices)) = cached_buffers {
+            (vertex, Some(indices))
+        } else {
+            (Rc::new(mesh::create_vertex_buffer(gpu, &vertices)?), None)
+        };
 
         let mut submeshes = Vec::with_capacity(groups.len());
+        let mut new_index_buffers = Vec::with_capacity(groups.len());
+        let mut geometry_cache_bytes = std::mem::size_of_val(vertices.as_slice());
 
         for group in groups {
             let descriptor_set = if let Some(texture_name) = group.texture_name {
@@ -669,7 +735,16 @@ pub fn load_dff_to_scene_with_txd<'gpu>(
             let index_count = u32::try_from(group.indices.len())
                 .map_err(|_| anyhow::anyhow!("Слишком много индексов в Submesh"))?;
 
-            let index_buffer = mesh::create_index_buffer(gpu, &group.indices)?;
+            let index_buffer = if let Some(cached) = cached_index_buffers.as_ref().and_then(|buffers| buffers.get(submeshes.len())) {
+                Rc::clone(cached)
+            } else {
+                let created = Rc::new(mesh::create_index_buffer(gpu, &group.indices)?);
+                geometry_cache_bytes = geometry_cache_bytes.saturating_add(
+                    group.indices.len().saturating_mul(std::mem::size_of::<u32>())
+                );
+                new_index_buffers.push(Rc::clone(&created));
+                created
+            };
 
             submeshes.push(SceneSubmesh {
                 index_buffer,
@@ -683,6 +758,10 @@ pub fn load_dff_to_scene_with_txd<'gpu>(
         total_submeshes = total_submeshes.saturating_add(submeshes.len());
 
         let cpu_vertices = vertices.iter().map(|vertex| vertex.position).collect();
+
+        if cached_index_buffers.is_none() {
+            mesh_cache.insert(mesh_key, Rc::clone(&vertex_buffer), new_index_buffers, geometry_cache_bytes);
+        }
 
         gpu_geometries.push(SceneGeometry {
             vertex_buffer,

@@ -846,6 +846,7 @@ fn load_asset_preview_object<'gpu>(
     model: &str,
     txd_name: Option<&str>,
     texture_cache: &mut scene::TextureCache<'gpu>,
+    mesh_cache: &mut scene::MeshCache<'gpu>,
     fallback_set: vk::DescriptorSet,
     descriptor_pool: vk::DescriptorPool,
     descriptor_set_layout: vk::DescriptorSetLayout,
@@ -863,6 +864,7 @@ fn load_asset_preview_object<'gpu>(
             descriptor_pool,
             descriptor_set_layout,
             texture_cache,
+            mesh_cache,
             &|g, s, t| write_tex_set(g, s, t),
         )
     }));
@@ -899,6 +901,7 @@ fn process_renderer_command<'gpu>(
     cam: &Mutex<camera::Camera>,
     scenes: &mut SceneStore<SceneObject<'gpu>>,
     texture_cache: &mut scene::TextureCache<'gpu>,
+    mesh_cache: &mut scene::MeshCache<'gpu>,
     selected_object_ids: &mut HashSet<String>,
     active_object_id: &mut Option<String>,
     locked_object_ids: &mut HashSet<String>,
@@ -984,6 +987,7 @@ fn process_renderer_command<'gpu>(
                         descriptor_pool,
                         descriptor_set_layout,
                         texture_cache,
+                        mesh_cache,
                         &|g, set, texture| write_tex_set(g, set, texture),
                     )
                 }));
@@ -1160,6 +1164,7 @@ fn process_renderer_command<'gpu>(
                         &model,
                         txd_name.as_deref(),
                         texture_cache,
+                        mesh_cache,
                         fallback_set,
                         descriptor_pool,
                         descriptor_set_layout,
@@ -1275,6 +1280,7 @@ fn run_render(
     let mut scenes: SceneStore<SceneObject<'_>> = SceneStore::default();
     // Кеш принадлежит render thread и уничтожается до Vulkan Device.
     let mut texture_cache = scene::TextureCache::new(512 * 1024 * 1024);
+    let mut mesh_cache = scene::MeshCache::new(1024 * 1024 * 1024);
     let mut selected_object_ids = HashSet::<String>::new();
     let mut active_object_id: Option<String> = None;
     let mut locked_object_ids = HashSet::<String>::new();
