@@ -7,11 +7,13 @@
   let {
     selectedObject,
     onUpdateAxis,
-    onUpdateScale
+    onUpdateScale,
+    onResetTransform
   }: {
     selectedObject: SceneObject | null;
     onUpdateAxis: (field: TransformField, axis: Axis, value: number) => void;
     onUpdateScale: (value: number) => void;
+    onResetTransform: (field: TransformField | 'scale') => void;
   } = $props();
 </script>
 
@@ -36,7 +38,13 @@
     </div>
 
     <div class="property-group">
-      <div class="group-heading"><span>Положение</span><small>WORLD</small></div>
+      <div class="group-heading">
+        <span>Положение</span>
+        <div class="group-actions">
+          <small>WORLD</small>
+          <button type="button" disabled={selectedObject.locked} onclick={() => onResetTransform('position')} aria-label="Сбросить положение">Сбросить</button>
+        </div>
+      </div>
       <div class="axis-grid">
         {#each ['X', 'Y', 'Z'] as axis, index}
           <label class="axis-field">
@@ -54,7 +62,13 @@
     </div>
 
     <div class="property-group">
-      <div class="group-heading"><span>Вращение</span><small>DEGREES</small></div>
+      <div class="group-heading">
+        <span>Вращение</span>
+        <div class="group-actions">
+          <small>DEGREES</small>
+          <button type="button" disabled={selectedObject.locked} onclick={() => onResetTransform('rotationDeg')} aria-label="Сбросить вращение">Сбросить</button>
+        </div>
+      </div>
       <div class="axis-grid">
         {#each ['X', 'Y', 'Z'] as axis, index}
           <label class="axis-field">
@@ -72,7 +86,13 @@
     </div>
 
     <div class="property-group scale-group">
-      <div class="group-heading"><span>Масштаб</span><small>UNIFORM</small></div>
+      <div class="group-heading">
+        <span>Масштаб</span>
+        <div class="group-actions">
+          <small>UNIFORM</small>
+          <button type="button" disabled={selectedObject.locked} onclick={() => onResetTransform('scale')} aria-label="Сбросить масштаб">Сбросить</button>
+        </div>
+      </div>
       <label class="scale-field">
         <input
           type="number"
@@ -131,8 +151,31 @@
   .object-meta small { color: var(--text-muted); font-size: 9px; }
 
   .property-group { padding: 8px 10px 9px; border-top: 1px solid var(--border-soft); }
-  .group-heading { display: flex; justify-content: space-between; margin-bottom: 7px; color: var(--text-dim); font-size: 10px; font-weight: 650; }
+  .group-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 7px; color: var(--text-dim); font-size: 10px; font-weight: 650; }
+  .group-actions { display: flex; align-items: center; gap: 8px; }
   .group-heading small { color: var(--text-muted); font-size: 8px; font-weight: 600; letter-spacing: 0.6px; }
+  .group-actions button {
+    padding: 2px 5px;
+    border: 1px solid var(--border-soft);
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-muted);
+    font: inherit;
+    font-size: 9px;
+    cursor: pointer;
+  }
+  .group-actions button:hover:not(:disabled) {
+    border-color: var(--accent);
+    color: var(--text);
+  }
+  .group-actions button:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
+  }
+  .group-actions button:focus-visible {
+    outline: 1px solid var(--accent);
+    outline-offset: 2px;
+  }
 
   .axis-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
   .axis-field { display: flex; align-items: center; gap: 5px; min-width: 0; }
