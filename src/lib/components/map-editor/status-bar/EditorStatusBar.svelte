@@ -1,12 +1,22 @@
 <script lang="ts">
+  import type { SceneObject } from '$lib/features/map-editor/state/scene';
+
+  type Axis = 0 | 1 | 2;
+
   let {
     syncError,
     loading,
-    status
+    status,
+    selectedObject = null,
+    onUpdateAxis,
+    onResetPosition
   }: {
     syncError: string;
     loading: boolean;
     status: string;
+    selectedObject?: SceneObject | null;
+    onUpdateAxis?: (field: 'position', axis: Axis, value: number) => void;
+    onResetPosition?: () => void;
   } = $props();
 
   const displayStatus = $derived(
@@ -20,6 +30,24 @@
     <span><kbd>Shift + СКМ</kbd> панорама</span>
     <span><kbd>Колесо</kbd> масштаб</span>
   </div>
+  {#if selectedObject}
+    <div class="position-readout" aria-label="Мировые координаты выбранного объекта">
+      <span class="position-label">WORLD</span>
+      {#each ['X', 'Y', 'Z'] as axis, index}
+        <label class="position-axis">
+          <span class:axis-x={index === 0} class:axis-y={index === 1} class:axis-z={index === 2}>{axis}</span>
+          <input
+            type="number"
+            step="0.1"
+            aria-label={`Положение ${axis}`}
+            value={selectedObject.position[index as Axis]}
+            onchange={(event) => onUpdateAxis?.('position', index as Axis, Number(event.currentTarget.value))}
+          />
+        </label>
+      {/each}
+      <button type="button" class="reset-position" onclick={onResetPosition} aria-label="Сбросить положение">↺</button>
+    </div>
+  {/if}
   <span class="status-text" title={syncError || status}>{displayStatus}</span>
 </footer>
 
@@ -50,8 +78,47 @@
     font-size: 9.5px;
   }
 
+  .position-readout {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 5px;
+    padding: 0 10px;
+    border-left: 1px solid var(--border-soft);
+    border-right: 1px solid var(--border-soft);
+  }
+  .position-label { color: var(--text-muted); font-size: 8px; font-weight: 700; letter-spacing: 0.5px; }
+  .position-axis { display: inline-flex; align-items: center; gap: 3px; }
+  .position-axis span { width: 9px; font-size: 9px; font-weight: 700; }
+  .axis-x { color: #e87979; }
+  .axis-y { color: #75c98a; }
+  .axis-z { color: #79a9ec; }
+  .position-axis input {
+    width: 58px;
+    height: 21px;
+    padding: 0 4px;
+    border: 1px solid var(--border-soft);
+    border-radius: 4px;
+    background: var(--bg-input);
+    color: var(--text);
+    font: inherit;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+  .position-axis input:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+  .reset-position {
+    width: 20px;
+    height: 20px;
+    border: 1px solid var(--border-soft);
+    border-radius: 4px;
+    background: var(--bg-elevated);
+    color: var(--text-dim);
+    cursor: pointer;
+  }
+  .reset-position:hover { color: var(--accent); border-color: var(--accent); }
+
   .status-text {
-    max-width: 48%;
+    max-width: 32%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -61,6 +128,8 @@
   @media (max-width: 720px) {
     .hints { gap: 6px; }
     .hints span:nth-child(2) { display: none; }
-    .status-text { max-width: 42%; }
+    .position-readout { gap: 3px; padding: 0 5px; }
+    .position-axis input { width: 46px; }
+    .status-text { max-width: 24%; }
   }
 </style>

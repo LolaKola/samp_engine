@@ -83,30 +83,6 @@
 
     <div class="property-group">
       <div class="group-heading">
-        <span>Положение</span>
-        <div class="group-actions">
-          <small>WORLD</small>
-          <button type="button" disabled={!canEditSelection} onclick={() => onResetTransform('position')} aria-label="Сбросить положение">Сбросить</button>
-        </div>
-      </div>
-      <div class="axis-grid">
-        {#each ['X', 'Y', 'Z'] as axis, index}
-          <label class="axis-field">
-            <span class:axis-x={index === 0} class:axis-y={index === 1} class:axis-z={index === 2}>{axis}</span>
-            <input
-              type="number"
-              disabled={!canEditSelection}
-              step="0.1"
-              value={selectedObject.position[index as Axis]}
-              onchange={(event) => onUpdateAxis('position', index as Axis, Number(event.currentTarget.value))}
-            />
-          </label>
-        {/each}
-      </div>
-    </div>
-
-    <div class="property-group">
-      <div class="group-heading">
         <span>Вращение</span>
         <div class="group-actions">
           <small>DEGREES</small>

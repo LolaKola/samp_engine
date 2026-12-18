@@ -13,6 +13,7 @@
 
   import {
     sceneObjects,
+    gizmoPreview,
     selectedSceneObjectId,
     selectedSceneObjectIds,
     sceneSyncError,
@@ -71,6 +72,17 @@
   const selectedObject = $derived(
     $sceneObjects.find((object) => object.id === $selectedSceneObjectId) ?? null
   );
+
+  // Inspector и StatusBar читают один временный snapshot из Vulkan, не меняя history.
+  const displayedSelectedObject = $derived.by(() => {
+    if (!selectedObject || $gizmoPreview?.objectId !== selectedObject.id) return selectedObject;
+    return {
+      ...selectedObject,
+      position: $gizmoPreview.position,
+      rotationDeg: $gizmoPreview.rotationDeg,
+      scale: $gizmoPreview.scale
+    };
+  });
 
   // Синхронизируем выделение с внешними действиями: добавлением, удалением и Undo/Redo.
   $effect(() => {
@@ -586,7 +598,7 @@
     </div>
 
     <Inspector
-      selectedObject={selectedObject}
+      selectedObject={displayedSelectedObject}
       selectedCount={$selectedSceneObjectIds.length || (selectedObject ? 1 : 0)}
       canEditSelection={$selectedSceneObjectIds.length > 0
         ? $sceneObjects.some((object) => $selectedSceneObjectIds.includes(object.id) && !object.locked)
@@ -669,6 +681,9 @@
       syncError={$sceneSyncError}
       {loading}
       {status}
+      selectedObject={displayedSelectedObject}
+      onUpdateAxis={updateSelectedAxis}
+      onResetPosition={() => resetSelectedTransform('position')}
     />    
   </div>
 

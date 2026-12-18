@@ -147,6 +147,17 @@ function createRendererSceneSpecs(objects: SceneObject[]): RendererSceneObjectSp
   });
 }
 
+/** Временный transform snapshot из Vulkan во время перетаскивания Gizmo. */
+export type SceneObjectTransformPreview = {
+  objectId: string;
+  position: Vec3;
+  rotationDeg: Vec3;
+  scale: number;
+};
+
+/** Не входит в историю и не запускает повторную синхронизацию сцены. */
+export const gizmoPreview = writable<SceneObjectTransformPreview | null>(null);
+
 const MAX_HISTORY = 100;
 
 export const sceneObjects = writable<SceneObject[]>([]);

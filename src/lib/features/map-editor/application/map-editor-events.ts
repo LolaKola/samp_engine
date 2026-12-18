@@ -7,7 +7,9 @@ import {
   toggleSceneObjectSelection,
   translateSceneObjectsWorld,
   rotateSceneObjectsWorld,
-  scaleSceneObjectsWorld
+  scaleSceneObjectsWorld,
+  gizmoPreview,
+  type SceneObjectTransformPreview
 } from '../state/scene';
 
 type PickedPayload = {
@@ -39,6 +41,26 @@ type ScaledPayload = {
  */
 export async function bindMapEditorNativeEvents(): Promise<UnlistenFn> {
   const unlisteners: UnlistenFn[] = [];
+
+  unlisteners.push(
+    await listen<SceneObjectTransformPreview | null>('map-editor-gizmo-preview', (event) => {
+      const preview = event.payload;
+      if (!preview) {
+        gizmoPreview.set(null);
+        return;
+      }
+
+      if (
+        !preview.objectId ||
+        !preview.position.every(Number.isFinite) ||
+        !preview.rotationDeg.every(Number.isFinite) ||
+        !Number.isFinite(preview.scale) ||
+        preview.scale <= 0
+      ) return;
+
+      gizmoPreview.set(preview);
+    })
+  );
 
   unlisteners.push(
     await listen<PickedPayload>('map-editor-object-picked', (event) => {
@@ -74,6 +96,7 @@ export async function bindMapEditorNativeEvents(): Promise<UnlistenFn> {
         active.position[1] + delta[1],
         active.position[2] + delta[2]
       ]);
+      gizmoPreview.set(null);
     })
   );
 
@@ -89,6 +112,7 @@ export async function bindMapEditorNativeEvents(): Promise<UnlistenFn> {
       if (!active || active.locked) return;
 
       rotateSceneObjectsWorld(ids, objectId, axis, angleRadians);
+      gizmoPreview.set(null);
     })
   );
 
@@ -104,6 +128,7 @@ export async function bindMapEditorNativeEvents(): Promise<UnlistenFn> {
       if (!active || active.locked) return;
 
       scaleSceneObjectsWorld(ids, objectId, factor);
+      gizmoPreview.set(null);
     })
   );
 

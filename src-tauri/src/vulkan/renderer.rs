@@ -150,6 +150,75 @@ pub type GizmoDragCallback = Arc<dyn Fn(String, [f32; 3]) + Send + Sync>;
 pub type GizmoRotateCallback = Arc<dyn Fn(String, [f32; 3], f32) + Send + Sync>;
 pub type GizmoScaleCallback = Arc<dyn Fn(String, f32) + Send + Sync>;
 
+/// Текущее мировое преобразование активного объекта во время drag preview.
+#[derive(Debug, Clone)]
+pub struct GizmoPreview {
+    pub object_id: String,
+    pub position: [f32; 3],
+    pub rotation_deg: [f32; 3],
+    pub scale: f32,
+}
+
+pub type GizmoPreviewCallback = Arc<dyn Fn(Option<GizmoPreview>) + Send + Sync>;
+
+/// Извлекает world-space TRS из матрицы так же, как Inspector state на frontend.
+fn gizmo_preview_for(objects: &[SceneObject<'_>], object_id: &str) -> Option<GizmoPreview> {
+    let object = objects.iter().find(|object| object.id == object_id)?;
+    let world = object.world_matrix();
+    let scale_x = Vector3::new(world.x.x, world.x.y, world.x.z).magnitude();
+    let scale_y = Vector3::new(world.y.x, world.y.y, world.y.z).magnitude();
+    let scale_z = Vector3::new(world.z.x, world.z.y, world.z.z).magnitude();
+    let scale = (scale_x + scale_y + scale_z) / 3.0;
+
+    if !scale.is_finite() || scale <= 1.0e-8 {
+        return None;
+    }
+
+    let r00 = world.x.x / scale;
+    let r10 = world.x.y / scale;
+    let r20 = world.x.z / scale;
+    let r21 = world.y.z / scale;
+    let r22 = world.z.z / scale;
+    let r11 = world.y.y / scale;
+    let r12 = world.z.y / scale;
+    let r01 = world.y.x / scale;
+
+    let y = (-r20).clamp(-1.0, 1.0).asin();
+    let cosine_y = y.cos();
+    let x = if cosine_y.abs() > 1.0e-6 {
+        r21.atan2(r22)
+    } else {
+        (-r12).atan2(r11)
+    };
+    let z = if cosine_y.abs() > 1.0e-6 {
+        r10.atan2(r00)
+    } else {
+        (-r01).atan2(r11)
+    };
+
+    let preview = GizmoPreview {
+        object_id: object.id.clone(),
+        position: [world.w.x, world.w.y, world.w.z - 1.0],
+        rotation_deg: [x.to_degrees(), y.to_degrees(), z.to_degrees()],
+        scale,
+    };
+
+    (preview.position.iter().all(|value| value.is_finite())
+        && preview.rotation_deg.iter().all(|value| value.is_finite()))
+        .then_some(preview)
+}
+
+/// Публикует только transform snapshot; scene sync и Undo не затрагиваются до отпускания мыши.
+fn notify_gizmo_preview(
+    callback: Option<&GizmoPreviewCallback>,
+    objects: &[SceneObject<'_>],
+    object_id: &str,
+) {
+    if let Some(callback) = callback {
+        callback(gizmo_preview_for(objects, object_id));
+    }
+}
+
 /// Настройки привязки Transform Gizmo, обновляемые из Map Editor.
 #[derive(Debug, Clone, Copy)]
 struct GizmoSnapSettings {
@@ -529,6 +598,7 @@ pub fn start_on_hwnd(
     on_gizmo_drag: Option<GizmoDragCallback>,
     on_gizmo_rotate: Option<GizmoRotateCallback>,
     on_gizmo_scale: Option<GizmoScaleCallback>,
+    on_gizmo_preview: Option<GizmoPreviewCallback>,
 ) -> Result<VkHandle> {
     let stop = Arc::new(AtomicBool::new(false));
     let resized = Arc::new(AtomicBool::new(true));
@@ -546,6 +616,7 @@ pub fn start_on_hwnd(
     let on_gizmo_drag_thread = on_gizmo_drag.clone();
     let on_gizmo_rotate_thread = on_gizmo_rotate.clone();
     let on_gizmo_scale_thread = on_gizmo_scale.clone();
+    let on_gizmo_preview_thread = on_gizmo_preview.clone();
 
     let thread = std::thread::Builder::new()
         .name("vk-render".into())
@@ -565,6 +636,7 @@ pub fn start_on_hwnd(
                     on_gizmo_drag_thread,
                     on_gizmo_rotate_thread,
                     on_gizmo_scale_thread,
+                    on_gizmo_preview_thread,
                 )
             }));
 
@@ -1131,6 +1203,7 @@ fn run_render(
     on_gizmo_drag: Option<GizmoDragCallback>,
     on_gizmo_rotate: Option<GizmoRotateCallback>,
     on_gizmo_scale: Option<GizmoScaleCallback>,
+    on_gizmo_preview: Option<GizmoPreviewCallback>,
 ) -> Result<()> {
     let gpu = init_gpu().context("init_gpu")?;
     let surface = create_surface(&gpu, hwnd.0 as isize).context("create_surface")?;
@@ -1357,6 +1430,9 @@ fn run_render(
                                 &drag.preview_objects,
                                 Vector3::new(0.0, 0.0, 0.0),
                             );
+                        }
+                        if let Some(callback) = on_gizmo_preview.as_ref() {
+                            callback(None);
                         }
                     }
                 }
@@ -1701,6 +1777,7 @@ fn run_render(
                                 scale.pivot,
                                 factor,
                             );
+                            notify_gizmo_preview(on_gizmo_preview.as_ref(), scenes.objects(scene_id), &scale.object_id);
                         }
                     }
                     if let Some(rotation) = active_gizmo_rotation.as_mut() {
@@ -1734,6 +1811,7 @@ fn run_render(
                                         rotation.axis.vector(),
                                         preview_angle,
                                     );
+                                    notify_gizmo_preview(on_gizmo_preview.as_ref(), scenes.objects(scene_id), &rotation.object_id);
                                 }
                             }
                         }
@@ -1757,6 +1835,7 @@ fn run_render(
                                     &drag.preview_objects,
                                     movement,
                                 );
+                                notify_gizmo_preview(on_gizmo_preview.as_ref(), scenes.objects(scene_id), &drag.object_id);
                             }
                         }
                     }
@@ -1854,6 +1933,9 @@ fn run_render(
                                 callback(drag.object_id, [movement.x, movement.y, movement.z]);
                             }
                         }
+                    }
+                    if let Some(callback) = on_gizmo_preview.as_ref() {
+                        callback(None);
                     }
                 }
                 _ => {}

@@ -357,6 +357,17 @@ fn init_vulkan_for_scene(
         None
     };
 
+    let on_gizmo_preview: Option<renderer::GizmoPreviewCallback> = if scene_id == SceneId::Editor {
+        let event_window = window.clone();
+        Some(std::sync::Arc::new(move |preview| {
+            if let Err(error) = event_window.emit("map-editor-gizmo-preview", preview) {
+                eprintln!("[map-editor] не удалось отправить preview трансформации: {error}");
+            }
+        }))
+    } else {
+        None
+    };
+
     let handle = renderer::start_on_hwnd(
         hwnd,
         cam,
@@ -365,6 +376,7 @@ fn init_vulkan_for_scene(
         on_gizmo_drag,
         on_gizmo_rotate,
         on_gizmo_scale,
+        on_gizmo_preview,
     )
     .map_err(|e| e.to_string())?;
 
