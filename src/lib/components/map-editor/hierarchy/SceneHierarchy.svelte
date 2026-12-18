@@ -11,20 +11,25 @@
   let {
     objects,
     selectedId,
+    selectedIds,
     onSelect,
+    onSelectionChange,
     onToggleVisibility,
     onToggleLock,
     onDelete
   }: {
     objects: SceneObject[];
     selectedId: string | null;
+    selectedIds: string[];
     onSelect: (id: string | null) => void;
+    onSelectionChange: (ids: string[]) => void;
     onToggleVisibility: (id: string) => void;
     onToggleLock: (id: string) => void;
     onDelete: (id: string) => void;
   } = $props();
 
   let contextMenu = $state<ContextMenuState>(null);
+  let selectionAnchorId = $state<string | null>(null);
   let contextMenuElement = $state<HTMLDivElement | null>(null);
   let contextTrigger = $state<HTMLElement | null>(null);
 
@@ -32,10 +37,50 @@
     objects.find((object) => object.id === contextMenu?.objectId) ?? null
   );
 
+  /** Выделяет объект с поддержкой Ctrl/Cmd и Shift. */
+  function handleObjectSelect(objectId: string, event: MouseEvent) {
+    const currentIndex = objects.findIndex((object) => object.id === objectId);
+    const anchorIndex = objects.findIndex((object) => object.id === selectionAnchorId);
+
+    if (event.shiftKey && currentIndex >= 0) {
+      const start = anchorIndex >= 0
+        ? anchorIndex
+        : Math.max(0, objects.findIndex((object) => object.id === selectedId));
+      const [from, to] = [Math.min(start, currentIndex), Math.max(start, currentIndex)];
+      const rangeIds = objects.slice(from, to + 1).map((object) => object.id);
+      const nextIds = event.ctrlKey || event.metaKey
+        ? Array.from(new Set([...selectedIds, ...rangeIds]))
+        : rangeIds;
+
+      onSelectionChange(nextIds);
+      onSelect(objectId);
+      return;
+    }
+
+    if (event.ctrlKey || event.metaKey) {
+      const nextIds = selectedIds.includes(objectId)
+        ? selectedIds.filter((id) => id !== objectId)
+        : [...selectedIds, objectId];
+
+      selectionAnchorId = objectId;
+      onSelectionChange(nextIds);
+      onSelect(nextIds.includes(objectId) ? objectId : nextIds.at(-1) ?? null);
+      return;
+    }
+
+    selectionAnchorId = objectId;
+    onSelectionChange([objectId]);
+    onSelect(objectId);
+  }
+
   /** Открывает меню мышью или клавишей контекстного меню. */
   function openContextMenu(object: SceneObject, event: MouseEvent | KeyboardEvent) {
     event.preventDefault();
-    onSelect(object.id);
+    if (!selectedIds.includes(object.id)) {
+      onSelectionChange([object.id]);
+      onSelect(object.id);
+      selectionAnchorId = object.id;
+    }
 
     const target = event.currentTarget;
     contextTrigger = target instanceof HTMLElement
@@ -168,7 +213,7 @@
     {#each objects as object (object.id)}
       <div
         class="object-row"
-        class:selected={selectedId === object.id}
+        class:selected={selectedIds.includes(object.id) || selectedId === object.id}
         class:hidden={!object.visible}
         class:locked={object.locked}
         role="group"
@@ -177,8 +222,9 @@
       >
         <button
           class="object-select"
-          aria-current={selectedId === object.id ? 'true' : undefined}
-          onclick={() => onSelect(object.id)}
+          aria-current={selectedIds.includes(object.id) || selectedId === object.id ? 'true' : undefined}
+          aria-pressed={selectedIds.includes(object.id) || selectedId === object.id}
+          onclick={(event) => handleObjectSelect(object.id, event)}
           onkeydown={(event) => handleObjectKeydown(object, event)}
           title={object.name}
         >
