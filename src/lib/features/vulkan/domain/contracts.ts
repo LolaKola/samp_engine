@@ -44,6 +44,7 @@ export type RendererSceneObjectSpec = {
   id: string;
   gtaRoot: string;
   model: string;
+  txdName: string | null;
   position: [number, number, number];
   rotationDeg: [number, number, number];
   scale: number;

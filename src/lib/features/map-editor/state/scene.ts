@@ -8,6 +8,7 @@ export type SceneObject = {
   id: string;
   name: string;
   modelId: number;
+  txdName: string | null;
   gtaRoot: string;
   position: Vec3;
   rotationDeg: Vec3;
@@ -137,7 +138,9 @@ function createRendererSceneSpecs(objects: SceneObject[]): RendererSceneObjectSp
     return {
       id: object.id,
       gtaRoot: object.gtaRoot,
-      model: object.name,
+      // IDE label «model (ID)» — это отображаемое имя, DFF лежит под именем модели.
+      model: object.name.replace(/\s*\(\d+\)\s*$/, '').trim(),
+      txdName: object.txdName,
       position: transform.position,
       rotationDeg: transform.rotationDeg,
       scale: transform.scale,

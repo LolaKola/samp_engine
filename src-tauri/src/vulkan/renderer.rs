@@ -971,10 +971,11 @@ fn process_renderer_command<'gpu>(
                 let spec = &specs[spec_index];
                 let model = spec.model.clone();
                 let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    scene::load_dff_to_scene(
+                    scene::load_dff_to_scene_with_txd(
                         gpu,
                         &spec.gta_root,
                         &spec.model,
+                        spec.txd_name.as_deref(),
                         spec.position,
                         fallback_set,
                         descriptor_pool,

@@ -119,6 +119,9 @@ pub struct SceneObjectSpec {
     pub id: String,
     pub gta_root: String,
     pub model: String,
+    /// Имя TXD из IDE; используется для привязки материалов DFF.
+    #[serde(default)]
+    pub txd_name: Option<String>,
     pub position: [f32; 3],
     pub rotation_deg: [f32; 3],
     pub scale: f32,

@@ -395,9 +395,12 @@
     const x = Math.cos(index * 0.7) * (2 + index * 0.4);
     const y = Math.sin(index * 0.7) * (2 + index * 0.4);
 
+    // IDE связывает числовой model ID с TXD, где лежат diffuse-текстуры модели.
+    const ideObject = assets?.ide_objects?.find((item) => item.id === mid);
     const objectId = addSceneObject({
       name: n,
       modelId: mid,
+      txdName: ideObject?.txd ?? null,
       gtaRoot: root,
       position: [x, y, 0],
       rotationDeg: [0, 0, 0],
