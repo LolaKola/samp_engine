@@ -123,6 +123,14 @@
 
   /** Управляет высотой секций клавиатурой. */
   function handleSidebarPanelsSplitterKeydown(event: KeyboardEvent) {
+    if (!sidebarPanels || !assetPanel) return;
+
+    // Считываем актуальные размеры и при первом нажатии клавиши.
+    sidebarPanelsHeight = sidebarPanels.getBoundingClientRect().height;
+    if (assetPanelHeight <= 0) {
+      assetPanelHeight = assetPanel.getBoundingClientRect().height;
+    }
+
     const minPanelHeight = 110;
     const maxAssetHeight = Math.max(minPanelHeight, sidebarPanelsHeight - minPanelHeight);
 
