@@ -14,7 +14,7 @@ use ash::vk;
 use cgmath::{EuclideanSpace, InnerSpace, Matrix4, Point3, SquareMatrix, Transform, Vector3, Vector4};
 use lifecycle::RendererLifecycle;
 use queue::{
-    bounded_command_queue, GizmoMode, RendererCommand, RendererCommandReceiver, RendererCommandSender,
+    bounded_command_queue, RendererCommand, RendererCommandReceiver, RendererCommandSender,
     DEFAULT_RENDER_COMMAND_CAPACITY,
 };
 use deferred::{DeferredDropQueue, DeferredRetirementMetrics, FrameFenceTracker};
@@ -1294,7 +1294,7 @@ fn run_render(
             }
             match pointer.kind {
                 ViewportPointerKind::Down if scene_id == SceneId::Editor => {
-                    if *gizmo_mode == GizmoMode::Move {
+                    if gizmo_mode == GizmoMode::Move {
                         if let Some((object_id, pivot, axis, start_ray)) = hit_test_move_gizmo(
                         scenes.objects(scene_id),
                         &selected_object_ids,
@@ -1323,7 +1323,7 @@ fn run_render(
                             gizmo_consumed_click = true;
                         }
                     }
-                    } else if *gizmo_mode == GizmoMode::Rotate {
+                    } else if gizmo_mode == GizmoMode::Rotate {
                         // Кольцо перехватывает клик, чтобы он не выбирал меш под gizmo.
                         let selected = scenes.objects(scene_id).iter().find(|object| {
                             object.visible
@@ -1622,7 +1622,7 @@ fn run_render(
                     gpu.device.cmd_bind_vertex_buffers(cmd, 0, &[gizmo_mesh.vbo.buffer], &[0u64]);
                     gpu.device.cmd_bind_index_buffer(cmd, gizmo_mesh.ebo.buffer, 0, vk::IndexType::UINT32);
 
-                    if *gizmo_mode == GizmoMode::Move {
+                    if gizmo_mode == GizmoMode::Move {
                         let gizmo_radius = gizmo_length * 0.025;
                         let axis_specs = [
                             (gizmo::GizmoAxis::X, Matrix4::from_angle_y(cgmath::Rad(std::f32::consts::FRAC_PI_2))),
@@ -1643,7 +1643,7 @@ fn run_render(
                             gpu.device.cmd_push_constants(cmd, mesh_pipeline.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, std::slice::from_raw_parts(&mpc as *const MeshPc as *const u8, 80));
                             gpu.device.cmd_draw_indexed(cmd, gizmo_mesh.index_count, 1, 0, 0, 0);
                         }
-                    } else if *gizmo_mode == GizmoMode::Rotate {
+                    } else if gizmo_mode == GizmoMode::Rotate {
                         // Кольца собраны из 48 ориентированных сегментов; отдельные GPU-буферы не нужны.
                         let ring_radius = gizmo_length * 0.72;
                         let segment_half_length = ring_radius * std::f32::consts::PI / 48.0 * 1.15;
