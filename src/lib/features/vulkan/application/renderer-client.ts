@@ -50,6 +50,11 @@ export const rendererClient = {
     return invoke<void>('vk_replace_scene', { objects });
   },
 
+  /** Передаёт ID выделенных объектов для Vulkan-подсветки. */
+  setEditorSelection(ids: string[]): Promise<void> {
+    return invoke<void>('vk_set_selection', { ids });
+  },
+
   loadEditorTexture(gtaRoot: string, txd: string): Promise<void> {
     return invoke<void>('vk_load_texture', { gtaRoot, txd });
   },
