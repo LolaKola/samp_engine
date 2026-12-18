@@ -270,12 +270,20 @@ fn pick_scene_object(
                     let Some(&a) = geometry.cpu_vertices.get(triangle[0] as usize) else { continue };
                     let Some(&b) = geometry.cpu_vertices.get(triangle[1] as usize) else { continue };
                     let Some(&c) = geometry.cpu_vertices.get(triangle[2] as usize) else { continue };
-                    let Some(distance) = ray_triangle(local_origin, local_direction, a, b, c) else {
+                    let Some(local_distance) = ray_triangle(local_origin, local_direction, a, b, c) else {
                         continue;
                     };
 
-                    if nearest.as_ref().map_or(true, |(best, _)| distance < *best) {
-                        nearest = Some((distance, object.id.clone()));
+                    // Сравниваем попадания в мировом пространстве: локальный t зависит от scale.
+                    let local_hit = local_origin + local_direction * local_distance;
+                    let world_hit = world.transform_point(local_hit);
+                    let world_distance_squared = (world_hit - ray_origin).magnitude2();
+                    if !world_distance_squared.is_finite() {
+                        continue;
+                    }
+
+                    if nearest.as_ref().map_or(true, |(best, _)| world_distance_squared < *best) {
+                        nearest = Some((world_distance_squared, object.id.clone()));
                     }
                 }
             }
