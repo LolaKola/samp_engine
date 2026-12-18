@@ -530,6 +530,14 @@ pub fn replace_scene(handle: &VkHandle, objects: Vec<SceneObjectSpec>) -> Result
         .map(|_| ())
 }
 
+/// Переключает режим отображения Transform Gizmo без пересоздания сцены.
+pub fn set_gizmo_mode(handle: &VkHandle, mode: GizmoMode) -> Result<(), String> {
+    if handle.scene != SceneId::Editor {
+        return Err("Transform Gizmo доступен только в Editor Scene".into());
+    }
+    handle.commands.submit(RendererCommand::SetGizmoMode(mode)).map(|_| ())
+}
+
 /// Передаёт набор выделенных ID в render thread для подсветки объектов.
 pub fn set_selection(handle: &VkHandle, ids: Vec<String>) -> Result<(), String> {
     if handle.scene != SceneId::Editor {
