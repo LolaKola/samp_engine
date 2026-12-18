@@ -430,6 +430,7 @@
           onSelect={selectSceneObject}
           onToggleVisibility={toggleSceneObjectVisibility}
           onToggleLock={toggleSceneObjectLock}
+          onDelete={removeSceneObject}
         />
       </div>
     </div>
