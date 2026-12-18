@@ -1,6 +1,6 @@
 //! Математика экранного Transform Gizmo для нативного Vulkan viewport.
 
-use cgmath::{Matrix4, Vector4};
+use cgmath::{InnerSpace, Matrix4, Point3, Vector3, Vector4};
 
 /// Ось мирового перемещения.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +27,12 @@ impl GizmoAxis {
             Self::Y => [0.25, 0.92, 0.35, 1.0],
             Self::Z => [0.2, 0.52, 1.0, 1.0],
         }
+    }
+
+    /// Преобразует ось в единичный мировой вектор cgmath.
+    pub fn vector(self) -> Vector3<f32> {
+        let direction = self.direction();
+        Vector3::new(direction[0], direction[1], direction[2])
     }
 }
 
@@ -111,10 +117,72 @@ pub fn pick_axis(
     nearest.map(|(axis, _, t)| (axis, t))
 }
 
+/// Вычисляет координату ближайшей точки на мировой оси относительно луча мыши.
+///
+/// Параметр измеряется в мировых единицах от pivot вдоль axis.
+/// Возвращает None для почти параллельных луча и оси, некорректных данных
+/// или пересечения за началом луча.
+pub fn ray_axis_parameter(
+    ray_origin: Point3<f32>,
+    ray_direction: Vector3<f32>,
+    pivot: Point3<f32>,
+    axis: Vector3<f32>,
+) -> Option<f32> {
+    let ray_length_squared = ray_direction.magnitude2();
+    let axis_length_squared = axis.magnitude2();
+    if !ray_length_squared.is_finite()
+        || !axis_length_squared.is_finite()
+        || ray_length_squared <= 1.0e-12
+        || axis_length_squared <= 1.0e-12
+    {
+        return None;
+    }
+
+    let direction = ray_direction / ray_length_squared.sqrt();
+    let axis = axis / axis_length_squared.sqrt();
+    let offset = ray_origin - pivot;
+
+    // Решаем задачу ближайших точек для луча и бесконечной мировой оси.
+    let a = direction.dot(direction);
+    let b = direction.dot(axis);
+    let c = axis.dot(axis);
+    let d = direction.dot(offset);
+    let e = axis.dot(offset);
+    let denominator = a * c - b * b;
+
+    if !denominator.is_finite() || denominator.abs() <= 1.0e-6 {
+        return None;
+    }
+
+    let ray_parameter = (b * e - c * d) / denominator;
+    let axis_parameter = (a * e - b * d) / denominator;
+    if ray_parameter < 0.0 || !axis_parameter.is_finite() {
+        return None;
+    }
+
+    Some(axis_parameter)
+}
+
+/// Возвращает мировое смещение вдоль оси между двумя положениями курсора.
+pub fn axis_drag_delta(
+    start_ray: (Point3<f32>, Vector3<f32>),
+    current_ray: (Point3<f32>, Vector3<f32>),
+    pivot: Point3<f32>,
+    axis: Vector3<f32>,
+) -> Option<f32> {
+    let start = ray_axis_parameter(start_ray.0, start_ray.1, pivot, axis)?;
+    let current = ray_axis_parameter(current_ray.0, current_ray.1, pivot, axis)?;
+    let delta = current - start;
+    delta.is_finite().then_some(delta)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{distance_to_segment, pick_axis, project_point, GizmoAxis, ScreenPoint};
-    use cgmath::{Matrix4, SquareMatrix};
+    use super::{
+        axis_drag_delta, distance_to_segment, pick_axis, project_point, ray_axis_parameter,
+        GizmoAxis, ScreenPoint,
+    };
+    use cgmath::{Matrix4, Point3, SquareMatrix, Vector3};
 
     #[test]
     fn projection_maps_identity_center_to_viewport_center() {
@@ -148,9 +216,52 @@ mod tests {
             pick_axis(ScreenPoint { x: 160.0, y: 102.0 }, center, endpoints, 8.0),
             Some((GizmoAxis::X, 2.0 / 3.0))
         );
-        assert_eq!(
-            pick_axis(center, center, endpoints, 8.0),
-            None
+        assert_eq!(pick_axis(center, center, endpoints, 8.0), None);
+    }
+
+    #[test]
+    fn ray_axis_parameter_projects_cursor_ray_onto_world_axis() {
+        let parameter = ray_axis_parameter(
+            Point3::new(2.0, 0.0, 10.0),
+            Vector3::new(0.0, 0.0, -1.0),
+            Point3::new(0.0, 0.0, 0.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        )
+        .expect("perpendicular ray and axis have a stable closest point");
+
+        assert!((parameter - 2.0).abs() < 1.0e-5);
+    }
+
+    #[test]
+    fn ray_axis_parameter_rejects_parallel_ray() {
+        let parameter = ray_axis_parameter(
+            Point3::new(0.0, 0.0, 2.0),
+            Vector3::new(1.0, 0.0, 0.0),
+            Point3::new(0.0, 0.0, 0.0),
+            Vector3::new(1.0, 0.0, 0.0),
         );
+
+        assert!(parameter.is_none());
+    }
+
+    #[test]
+    fn axis_drag_delta_returns_world_distance_along_axis() {
+        let start = (
+            Point3::new(0.0, 0.0, 10.0),
+            Vector3::new(0.0, 0.0, -1.0),
+        );
+        let current = (
+            Point3::new(3.5, 0.0, 10.0),
+            Vector3::new(0.0, 0.0, -1.0),
+        );
+        let delta = axis_drag_delta(
+            start,
+            current,
+            Point3::new(0.0, 0.0, 0.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        )
+        .expect("both cursor rays should intersect the axis");
+
+        assert!((delta - 3.5).abs() < 1.0e-5);
     }
 }
