@@ -14,7 +14,7 @@ use ash::vk;
 use cgmath::{EuclideanSpace, InnerSpace, Matrix4, Point3, SquareMatrix, Transform, Vector3};
 use lifecycle::RendererLifecycle;
 use queue::{
-    bounded_command_queue, RendererCommand, RendererCommandReceiver, RendererCommandSender,
+    bounded_command_queue, GizmoMode, RendererCommand, RendererCommandReceiver, RendererCommandSender,
     DEFAULT_RENDER_COMMAND_CAPACITY,
 };
 use deferred::{DeferredDropQueue, DeferredRetirementMetrics, FrameFenceTracker};
@@ -677,6 +677,7 @@ fn process_renderer_command<'gpu>(
     scenes: &mut SceneStore<SceneObject<'gpu>>,
     selected_object_ids: &mut HashSet<String>,
     locked_object_ids: &mut HashSet<String>,
+    gizmo_mode: &mut GizmoMode,
     current_texture: &mut Texture<'gpu>,
     deferred_scene_objects: &mut DeferredDropQueue<Vec<SceneObject<'gpu>>>,
     frame_fences: &mut FrameFenceTracker,
@@ -697,6 +698,13 @@ fn process_renderer_command<'gpu>(
                 anyhow::bail!("SetLockedObjects получена не для Editor Scene");
             }
             *locked_object_ids = ids.into_iter().collect();
+        }
+
+        RendererCommand::SetGizmoMode(mode) => {
+            if scene_id != SceneId::Editor {
+                anyhow::bail!("SetGizmoMode получена не для Editor Scene");
+            }
+            *gizmo_mode = mode;
         }
 
         RendererCommand::ReplaceScene(specs) => {
@@ -1004,6 +1012,7 @@ fn run_render(
     let mut scenes: SceneStore<SceneObject<'_>> = SceneStore::default();
     let mut selected_object_ids = HashSet::<String>::new();
     let mut locked_object_ids = HashSet::<String>::new();
+    let mut gizmo_mode = GizmoMode::Hidden;
     let mut active_gizmo_drag: Option<ActiveGizmoDrag> = None;
 
     let mut sc = swapchain::create_swapchain(&gpu, surface.handle, w, h, vk::SwapchainKHR::null())?;
@@ -1112,6 +1121,7 @@ fn run_render(
                     &mut scenes,
                     &mut selected_object_ids,
                     &mut locked_object_ids,
+                    &mut gizmo_mode,
                     &mut cur_tex,
                     &mut deferred_scene_objects,
                     &mut frame_fences,
@@ -1276,6 +1286,7 @@ fn run_render(
             }
             match pointer.kind {
                 ViewportPointerKind::Down if scene_id == SceneId::Editor => {
+                    if *gizmo_mode == GizmoMode::Move {
                     if let Some((object_id, pivot, axis, start_ray)) = hit_test_move_gizmo(
                         scenes.objects(scene_id),
                         &selected_object_ids,
@@ -1303,6 +1314,7 @@ fn run_render(
                             });
                             gizmo_consumed_click = true;
                         }
+                    }
                     }
                 }
                 ViewportPointerKind::Move => {
@@ -1562,7 +1574,7 @@ fn run_render(
 
             // --- Проход 3: Move Gizmo --- 
             // Рисуем мировые оси поверх активного выделения; длина масштабируется камерой.
-            if scene_id == SceneId::Editor {
+            if scene_id == SceneId::Editor && *gizmo_mode == GizmoMode::Move {
                 if let Some(selected) = scenes
                     .objects(scene_id)
                     .iter()
