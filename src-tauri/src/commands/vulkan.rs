@@ -248,7 +248,22 @@ fn init_vulkan_for_scene(
         None
     };
 
-    let handle = renderer::start_on_hwnd(hwnd, cam, scene_id, on_pick)
+    let on_gizmo_drag: Option<renderer::GizmoDragCallback> = if scene_id == SceneId::Editor {
+        let event_window = window.clone();
+        Some(std::sync::Arc::new(move |object_id, delta| {
+            #[derive(Clone, serde::Serialize)]
+            #[serde(rename_all = "camelCase")]
+            struct GizmoTranslatedEvent { object_id: String, delta: [f32; 3] }
+            if let Err(error) = event_window.emit(
+                "map-editor-gizmo-translated",
+                GizmoTranslatedEvent { object_id, delta },
+            ) {
+                eprintln!("[map-editor] не удалось отправить перемещение Gizmo: {error}");
+            }
+        }))
+    } else { None };
+
+    let handle = renderer::start_on_hwnd(hwnd, cam, scene_id, on_pick, on_gizmo_drag)
         .map_err(|e| e.to_string())?;
 
     *renderer_guard = Some(handle);

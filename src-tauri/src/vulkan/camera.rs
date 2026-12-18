@@ -19,6 +19,18 @@ pub struct ViewportClick {
     pub additive: bool,
 }
 
+/// Тип события мыши из нативного HWND.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewportPointerKind { Down, Move, Up }
+
+/// Координаты указателя в клиентской системе координат HWND.
+#[derive(Debug, Clone, Copy)]
+pub struct ViewportPointerEvent {
+    pub kind: ViewportPointerKind,
+    pub x: i32,
+    pub y: i32,
+}
+
 pub struct Camera {
     pub yaw: f32,
     pub pitch: f32,
@@ -31,6 +43,7 @@ pub struct Camera {
     last_y: i32,
     click_start: Option<(i32, i32, bool, bool)>,
     pending_clicks: VecDeque<ViewportClick>,
+    pending_pointer_events: VecDeque<ViewportPointerEvent>,
 }
 pub type SharedCam = Arc<Mutex<Camera>>;
 
@@ -48,6 +61,7 @@ impl Default for Camera {
             last_y: 0,
             click_start: None,
             pending_clicks: VecDeque::new(),
+            pending_pointer_events: VecDeque::new(),
         }
     }
 }
@@ -83,6 +97,20 @@ impl Camera {
         self.pending_clicks.pop_front()
     }
 
+    /// Забирает накопленные pointer-события пакетом.
+    pub fn take_pending_pointer_events(&mut self) -> Vec<ViewportPointerEvent> {
+        self.pending_pointer_events.drain(..).collect()
+    }
+
+    /// Ограничивает очередь, чтобы удержание мыши не накапливало бесконечные события.
+    fn push_pointer_event(&mut self, event: ViewportPointerEvent) {
+        const MAX_POINTER_EVENTS: usize = 256;
+        if self.pending_pointer_events.len() >= MAX_POINTER_EVENTS {
+            self.pending_pointer_events.pop_front();
+        }
+        self.pending_pointer_events.push_back(event);
+    }
+
     /// DFF в Preview нормализуется до размера около 2 единиц.
     pub fn fit_preview(&mut self) {
         self.yaw = -45.0;
@@ -98,6 +126,7 @@ impl Camera {
         self.last_y = 0;
         self.click_start = None;
         self.pending_clicks.clear();
+        self.pending_pointer_events.clear();
     }
 }
 
@@ -132,12 +161,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 if let Ok(mut c) = cam.lock() {
                     let additive = (GetAsyncKeyState(0x10) as u16 & 0x8000) != 0;
                     c.click_start = Some((mx, my, additive, false));
+                    c.push_pointer_event(ViewportPointerEvent { kind: ViewportPointerKind::Down, x: mx, y: my });
                 }
                 return LRESULT(0);
             }
             WM_LBUTTONUP => {
                 let _ = ReleaseCapture();
                 if let Ok(mut c) = cam.lock() {
+                    c.push_pointer_event(ViewportPointerEvent { kind: ViewportPointerKind::Up, x: mx, y: my });
                     if let Some((start_x, start_y, additive, moved)) = c.click_start.take() {
                         // Перетаскивание не должно случайно выбирать объект.
                         if !moved && (mx - start_x).abs() <= 4 && (my - start_y).abs() <= 4 {
@@ -158,6 +189,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     if let Some((start_x, start_y, additive, moved)) = c.click_start {
                         if !moved && ((mx - start_x).abs() > 4 || (my - start_y).abs() > 4) {
                             c.click_start = Some((start_x, start_y, additive, true));
+                        }
+                        if moved || (mx - start_x).abs() > 4 || (my - start_y).abs() > 4 {
+                            c.push_pointer_event(ViewportPointerEvent { kind: ViewportPointerKind::Move, x: mx, y: my });
                         }
                     }
                     if c.drag {

@@ -25,7 +25,7 @@ use std::thread::JoinHandle;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use super::camera::{self, SharedCam};
+use super::camera::{self, SharedCam, ViewportPointerKind};
 use super::init::{create_surface, init_gpu, Gpu};
 use super::mesh::{self, Mesh};
 use super::pipeline::{create_grid_pipeline, create_mesh_pipeline};
@@ -146,6 +146,45 @@ impl Drop for VkHandle {
 }
 
 pub type PickCallback = Arc<dyn Fn(Option<String>, bool) + Send + Sync>;
+pub type GizmoDragCallback = Arc<dyn Fn(String, [f32; 3]) + Send + Sync>;
+
+/// Состояние одного перетаскивания мировой оси.
+struct ActiveGizmoDrag {
+    object_id: String,
+    pivot: Point3<f32>,
+    axis: gizmo::GizmoAxis,
+    start_ray: (Point3<f32>, Vector3<f32>),
+    delta: f32,
+}
+
+/// Определяет ось под курсором по экранной геометрии Move Gizmo.
+fn hit_test_move_gizmo(
+    objects: &[SceneObject<'_>],
+    selected_ids: &HashSet<String>,
+    cursor_x: i32,
+    cursor_y: i32,
+    width: u32,
+    height: u32,
+    view_projection: Matrix4<f32>,
+    eye: Vector3<f32>,
+) -> Option<(String, Point3<f32>, gizmo::GizmoAxis, (Point3<f32>, Vector3<f32>))> {
+    let selected = objects.iter().find(|object| object.visible && selected_ids.contains(&object.id))?;
+    let world = selected.world_matrix();
+    let pivot = Point3::new(world.w.x, world.w.y, world.w.z);
+    let center = gizmo::project_point(view_projection, [pivot.x, pivot.y, pivot.z], width, height)?;
+    let gizmo_length = (eye - pivot.to_vec()).magnitude().max(0.5) * 0.14;
+    let endpoints = [gizmo::GizmoAxis::X, gizmo::GizmoAxis::Y, gizmo::GizmoAxis::Z].map(|axis| {
+        let endpoint = pivot + axis.vector() * gizmo_length;
+        let screen = gizmo::project_point(view_projection, [endpoint.x, endpoint.y, endpoint.z], width, height).unwrap_or(center);
+        (axis, screen)
+    });
+    let (axis, _) = gizmo::pick_axis(
+        gizmo::ScreenPoint { x: cursor_x as f32, y: cursor_y as f32 },
+        center, endpoints, 11.0
+    )?;
+    let ray = viewport_ray(cursor_x, cursor_y, width, height, view_projection)?;
+    Some((selected.id.clone(), pivot, axis, ray))
+}
 
 
 /// Строит мировой луч по координатам нативного viewport.
@@ -301,6 +340,7 @@ pub fn start_on_hwnd(
     cam: SharedCam,
     scene_id: SceneId,
     on_pick: Option<PickCallback>,
+    on_gizmo_drag: Option<GizmoDragCallback>,
 ) -> Result<VkHandle> {
     let stop = Arc::new(AtomicBool::new(false));
     let resized = Arc::new(AtomicBool::new(true));
@@ -315,6 +355,7 @@ pub fn start_on_hwnd(
     let deferred_retirement_thread = Arc::clone(&deferred_retirement);
     let cam_thread = cam.clone();
     let on_pick_thread = on_pick.clone();
+    let on_gizmo_drag_thread = on_gizmo_drag.clone();
 
     let thread = std::thread::Builder::new()
         .name("vk-render".into())
@@ -331,6 +372,7 @@ pub fn start_on_hwnd(
                     deferred_retirement_thread,
                     scene_id,
                     on_pick_thread,
+                    on_gizmo_drag_thread,
                 )
             }));
 
@@ -805,6 +847,7 @@ fn run_render(
     deferred_retirement: Arc<DeferredRetirementMetrics>,
     scene_id: SceneId,
     on_pick: Option<PickCallback>,
+    on_gizmo_drag: Option<GizmoDragCallback>,
 ) -> Result<()> {
     let gpu = init_gpu().context("init_gpu")?;
     let surface = create_surface(&gpu, hwnd.0 as isize).context("create_surface")?;
@@ -864,6 +907,7 @@ fn run_render(
 
     let mut scenes: SceneStore<SceneObject<'_>> = SceneStore::default();
     let mut selected_object_ids = HashSet::<String>::new();
+    let mut active_gizmo_drag: Option<ActiveGizmoDrag> = None;
 
     let mut sc = swapchain::create_swapchain(&gpu, surface.handle, w, h, vk::SwapchainKHR::null())?;
 
@@ -1091,11 +1135,12 @@ fn run_render(
         unsafe { gpu.device.reset_fences(&[frame_sync.fences[frame]])? };
 
         let cmd = cmds[frame];
-        let (view_proj, eye, pending_click) = {
+        let (view_proj, eye, pending_click, pointer_events) = {
             let mut c = cam
                 .lock()
                 .map_err(|error| anyhow::anyhow!("Camera mutex poisoned: {error}"))?;
             let pending_click = c.take_pending_click();
+            let pointer_events = c.take_pending_pointer_events();
             let eye = c.eye();
             let view = Matrix4::look_at_rh(
                 Point3::from_vec(eye),
@@ -1107,10 +1152,54 @@ fn run_render(
                 camera::perspective_vk(60.0f32.to_radians(), aspect, 0.1, 5000.0) * view,
                 eye,
                 pending_click,
+                pointer_events,
             )
         };
 
-        if let (Some(click), Some(callback)) = (pending_click, on_pick.as_ref()) {
+        // Обрабатываем pointer-события до picking: клик по оси не выбирает меш под ней.
+        let mut gizmo_consumed_click = false;
+        for pointer in pointer_events {
+            match pointer.kind {
+                ViewportPointerKind::Down if scene_id == SceneId::Editor => {
+                    if let Some((object_id, pivot, axis, start_ray)) = hit_test_move_gizmo(
+                        scenes.objects(scene_id), &selected_object_ids,
+                        pointer.x, pointer.y, sc.extent.width, sc.extent.height,
+                        view_proj, eye,
+                    ) {
+                        active_gizmo_drag = Some(ActiveGizmoDrag { object_id, pivot, axis, start_ray, delta: 0.0 });
+                        gizmo_consumed_click = true;
+                    }
+                }
+                ViewportPointerKind::Move => {
+                    if let Some(drag) = active_gizmo_drag.as_mut() {
+                        gizmo_consumed_click = true;
+                        if let Some(ray) = viewport_ray(pointer.x, pointer.y, sc.extent.width, sc.extent.height, view_proj) {
+                            if let Some(delta) = gizmo::axis_drag_delta(drag.start_ray, ray, drag.pivot, drag.axis.vector()) {
+                                drag.delta = delta;
+                            }
+                        }
+                    }
+                }
+                ViewportPointerKind::Up => {
+                    if let Some(drag) = active_gizmo_drag.take() {
+                        gizmo_consumed_click = true;
+                        let delta = viewport_ray(pointer.x, pointer.y, sc.extent.width, sc.extent.height, view_proj)
+                            .and_then(|ray| gizmo::axis_drag_delta(drag.start_ray, ray, drag.pivot, drag.axis.vector()))
+                            .unwrap_or(drag.delta);
+                        if delta.is_finite() && delta.abs() > 1.0e-6 {
+                            if let Some(callback) = on_gizmo_drag.as_ref() {
+                                let movement = drag.axis.vector() * delta;
+                                callback(drag.object_id, [movement.x, movement.y, movement.z]);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if !gizmo_consumed_click {
+            if let (Some(click), Some(callback)) = (pending_click, on_pick.as_ref()) {
             let picked_id = viewport_ray(
                 click.x,
                 click.y,
@@ -1121,7 +1210,8 @@ fn run_render(
             .and_then(|(origin, direction)| {
                 pick_scene_object(scenes.objects(scene_id), origin, direction)
             });
-            callback(picked_id, click.additive);
+                callback(picked_id, click.additive);
+            }
         }
 
         unsafe {
