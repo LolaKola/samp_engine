@@ -1398,6 +1398,7 @@ fn run_render(
                     cam,
                     &mut scenes,
                     &mut texture_cache,
+                    &mut mesh_cache,
                     &mut selected_object_ids,
                     &mut active_object_id,
                     &mut locked_object_ids,
