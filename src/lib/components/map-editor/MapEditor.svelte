@@ -19,7 +19,9 @@
     addSceneObject,
     selectSceneObject,
     updateSceneObjects,
-  translateSceneObjectsWorld,
+    translateSceneObjectsWorld,
+    rotateSceneObjectsWorld,
+    scaleSceneObjectsWorld,
     removeSceneObject,
     toggleSceneObjectVisibility,
     toggleSceneObjectLock,
@@ -435,6 +437,7 @@
     let unlistenPicked: (() => void) | null = null;
     let unlistenGizmo: (() => void) | null = null;
     let unlistenGizmoRotate: (() => void) | null = null;
+    let unlistenGizmoScale: (() => void) | null = null;
 
     // Выбор приходит из Win32/Vulkan viewport, а не из DOM WebView.
     listen<{ objectId: string | null; additive: boolean }>('map-editor-object-picked', (event) => {
@@ -522,6 +525,24 @@
       console.error('map-editor-gizmo-rotated listener', error);
     });
 
+    listen<{ objectId: string; factor: number }>(
+      'map-editor-gizmo-scaled',
+      (event) => {
+        if (!alive) return;
+        const { objectId, factor } = event.payload;
+        const active = $sceneObjects.find((object) => object.id === objectId);
+        if (!active || active.locked || !Number.isFinite(factor) || factor <= 0) return;
+
+        // Фиксируем итоговый uniform factor одной записью истории после завершения drag.
+        scaleSceneObjectsWorld(getTransformTargetIds(), objectId, factor);
+      }
+    ).then((unlisten) => {
+      if (alive) unlistenGizmoScale = unlisten;
+      else unlisten();
+    }).catch((error) => {
+      console.error('map-editor-gizmo-scaled listener', error);
+    });
+
     // Горячие клавиши истории активны только вне полей ввода.
     window.addEventListener('keydown', handleHistoryKeydown);
 
@@ -567,6 +588,7 @@
       unlistenPicked?.();
       unlistenGizmo?.();
       unlistenGizmoRotate?.();
+      unlistenGizmoScale?.();
       window.removeEventListener('keydown', handleHistoryKeydown);
       ro?.disconnect();
       setSceneRendererReady(false);
