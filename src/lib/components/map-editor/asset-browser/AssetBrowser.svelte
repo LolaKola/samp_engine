@@ -40,6 +40,23 @@
     unclassified: true
   });
 
+  // Ограничиваем количество DOM-карточек в каждой категории: большие каталоги
+  // не должны создавать тысячи кнопок при первом открытии Asset Browser.
+  const ASSET_PAGE_SIZE = 120;
+  let visibleAssetCounts = $state<Record<string, number>>({});
+
+  $effect(() => {
+    // Новый поиск или вкладка начинают выдачу с первой страницы.
+    filter;
+    assetTab;
+    visibleAssetCounts = {};
+  });
+
+  function showMoreAssets(categoryId: string, total: number) {
+    const current = visibleAssetCounts[categoryId] ?? ASSET_PAGE_SIZE;
+    visibleAssetCounts[categoryId] = Math.min(total, current + ASSET_PAGE_SIZE);
+  }
+
   const sourceAssets = $derived(
     !assets ? [] : assetTab === 'vehicles' ? assets.vehicles : assetTab === 'peds' ? assets.peds : assets.objects
   );
@@ -179,11 +196,17 @@
     </button>
     {#if expandedCategories[group.id] ?? false}
       {#if group.items.length > 0}
+        {@const visibleCount = visibleAssetCounts[group.id] ?? ASSET_PAGE_SIZE}
         <div class="asset-items" class:asset-grid={viewMode === 'grid'} class:asset-list-mode={viewMode === 'list'}>
-          {#each group.items as name (name)}
+          {#each group.items.slice(0, visibleCount) as name (name)}
             {@render assetCard(name)}
           {/each}
         </div>
+        {#if group.items.length > visibleCount}
+          <button type="button" class="load-more-assets" onclick={() => showMoreAssets(group.id, group.items.length)}>
+            Показать ещё {Math.min(ASSET_PAGE_SIZE, group.items.length - visibleCount)} из {group.items.length - visibleCount}
+          </button>
+        {/if}
       {/if}
       {#each group.children as child (child.id)}
         {@render categoryGroup(child, depth + 1)}
@@ -285,6 +308,8 @@
   .category-name{flex:1;min-width:0;font-size:10px;font-weight:700}
   .category-count{min-width:22px;padding:2px 5px;border-radius:10px;background:var(--bg-input);color:var(--text-muted);font-size:9px;font-variant-numeric:tabular-nums;text-align:center}
   .asset-items{display:grid;gap:6px;padding:7px 2px 8px 10px}
+  .load-more-assets{display:block;width:calc(100% - 12px);margin:0 0 8px 10px;padding:7px 9px;border:1px solid var(--border-soft);border-radius:7px;background:var(--bg-elevated);color:var(--text-muted);font-size:9px;cursor:pointer;transition:border-color 120ms ease,color 120ms ease,background 120ms ease}
+  .load-more-assets:hover{border-color:var(--accent);background:var(--accent-soft);color:var(--accent)}
   .asset-items.asset-grid{grid-template-columns:repeat(auto-fill,minmax(112px,1fr))}
   .asset-items.asset-list-mode{grid-template-columns:minmax(0,1fr);gap:3px;padding-left:9px}
   .asset-card{position:relative;display:flex;min-width:0;flex-direction:column;overflow:hidden;padding:0;border:1px solid var(--border-soft);border-radius:9px;background:var(--bg-elevated);color:var(--text);text-align:left;cursor:grab;user-select:none;transition:transform 130ms ease,border-color 130ms ease,background 130ms ease,box-shadow 130ms ease}
