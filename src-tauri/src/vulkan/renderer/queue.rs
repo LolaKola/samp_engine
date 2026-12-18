@@ -30,6 +30,7 @@ pub enum GizmoMode {
     Hidden,
     Move,
     Rotate,
+    Scale,
 }
 
 /// Все GPU-операции, поступающие извне, сериализуются этим enum.
