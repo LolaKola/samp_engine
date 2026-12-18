@@ -344,7 +344,7 @@ pub fn pick_rotation_axis(
 #[cfg(test)]
 mod tests {
     use super::{
-        axis_drag_delta, distance_to_segment, pick_axis, project_point, ray_axis_parameter,
+        axis_drag_delta, distance_to_segment, pick_axis, pick_rotation_axis, project_point, ray_axis_parameter,
         ray_plane_intersection, rotation_drag_angle, signed_rotation_angle, GizmoAxis,
         ScreenPoint,
     };
@@ -383,6 +383,53 @@ mod tests {
             Some((GizmoAxis::X, 2.0 / 3.0))
         );
         assert_eq!(pick_axis(center, center, endpoints, 8.0), None);
+    }
+
+    #[test]
+    fn rotation_picker_hits_a_projected_ring() {
+        let hit = pick_rotation_axis(
+            ScreenPoint { x: 600.0, y: 300.0 },
+            Matrix4::identity(),
+            [0.0, 0.0, 0.0],
+            0.5,
+            800,
+            600,
+            3.0,
+            64,
+        );
+
+        assert!(hit.is_some(), "курсор на кольце должен выбрать ось вращения");
+        assert!(hit.is_some_and(|(_, distance)| distance <= 3.0));
+    }
+
+    #[test]
+    fn rotation_picker_rejects_cursor_outside_all_rings() {
+        assert!(pick_rotation_axis(
+            ScreenPoint { x: 10.0, y: 10.0 },
+            Matrix4::identity(),
+            [0.0, 0.0, 0.0],
+            0.5,
+            800,
+            600,
+            5.0,
+            64,
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn rotation_picker_rejects_invalid_ring_parameters() {
+        assert!(pick_rotation_axis(
+            ScreenPoint { x: 400.0, y: 300.0 },
+            Matrix4::identity(),
+            [0.0, 0.0, 0.0],
+            0.0,
+            800,
+            600,
+            5.0,
+            64,
+        )
+        .is_none());
     }
 
     #[test]
