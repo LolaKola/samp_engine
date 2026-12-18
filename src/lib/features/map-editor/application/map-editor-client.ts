@@ -49,6 +49,11 @@ export const mapEditorClient = {
     return rendererClient.setEditorLockedObjects(ids);
   },
 
+  /** Переключает визуальный режим Transform Gizmo. */
+  setGizmoMode(mode: 'hidden' | 'move' | 'rotate'): Promise<void> {
+    return rendererClient.setEditorGizmoMode(mode);
+  },
+
   /** Сбрасывает камеру сцены. */
   resetCamera(): Promise<void> {
     return rendererClient.resetCamera();
