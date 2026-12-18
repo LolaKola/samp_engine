@@ -384,6 +384,67 @@ export function updateSceneObjects(
   });
 }
 
+/** Перемещает выделенную группу в World Space, сохраняя локальные смещения иерархии. */
+export function translateSceneObjectsWorld(ids: string[], activeId: string, nextPosition: Vec3) {
+  const targets = new Set(ids);
+  if (targets.size === 0 || !nextPosition.every(Number.isFinite)) return;
+
+  sceneObjects.update((objects) => {
+    const byId = new Map(objects.map((object) => [object.id, object]));
+    const active = byId.get(activeId);
+    if (!active || active.locked || !targets.has(activeId)) return objects;
+
+    // Вычисляем смещение относительно активного объекта, а не задаём группе одинаковую позицию.
+    const delta: Vec3 = [
+      nextPosition[0] - active.position[0],
+      nextPosition[1] - active.position[1],
+      nextPosition[2] - active.position[2]
+    ];
+    if (delta.every((value) => Math.abs(value) < 1e-10)) return objects;
+
+    // Перемещаем только корни выделенных ветвей: потомки получат то же World Space смещение один раз.
+    const roots = objects.filter((object) => {
+      if (!targets.has(object.id) || object.locked) return false;
+      let parentId = object.parentId;
+      while (parentId) {
+        if (targets.has(parentId)) return false;
+        parentId = byId.get(parentId)?.parentId ?? null;
+      }
+      return true;
+    });
+    if (roots.length === 0) return objects;
+
+    const affectedIds = new Set<string>();
+    const visit = (parentId: string) => {
+      for (const child of objects) {
+        if (child.parentId !== parentId || affectedIds.has(child.id)) continue;
+        affectedIds.add(child.id);
+        visit(child.id);
+      }
+    };
+    for (const root of roots) {
+      affectedIds.add(root.id);
+      visit(root.id);
+    }
+
+    let changed = false;
+    const nextObjects = objects.map((object) => {
+      if (!affectedIds.has(object.id) || object.locked) return object;
+      changed = true;
+      return {
+        ...object,
+        position: [
+          object.position[0] + delta[0],
+          object.position[1] + delta[1],
+          object.position[2] + delta[2]
+        ] as Vec3
+      };
+    });
+
+    return changed ? nextObjects : objects;
+  });
+}
+
 /** Переключает видимость объекта; состояние синхронизируется с Vulkan Renderer. */
 export function toggleSceneObjectVisibility(id: string) {
   sceneObjects.update((objects) =>
