@@ -151,7 +151,8 @@ pub type GizmoRotateCallback = Arc<dyn Fn(String, [f32; 3], f32) + Send + Sync>;
 pub type GizmoScaleCallback = Arc<dyn Fn(String, f32) + Send + Sync>;
 
 /// Текущее мировое преобразование активного объекта во время drag preview.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GizmoPreview {
     pub object_id: String,
     pub position: [f32; 3],
@@ -1594,6 +1595,9 @@ fn run_render(
                     Vector3::new(0.0, 0.0, 0.0),
                 );
                 gizmo_consumed_click = true;
+            }
+            if let Some(callback) = on_gizmo_preview.as_ref() {
+                callback(None);
             }
         }
 

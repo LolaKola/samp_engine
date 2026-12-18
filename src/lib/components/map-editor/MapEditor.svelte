@@ -84,6 +84,13 @@
     };
   });
 
+  // При смене выделения старый preview не должен отображаться для другого объекта.
+  $effect(() => {
+    if ($gizmoPreview && $gizmoPreview.objectId !== $selectedSceneObjectId) {
+      gizmoPreview.set(null);
+    }
+  });
+
   // Синхронизируем выделение с внешними действиями: добавлением, удалением и Undo/Redo.
   $effect(() => {
     const existingIds = new Set($sceneObjects.map((object) => object.id));
@@ -682,6 +689,9 @@
       {loading}
       {status}
       selectedObject={displayedSelectedObject}
+      canEditSelection={$selectedSceneObjectIds.length > 0
+        ? $sceneObjects.some((object) => $selectedSceneObjectIds.includes(object.id) && !object.locked)
+        : Boolean(selectedObject && !selectedObject.locked)}
       onUpdateAxis={updateSelectedAxis}
       onResetPosition={() => resetSelectedTransform('position')}
     />    

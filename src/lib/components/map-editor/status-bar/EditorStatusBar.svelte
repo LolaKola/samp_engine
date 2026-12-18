@@ -8,6 +8,7 @@
     loading,
     status,
     selectedObject = null,
+    canEditSelection = false,
     onUpdateAxis,
     onResetPosition
   }: {
@@ -15,6 +16,7 @@
     loading: boolean;
     status: string;
     selectedObject?: SceneObject | null;
+    canEditSelection?: boolean;
     onUpdateAxis?: (field: 'position', axis: Axis, value: number) => void;
     onResetPosition?: () => void;
   } = $props();
@@ -38,6 +40,7 @@
           <span class:axis-x={index === 0} class:axis-y={index === 1} class:axis-z={index === 2}>{axis}</span>
           <input
             type="number"
+            disabled={!canEditSelection}
             step="0.1"
             aria-label={`Положение ${axis}`}
             value={selectedObject.position[index as Axis]}
@@ -45,7 +48,7 @@
           />
         </label>
       {/each}
-      <button type="button" class="reset-position" onclick={onResetPosition} aria-label="Сбросить положение">↺</button>
+      <button type="button" class="reset-position" disabled={!canEditSelection} onclick={onResetPosition} aria-label="Сбросить положение">↺</button>
     </div>
   {/if}
   <span class="status-text" title={syncError || status}>{displayStatus}</span>
@@ -115,7 +118,8 @@
     color: var(--text-dim);
     cursor: pointer;
   }
-  .reset-position:hover { color: var(--accent); border-color: var(--accent); }
+  .reset-position:hover:not(:disabled) { color: var(--accent); border-color: var(--accent); }
+  .reset-position:disabled { opacity: 0.4; cursor: not-allowed; }
 
   .status-text {
     max-width: 32%;
