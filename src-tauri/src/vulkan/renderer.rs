@@ -1324,6 +1324,8 @@ fn run_render(
                     rotation.axis.vector(),
                     0.0,
                 );
+                // Escape отменяет жест и не должен пропускать исходный click в picking.
+                gizmo_consumed_click = true;
             }
             if let Some(drag) = active_gizmo_drag.take() {
                 apply_gizmo_preview(
@@ -1808,6 +1810,19 @@ fn run_render(
                         ];
                         for (axis, basis_u, basis_v) in ring_specs {
                             let normal = axis.vector();
+                            let active_axis = active_gizmo_rotation
+                                .as_ref()
+                                .is_some_and(|rotation| rotation.axis == axis);
+                            let ring_color = if active_axis {
+                                [1.0, 0.95, 0.18, 1.0]
+                            } else {
+                                axis.color()
+                            };
+                            let ring_thickness = if active_axis {
+                                thickness * 1.45
+                            } else {
+                                thickness
+                            };
                             for segment in 0..48 {
                                 let angle = std::f32::consts::TAU * segment as f32 / 48.0;
                                 let radial = basis_u * angle.cos() + basis_v * angle.sin();
@@ -1818,8 +1833,8 @@ fn run_render(
                                     Vector4::new(radial.x, radial.y, radial.z, 0.0),
                                     Vector4::new(tangent.x, tangent.y, tangent.z, 0.0),
                                     Vector4::new(midpoint.x, midpoint.y, midpoint.z, 1.0),
-                                ) * Matrix4::from_nonuniform_scale(thickness, thickness, segment_half_length);
-                                let mpc = MeshPc { mvp: (view_proj * model).into(), color: axis.color() };
+                                ) * Matrix4::from_nonuniform_scale(ring_thickness, ring_thickness, segment_half_length);
+                                let mpc = MeshPc { mvp: (view_proj * model).into(), color: ring_color };
                                 gpu.device.cmd_push_constants(cmd, mesh_pipeline.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, std::slice::from_raw_parts(&mpc as *const MeshPc as *const u8, 80));
                                 gpu.device.cmd_draw_indexed(cmd, gizmo_mesh.index_count, 1, 0, 0, 0);
                             }
