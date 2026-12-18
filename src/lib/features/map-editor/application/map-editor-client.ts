@@ -40,8 +40,8 @@ export const mapEditorClient = {
   },
 
   /** Синхронизирует выделенные ID с Vulkan Renderer. */
-  setSelection(ids: string[]): Promise<void> {
-    return rendererClient.setEditorSelection(ids);
+  setSelection(ids: string[], activeId: string | null): Promise<void> {
+    return rendererClient.setEditorSelection(ids, activeId);
   },
 
   /** Синхронизирует блокировки объектов с hit testing Transform Gizmo. */
