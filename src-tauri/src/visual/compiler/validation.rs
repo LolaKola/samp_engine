@@ -2315,8 +2315,21 @@ pub fn validate_visual_ir(ir: &VisualIr, source_map: &SourceMap) -> Result<(), S
                         ));
                     }
 
-                    let mut expected =
-                        vec![("In".to_string(), IrType::Execution, IrPinDirection::Input)];
+                    // Pure-вызов является Data Expression и не имеет Exec ABI.
+                    // Impure-вызов остаётся Exec-узлом с In/Then вокруг сигнатуры.
+                    let mut expected = Vec::with_capacity(
+                        function.inputs.len()
+                            + function.outputs.len()
+                            + if function.pure { 0 } else { 2 },
+                    );
+
+                    if !function.pure {
+                        expected.push((
+                            "In".to_string(),
+                            IrType::Execution,
+                            IrPinDirection::Input,
+                        ));
+                    }
 
                     append_ir_signature_contract(
                         &mut expected,
@@ -2324,11 +2337,13 @@ pub fn validate_visual_ir(ir: &VisualIr, source_map: &SourceMap) -> Result<(), S
                         IrPinDirection::Input,
                     );
 
-                    expected.push((
-                        "Then".to_string(),
-                        IrType::Execution,
-                        IrPinDirection::Output,
-                    ));
+                    if !function.pure {
+                        expected.push((
+                            "Then".to_string(),
+                            IrType::Execution,
+                            IrPinDirection::Output,
+                        ));
+                    }
 
                     append_ir_signature_contract(
                         &mut expected,
