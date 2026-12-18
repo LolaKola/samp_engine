@@ -2079,7 +2079,9 @@ fn run_render(
 
                 // Пока TXD копируется в GPU, пропускаем только эту модель.
                 // Остальная сцена продолжает рендериться без ожидания queue/device idle.
-                if !object.textures_ready() {
+                if !object.textures_ready() || !object.meshes_ready() {
+                    // Пропускаем только модель, пока её TXD/VBO/EBO копируются в GPU.
+                    // Остальная сцена продолжает рендериться без ожидания очереди.
                     continue;
                 }
 
