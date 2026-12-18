@@ -353,6 +353,17 @@
     }
   }
 
+  /** Сбрасывает все параметры трансформации одной операцией истории. */
+  function resetSelectedAllTransforms() {
+    if (!selectedObject || selectedObject.locked) return;
+
+    updateSceneObject(selectedObject.id, {
+      position: [0, 0, 0],
+      rotationDeg: [0, 0, 0],
+      scale: 1
+    });
+  }
+
   $effect(() => {
     void $appSettings.gta_sa_path;
     if ($appSettings.gta_sa_path && !assets && !loading) loadAssets();
@@ -479,6 +490,7 @@
       onUpdateAxis={updateSelectedAxis}
       onUpdateScale={updateSelectedScale}
       onResetTransform={resetSelectedTransform}
+      onResetAllTransforms={resetSelectedAllTransforms}
     />
 
     {#if showTexturePicker}
