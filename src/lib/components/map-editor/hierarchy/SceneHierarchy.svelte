@@ -42,6 +42,9 @@
   let selectionAnchorId = $state<string | null>(null);
   let contextMenuElement = $state<HTMLDivElement | null>(null);
   let contextTrigger = $state<HTMLElement | null>(null);
+  let collapsedIds = $state<Set<string>>(new Set());
+  let draggedIds = $state<string[]>([]);
+  let dragOverId = $state<string | null>(null);
 
   const contextObject = $derived(
     objects.find((object) => object.id === contextMenu?.objectId) ?? null
@@ -57,14 +60,18 @@
       group.push(object);
       children.set(parentId, group);
     }
-    const result: Array<{ object: SceneObject; depth: number }> = [];
+
+    const result: Array<{ object: SceneObject; depth: number; hasChildren: boolean; collapsed: boolean }> = [];
     const visited = new Set<string>();
     const visit = (parentId: string | null, depth: number) => {
       for (const object of children.get(parentId) ?? []) {
         if (visited.has(object.id)) continue;
         visited.add(object.id);
-        result.push({ object, depth });
-        visit(object.id, depth + 1);
+        const hasChildren = (children.get(object.id)?.length ?? 0) > 0;
+        const collapsed = collapsedIds.has(object.id);
+        result.push({ object, depth, hasChildren, collapsed });
+        // Свёрнутая ветка остаётся в сцене, но её потомки скрываются только в дереве.
+        if (!collapsed) visit(object.id, depth + 1);
       }
     };
     visit(null, 0);
@@ -80,6 +87,60 @@
   );
   const hasVisibleSelected = $derived(selectedObjects.some((object) => object.visible));
   const hasUnlockedSelected = $derived(selectedObjects.some((object) => !object.locked));
+
+  /** Сворачивает или раскрывает ветку иерархии. */
+  function toggleCollapsed(objectId: string) {
+    const next = new Set(collapsedIds);
+    if (next.has(objectId)) next.delete(objectId);
+    else next.add(objectId);
+    collapsedIds = next;
+  }
+
+  /** Начинает перенос одного объекта или всей текущей группы выделения. */
+  function handleObjectDragStart(object: SceneObject, event: DragEvent) {
+    if (object.locked) {
+      event.preventDefault();
+      return;
+    }
+    if (!selectedIds.includes(object.id)) {
+      onSelectionChange([object.id]);
+      onSelect(object.id);
+      selectionAnchorId = object.id;
+      draggedIds = [object.id];
+    } else {
+      draggedIds = selectedIds.filter((id) => {
+        const candidate = objects.find((item) => item.id === id);
+        return Boolean(candidate && !candidate.locked);
+      });
+    }
+    event.dataTransfer?.setData('text/plain', object.id);
+    if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
+  }
+
+  /** Подсвечивает допустимую строку назначения родителя. */
+  function handleObjectDragOver(object: SceneObject, event: DragEvent) {
+    if (draggedIds.length === 0 || draggedIds.includes(object.id) || object.locked) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+    dragOverId = object.id;
+  }
+
+  /** Назначает объектам нового родителя через drop. */
+  function handleObjectDrop(object: SceneObject, event: DragEvent) {
+    event.preventDefault();
+    if (draggedIds.length === 0 || object.locked) return;
+    const children = draggedIds.filter((id) => id !== object.id);
+    if (children.length > 0 && onSetParent(children, object.id)) {
+      onSelectionChange([object.id, ...children]);
+    }
+    draggedIds = [];
+    dragOverId = null;
+  }
+
+  function clearObjectDrag() {
+    draggedIds = [];
+    dragOverId = null;
+  }
 
   /** Выделяет объект с поддержкой Ctrl/Cmd и Shift. */
   function handleObjectSelect(objectId: string, event: MouseEvent) {
@@ -306,13 +367,32 @@
         class:selected={selectedIds.includes(object.id) || selectedId === object.id}
         class:hidden={!object.visible}
         class:locked={object.locked}
+        class:drag-over={dragOverId === object.id}
         style:padding-left={`${7 + entry.depth * 16}px`}
         role="group"
         aria-label={`Объект сцены: ${object.name}`}
         oncontextmenu={(event) => openContextMenu(object, event)}
+        ondragover={(event) => handleObjectDragOver(object, event)}
+        ondragleave={() => { if (dragOverId === object.id) dragOverId = null; }}
+        ondrop={(event) => handleObjectDrop(object, event)}
       >
+        {#if entry.hasChildren}
+          <button
+            type="button"
+            class="tree-toggle"
+            aria-label={entry.collapsed ? `Раскрыть ${object.name}` : `Свернуть ${object.name}`}
+            aria-expanded={!entry.collapsed}
+            title={entry.collapsed ? 'Раскрыть ветку' : 'Свернуть ветку'}
+            onclick={() => toggleCollapsed(object.id)}
+          >{entry.collapsed ? '▸' : '▾'}</button>
+        {:else}
+          <span class="tree-toggle-placeholder" aria-hidden="true"></span>
+        {/if}
         <button
           class="object-select"
+          draggable={!object.locked}
+          ondragstart={(event) => handleObjectDragStart(object, event)}
+          ondragend={clearObjectDrag}
           aria-current={selectedIds.includes(object.id) || selectedId === object.id ? 'true' : undefined}
           aria-pressed={selectedIds.includes(object.id) || selectedId === object.id}
           onclick={(event) => handleObjectSelect(object.id, event)}
@@ -473,6 +553,9 @@
     font-size: 11px;
   }
   .object-row:hover { background: var(--bg-hover); color: var(--text); }
+  .object-row.drag-over { border-color: var(--accent); background: var(--accent-soft); }
+  .tree-toggle, .tree-toggle-placeholder { display: grid; flex: 0 0 16px; width: 16px; height: 22px; padding: 0; place-items: center; border: 0; background: transparent; color: var(--text-muted); font: inherit; font-size: 11px; }
+  .tree-toggle:hover { color: var(--text); }
   .object-row.selected { border-color: color-mix(in srgb, var(--accent) 25%, transparent); background: var(--accent-soft); color: var(--text); }
   .object-row.hidden .object-name { opacity: 0.48; }
   .object-row.locked .object-icon { color: var(--warning, var(--text-muted)); }
