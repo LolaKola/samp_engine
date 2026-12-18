@@ -39,6 +39,32 @@
   });
   // Ограничиваем только отображаемый список, не теряя общее число совпадений.
   const filteredAssets = $derived(matchingAssets.slice(0, 1000));
+
+  /** Переключает категории стрелками, Home и End по стандарту ARIA tablist. */
+  function handleTabKeydown(event: KeyboardEvent, currentIndex: number) {
+    const tabKeys = ['ArrowLeft', 'ArrowRight', 'Home', 'End'];
+    if (!tabKeys.includes(event.key)) return;
+
+    event.preventDefault();
+    const tabs = event.currentTarget instanceof HTMLElement
+      ? Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+      : [];
+    if (tabs.length === 0) return;
+
+    let nextIndex = currentIndex;
+    if (event.key === 'ArrowLeft') {
+      nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
+    } else if (event.key === 'ArrowRight') {
+      nextIndex = (currentIndex + 1) % tabs.length;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = tabs.length - 1;
+    }
+
+    tabs[nextIndex]?.focus();
+    onTabChange((['objects', 'vehicles', 'peds'] as const)[nextIndex]);
+  }
 </script>
 
 <section class="asset-browser" aria-label="Браузер ассетов GTA San Andreas">
@@ -57,13 +83,40 @@
   {/if}
 
   <div class="tabs" role="tablist" aria-label="Категории ассетов">
-    <button class:active={assetTab === 'objects'} role="tab" aria-selected={assetTab === 'objects'} onclick={() => onTabChange('objects')}>
+    <button
+      type="button"
+      class:active={assetTab === 'objects'}
+      role="tab"
+      aria-selected={assetTab === 'objects'}
+      aria-controls="asset-browser-panel"
+      tabindex={assetTab === 'objects' ? 0 : -1}
+      onclick={() => onTabChange('objects')}
+      onkeydown={(event) => handleTabKeydown(event, 0)}
+    >
       Объекты <span>{assets?.objects.length ?? 0}</span>
     </button>
-    <button class:active={assetTab === 'vehicles'} role="tab" aria-selected={assetTab === 'vehicles'} onclick={() => onTabChange('vehicles')}>
+    <button
+      type="button"
+      class:active={assetTab === 'vehicles'}
+      role="tab"
+      aria-selected={assetTab === 'vehicles'}
+      aria-controls="asset-browser-panel"
+      tabindex={assetTab === 'vehicles' ? 0 : -1}
+      onclick={() => onTabChange('vehicles')}
+      onkeydown={(event) => handleTabKeydown(event, 1)}
+    >
       Транспорт <span>{assets?.vehicles.length ?? 0}</span>
     </button>
-    <button class:active={assetTab === 'peds'} role="tab" aria-selected={assetTab === 'peds'} onclick={() => onTabChange('peds')}>
+    <button
+      type="button"
+      class:active={assetTab === 'peds'}
+      role="tab"
+      aria-selected={assetTab === 'peds'}
+      aria-controls="asset-browser-panel"
+      tabindex={assetTab === 'peds' ? 0 : -1}
+      onclick={() => onTabChange('peds')}
+      onkeydown={(event) => handleTabKeydown(event, 2)}
+    >
       Персонажи <span>{assets?.peds.length ?? 0}</span>
     </button>
   </div>
@@ -82,7 +135,13 @@
     {/if}
   </label>
 
-  <div class="asset-list" role="list" aria-label="Результаты поиска">
+  <div
+    id="asset-browser-panel"
+    class="asset-list"
+    role="tabpanel"
+    aria-label={assetTab === 'objects' ? 'Объекты' : assetTab === 'vehicles' ? 'Транспорт' : 'Персонажи'}
+    tabindex="0"
+  >
     {#if loading && !assets}
       <div class="empty-state"><span class="spinner"></span>Загружаем библиотеку…</div>
     {:else if filteredAssets.length === 0}
