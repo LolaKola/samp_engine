@@ -39,6 +39,11 @@ export const mapEditorClient = {
     return rendererClient.setEditorVisible(visible);
   },
 
+  /** Синхронизирует выделенные ID с Vulkan Renderer. */
+  setSelection(ids: string[]): Promise<void> {
+    return rendererClient.setEditorSelection(ids);
+  },
+
   /** Сбрасывает камеру сцены. */
   resetCamera(): Promise<void> {
     return rendererClient.resetCamera();
