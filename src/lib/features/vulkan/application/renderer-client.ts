@@ -60,6 +60,16 @@ export const rendererClient = {
     return invoke<void>('vk_set_gizmo_mode', { mode });
   },
 
+  /** Передаёт настройки привязки трансформаций при удержании Shift. */
+  setEditorGizmoSnapSettings(settings: {
+    enabled: boolean;
+    moveStep: number;
+    rotateStepDegrees: number;
+    scaleStep: number;
+  }): Promise<void> {
+    return invoke<void>('vk_set_gizmo_snap_settings', settings);
+  },
+
   /** Передаёт заблокированные ID без пересоздания GPU-сцены. */
   setEditorLockedObjects(ids: string[]): Promise<void> {
     return invoke<void>('vk_set_locked_objects', { ids });

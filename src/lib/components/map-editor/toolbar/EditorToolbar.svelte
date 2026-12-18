@@ -10,6 +10,14 @@
   import Undo2 from '@lucide/svelte/icons/undo-2';
   import Redo2 from '@lucide/svelte/icons/redo-2';
   import ImageUp from '@lucide/svelte/icons/image-up';
+  import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
+
+  type SnapSettings = {
+    enabled: boolean;
+    moveStep: number;
+    rotateStepDegrees: number;
+    scaleStep: number;
+  };
 
   type EditorTool = 'select' | 'move' | 'rotate' | 'scale' | 'place';
 
@@ -27,6 +35,8 @@
     txdName,
     onTxdNameChange,
     onLoadTexture,
+    snapSettings,
+    onSnapSettingsChange,
     objectCount,
     vkReady
   }: {
@@ -43,6 +53,8 @@
     txdName: string;
     onTxdNameChange: (value: string) => void;
     onLoadTexture: () => void;
+    snapSettings: SnapSettings;
+    onSnapSettingsChange: (patch: Partial<SnapSettings>) => void;
     objectCount: number;
     vkReady: boolean;
   } = $props();
@@ -88,6 +100,72 @@
   </div>
 
   <div class="separator"></div>
+
+  <details class="snap-settings">
+    <summary class="tool-button" title="Настройки привязки трансформаций" aria-label="Настройки привязки трансформаций">
+      <SlidersHorizontal size={15} />
+    </summary>
+    <div class="snap-popover">
+      <div class="snap-heading">Привязка трансформаций</div>
+      <label class="snap-toggle">
+        <input
+          type="checkbox"
+          checked={snapSettings.enabled}
+          onchange={(event) => onSnapSettingsChange({ enabled: event.currentTarget.checked })}
+        />
+        <span>Использовать привязку при Shift</span>
+      </label>
+      <label class="snap-field">
+        <span>Перемещение · единицы</span>
+        <input
+          type="number"
+          min="0.001"
+          max="1000"
+          step="0.1"
+          value={snapSettings.moveStep}
+          onchange={(event) => {
+            const value = Number(event.currentTarget.value);
+            if (Number.isFinite(value) && value >= 0.001 && value <= 1000) {
+              onSnapSettingsChange({ moveStep: value });
+            }
+          }}
+        />
+      </label>
+      <label class="snap-field">
+        <span>Вращение · градусы</span>
+        <input
+          type="number"
+          min="0.1"
+          max="180"
+          step="1"
+          value={snapSettings.rotateStepDegrees}
+          onchange={(event) => {
+            const value = Number(event.currentTarget.value);
+            if (Number.isFinite(value) && value >= 0.1 && value <= 180) {
+              onSnapSettingsChange({ rotateStepDegrees: value });
+            }
+          }}
+        />
+      </label>
+      <label class="snap-field">
+        <span>Масштаб · шаг</span>
+        <input
+          type="number"
+          min="0.001"
+          max="10"
+          step="0.01"
+          value={snapSettings.scaleStep}
+          onchange={(event) => {
+            const value = Number(event.currentTarget.value);
+            if (Number.isFinite(value) && value >= 0.001 && value <= 10) {
+              onSnapSettingsChange({ scaleStep: value });
+            }
+          }}
+        />
+      </label>
+      <p class="snap-hint">Без Shift трансформация остаётся плавной.</p>
+    </div>
+  </details>
 
   <input
     class="txd-input"
@@ -159,6 +237,53 @@
 
   .separator { width: 1px; height: 19px; background: var(--border); }
   .spacer { flex: 1; min-width: 8px; }
+
+  .snap-settings { position: relative; }
+  .snap-settings > summary { list-style: none; cursor: pointer; }
+  .snap-settings > summary::-webkit-details-marker { display: none; }
+  .snap-settings[open] > summary {
+    color: var(--accent);
+    background: var(--accent-soft);
+    border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+  }
+  .snap-popover {
+    position: absolute;
+    z-index: 20;
+    top: calc(100% + 9px);
+    left: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    width: 260px;
+    padding: 14px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--bg-panel);
+    box-shadow: 0 12px 32px rgb(0 0 0 / 28%);
+  }
+  .snap-heading { color: var(--text); font-size: 12px; font-weight: 700; }
+  .snap-toggle, .snap-field {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    color: var(--text-dim);
+    font-size: 11px;
+  }
+  .snap-toggle { justify-content: flex-start; }
+  .snap-toggle input { accent-color: var(--accent); }
+  .snap-field input {
+    width: 78px;
+    height: 28px;
+    padding: 0 7px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--bg-input);
+    color: var(--text);
+    font: inherit;
+    text-align: right;
+  }
+  .snap-hint { margin: 0; color: var(--text-muted); font-size: 10px; }
 
   .txd-input {
     width: 124px;

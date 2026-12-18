@@ -157,6 +157,22 @@ export const DEFAULT_MAP_EDITOR_LAYOUT_SETTINGS: MapEditorLayoutSettings = {
   assetBrowserHeight: 320
 };
 
+/** Настройки привязки трансформаций в Map Editor при удержании Shift. */
+export type MapEditorSnapSettings = {
+  enabled: boolean;
+  moveStep: number;
+  rotateStepDegrees: number;
+  scaleStep: number;
+};
+
+/** Стандартные шаги привязки: 1 единица, 15 градусов и 0.1 масштаба. */
+export const DEFAULT_MAP_EDITOR_SNAP_SETTINGS: MapEditorSnapSettings = {
+  enabled: true,
+  moveStep: 1,
+  rotateStepDegrees: 15,
+  scaleStep: 0.1
+};
+
 export type AppSettings = {
   gta_sa_path: string;
 
@@ -171,6 +187,9 @@ export type AppSettings = {
 
   // Геометрия панелей редактора карты.
   mapEditorLayout: MapEditorLayoutSettings;
+
+  // Шаги Transform Gizmo, применяемые при удержании Shift.
+  mapEditorSnap: MapEditorSnapSettings;
 };
 
 const SETTINGS_KEY = 'samp_engine_app_settings';
@@ -371,6 +390,41 @@ function normalizeBlueprintCanvasSettings(
   };
 }
 
+/** Нормализует настройки Shift-привязки, не затрагивая остальные параметры приложения. */
+function normalizeMapEditorSnapSettings(value: unknown): MapEditorSnapSettings {
+  const source =
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value)
+      ? value as Partial<MapEditorSnapSettings>
+      : {};
+
+  return {
+    enabled:
+      typeof source.enabled === 'boolean'
+        ? source.enabled
+        : DEFAULT_MAP_EDITOR_SNAP_SETTINGS.enabled,
+    moveStep: clampSetting(
+      source.moveStep,
+      0.001,
+      1000,
+      DEFAULT_MAP_EDITOR_SNAP_SETTINGS.moveStep
+    ),
+    rotateStepDegrees: clampSetting(
+      source.rotateStepDegrees,
+      0.1,
+      180,
+      DEFAULT_MAP_EDITOR_SNAP_SETTINGS.rotateStepDegrees
+    ),
+    scaleStep: clampSetting(
+      source.scaleStep,
+      0.001,
+      10,
+      DEFAULT_MAP_EDITOR_SNAP_SETTINGS.scaleStep
+    )
+  };
+}
+
 /**
  * Проверяет сохранённые размеры панелей Map Editor.
  * Ограничения защищают интерфейс от некорректных значений в localStorage.
@@ -447,6 +501,10 @@ function loadSettings(): AppSettings {
 
           mapEditorLayout: normalizeMapEditorLayoutSettings(
             stored.mapEditorLayout
+          ),
+
+          mapEditorSnap: normalizeMapEditorSnapSettings(
+            stored.mapEditorSnap
           )
         };
       }
@@ -477,6 +535,10 @@ function loadSettings(): AppSettings {
 
     mapEditorLayout: {
       ...DEFAULT_MAP_EDITOR_LAYOUT_SETTINGS
+    },
+
+    mapEditorSnap: {
+      ...DEFAULT_MAP_EDITOR_SNAP_SETTINGS
     }
   };
 }

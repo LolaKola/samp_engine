@@ -109,6 +109,27 @@ pub fn vk_set_gizmo_mode(window: Window, mode: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+/// Передаёт настройки Shift-привязки в Vulkan render thread.
+pub fn vk_set_gizmo_snap_settings(
+    window: Window,
+    enabled: bool,
+    move_step: f32,
+    rotate_step_degrees: f32,
+    scale_step: f32,
+) -> Result<(), String> {
+    let state = window.state::<AppState>();
+    let renderer_guard = state.renderer.lock().map_err(|error| error.to_string())?;
+    let vk = renderer_guard.as_ref().ok_or("Vulkan Renderer не запущен")?;
+    renderer::set_gizmo_snap_settings(
+        vk,
+        enabled,
+        move_step,
+        rotate_step_degrees,
+        scale_step,
+    )
+}
+
+#[tauri::command]
 /// Передаёт Renderer список заблокированных объектов без перезагрузки DFF.
 pub fn vk_set_locked_objects(window: Window, ids: Vec<String>) -> Result<(), String> {
     const MAX_SCENE_OBJECTS: usize = 256;

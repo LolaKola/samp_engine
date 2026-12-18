@@ -116,6 +116,28 @@
     });
   });
 
+  // Настройки привязки передаются в Renderer при запуске и после каждого изменения.
+  $effect(() => {
+    const settings = { ...$appSettings.mapEditorSnap };
+    if (!vkReady) return;
+    mapEditorClient.setGizmoSnapSettings(settings).catch((error) => {
+      console.error('map-editor gizmo snap settings sync', error);
+    });
+  });
+
+  /** Сохраняет параметры Shift-привязки в настройках приложения. */
+  function updateMapEditorSnapSettings(
+    patch: Partial<typeof $appSettings.mapEditorSnap>
+  ) {
+    appSettings.update((settings) => ({
+      ...settings,
+      mapEditorSnap: {
+        ...settings.mapEditorSnap,
+        ...patch
+      }
+    }));
+  }
+
   /** Начинает изменение ширины левой панели без потери размеров viewport. */
   function startSidebarResize(event: PointerEvent) {
     if (event.button !== 0) return;
@@ -627,6 +649,8 @@
       onRedo={redoScene}
       {txdName}
       onTxdNameChange={(value) => (txdName = value)}
+      snapSettings={$appSettings.mapEditorSnap}
+      onSnapSettingsChange={updateMapEditorSnapSettings}
       onLoadTexture={loadTxd}
       objectCount={$sceneObjects.length}
       {vkReady}

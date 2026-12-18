@@ -54,6 +54,16 @@ export const mapEditorClient = {
     return rendererClient.setEditorGizmoMode(mode);
   },
 
+  /** Обновляет шаги Shift-привязки Move, Rotate и Scale. */
+  setGizmoSnapSettings(settings: {
+    enabled: boolean;
+    moveStep: number;
+    rotateStepDegrees: number;
+    scaleStep: number;
+  }): Promise<void> {
+    return rendererClient.setEditorGizmoSnapSettings(settings);
+  },
+
   /** Сбрасывает камеру сцены. */
   resetCamera(): Promise<void> {
     return rendererClient.resetCamera();
