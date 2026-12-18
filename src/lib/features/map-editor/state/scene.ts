@@ -17,6 +17,11 @@ export type SceneObject = {
 
 type NewSceneObject = Omit<SceneObject, 'id' | 'visible' | 'locked'>;
 
+/** Клонирует Vec3, сохраняя tuple-тип из трёх координат. */
+function cloneVec3(value: Vec3): Vec3 {
+  return [value[0], value[1], value[2]];
+}
+
 const MAX_HISTORY = 100;
 
 export const sceneObjects = writable<SceneObject[]>([]);
@@ -148,8 +153,8 @@ export function addSceneObject(data: NewSceneObject): string {
   const object: SceneObject = {
     ...data,
     id,
-    position: [...data.position],
-    rotationDeg: [...data.rotationDeg],
+    position: cloneVec3(data.position),
+    rotationDeg: cloneVec3(data.rotationDeg),
     visible: true,
     locked: false
   };
@@ -175,12 +180,8 @@ export function updateSceneObject(
       return {
         ...object,
         ...patch,
-        position: patch.position
-          ? [...patch.position]
-          : object.position,
-        rotationDeg: patch.rotationDeg
-          ? [...patch.rotationDeg]
-          : object.rotationDeg
+        position: patch.position ? cloneVec3(patch.position) : object.position,
+        rotationDeg: patch.rotationDeg ? cloneVec3(patch.rotationDeg) : object.rotationDeg
       };
     })
   );
@@ -215,8 +216,8 @@ export function updateSceneObjects(
       return {
         ...object,
         ...patch,
-        position: patch.position ? [...patch.position] : object.position,
-        rotationDeg: patch.rotationDeg ? [...patch.rotationDeg] : object.rotationDeg
+        position: patch.position ? cloneVec3(patch.position) : object.position,
+        rotationDeg: patch.rotationDeg ? cloneVec3(patch.rotationDeg) : object.rotationDeg
       };
     });
 
