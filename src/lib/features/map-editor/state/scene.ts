@@ -194,9 +194,23 @@ export function updateSceneObjects(
   const targets = new Set(ids);
   if (targets.size === 0 || Object.keys(patch).length === 0) return;
 
-  sceneObjects.update((objects) =>
-    objects.map((object) => {
+  sceneObjects.update((objects) => {
+    let changed = false;
+
+    const nextObjects = objects.map((object) => {
       if (!targets.has(object.id) || object.locked) return object;
+
+      const positionChanged = Boolean(
+        patch.position?.some((value, axis) => value !== object.position[axis])
+      );
+      const rotationChanged = Boolean(
+        patch.rotationDeg?.some((value, axis) => value !== object.rotationDeg[axis])
+      );
+      const scaleChanged = patch.scale !== undefined && patch.scale !== object.scale;
+
+      if (!positionChanged && !rotationChanged && !scaleChanged) return object;
+
+      changed = true;
 
       return {
         ...object,
@@ -204,8 +218,11 @@ export function updateSceneObjects(
         position: patch.position ? [...patch.position] : object.position,
         rotationDeg: patch.rotationDeg ? [...patch.rotationDeg] : object.rotationDeg
       };
-    })
-  );
+    });
+
+    // Не создаём пустую запись Undo/Redo, если значения не изменились.
+    return changed ? nextObjects : objects;
+  });
 }
 
 /** Переключает видимость объекта; состояние синхронизируется с Vulkan Renderer. */
