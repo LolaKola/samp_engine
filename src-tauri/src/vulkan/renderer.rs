@@ -11,7 +11,7 @@ pub use queue::{AssetPreviewRequest, GizmoMode};
 
 use anyhow::{Context, Result};
 use ash::vk;
-use cgmath::{EuclideanSpace, InnerSpace, Matrix4, Point3, SquareMatrix, Transform, Vector3, Vector4};
+use cgmath::{EuclideanSpace, InnerSpace, Matrix4, Point3, Rad, Rotation3, SquareMatrix, Transform, Vector3, Vector4};
 use lifecycle::RendererLifecycle;
 use queue::{
     bounded_command_queue, RendererCommand, RendererCommandReceiver, RendererCommandSender,
@@ -147,6 +147,7 @@ impl Drop for VkHandle {
 
 pub type PickCallback = Arc<dyn Fn(Option<String>, bool) + Send + Sync>;
 pub type GizmoDragCallback = Arc<dyn Fn(String, [f32; 3]) + Send + Sync>;
+pub type GizmoRotateCallback = Arc<dyn Fn(String, [f32; 3], f32) + Send + Sync>;
 
 /// Состояние одного перетаскивания мировой оси.
 struct ActiveGizmoDrag {
@@ -157,6 +158,36 @@ struct ActiveGizmoDrag {
     delta: f32,
     /// Исходные world-матрицы всех перемещаемых объектов и потомков.
     preview_objects: Vec<(String, Matrix4<f32>)>,
+}
+
+/// Состояние вращения вокруг выбранной мировой оси.
+struct ActiveGizmoRotation {
+    object_id: String,
+    pivot: Point3<f32>,
+    axis: gizmo::GizmoAxis,
+    start_ray: (Point3<f32>, Vector3<f32>),
+    angle: f32,
+    preview_objects: Vec<(String, Matrix4<f32>)>,
+}
+
+/// Применяет абсолютный угол к исходным матрицам, не накапливая погрешность кадров.
+fn apply_gizmo_rotation_preview(
+    objects: &mut [SceneObject<'_>],
+    baseline: &[(String, Matrix4<f32>)],
+    pivot: Point3<f32>,
+    axis: Vector3<f32>,
+    angle: f32,
+) {
+    let rotation = Matrix4::from_axis_angle(axis, Rad(angle));
+    let around_pivot = Matrix4::from_translation(pivot.to_vec())
+        * rotation
+        * Matrix4::from_translation(-pivot.to_vec());
+
+    for (id, original) in baseline {
+        if let Some(object) = objects.iter_mut().find(|object| object.id == *id) {
+            object.world_transform = around_pivot * *original;
+        }
+    }
 }
 
 /// Определяет ось под курсором по экранной геометрии Move Gizmo.
@@ -421,6 +452,7 @@ pub fn start_on_hwnd(
     scene_id: SceneId,
     on_pick: Option<PickCallback>,
     on_gizmo_drag: Option<GizmoDragCallback>,
+    on_gizmo_rotate: Option<GizmoRotateCallback>,
 ) -> Result<VkHandle> {
     let stop = Arc::new(AtomicBool::new(false));
     let resized = Arc::new(AtomicBool::new(true));
@@ -436,6 +468,7 @@ pub fn start_on_hwnd(
     let cam_thread = cam.clone();
     let on_pick_thread = on_pick.clone();
     let on_gizmo_drag_thread = on_gizmo_drag.clone();
+    let on_gizmo_rotate_thread = on_gizmo_rotate.clone();
 
     let thread = std::thread::Builder::new()
         .name("vk-render".into())
@@ -453,6 +486,7 @@ pub fn start_on_hwnd(
                     scene_id,
                     on_pick_thread,
                     on_gizmo_drag_thread,
+                    on_gizmo_rotate_thread,
                 )
             }));
 
@@ -960,6 +994,7 @@ fn run_render(
     scene_id: SceneId,
     on_pick: Option<PickCallback>,
     on_gizmo_drag: Option<GizmoDragCallback>,
+    on_gizmo_rotate: Option<GizmoRotateCallback>,
 ) -> Result<()> {
     let gpu = init_gpu().context("init_gpu")?;
     let surface = create_surface(&gpu, hwnd.0 as isize).context("create_surface")?;
@@ -1022,6 +1057,7 @@ fn run_render(
     let mut locked_object_ids = HashSet::<String>::new();
     let mut gizmo_mode = GizmoMode::Hidden;
     let mut active_gizmo_drag: Option<ActiveGizmoDrag> = None;
+    let mut active_gizmo_rotation: Option<ActiveGizmoRotation> = None;
     // Удерживает click capture между кадрами, пока кольцо Rotate нажато.
     let mut gizmo_pointer_captured = false;
 
@@ -1280,6 +1316,15 @@ fn run_render(
         let mut gizmo_consumed_click = false;
         if pending_escape {
             gizmo_pointer_captured = false;
+            if let Some(rotation) = active_gizmo_rotation.take() {
+                apply_gizmo_rotation_preview(
+                    scenes.objects_mut(scene_id),
+                    &rotation.preview_objects,
+                    rotation.pivot,
+                    rotation.axis.vector(),
+                    0.0,
+                );
+            }
             if let Some(drag) = active_gizmo_drag.take() {
                 apply_gizmo_preview(
                     scenes.objects_mut(scene_id),
@@ -1344,7 +1389,7 @@ fn run_render(
                                 * 0.14
                                 * 0.72;
 
-                            if gizmo::pick_rotation_axis(
+                            if let Some((axis, _)) = gizmo::pick_rotation_axis(
                                 gizmo::ScreenPoint {
                                     x: pointer.x as f32,
                                     y: pointer.y as f32,
@@ -1356,17 +1401,66 @@ fn run_render(
                                 sc.extent.height,
                                 11.0,
                                 48,
-                            )
-                            .is_some()
-                            {
-                                // WM_LBUTTONUP может прийти в следующем render frame.
-                                gizmo_pointer_captured = true;
-                                gizmo_consumed_click = true;
+                            ) {
+                                if let Some(start_ray) = viewport_ray(
+                                    pointer.x,
+                                    pointer.y,
+                                    sc.extent.width,
+                                    sc.extent.height,
+                                    view_proj,
+                                ) {
+                                    let preview_objects = collect_gizmo_preview_objects(
+                                        scenes.objects(scene_id),
+                                        &selected_object_ids,
+                                        &locked_object_ids,
+                                    );
+                                    if !preview_objects.is_empty() {
+                                        active_gizmo_rotation = Some(ActiveGizmoRotation {
+                                            object_id: selected.id.clone(),
+                                            pivot: Point3::new(pivot[0], pivot[1], pivot[2]),
+                                            axis,
+                                            start_ray,
+                                            angle: 0.0,
+                                            preview_objects,
+                                        });
+                                        // WM_LBUTTONUP может прийти в следующем render frame.
+                                        gizmo_pointer_captured = true;
+                                        gizmo_consumed_click = true;
+                                    }
+                                }
                             }
                         }
                     }
                 }
                 ViewportPointerKind::Move => {
+                    if let Some(rotation) = active_gizmo_rotation.as_mut() {
+                        gizmo_consumed_click = true;
+                        if let Some(ray) = viewport_ray(
+                            pointer.x,
+                            pointer.y,
+                            sc.extent.width,
+                            sc.extent.height,
+                            view_proj,
+                        ) {
+                            if let Some(angle) = gizmo::rotation_drag_angle(
+                                rotation.start_ray,
+                                ray,
+                                rotation.pivot,
+                                rotation.axis.vector(),
+                            ) {
+                                if angle.is_finite() {
+                                    rotation.angle = angle;
+                                    apply_gizmo_rotation_preview(
+                                        scenes.objects_mut(scene_id),
+                                        &rotation.preview_objects,
+                                        rotation.pivot,
+                                        rotation.axis.vector(),
+                                        angle,
+                                    );
+                                }
+                            }
+                        }
+                    }
                     if let Some(drag) = active_gizmo_drag.as_mut() {
                         gizmo_consumed_click = true;
                         if let Some(ray) = viewport_ray(pointer.x, pointer.y, sc.extent.width, sc.extent.height, view_proj) {
@@ -1391,6 +1485,45 @@ fn run_render(
                     if gizmo_pointer_captured {
                         gizmo_pointer_captured = false;
                         gizmo_consumed_click = true;
+                    }
+                    if let Some(rotation) = active_gizmo_rotation.take() {
+                        gizmo_consumed_click = true;
+                        let angle = viewport_ray(
+                            pointer.x,
+                            pointer.y,
+                            sc.extent.width,
+                            sc.extent.height,
+                            view_proj,
+                        )
+                        .and_then(|ray| {
+                            gizmo::rotation_drag_angle(
+                                rotation.start_ray,
+                                ray,
+                                rotation.pivot,
+                                rotation.axis.vector(),
+                            )
+                        })
+                        .unwrap_or(rotation.angle);
+
+                        if angle.is_finite() {
+                            apply_gizmo_rotation_preview(
+                                scenes.objects_mut(scene_id),
+                                &rotation.preview_objects,
+                                rotation.pivot,
+                                rotation.axis.vector(),
+                                angle,
+                            );
+                            if angle.abs() > 1.0e-6 {
+                                if let Some(callback) = on_gizmo_rotate.as_ref() {
+                                    let axis = rotation.axis.vector();
+                                    callback(
+                                        rotation.object_id,
+                                        [axis.x, axis.y, axis.z],
+                                        angle,
+                                    );
+                                }
+                            }
+                        }
                     }
                     if let Some(drag) = active_gizmo_drag.take() {
                         gizmo_consumed_click = true;
