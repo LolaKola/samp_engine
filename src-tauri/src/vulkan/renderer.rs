@@ -1427,6 +1427,11 @@ fn run_render(
                                 11.0,
                                 48,
                             ) {
+                                // Сам hit-test уже подтвердил клик по кольцу: не допускаем picking под ним,
+                                // даже если луч почти параллелен плоскости кольца и drag начать нельзя.
+                                gizmo_pointer_captured = true;
+                                gizmo_consumed_click = true;
+
                                 if let Some(start_ray) = viewport_ray(
                                     pointer.x,
                                     pointer.y,
@@ -1448,9 +1453,6 @@ fn run_render(
                                             angle: 0.0,
                                             preview_objects,
                                         });
-                                        // WM_LBUTTONUP может прийти в следующем render frame.
-                                        gizmo_pointer_captured = true;
-                                        gizmo_consumed_click = true;
                                     }
                                 }
                             }
