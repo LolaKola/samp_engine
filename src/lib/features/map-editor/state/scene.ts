@@ -481,7 +481,8 @@ export function rotateSceneObjectsWorld(
       [0, 0, 0, 1]
     ];
 
-    const pivot = active.position;
+    // Renderer использует origin модели со смещением +1 по Z; учитываем его при world pivot.
+    const pivot: Vec3 = [active.position[0], active.position[1], active.position[2] + 1];
     const translationToPivot = [
       [1, 0, 0, pivot[0]],
       [0, 1, 0, pivot[1]],
