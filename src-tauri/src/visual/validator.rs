@@ -478,7 +478,13 @@ fn validate_visual_graph_graph(
     known_struct_ids: &std::collections::HashSet<String>,
     total_nodes: &mut usize,
     total_connections: &mut usize,
+    depth: usize,
 ) -> Result<(), String> {
+    const MAX_NESTED_GRAPH_DEPTH: usize = 64;
+    if depth > MAX_NESTED_GRAPH_DEPTH {
+        return Err(format!("{context}: превышена максимальная глубина вложенных Macro/Collapsed Graph"));
+    }
+
     let nodes = visual_graph_array_field(graph, "nodes", context, MAX_VISUAL_GRAPH_NODES)?;
 
     *total_nodes = total_nodes
@@ -646,6 +652,95 @@ fn validate_visual_graph_graph(
                     return Err(format!("Слишком длинное значение пина: {node_context}"));
                 }
             }
+        }
+
+        // Macro Graph и Collapse to Nodes обязаны иметь проверяемый вложенный граф.
+        // Валидация рекурсивна: лимиты узлов/связей общие для всего проекта.
+        let has_nested_graph = node.get("nestedGraph").is_some();
+        let has_nested_mappings = node.get("nestedPinMappings").is_some();
+        if matches!(node_kind.as_str(), "macro" | "collapsed_nodes") {
+            let nested_graph = node
+                .get("nestedGraph")
+                .ok_or_else(|| format!("{node_context}: отсутствует nestedGraph"))?;
+            let mappings = node
+                .get("nestedPinMappings")
+                .and_then(serde_json::Value::as_object)
+                .ok_or_else(|| format!("{node_context}: nestedPinMappings должен быть объектом"))?;
+
+            if mappings.len() != pin_index.len() {
+                return Err(format!(
+                    "{node_context}: каждый внешний пин контейнера должен иметь ровно одно внутреннее соответствие"
+                ));
+            }
+
+            let nested_nodes = visual_graph_array_field(
+                nested_graph,
+                "nodes",
+                &format!("{node_context}.nestedGraph"),
+                MAX_VISUAL_GRAPH_NODES,
+            )?;
+            let mut mapped_inner_pins = std::collections::HashSet::<(String, String)>::new();
+
+            for (outer_pin_id, mapping) in mappings {
+                let Some((outer_type, outer_direction, outer_container)) = pin_index.get(outer_pin_id) else {
+                    return Err(format!("{node_context}: mapping ссылается на неизвестный внешний пин"));
+                };
+                let inner_node_id = mapping
+                    .get("nodeId")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| format!("{node_context}: mapping.nodeId должен быть непустой строкой"))?;
+                let inner_pin_id = mapping
+                    .get("pinId")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|value| !value.is_empty())
+                    .ok_or_else(|| format!("{node_context}: mapping.pinId должен быть непустой строкой"))?;
+
+                if !mapped_inner_pins.insert((inner_node_id.to_string(), inner_pin_id.to_string())) {
+                    return Err(format!("{node_context}: один внутренний пин назначен нескольким внешним пинам"));
+                }
+
+                let inner_node = nested_nodes.iter().find(|candidate| {
+                    candidate.get("id").and_then(serde_json::Value::as_str) == Some(inner_node_id)
+                }).ok_or_else(|| format!("{node_context}: mapping ссылается на неизвестную внутреннюю ноду"))?;
+                let inner_pins = visual_graph_array_field(
+                    inner_node,
+                    "pins",
+                    &format!("{node_context}.nestedGraph.nodes"),
+                    MAX_VISUAL_GRAPH_PINS,
+                )?;
+                let inner_pin = inner_pins.iter().find(|candidate| {
+                    candidate.get("id").and_then(serde_json::Value::as_str) == Some(inner_pin_id)
+                }).ok_or_else(|| format!("{node_context}: mapping ссылается на неизвестный внутренний пин"))?;
+
+                let inner_type = inner_pin.get("type").and_then(serde_json::Value::as_str).unwrap_or_default();
+                let inner_direction = inner_pin.get("direction").and_then(serde_json::Value::as_str).unwrap_or_default();
+                let inner_container = inner_pin.get("containerKind").and_then(serde_json::Value::as_str).unwrap_or_default();
+                let outer_pin = pins.iter().find(|candidate| {
+                    candidate.get("id").and_then(serde_json::Value::as_str) == Some(outer_pin_id.as_str())
+                }).ok_or_else(|| format!("{node_context}: внешний пин отсутствует"))?;
+                let outer_structure = outer_pin.get("structureId").and_then(serde_json::Value::as_str);
+                let inner_structure = inner_pin.get("structureId").and_then(serde_json::Value::as_str);
+
+                if outer_type != inner_type
+                    || outer_direction != inner_direction
+                    || outer_container != inner_container
+                    || outer_structure != inner_structure
+                {
+                    return Err(format!("{node_context}: интерфейс Macro/Collapsed Graph не совпадает с внутренним пином"));
+                }
+            }
+
+            validate_visual_graph_graph(
+                nested_graph,
+                &format!("{node_context}.nestedGraph"),
+                known_struct_ids,
+                total_nodes,
+                total_connections,
+                depth + 1,
+            )?;
+        } else if has_nested_graph || has_nested_mappings {
+            return Err(format!("{node_context}: вложенный граф разрешён только для macro/collapsed_nodes"));
         }
 
         if node_index.insert(id.to_string(), pin_index).is_some() {
@@ -3366,6 +3461,7 @@ fn validate_visual_graph_value(value: &serde_json::Value) -> Result<(), String> 
         &known_struct_ids,
         &mut total_nodes,
         &mut total_connections,
+        0,
     )?;
 
     let functions =
@@ -3392,6 +3488,7 @@ fn validate_visual_graph_value(value: &serde_json::Value) -> Result<(), String> 
             &known_struct_ids,
             &mut total_nodes,
             &mut total_connections,
+            0,
         )?;
 
         let local_variables = visual_graph_array_field(
@@ -6737,6 +6834,7 @@ mod visual_graph_io_tests {
             &known_struct_ids,
             &mut total_nodes,
             &mut total_connections,
+            0,
         ).expect_err("Structure Handle не может ссылаться на отсутствующий Struct");
 
         assert!(error.contains("неизвестную Blueprint Struct"));
@@ -6754,8 +6852,115 @@ mod visual_graph_io_tests {
             &std::collections::HashSet::new(),
             &mut total_nodes,
             &mut total_connections,
+            0,
         )
         .expect("Structure Handle должен соединяться с Structure Handle");
+    }
+
+    #[test]
+    fn validates_nested_macro_graphs_and_counts_their_nodes() {
+        let graph = serde_json::json!({
+            "nodes": [{
+                "id": "macro_1",
+                "kind": "macro",
+                "title": "Macro",
+                "x": 0.0,
+                "y": 0.0,
+                "pins": [{
+                    "id": "outer_out",
+                    "name": "Result",
+                    "type": "integer",
+                    "direction": "output"
+                }],
+                "nestedGraph": {
+                    "nodes": [{
+                        "id": "inner_1",
+                        "kind": "literal_int",
+                        "title": "Integer",
+                        "x": 0.0,
+                        "y": 0.0,
+                        "pins": [{
+                            "id": "inner_out",
+                            "name": "Value",
+                            "type": "integer",
+                            "direction": "output"
+                        }]
+                    }],
+                    "connections": []
+                },
+                "nestedPinMappings": {
+                    "outer_out": { "nodeId": "inner_1", "pinId": "inner_out" }
+                }
+            }],
+            "connections": []
+        });
+        let mut total_nodes = 0;
+        let mut total_connections = 0;
+
+        validate_visual_graph_graph(
+            &graph,
+            "test.macro",
+            &std::collections::HashSet::new(),
+            &mut total_nodes,
+            &mut total_connections,
+            0,
+        )
+        .expect("Корректный Macro Graph должен проходить проверку");
+
+        assert_eq!(total_nodes, 2, "Вложенные ноды должны входить в общий лимит проекта");
+    }
+
+    #[test]
+    fn rejects_macro_graph_with_mismatched_interface_mapping() {
+        let graph = serde_json::json!({
+            "nodes": [{
+                "id": "macro_1",
+                "kind": "macro",
+                "title": "Macro",
+                "x": 0.0,
+                "y": 0.0,
+                "pins": [{
+                    "id": "outer_out",
+                    "name": "Result",
+                    "type": "integer",
+                    "direction": "output"
+                }],
+                "nestedGraph": {
+                    "nodes": [{
+                        "id": "inner_1",
+                        "kind": "literal_int",
+                        "title": "Integer",
+                        "x": 0.0,
+                        "y": 0.0,
+                        "pins": [{
+                            "id": "inner_out",
+                            "name": "Value",
+                            "type": "float",
+                            "direction": "output"
+                        }]
+                    }],
+                    "connections": []
+                },
+                "nestedPinMappings": {
+                    "outer_out": { "nodeId": "inner_1", "pinId": "inner_out" }
+                }
+            }],
+            "connections": []
+        });
+        let mut total_nodes = 0;
+        let mut total_connections = 0;
+
+        let error = validate_visual_graph_graph(
+            &graph,
+            "test.macro",
+            &std::collections::HashSet::new(),
+            &mut total_nodes,
+            &mut total_connections,
+            0,
+        )
+        .expect_err("Нельзя принимать Macro Graph с несовпадающими типами интерфейса");
+
+        assert!(error.contains("интерфейс Macro/Collapsed Graph"));
     }
 
     #[test]
@@ -6770,6 +6975,7 @@ mod visual_graph_io_tests {
             &std::collections::HashSet::new(),
             &mut total_nodes,
             &mut total_connections,
+            0,
         )
         .expect_err("Structure Handle нельзя подключать к Single pin");
 

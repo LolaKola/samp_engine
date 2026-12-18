@@ -1152,8 +1152,8 @@ function collapseSelectedNodesIntoContainer(kind: 'collapsed_nodes' | 'macro', t
   )) {
     return { ok: false, message: 'Entry, Return и Event Nodes нельзя сворачивать.' };
   }
-  if (selectedNodes.some((node) => node.kind === 'collapsed_nodes')) {
-    return { ok: false, message: 'Сначала разверните уже свёрнутый узел.' };
+  if (selectedNodes.some((node) => node.kind === 'collapsed_nodes' || node.kind === 'macro')) {
+    return { ok: false, message: 'Сначала разверните уже свёрнутый узел или Macro Graph.' };
   }
 
   const selectedIds = new Set(selectedNodes.map((node) => node.id));
