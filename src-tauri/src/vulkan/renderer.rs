@@ -165,7 +165,9 @@ struct ActiveGizmoRotation {
     object_id: String,
     pivot: Point3<f32>,
     axis: gizmo::GizmoAxis,
-    start_ray: (Point3<f32>, Vector3<f32>),
+    /// Последний успешно обработанный луч: нужен для непрерывного вращения за пределами 180°.
+    last_ray: (Point3<f32>, Vector3<f32>),
+    /// Накопленный угол от начала жеста, не ограниченный диапазоном [-PI, PI].
     angle: f32,
     preview_objects: Vec<(String, Matrix4<f32>)>,
 }
@@ -1449,7 +1451,7 @@ fn run_render(
                                             object_id: selected.id.clone(),
                                             pivot: Point3::new(pivot[0], pivot[1], pivot[2]),
                                             axis,
-                                            start_ray,
+                                            last_ray: start_ray,
                                             angle: 0.0,
                                             preview_objects,
                                         });
@@ -1469,14 +1471,18 @@ fn run_render(
                             sc.extent.height,
                             view_proj,
                         ) {
-                            if let Some(angle) = gizmo::rotation_drag_angle(
-                                rotation.start_ray,
+                            if let Some(delta) = gizmo::rotation_drag_angle(
+                                rotation.last_ray,
                                 ray,
                                 rotation.pivot,
                                 rotation.axis.vector(),
                             ) {
+                                // Каждый шаг малый и подписанный: накопление не даёт углу
+                                // перескакивать при прохождении отметки ±180 градусов.
+                                let angle = rotation.angle + delta;
                                 if angle.is_finite() {
                                     rotation.angle = angle;
+                                    rotation.last_ray = ray;
                                     apply_gizmo_rotation_preview(
                                         scenes.objects_mut(scene_id),
                                         &rotation.preview_objects,
@@ -1524,11 +1530,12 @@ fn run_render(
                         )
                         .and_then(|ray| {
                             gizmo::rotation_drag_angle(
-                                rotation.start_ray,
+                                rotation.last_ray,
                                 ray,
                                 rotation.pivot,
                                 rotation.axis.vector(),
                             )
+                            .map(|delta| rotation.angle + delta)
                         })
                         .unwrap_or(rotation.angle);
 
