@@ -1551,10 +1551,10 @@ fn run_render(
                                             })
                                     }).collect::<Vec<_>>();
                                     let min_factor = world_scales.iter()
-                                        .map(|scale| 0.001 / scale)
+                                        .map(|scale| 0.001 / *scale)
                                         .fold(0.01_f32, f32::max);
                                     let max_factor = world_scales.iter()
-                                        .map(|scale| 1000.0 / scale)
+                                        .map(|scale| 1000.0 / *scale)
                                         .fold(100.0_f32, f32::min);
                                     if min_factor <= max_factor {
                                         gizmo_pointer_captured = true;
