@@ -221,7 +221,7 @@ fn init_vulkan_for_scene(
     let on_pick: Option<renderer::PickCallback> = if scene_id == SceneId::Editor {
         let event_window = window.clone();
         Some(std::sync::Arc::new(move |object_id, additive| {
-            #[derive(serde::Serialize)]
+            #[derive(Clone, serde::Serialize)]
             #[serde(rename_all = "camelCase")]
             struct PickedObjectEvent {
                 object_id: Option<String>,
