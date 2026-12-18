@@ -262,6 +262,85 @@ pub fn rotation_drag_angle(
     signed_rotation_angle(start_hit - pivot, current_hit - pivot, axis)
 }
 
+/// Выбирает кольцо Rotate Gizmo по расстоянию курсора до экранных сегментов.
+///
+/// Каждое кольцо строится в мировой плоскости, перпендикулярной своей оси.
+/// Проекция выполняется тем же view-projection, что используется для viewport.
+pub fn pick_rotation_axis(
+    cursor: ScreenPoint,
+    view_projection: Matrix4<f32>,
+    pivot: [f32; 3],
+    radius: f32,
+    width: u32,
+    height: u32,
+    hit_radius: f32,
+    segments: usize,
+) -> Option<(GizmoAxis, f32)> {
+    if !radius.is_finite()
+        || radius <= 1.0e-6
+        || !hit_radius.is_finite()
+        || hit_radius <= 0.0
+        || segments < 8
+    {
+        return None;
+    }
+
+    let center = Point3::new(pivot[0], pivot[1], pivot[2]);
+    let ring_specs = [
+        (GizmoAxis::X, Vector3::new(0.0, 1.0, 0.0), Vector3::new(0.0, 0.0, 1.0)),
+        (GizmoAxis::Y, Vector3::new(1.0, 0.0, 0.0), Vector3::new(0.0, 0.0, 1.0)),
+        (GizmoAxis::Z, Vector3::new(1.0, 0.0, 0.0), Vector3::new(0.0, 1.0, 0.0)),
+    ];
+    let mut nearest: Option<(GizmoAxis, f32)> = None;
+
+    for (axis, basis_u, basis_v) in ring_specs {
+        let mut previous = None;
+        let mut first = None;
+
+        for segment in 0..=segments {
+            let angle = std::f32::consts::TAU * segment as f32 / segments as f32;
+            let world_point = center
+                + (basis_u * angle.cos() + basis_v * angle.sin()) * radius;
+            let Some(screen_point) = project_point(
+                view_projection,
+                [world_point.x, world_point.y, world_point.z],
+                width,
+                height,
+            ) else {
+                previous = None;
+                continue;
+            };
+
+            if first.is_none() {
+                first = Some(screen_point);
+            }
+            if let Some(start) = previous {
+                if let Some((distance, _)) = distance_to_segment(cursor, start, screen_point) {
+                    if distance <= hit_radius
+                        && nearest.map_or(true, |(_, best_distance)| distance < best_distance)
+                    {
+                        nearest = Some((axis, distance));
+                    }
+                }
+            }
+            previous = Some(screen_point);
+        }
+
+        // Замыкаем кольцо, если последняя точка была видна после проекции.
+        if let (Some(start), Some(end)) = (first, previous) {
+            if let Some((distance, _)) = distance_to_segment(cursor, end, start) {
+                if distance <= hit_radius
+                    && nearest.map_or(true, |(_, best_distance)| distance < best_distance)
+                {
+                    nearest = Some((axis, distance));
+                }
+            }
+        }
+    }
+
+    nearest
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
