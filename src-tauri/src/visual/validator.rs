@@ -3360,13 +3360,18 @@ fn validate_visual_flow_node_layouts(
 fn validate_visual_project_flow_node_layouts(
     event_graph: &serde_json::Value,
     functions: &[serde_json::Value],
+    macros: &[serde_json::Value],
 ) -> Result<(), String> {
     validate_visual_flow_node_layouts(event_graph, "project.eventGraph", true)?;
 
     for (index, function) in functions.iter().enumerate() {
         let context = format!("project.functions[{index}]");
-
         validate_visual_flow_node_layouts(function, &context, false)?;
+    }
+
+    for (index, macro_asset) in macros.iter().enumerate() {
+        let context = format!("project.macros[{index}]");
+        validate_visual_flow_node_layouts(macro_asset, &context, false)?;
     }
 
     Ok(())
@@ -3502,6 +3507,68 @@ fn validate_visual_graph_value(value: &serde_json::Value) -> Result<(), String> 
             .checked_add(local_variables.len())
             .ok_or_else(|| "Слишком много переменных".to_string())?;
 
+        if total_variables > MAX_VISUAL_GRAPH_VARIABLES {
+            return Err("Превышено общее количество переменных".into());
+        }
+
+        for (variable_index, variable) in local_variables.iter().enumerate() {
+            validate_visual_graph_variable(
+                variable,
+                &format!("{context}.localVariables[{variable_index}]"),
+                "local",
+                &mut variable_ids,
+                &known_struct_ids,
+            )?;
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // 6.1 VALIDATE REUSABLE MACRO ASSETS
+    // ------------------------------------------------------------------------
+
+    // Macro Assets являются отдельными графами проекта, а не вложенными
+    // контейнерами в вызывающем графе. Проверяем их до построения ownership index.
+    let empty_macros = Vec::<serde_json::Value>::new();
+    let macros = match value.get("macros") {
+        Some(value) => value
+            .as_array()
+            .ok_or_else(|| "project.macros должен быть массивом".to_string())?,
+        None => &empty_macros,
+    };
+
+    if macros.len() > MAX_VISUAL_GRAPH_FUNCTIONS {
+        return Err("Превышено максимальное количество Macro Assets".into());
+    }
+
+    let mut macro_ids = std::collections::HashSet::new();
+    for (index, macro_asset) in macros.iter().enumerate() {
+        let context = format!("project.macros[{index}]");
+        let id = visual_graph_string_field(
+            macro_asset, "id", &context, MAX_VISUAL_GRAPH_ID_BYTES, false
+        )?;
+
+        if function_ids.contains(id) || !macro_ids.insert(id.to_string()) {
+            return Err(format!("Повторяющийся ID Macro Asset: {context}"));
+        }
+
+        visual_graph_string_field(macro_asset, "name", &context, 256, false)?;
+        validate_visual_graph_pin_array(macro_asset, "inputs", &context)?;
+        validate_visual_graph_pin_array(macro_asset, "outputs", &context)?;
+        validate_visual_graph_graph(
+            macro_asset,
+            &context,
+            &known_struct_ids,
+            &mut total_nodes,
+            &mut total_connections,
+            0,
+        )?;
+
+        let local_variables = visual_graph_array_field(
+            macro_asset, "localVariables", &context, MAX_VISUAL_GRAPH_VARIABLES
+        )?;
+        total_variables = total_variables
+            .checked_add(local_variables.len())
+            .ok_or_else(|| "Слишком много переменных".to_string())?;
         if total_variables > MAX_VISUAL_GRAPH_VARIABLES {
             return Err("Превышено общее количество переменных".into());
         }
@@ -3698,7 +3765,7 @@ fn validate_visual_graph_value(value: &serde_json::Value) -> Result<(), String> 
     // ------------------------------------------------------------------------
 
     // Проверяем реальные структуры Flow nodes.
-    validate_visual_project_flow_node_layouts(event_graph, functions)?;
+    validate_visual_project_flow_node_layouts(event_graph, functions, macros)?;
 
     Ok(())
 }
@@ -6982,5 +7049,66 @@ mod visual_graph_io_tests {
         assert!(error.contains("Несовместимые container handles"));
     }
 
+
+
+    #[test]
+    fn accepts_standalone_macro_asset_with_typed_interface() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).expect("valid base project");
+        value["macros"] = serde_json::json!([{
+            "id": "macro_format_message",
+            "name": "Format Message",
+            "pure": true,
+            "inputs": [{
+                "id": "macro_input_text",
+                "name": "Text",
+                "type": "string",
+                "direction": "input"
+            }],
+            "outputs": [{
+                "id": "macro_output_result",
+                "name": "Result",
+                "type": "string",
+                "direction": "output"
+            }],
+            "nodes": [],
+            "connections": [],
+            "localVariables": []
+        }]);
+
+        assert!(validate_visual_graph_value(&value).is_ok());
+    }
+
+    #[test]
+    fn rejects_duplicate_macro_asset_ids() {
+        let mut value: serde_json::Value =
+            serde_json::from_str(&valid_visual_graph()).expect("valid base project");
+        value["macros"] = serde_json::json!([
+            {
+                "id": "macro_duplicate",
+                "name": "First",
+                "pure": true,
+                "inputs": [],
+                "outputs": [],
+                "nodes": [],
+                "connections": [],
+                "localVariables": []
+            },
+            {
+                "id": "macro_duplicate",
+                "name": "Second",
+                "pure": true,
+                "inputs": [],
+                "outputs": [],
+                "nodes": [],
+                "connections": [],
+                "localVariables": []
+            }
+        ]);
+
+        let error = validate_visual_graph_value(&value)
+            .expect_err("duplicate macro IDs must be rejected");
+        assert!(error.contains("Повторяющийся ID Macro Asset"));
+    }
 
 }

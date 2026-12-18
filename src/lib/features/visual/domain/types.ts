@@ -819,6 +819,7 @@ export function createEmptyProject(name = 'Untitled'): VisualProject {
     version: 1,
     name,
     globals: [],
+    macros: [],
     eventGraph: { nodes, connections: [] },
     functions: []
   };

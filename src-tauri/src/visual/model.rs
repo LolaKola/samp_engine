@@ -199,6 +199,22 @@ pub struct VisualStruct {
     pub fields: Vec<VisualStructField>,
 }
 
+/// Самостоятельный переиспользуемый Macro Asset.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisualMacro {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub pure: bool,
+    pub inputs: Vec<VisualPin>,
+    pub outputs: Vec<VisualPin>,
+    pub nodes: Vec<VisualNode>,
+    pub connections: Vec<VisualConnection>,
+    #[serde(default)]
+    pub local_variables: Vec<VisualVariable>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VisualProject {
@@ -214,6 +230,10 @@ pub struct VisualProject {
     /// Отсутствующее поле в старых проектах трактуется как пустой список.
     #[serde(default)]
     pub structs: Vec<VisualStruct>,
+
+    /// Переиспользуемые Macro Assets; старые проекты остаются совместимыми.
+    #[serde(default)]
+    pub macros: Vec<VisualMacro>,
 
     pub event_graph: VisualGraph,
     pub functions: Vec<VisualFunction>,

@@ -151,6 +151,19 @@ export interface GraphFunction {
   annotations?: GraphAnnotation[];
 }
 
+/** Самостоятельный переиспользуемый Macro Asset с собственным графом и ABI. */
+export interface GraphMacro {
+  id: string;
+  name: string;
+  pure: boolean;
+  inputs: Pin[];
+  outputs: Pin[];
+  nodes: GraphNode[];
+  connections: Connection[];
+  localVariables: GraphVariable[];
+  annotations?: GraphAnnotation[];
+}
+
 export interface VisualProject {
   version: 1;
   name: string;
@@ -158,6 +171,8 @@ export interface VisualProject {
 
   /** Отсутствующее поле поддерживается для старых проектов. */
   structs?: GraphStruct[];
+  /** Отсутствующее поле трактуется как пустой список для старых проектов. */
+  macros?: GraphMacro[];
 
   eventGraph: {
     nodes: GraphNode[];
