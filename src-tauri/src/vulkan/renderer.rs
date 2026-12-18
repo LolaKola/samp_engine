@@ -16,6 +16,7 @@ use queue::{
     DEFAULT_RENDER_COMMAND_CAPACITY,
 };
 use deferred::{DeferredDropQueue, DeferredRetirementMetrics, FrameFenceTracker};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -405,6 +406,14 @@ pub fn replace_scene(handle: &VkHandle, objects: Vec<SceneObjectSpec>) -> Result
         .map(|_| ())
 }
 
+/// Передаёт набор выделенных ID в render thread для подсветки объектов.
+pub fn set_selection(handle: &VkHandle, ids: Vec<String>) -> Result<(), String> {
+    if handle.scene != SceneId::Editor {
+        return Err("Выделение доступно только в Editor Scene".into());
+    }
+    handle.commands.submit(RendererCommand::SetSelection(ids)).map(|_| ())
+}
+
 /// Ставит reset камеры в render thread, сохраняя единого владельца scene state.
 pub fn reset_camera(handle: &VkHandle) -> Result<(), String> {
     handle
@@ -534,6 +543,7 @@ fn process_renderer_command<'gpu>(
     scene_id: SceneId,
     cam: &Mutex<camera::Camera>,
     scenes: &mut SceneStore<SceneObject<'gpu>>,
+    selected_object_ids: &mut HashSet<String>,
     current_texture: &mut Texture<'gpu>,
     deferred_scene_objects: &mut DeferredDropQueue<Vec<SceneObject<'gpu>>>,
     frame_fences: &mut FrameFenceTracker,
@@ -542,6 +552,13 @@ fn process_renderer_command<'gpu>(
     descriptor_set_layout: vk::DescriptorSetLayout,
 ) -> Result<()> {
     match command {
+        RendererCommand::SetSelection(ids) => {
+            if scene_id != SceneId::Editor {
+                anyhow::bail!("SetSelection получена не для Editor Scene");
+            }
+            *selected_object_ids = ids.into_iter().collect();
+        }
+
         RendererCommand::ReplaceScene(specs) => {
             if scene_id != SceneId::Editor {
                 anyhow::bail!("ReplaceScene получена не для Editor Scene");
@@ -844,6 +861,7 @@ fn run_render(
     write_tex_set(&gpu, all_sets[0], &cur_tex);
 
     let mut scenes: SceneStore<SceneObject<'_>> = SceneStore::default();
+    let mut selected_object_ids = HashSet::<String>::new();
 
     let mut sc = swapchain::create_swapchain(&gpu, surface.handle, w, h, vk::SwapchainKHR::null())?;
 
@@ -949,6 +967,7 @@ fn run_render(
                     scene_id,
                     cam,
                     &mut scenes,
+                    &mut selected_object_ids,
                     &mut cur_tex,
                     &mut deferred_scene_objects,
                     &mut frame_fences,
@@ -1245,7 +1264,12 @@ fn run_render(
 
                 let mpc = MeshPc {
                     mvp: (view_proj * model).into(),
-                    color: [1.0, 1.0, 1.0, 1.0],
+                    // Выделенные объекты получают янтарный тон поверх исходной текстуры.
+                    color: if selected_object_ids.contains(&object.id) {
+                        [1.0, 0.62, 0.16, 1.0]
+                    } else {
+                        [1.0, 1.0, 1.0, 1.0]
+                    },
                 };
 
                 gpu.device.cmd_push_constants(
