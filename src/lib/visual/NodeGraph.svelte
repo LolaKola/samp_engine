@@ -22,6 +22,10 @@
   import {
     project,
     currentView,
+    nestedGraphPath,
+    openNestedGraph,
+    navigateNestedGraph,
+    resetNestedGraphPath,
     selectedNodeIds,
     hasVisualBreakpoint,
     addVisualBreakpoint,
@@ -281,6 +285,24 @@
 
   const graph = $derived(getActiveGraph($project, $currentView));
   const cam = $derived($camera);
+
+  const nestedBreadcrumbs = $derived.by(() => {
+    let nodes = $currentView === 'event'
+      ? $project.eventGraph.nodes
+      : $project.functions.find((fn) => fn.id === $currentView)?.nodes ?? [];
+    const items: Array<{ label: string; depth: number }> = [
+      { label: $currentView === 'event'
+        ? 'Event Graph'
+        : $project.functions.find((fn) => fn.id === $currentView)?.name ?? 'Function', depth: 0 }
+    ];
+    for (let index = 0; index < $nestedGraphPath.length; index++) {
+      const container = nodes.find((node) => node.id === $nestedGraphPath[index]);
+      if (!container?.nestedGraph) break;
+      items.push({ label: container.title || 'Collapsed Nodes', depth: index + 1 });
+      nodes = container.nestedGraph.nodes;
+    }
+    return items;
+  });
 
   /** Ограничивает цвет аннотации безопасным HEX значением из проекта. */
   function getAnnotationColor(color: string): string {
@@ -1784,6 +1806,37 @@
 
 
 
+  {#if $nestedGraphPath.length > 0}
+    <nav class="nested-breadcrumb" aria-label="Навигация по вложенным графам">
+      {#each nestedBreadcrumbs as item, index (item.depth)}
+        {#if index > 0}<span class="breadcrumb-separator">›</span>{/if}
+        <button
+          type="button"
+          class:current={index === nestedBreadcrumbs.length - 1}
+          aria-current={index === nestedBreadcrumbs.length - 1 ? 'page' : undefined}
+          onclick={() => {
+            navigateNestedGraph(item.depth);
+            selectNodes(new Set());
+            camera.set({ x: 0, y: 0, zoom: 1 });
+            scheduleWireGeometryRefresh();
+          }}
+        >{item.label}</button>
+      {/each}
+      <button
+        type="button"
+        class="breadcrumb-close"
+        aria-label="Закрыть вложенный граф"
+        title="Вернуться в корневой граф"
+        onclick={() => {
+          resetNestedGraphPath();
+          selectNodes(new Set());
+          camera.set({ x: 0, y: 0, zoom: 1 });
+          scheduleWireGeometryRefresh();
+        }}
+      >×</button>
+    </nav>
+  {/if}
+
   <GraphToolbar
     compactLayout={compactLayout}
     nodeCount={graph.nodes.length}
@@ -1874,6 +1927,13 @@
         onDragStart={(event) => startDrag(event, node)}
         onPinDown={(e, pin) => pinDown(e, node, pin)}
         onOpenFunction={(fnId) => focusFunction(fnId)}
+        onOpenNested={(nodeId) => {
+          openNestedGraph(nodeId);
+          selectNodes(new Set());
+          camera.set({ x: 0, y: 0, zoom: 1 });
+          assistantStatus = 'Открыт вложенный граф.';
+          scheduleWireGeometryRefresh();
+        }}
       />
     {/each}
   </div>
@@ -2326,5 +2386,55 @@
     margin-top: 7px; padding: 0; resize: none; border: 0; outline: 0;
     background: transparent; color: rgba(219,228,240,0.78);
     font: inherit; font-size: 11px; line-height: 1.5;
+  }
+
+  .nested-breadcrumb {
+    position: absolute;
+    z-index: 45;
+    top: 54px;
+    left: 16px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    max-width: min(72vw, 680px);
+    padding: 6px 9px;
+    overflow: hidden;
+    color: #cbd5e1;
+    background: rgba(15, 23, 42, 0.94);
+    border: 1px solid rgba(148, 163, 184, 0.24);
+    border-radius: 7px;
+    box-shadow: 0 5px 18px rgba(0, 0, 0, 0.24);
+  }
+
+  .nested-breadcrumb button {
+    min-width: 0;
+    padding: 3px 5px;
+    overflow: hidden;
+    color: #aebed1;
+    background: transparent;
+    border: 0;
+    border-radius: 4px;
+    font: inherit;
+    font-size: 11px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+
+  .nested-breadcrumb button:hover,
+  .nested-breadcrumb button.current {
+    color: #fff;
+    background: rgba(96, 165, 250, 0.15);
+  }
+
+  .nested-breadcrumb .breadcrumb-separator {
+    color: #64748b;
+    font-size: 12px;
+  }
+
+  .nested-breadcrumb .breadcrumb-close {
+    margin-left: 4px;
+    color: #94a3b8;
+    font-size: 17px;
   }
 </style>

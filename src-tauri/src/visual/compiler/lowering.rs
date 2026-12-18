@@ -935,7 +935,7 @@ pub fn lower_visual_project_json(content: &str) -> Result<LoweredVisualProject, 
 #[cfg(test)]
 mod tests {
     use super::lower_data_inputs;
-    use super::{lower_expression_graph, lower_pin, lower_visual_project_json};
+    use super::{expand_collapsed_nodes_in_graph, lower_expression_graph, lower_pin, lower_visual_project_json};
 
     use crate::visual::model::{PinDirection, PinType, VisualNode, VisualPin};
 
@@ -976,6 +976,97 @@ mod tests {
             variable_id: None,
             function_id: None,
         }
+    }
+
+    #[test]
+    fn expands_collapsed_node_and_restores_external_endpoints() {
+        let mut graph = serde_json::json!({
+            "nodes": [
+                { "id": "source", "kind": "var_get" },
+                {
+                    "id": "collapsed",
+                    "kind": "collapsed_nodes",
+                    "nestedGraph": {
+                        "nodes": [{ "id": "inner", "kind": "math_add" }],
+                        "connections": []
+                    },
+                    "nestedPinMappings": {
+                        "outer_in": { "nodeId": "inner", "pinId": "inner_in" },
+                        "outer_out": { "nodeId": "inner", "pinId": "inner_out" }
+                    }
+                },
+                { "id": "sink", "kind": "print" }
+            ],
+            "connections": [
+                { "id": "in", "fromNode": "source", "fromPin": "out", "toNode": "collapsed", "toPin": "outer_in" },
+                { "id": "out", "fromNode": "collapsed", "fromPin": "outer_out", "toNode": "sink", "toPin": "in" }
+            ]
+        });
+
+        expand_collapsed_nodes_in_graph(&mut graph, 0)
+            .expect("Collapsed Node должен раскрыться перед Lowering");
+
+        let nodes = graph["nodes"].as_array().expect("nodes array");
+        assert_eq!(nodes.len(), 3);
+        assert!(nodes.iter().any(|node| node["id"] == "inner"));
+        assert!(!nodes.iter().any(|node| node["id"] == "collapsed"));
+
+        let connections = graph["connections"].as_array().expect("connections array");
+        assert_eq!(connections.len(), 2);
+        assert_eq!(connections[0]["toNode"], "inner");
+        assert_eq!(connections[0]["toPin"], "inner_in");
+        assert_eq!(connections[1]["fromNode"], "inner");
+        assert_eq!(connections[1]["fromPin"], "inner_out");
+    }
+
+    #[test]
+    fn expands_nested_collapsed_nodes_recursively() {
+        let mut graph = serde_json::json!({
+            "nodes": [{
+                "id": "outer",
+                "kind": "collapsed_nodes",
+                "nestedGraph": {
+                    "nodes": [{
+                        "id": "inner_container",
+                        "kind": "collapsed_nodes",
+                        "nestedGraph": {
+                            "nodes": [{ "id": "leaf", "kind": "print" }],
+                            "connections": []
+                        },
+                        "nestedPinMappings": {
+                            "inner_outer_pin": { "nodeId": "leaf", "pinId": "leaf_pin" }
+                        }
+                    }],
+                    "connections": []
+                },
+                "nestedPinMappings": {
+                    "outer_pin": { "nodeId": "inner_container", "pinId": "inner_outer_pin" }
+                }
+            }],
+            "connections": []
+        });
+
+        expand_collapsed_nodes_in_graph(&mut graph, 0)
+            .expect("Вложенные Collapse Node должны раскрываться рекурсивно");
+
+        let nodes = graph["nodes"].as_array().expect("nodes array");
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0]["id"], "leaf");
+    }
+
+    #[test]
+    fn rejects_collapsed_graph_without_boundary_mapping() {
+        let mut graph = serde_json::json!({
+            "nodes": [{
+                "id": "collapsed",
+                "kind": "collapsed_nodes",
+                "nestedGraph": { "nodes": [], "connections": [] }
+            }],
+            "connections": []
+        });
+
+        let result = expand_collapsed_nodes_in_graph(&mut graph, 0);
+        assert!(result.is_err());
     }
 
     #[test]

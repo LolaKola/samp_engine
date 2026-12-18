@@ -22,6 +22,10 @@ export {
 
 export {
   currentView,
+  nestedGraphPath,
+  openNestedGraph,
+  navigateNestedGraph,
+  resetNestedGraphPath,
   selectedNodeIds,
   selectedVarId,
   selectedFnId,

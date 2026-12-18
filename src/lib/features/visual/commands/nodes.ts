@@ -1262,28 +1262,10 @@ export function collapseSelectedNodesToNodes(): { ok: boolean; message: string }
 
   beginVisualHistoryTransaction();
   try {
-    project.update((p) => {
-      if (view === 'event') {
-        return {
-          ...p,
-          eventGraph: {
-            ...p.eventGraph,
-            nodes: [...p.eventGraph.nodes.filter((node) => !selectedIds.has(node.id)), collapsed],
-            connections: nextConnections
-          }
-        };
-      }
-      return {
-        ...p,
-        functions: p.functions.map((fn) => fn.id === view
-          ? {
-              ...fn,
-              nodes: [...fn.nodes.filter((node) => !selectedIds.has(node.id)), collapsed],
-              connections: nextConnections
-            }
-          : fn)
-      };
-    });
+    updateActiveGraph((nodes) => ({
+      nodes: [...nodes.filter((node) => !selectedIds.has(node.id)), collapsed],
+      connections: nextConnections
+    }));
     selectedNodeIds.set(new Set([collapsed.id]));
   } finally {
     endVisualHistoryTransaction();
@@ -1349,24 +1331,10 @@ export function expandSelectedCollapsedNode(): { ok: boolean; message: string } 
 
   beginVisualHistoryTransaction();
   try {
-    project.update((p) => {
-      if (view === 'event') {
-        return {
-          ...p,
-          eventGraph: {
-            ...p.eventGraph,
-            nodes: [...remainingNodes, ...restoredNodes],
-            connections: nextConnections
-          }
-        };
-      }
-      return {
-        ...p,
-        functions: p.functions.map((fn) => fn.id === view
-          ? { ...fn, nodes: [...remainingNodes, ...restoredNodes], connections: nextConnections }
-          : fn)
-      };
-    });
+    updateActiveGraph(() => ({
+      nodes: [...remainingNodes, ...restoredNodes],
+      connections: nextConnections
+    }));
     selectedNodeIds.set(new Set(restoredNodes.map((node) => node.id)));
   } finally {
     endVisualHistoryTransaction();

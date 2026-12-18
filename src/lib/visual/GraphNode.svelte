@@ -36,6 +36,7 @@
     onDragStart,
     onPinDown,
     onOpenFunction,
+    onOpenNested,
     onPinContextMenu,
     onAddInput
   }: {
@@ -48,6 +49,7 @@
     onDragStart: (e: MouseEvent) => void;
     onPinDown: (e: MouseEvent, pin: Pin) => void;
     onOpenFunction?: (fnId: string) => void;
+    onOpenNested?: (nodeId: string) => void;
 
     onPinContextMenu?: (
       e: MouseEvent,
@@ -361,6 +363,13 @@
   }}
   ondblclick={(e) => {
     if (
+      node.kind === 'collapsed_nodes' &&
+      node.nestedGraph &&
+      onOpenNested
+    ) {
+      e.stopPropagation();
+      onOpenNested(node.id);
+    } else if (
       node.kind === 'call' &&
       node.functionId &&
       onOpenFunction
@@ -465,9 +474,9 @@
           </span>
 
           {#if node.kind === 'call'}
-            <span class="open-function-hint" title="Открыть функцию двойным кликом">
-              ↗
-            </span>
+            <span class="open-function-hint" title="Открыть функцию двойным кликом">↗</span>
+          {:else if node.kind === 'collapsed_nodes'}
+            <span class="open-function-hint" title="Открыть вложенный граф двойным кликом">▣</span>
           {/if}
         </div>
       </div>

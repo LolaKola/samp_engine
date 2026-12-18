@@ -11,6 +11,22 @@ export type GraphView = 'event' | string;
  */
 export const currentView = writable<GraphView>('event');
 
+/** Путь открытых Collapse to Nodes от корневого графа к текущему. */
+export const nestedGraphPath = writable<string[]>([]);
+
+export function openNestedGraph(nodeId: string): void {
+  if (!nodeId.trim()) return;
+  nestedGraphPath.update((path) => [...path, nodeId]);
+}
+
+export function navigateNestedGraph(depth: number): void {
+  nestedGraphPath.update((path) => path.slice(0, Math.max(0, depth)));
+}
+
+export function resetNestedGraphPath(): void {
+  nestedGraphPath.set([]);
+}
+
 /**
  * UI selection.
  */
@@ -153,6 +169,7 @@ export function clearPendingVisualNodeFocus(
  */
 export function resetVisualEditorState(): void {
   currentView.set('event');
+  resetNestedGraphPath();
   selectedNodeIds.set(new Set());
   selectedVarId.set(null);
   selectedFnId.set(null);

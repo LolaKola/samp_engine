@@ -16,6 +16,7 @@ import { project } from '../state/project';
 import { getActiveGraph } from './graph-context';
 import {
   currentView,
+  nestedGraphPath,
   detailsFocus,
   selectedFnId,
   selectedNodeIds,
@@ -434,6 +435,9 @@ export function updateFunctionMeta(
 
 /** Сворачивает выбранные ноды в Function с сохранением внешних Data/Exec связей. */
 export function collapseSelectedNodesToFunction(): { ok: boolean; message: string } {
+  if (get(nestedGraphPath).length > 0) {
+    return { ok: false, message: 'Collapse to Function пока доступен только в корневом графе. Для вложенной группы используйте Collapse to Nodes.' };
+  }
   const view = get(currentView), selected = get(selectedNodeIds), current = get(project);
   if (!selected.size) return { ok: false, message: 'Сначала выделите ноды.' };
   const graph = getActiveGraph(current, view);

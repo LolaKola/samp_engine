@@ -4,6 +4,7 @@ import type { GraphView } from '../state/editor';
 import { project } from '../state/project';
 import {
   currentView,
+  resetNestedGraphPath,
   detailsFocus,
   requestVisualNodeFocus,
   selectedFnId,
@@ -67,6 +68,7 @@ export function focusVisualNode(
 
   // Сначала переключаем Graph.
   currentView.set(targetView);
+  resetNestedGraphPath();
 
   // Затем выбираем проблемный Node.
   selectedNodeIds.set(new Set([nodeId]));
@@ -97,6 +99,7 @@ export function selectFunction(id: string) {
 export function focusFunction(id: string) {
   selectFunction(id);
   currentView.set(id);
+  resetNestedGraphPath();
 }
 
 /**
