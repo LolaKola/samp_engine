@@ -1538,16 +1538,24 @@ fn run_render(
                                 if !preview_objects.is_empty() {
                                     // Ограничиваем общий factor так, чтобы каждый объект группы
                                     // оставался в диапазоне scale, который принимает Scene IPC.
-                                    let min_factor = preview_objects.iter().filter_map(|(id, _)| {
+                                    let world_scales = preview_objects.iter().filter_map(|(id, _)| {
                                         scenes.objects(scene_id).iter()
                                             .find(|object| object.id == *id)
-                                            .map(|object| 0.001 / object.scale)
-                                    }).fold(0.01_f32, f32::max);
-                                    let max_factor = preview_objects.iter().filter_map(|(id, _)| {
-                                        scenes.objects(scene_id).iter()
-                                            .find(|object| object.id == *id)
-                                            .map(|object| 1000.0 / object.scale)
-                                    }).fold(100.0_f32, f32::min);
+                                            .map(|object| {
+                                                // Frontend хранит world scale, поэтому учитываем и масштабы родителей.
+                                                let world = object.world_matrix();
+                                                let x = Vector3::new(world.x.x, world.x.y, world.x.z).magnitude();
+                                                let y = Vector3::new(world.y.x, world.y.y, world.y.z).magnitude();
+                                                let z = Vector3::new(world.z.x, world.z.y, world.z.z).magnitude();
+                                                (x + y + z) / 3.0
+                                            })
+                                    }).collect::<Vec<_>>();
+                                    let min_factor = world_scales.iter()
+                                        .map(|scale| 0.001 / scale)
+                                        .fold(0.01_f32, f32::max);
+                                    let max_factor = world_scales.iter()
+                                        .map(|scale| 1000.0 / scale)
+                                        .fold(100.0_f32, f32::min);
                                     if min_factor <= max_factor {
                                         gizmo_pointer_captured = true;
                                         gizmo_consumed_click = true;
