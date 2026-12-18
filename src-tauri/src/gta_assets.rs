@@ -58,6 +58,43 @@ fn kind_of(name: &str) -> String {
     }
 }
 
+
+/// Возвращает индекс IMG из ограниченного кеша, не перечитывая таблицу архива.
+pub fn list_img_entries(path: &Path) -> Result<Vec<ImgEntry>, String> {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::UNIX_EPOCH;
+
+    static CACHE: OnceLock<Mutex<crate::asset_cache::WeightedLruCache<String, Vec<ImgEntry>>>> = OnceLock::new();
+    const CACHE_BUDGET: usize = 96 * 1024 * 1024;
+
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => metadata,
+        _ => return list_img_entries_uncached(path),
+    };
+    let modified = metadata.modified().ok()
+        .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
+        .map(|value| value.as_nanos())
+        .unwrap_or_default();
+    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let key = format!("{}:{}:{}:{}", canonical.to_string_lossy().to_ascii_lowercase(), metadata.len(), modified, metadata.file_type().is_file());
+    let cache = CACHE.get_or_init(|| Mutex::new(crate::asset_cache::WeightedLruCache::new(CACHE_BUDGET)));
+
+    if let Ok(mut guard) = cache.lock() {
+        if let Some(entries) = guard.get(&key) {
+            return Ok(entries);
+        }
+    }
+
+    let entries = list_img_entries_uncached(path)?;
+    let weight = entries.iter().fold(0usize, |total, entry| {
+        total.saturating_add(std::mem::size_of::<ImgEntry>()).saturating_add(entry.name.len()).saturating_add(entry.kind.len())
+    });
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, entries.clone(), weight);
+    }
+    Ok(entries)
+}
+
 pub fn scan_gta_dir(root: &Path) -> Result<GtaScan, String> {
     let root = canonical_directory(root)?;
 
@@ -146,7 +183,7 @@ pub fn resolve_img_path_in_root(root: &Path, requested: &str) -> Result<PathBuf,
     Ok(resolved)
 }
 
-pub fn list_img_entries(path: &Path) -> Result<Vec<ImgEntry>, String> {
+fn list_img_entries_uncached(path: &Path) -> Result<Vec<ImgEntry>, String> {
     let metadata =
         fs::symlink_metadata(path).map_err(|e| format!("Не удалось проверить IMG: {e}"))?;
 
@@ -402,7 +439,7 @@ fn append_map_ide_files(root: &Path, parent: &Path, out: &mut Vec<IdeObject>) {
     }
 }
 
-pub fn parse_all_ide(root: &Path) -> Vec<IdeObject> {
+fn parse_all_ide_uncached(root: &Path) -> Vec<IdeObject> {
     let Ok(root) = canonical_directory(root) else {
         return Vec::new();
     };
@@ -419,6 +456,86 @@ pub fn parse_all_ide(root: &Path) -> Vec<IdeObject> {
     }
 
     all
+}
+
+
+/// Собирает отпечаток только тех IDE-директорий, которые читает parse_all_ide.
+fn append_ide_fingerprint(dir: &Path, records: &mut Vec<(String, u64, u128)>) {
+    use std::time::UNIX_EPOCH;
+
+    let Ok(entries) = fs::read_dir(dir) else { return; };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(file_type) = entry.file_type() else { continue; };
+        if file_type.is_symlink() || !file_type.is_file() { continue; }
+        if !path.extension().and_then(|value| value.to_str()).is_some_and(|value| value.eq_ignore_ascii_case("ide")) {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else { continue; };
+        let modified = metadata.modified().ok()
+            .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
+            .map(|value| value.as_nanos())
+            .unwrap_or_default();
+        records.push((path.to_string_lossy().to_ascii_lowercase(), metadata.len(), modified));
+    }
+}
+
+fn append_maps_ide_fingerprint(parent: &Path, records: &mut Vec<(String, u64, u128)>) {
+    let maps = parent.join("maps");
+    let Ok(entries) = fs::read_dir(maps) else { return; };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(file_type) = entry.file_type() else { continue; };
+        if file_type.is_symlink() || !file_type.is_dir() { continue; }
+        append_ide_fingerprint(&path, records);
+    }
+}
+
+fn ide_sources_fingerprint(root: &Path) -> String {
+    use std::hash::{Hash, Hasher};
+
+    let mut records = Vec::new();
+    append_ide_fingerprint(root, &mut records);
+    let data = root.join("data");
+    append_ide_fingerprint(&data, &mut records);
+    append_maps_ide_fingerprint(root, &mut records);
+    append_maps_ide_fingerprint(&data, &mut records);
+    records.sort();
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    records.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+/// Кеширует IDE-метаданные; изменение любого IDE-файла инвалидирует запись.
+pub fn parse_all_ide(root: &Path) -> Vec<IdeObject> {
+    use std::sync::{Mutex, OnceLock};
+
+    static CACHE: OnceLock<Mutex<crate::asset_cache::WeightedLruCache<String, Vec<IdeObject>>>> = OnceLock::new();
+    const CACHE_BUDGET: usize = 32 * 1024 * 1024;
+
+    let Ok(root) = canonical_directory(root) else { return Vec::new(); };
+    let fingerprint = ide_sources_fingerprint(&root);
+    let key = format!("{}:{}", root.to_string_lossy().to_ascii_lowercase(), fingerprint);
+    let cache = CACHE.get_or_init(|| Mutex::new(crate::asset_cache::WeightedLruCache::new(CACHE_BUDGET)));
+
+    if let Ok(mut guard) = cache.lock() {
+        if let Some(objects) = guard.get(&key) {
+            return objects;
+        }
+    }
+
+    let objects = parse_all_ide_uncached(&root);
+    let weight = objects.iter().fold(0usize, |total, object| {
+        total.saturating_add(std::mem::size_of::<IdeObject>())
+            .saturating_add(object.model.len())
+            .saturating_add(object.txd.len())
+            .saturating_add(object.category.len())
+    });
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, objects.clone(), weight);
+    }
+    objects
 }
 
 pub fn classify_entries(entries: &[ImgEntry], ide: &[IdeObject]) -> AssetLists {
