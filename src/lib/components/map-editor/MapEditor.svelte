@@ -1,13 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { appSettings } from '$lib/stores/app';
-  import Move from '@lucide/svelte/icons/move';
-  import Box from '@lucide/svelte/icons/box';
-  import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
-  import Focus from '@lucide/svelte/icons/focus';
-  import Trash2 from '@lucide/svelte/icons/trash-2';
-  import ImageUp from '@lucide/svelte/icons/image-up';
   import TexturePickerModal from '$lib/components/map-editor/asset-browser/TexturePickerModal.svelte';
+  import EditorToolbar from '$lib/components/map-editor/toolbar/EditorToolbar.svelte';
+  import EditorStatusBar from '$lib/components/map-editor/status-bar/EditorStatusBar.svelte';
   import { mapEditorClient, type AssetLists } from '$lib/features/map-editor';
 
   import {
@@ -414,68 +410,24 @@
 
   <!-- Правая колонка: тулбар + вьюпорт + статус-бар -->
   <div class="viewport-col">
-    <!-- Blender-style тулбар НАД вьюпортом (HWND не перекрывает) -->
-    <div class="vk-toolbar">
-      <div class="tool-group">
-        <button class="tbtn" class:active={tool === 'select'} onclick={() => (tool = 'select')} title="Выбор объекта">
-          <Move size={15} />
-        </button>
-        <button class="tbtn" class:active={tool === 'place'} onclick={() => (tool = 'place')} title="Разместить объект">
-          <Box size={15} />
-        </button>
-      </div>
-      <div class="sep"></div>
-      <div class="tool-group">
-        <!-- Переподключение Vulkan viewport -->
-        <button
-          class="tbtn"
-          onclick={() => panelRect().then((r) => mapEditorClient.resizeViewport(r))}
-          title="Переподключить вьюпорт"
-        >
-          <RotateCcw size={15} />
-        </button>
-
-        <!-- Reset Camera -->
-        <button
-          class="tbtn"
-          onclick={() =>
-            mapEditorClient.resetCamera()
-              .then(() => (status = 'Камера сброшена'))
-              .catch((error) => (status = `Ошибка камеры: ${error}`))
-          }
-          title="Сбросить камеру"
-        >
-          <Focus size={15} />
-        </button>
-
-        <!-- Удаление выбранного объекта: оставь свой текущий обработчик -->
-        <button
-          class="tbtn danger"
-          onclick={() => {
-            if ($selectedSceneObjectId) {
-              removeSceneObject($selectedSceneObjectId);
-            }
-          }}
-          disabled={!$selectedSceneObjectId}
-          title="Удалить выбранный"
-        >
-          <Trash2 size={15} />
-        </button>
-      </div>
-
-      <div class="sep"></div>
-      <input class="txd-input" bind:value={txdName} placeholder="имя TXD…" spellcheck="false" />
-      <button class="tbtn" onclick={loadTxd} title="Загрузить текстуру из TXD">
-        <ImageUp size={15} />
-      </button>
-
-      <div class="spacer"></div>
-
-      <span class="stat">Объектов: <b>{$sceneObjects.length}</b></span>
-      <span class="vk-chip" class:ok={vkReady}>
-        <i class="pulse"></i>{vkReady ? 'Vulkan ON' : 'Vulkan OFF'}
-      </span>
-    </div>
+    <EditorToolbar
+      {tool}
+      onToolChange={(nextTool) => (tool = nextTool)}
+      onReconnect={() => panelRect().then((rect) => mapEditorClient.resizeViewport(rect))}
+      onResetCamera={() =>
+        mapEditorClient.resetCamera()
+          .then(() => (status = 'Камера сброшена'))
+          .catch((error) => (status = `Ошибка камеры: ${error}`))}
+      onDeleteSelected={() => {
+        if ($selectedSceneObjectId) removeSceneObject($selectedSceneObjectId);
+      }}
+      canDelete={Boolean($selectedSceneObjectId)}
+      {txdName}
+      onTxdNameChange={(value) => (txdName = value)}
+      onLoadTexture={loadTxd}
+      objectCount={$sceneObjects.length}
+      {vkReady}
+    />
 
     <!-- Host: сюда нативный HWND рисует сцену -->
     <div
@@ -503,14 +455,11 @@
       {/if}
     </div>
 
-    <!-- Статус-бар ПОД вьюпортом: подсказки управления -->
-    <div class="vk-statusbar">
-      <span class="hints"><b>СКМ</b> вращение · <b>Shift+СКМ</b> панорама · <b>Колесо</b> зум</span>
-      <span class="status-text" title={$sceneSyncError || status}>
-        {$sceneSyncError ? `Ошибка сцены: ${$sceneSyncError}` : loading ? '…' : status}
-      </span>
-    </div>
-    
+    <EditorStatusBar
+      syncError={$sceneSyncError}
+      {loading}
+      {status}
+    />    
   </div>
 
 </div>
