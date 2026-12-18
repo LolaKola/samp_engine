@@ -273,9 +273,17 @@ pub struct SceneObject<'gpu> {
 }
 
 impl SceneObject<'_> {
-    /// Отложенная TXD не должна попадать в draw calls до завершения upload.
+    /// Отложенные TXD не должны попадать в draw calls до завершения upload.
     pub fn textures_ready(&self) -> bool {
         self._textures.iter().all(|texture| texture.is_ready())
+    }
+
+    /// Проверяет VBO/EBO всех геометрий и освобождает staging после fence.
+    pub fn meshes_ready(&self) -> bool {
+        self.geometries.iter().all(|geometry| {
+            geometry.vertex_buffer.is_ready()
+                && geometry.submeshes.iter().all(|submesh| submesh.index_buffer.is_ready())
+        })
     }
 }
 
