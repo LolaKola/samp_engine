@@ -340,6 +340,19 @@
     updateSceneObject(selectedObject.id, { scale: value });
   }
 
+  /** Возвращает выбранную группу трансформации к исходному значению. */
+  function resetSelectedTransform(field: 'position' | 'rotationDeg' | 'scale') {
+    if (!selectedObject || selectedObject.locked) return;
+
+    if (field === 'position') {
+      updateSceneObject(selectedObject.id, { position: [0, 0, 0] });
+    } else if (field === 'rotationDeg') {
+      updateSceneObject(selectedObject.id, { rotationDeg: [0, 0, 0] });
+    } else {
+      updateSceneObject(selectedObject.id, { scale: 1 });
+    }
+  }
+
   $effect(() => {
     void $appSettings.gta_sa_path;
     if ($appSettings.gta_sa_path && !assets && !loading) loadAssets();
@@ -465,6 +478,7 @@
       selectedObject={selectedObject}
       onUpdateAxis={updateSelectedAxis}
       onUpdateScale={updateSelectedScale}
+      onResetTransform={resetSelectedTransform}
     />
 
     {#if showTexturePicker}
