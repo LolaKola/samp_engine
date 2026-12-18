@@ -1,24 +1,17 @@
 <script lang="ts">
   import type { SceneObject } from '$lib/features/map-editor/state/scene';
 
-  type TransformField = 'position' | 'rotationDeg';
   type Axis = 0 | 1 | 2;
 
   let {
     selectedObject,
     selectedCount = 0,
     canEditSelection = false,
-    onUpdateAxis,
-    onUpdateScale,
-    onResetTransform,
     onResetAllTransforms
   }: {
     selectedObject: SceneObject | null;
     selectedCount?: number;
     canEditSelection?: boolean;
-    onUpdateAxis: (field: TransformField, axis: Axis, value: number) => void;
-    onUpdateScale: (value: number) => void;
-    onResetTransform: (field: TransformField | 'scale') => void;
     onResetAllTransforms: () => void;
   } = $props();
 

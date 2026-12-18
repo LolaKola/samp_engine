@@ -1,0 +1,174 @@
+{
+  "source": "Prineside DevTools — https://dev.prineside.com/ru/gtasa_samp_model_id/",
+  "schemaVersion": 1,
+  "note": "Локальный справочник категорий. modelCategories содержит проверенные ID, извлечённые из категории «Здания» (страница 1). Остальные ID остаются в «Без категории» до наполнения справочника.",
+  "categories": [
+    {
+      "id": "buildings",
+      "name": "Здания",
+      "parentId": null
+    },
+    {
+      "id": "factories",
+      "name": "Фабрики и склады",
+      "parentId": "buildings"
+    },
+    {
+      "id": "shops",
+      "name": "Магазины",
+      "parentId": "buildings"
+    },
+    {
+      "id": "graveyards",
+      "name": "Кладбище",
+      "parentId": "buildings"
+    },
+    {
+      "id": "houses",
+      "name": "Дома и квартиры",
+      "parentId": "buildings"
+    },
+    {
+      "id": "offices",
+      "name": "Офисы и высотки",
+      "parentId": "buildings"
+    },
+    {
+      "id": "other-buildings",
+      "name": "Другие здания",
+      "parentId": "buildings"
+    },
+    {
+      "id": "restaurants",
+      "name": "Рестораны и отели",
+      "parentId": "buildings"
+    },
+    {
+      "id": "sports",
+      "name": "Спортивные объекты",
+      "parentId": "buildings"
+    },
+    {
+      "id": "bars",
+      "name": "Бары, клубы и казино",
+      "parentId": "buildings"
+    },
+    {
+      "id": "beach-sea",
+      "name": "Берег и море",
+      "parentId": null
+    },
+    {
+      "id": "industrial",
+      "name": "Индустриальные",
+      "parentId": null
+    },
+    {
+      "id": "interior",
+      "name": "Объекты интерьера",
+      "parentId": null
+    },
+    {
+      "id": "landscape",
+      "name": "Ландшафт",
+      "parentId": null
+    },
+    {
+      "id": "misc",
+      "name": "Разное",
+      "parentId": null
+    },
+    {
+      "id": "nature",
+      "name": "Природа",
+      "parentId": null
+    },
+    {
+      "id": "structures",
+      "name": "Сооружения",
+      "parentId": null
+    },
+    {
+      "id": "transportation",
+      "name": "Транспорт",
+      "parentId": null
+    },
+    {
+      "id": "roads",
+      "name": "Дороги, мосты и туннели",
+      "parentId": null
+    },
+    {
+      "id": "lighting",
+      "name": "Освещение",
+      "parentId": null
+    },
+    {
+      "id": "unclassified",
+      "name": "Без категории",
+      "parentId": null
+    }
+  ],
+  "modelCategories": {
+    "967": "buildings",
+    "1596": "buildings",
+    "1638": "buildings",
+    "1684": "buildings",
+    "2895": "buildings",
+    "3030": "buildings",
+    "3059": "buildings",
+    "3107": "buildings",
+    "3168": "buildings",
+    "3171": "buildings",
+    "3172": "buildings",
+    "3174": "buildings",
+    "3175": "buildings",
+    "3243": "buildings",
+    "3246": "buildings",
+    "3253": "buildings",
+    "3362": "buildings",
+    "3417": "buildings",
+    "3504": "buildings",
+    "3819": "buildings",
+    "3932": "buildings",
+    "3939": "buildings",
+    "5777": "buildings",
+    "5837": "buildings",
+    "8168": "buildings",
+    "8169": "buildings",
+    "9361": "buildings",
+    "11090": "buildings",
+    "11314": "buildings",
+    "11431": "buildings",
+    "11441": "buildings",
+    "11444": "buildings",
+    "11446": "buildings",
+    "11447": "buildings",
+    "11459": "buildings",
+    "11503": "buildings",
+    "11566": "buildings",
+    "12991": "buildings",
+    "14418": "buildings",
+    "14449": "buildings",
+    "14471": "buildings",
+    "14484": "buildings",
+    "14492": "buildings",
+    "14661": "buildings",
+    "14676": "buildings",
+    "14780": "buildings",
+    "14781": "buildings",
+    "14782": "buildings",
+    "14791": "buildings",
+    "14831": "buildings",
+    "14859": "buildings",
+    "14865": "buildings",
+    "16001": "buildings",
+    "16003": "buildings",
+    "16095": "buildings",
+    "16096": "buildings",
+    "16285": "buildings",
+    "17926": "buildings",
+    "18083": "buildings",
+    "18090": "buildings"
+  }
+}
