@@ -1856,47 +1856,7 @@ fn run_render(
                 color: [f32; 4],
             }
 
-            // Тестовый куб существует только в Editor.
-            if let Some(cube) = cube.as_ref() {
-                let cube_sets = [all_sets[0]];
-
-                gpu.device.cmd_bind_descriptor_sets(
-                    cmd,
-                    vk::PipelineBindPoint::GRAPHICS,
-                    mesh_pipeline.layout,
-                    0,
-                    &cube_sets,
-                    &[],
-                );
-
-                gpu.device
-                    .cmd_bind_vertex_buffers(cmd, 0, &[cube.vbo.buffer], &[0u64]);
-
-                gpu.device
-                    .cmd_bind_index_buffer(cmd, cube.ebo.buffer, 0, vk::IndexType::UINT32);
-
-                let angle = t0.elapsed().as_secs_f32() * 0.4;
-
-                let model = Matrix4::from_translation(Vector3::new(0.0, 0.0, 0.5))
-                    * Matrix4::from_angle_z(cgmath::Rad(angle))
-                    * Matrix4::from_scale(0.5);
-
-                let mpc = MeshPc {
-                    mvp: (view_proj * model).into(),
-                    color: [1.0, 1.0, 1.0, 1.0],
-                };
-
-                gpu.device.cmd_push_constants(
-                    cmd,
-                    mesh_pipeline.layout,
-                    vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
-                    0,
-                    std::slice::from_raw_parts(&mpc as *const MeshPc as *const u8, 80),
-                );
-
-                gpu.device
-                    .cmd_draw_indexed(cmd, cube.index_count, 1, 0, 0, 0);
-            }
+            // Стартовый тестовый куб не рисуем: viewport показывает только объекты сцены.
 
             for object in scenes.objects(scene_id) {
                 // Скрытые объекты остаются загруженными, но пропускаются при записи draw calls.
