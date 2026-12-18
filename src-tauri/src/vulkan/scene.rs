@@ -540,6 +540,7 @@ pub fn load_dff_to_scene_with_txd<'gpu>(
     fallback_set: vk::DescriptorSet,
     descriptor_pool: vk::DescriptorPool,
     descriptor_set_layout: vk::DescriptorSetLayout,
+    texture_cache: &mut TextureCache<'gpu>,
     write_tex_set: &dyn Fn(&Gpu, vk::DescriptorSet, &Texture<'gpu>),
 ) -> Result<SceneObject<'gpu>> {
     let dff = dff_parser::load_dff_model(std::path::Path::new(root), model)
@@ -560,7 +561,7 @@ pub fn load_dff_to_scene_with_txd<'gpu>(
 
     // Ресурсы объявлены до DescriptorSetCollection.
     // При ошибке DescriptorSet будут освобождены раньше текстур.
-    let mut gpu_textures: Vec<Texture<'gpu>> = Vec::new();
+    let mut gpu_textures: Vec<Rc<Texture<'gpu>>> = Vec::new();
 
     let mut gpu_geometries = Vec::with_capacity(dff.meshes.len());
 
