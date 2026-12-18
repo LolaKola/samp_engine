@@ -1347,6 +1347,7 @@ mod tests {
                     "title": "Child",
                     "subtitle": "Entry",
                     "pins": [
+                        { "id": "child_entry_then", "name": "Then", "type": "exec", "direction": "output" },
                         { "id": "child_entry_value", "name": "Value", "type": "integer", "direction": "output" }
                     ],
                     "pinValues": {}
@@ -1359,12 +1360,20 @@ mod tests {
                     "title": "Return",
                     "subtitle": "Child",
                     "pins": [
+                        { "id": "child_return_in", "name": "In", "type": "exec", "direction": "input" },
                         { "id": "child_return_result", "name": "Result", "type": "integer", "direction": "input" }
                     ],
                     "pinValues": {}
                 }
             ],
             "connections": [
+                {
+                    "id": "child_exec_to_return",
+                    "fromNode": "child_entry",
+                    "fromPin": "child_entry_then",
+                    "toNode": "child_return",
+                    "toPin": "child_return_in"
+                },
                 {
                     "id": "child_value_to_return",
                     "fromNode": "child_entry",
@@ -1396,6 +1405,7 @@ mod tests {
                     "title": "Parent",
                     "subtitle": "Entry",
                     "pins": [
+                        { "id": "parent_entry_then", "name": "Then", "type": "exec", "direction": "output" },
                         { "id": "parent_entry_value", "name": "Value", "type": "integer", "direction": "output" }
                     ],
                     "pinValues": {}
@@ -1422,12 +1432,20 @@ mod tests {
                     "title": "Return",
                     "subtitle": "Parent",
                     "pins": [
+                        { "id": "parent_return_in", "name": "In", "type": "exec", "direction": "input" },
                         { "id": "parent_return_result", "name": "Result", "type": "integer", "direction": "input" }
                     ],
                     "pinValues": {}
                 }
             ],
             "connections": [
+                {
+                    "id": "parent_exec_to_return",
+                    "fromNode": "parent_entry",
+                    "fromPin": "parent_entry_then",
+                    "toNode": "parent_return",
+                    "toPin": "parent_return_in"
+                },
                 {
                     "id": "parent_entry_to_child",
                     "fromNode": "parent_entry",

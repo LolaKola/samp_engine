@@ -2839,6 +2839,14 @@ mod tests {
         use crate::visual::compiler::source_map::SourceOrigin;
 
         let (mut ir, cross_graph) = materializable_add_fixture();
+
+        // Этот fixture моделирует Exec-вызовы функции с CFG.
+        // Для такого ABI функция должна быть Impure, даже если её тело выполняет чистые вычисления.
+        let function = ir.functions.iter_mut()
+            .find(|function| function.id == "fn_add")
+            .expect("Function fn_add должен существовать");
+        function.pure = false;
+
         let caller = &mut ir.graphs[1];
         caller.operations.clear();
         caller.edges.clear();
@@ -3076,7 +3084,7 @@ mod tests {
     }
 
     #[test]
-    fn applies_safe_inlining_to_branching_pure_function_cfg() {
+    fn applies_safe_inlining_to_branching_exec_function_cfg() {
         let (mut ir, cross_graph, mut source_map) = branching_apply_fixture();
         let analysis = analyze_function_inlining(
             &ir,
@@ -3872,7 +3880,7 @@ mod tests {
     }
 
     #[test]
-    fn applies_safe_inlining_to_sequence_pure_function_cfg() {
+    fn applies_safe_inlining_to_sequence_exec_function_cfg() {
         let (mut ir, cross_graph, mut source_map) = sequence_apply_fixture();
         let analysis = analyze_function_inlining(
             &ir,
