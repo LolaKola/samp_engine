@@ -35,6 +35,13 @@
   let resizingSidebar = $state(false);
   let resizeStartX = 0;
   let resizeStartWidth = 300;
+  let sidebarPanels = $state<HTMLDivElement>(null!);
+  let assetPanel = $state<HTMLDivElement>(null!);
+  let assetPanelHeight = $state(0);
+  let resizingSidebarPanels = $state(false);
+  let resizeStartY = 0;
+  let resizeStartAssetHeight = 0;
+  let sidebarPanelsHeight = $state(0);
   let tool = $state<'select' | 'place'>('select');
   let assets = $state<AssetLists | null>(null);
   let assetErr = $state('');
@@ -78,6 +85,60 @@
 
   function stopSidebarResize() {
     resizingSidebar = false;
+  }
+
+  /** Начинает изменение высоты браузера ассетов внутри левой панели. */
+  function startSidebarPanelsResize(event: PointerEvent) {
+    if (event.button !== 0 || !sidebarPanels || !assetPanel) return;
+
+    const panelsRect = sidebarPanels.getBoundingClientRect();
+    const assetRect = assetPanel.getBoundingClientRect();
+    sidebarPanelsHeight = panelsRect.height;
+    resizeStartY = event.clientY;
+    resizeStartAssetHeight = assetRect.height;
+    assetPanelHeight = assetRect.height;
+    resizingSidebarPanels = true;
+
+    const splitter = event.currentTarget;
+    if (splitter instanceof HTMLElement) {
+      splitter.setPointerCapture(event.pointerId);
+    }
+  }
+
+  /** Ограничивает высоту обеих секций, сохраняя место для каждой из них. */
+  function moveSidebarPanelsResize(event: PointerEvent) {
+    if (!resizingSidebarPanels) return;
+
+    const minPanelHeight = 110;
+    const maxAssetHeight = Math.max(minPanelHeight, sidebarPanelsHeight - minPanelHeight);
+    assetPanelHeight = Math.max(
+      minPanelHeight,
+      Math.min(maxAssetHeight, resizeStartAssetHeight + event.clientY - resizeStartY)
+    );
+  }
+
+  function stopSidebarPanelsResize() {
+    resizingSidebarPanels = false;
+  }
+
+  /** Управляет высотой секций клавиатурой. */
+  function handleSidebarPanelsSplitterKeydown(event: KeyboardEvent) {
+    const minPanelHeight = 110;
+    const maxAssetHeight = Math.max(minPanelHeight, sidebarPanelsHeight - minPanelHeight);
+
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      assetPanelHeight = Math.max(minPanelHeight, assetPanelHeight - 12);
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      assetPanelHeight = Math.min(maxAssetHeight, assetPanelHeight + 12);
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      assetPanelHeight = minPanelHeight;
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      assetPanelHeight = maxAssetHeight;
+    }
   }
 
   /** Обрабатывает Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z и Ctrl/Cmd+Y вне текстовых полей. */
@@ -305,31 +366,61 @@
 <div class="map">
   <!-- Левая панель: только ассеты -->
   <aside class="side" style:width={`${sidebarWidth}px`} style:flex-basis={`${sidebarWidth}px`}>
-    <AssetBrowser
-      {assets}
-      {assetErr}
-      {loading}
-      {filter}
-      {assetTab}
-      onReload={loadAssets}
-      onFilterChange={(value) => (filter = value)}
-      onTabChange={(value) => (assetTab = value)}
-      onAssetDragStart={(name) => {
-        const parsed = parseAssetLabel(name);
-        placeName = parsed.name;
-        placeModelId = parsed.id;
-      }}
-      onAssetPlace={(name) => {
-        const parsed = parseAssetLabel(name);
-        place(parsed.name, parsed.id);
-      }}
-    />
+    <div class="sidebar-panels" bind:this={sidebarPanels}>
+      <div
+        class="asset-panel"
+        bind:this={assetPanel}
+        style:flex-basis={assetPanelHeight > 0 ? `${assetPanelHeight}px` : '50%'}
+      >
+        <AssetBrowser
+          {assets}
+          {assetErr}
+          {loading}
+          {filter}
+          {assetTab}
+          onReload={loadAssets}
+          onFilterChange={(value) => (filter = value)}
+          onTabChange={(value) => (assetTab = value)}
+          onAssetDragStart={(name) => {
+            const parsed = parseAssetLabel(name);
+            placeName = parsed.name;
+            placeModelId = parsed.id;
+          }}
+          onAssetPlace={(name) => {
+            const parsed = parseAssetLabel(name);
+            place(parsed.name, parsed.id);
+          }}
+        />
+      </div>
 
-    <SceneHierarchy
-      objects={$sceneObjects}
-      selectedId={$selectedSceneObjectId}
-      onSelect={selectSceneObject}
-    />
+      <!-- Разделитель управляет высотой браузера ассетов и иерархии. -->
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions -->
+      <div
+        class="sidebar-panel-splitter"
+        class:active={resizingSidebarPanels}
+        role="separator"
+        aria-label="Изменить высоту браузера ассетов"
+        aria-orientation="horizontal"
+        aria-valuemin={110}
+        aria-valuemax={Math.max(110, sidebarPanelsHeight - 110)}
+        aria-valuenow={assetPanelHeight || Math.round(sidebarPanelsHeight / 2)}
+        tabindex="0"
+        onpointerdown={startSidebarPanelsResize}
+        onpointermove={moveSidebarPanelsResize}
+        onpointerup={stopSidebarPanelsResize}
+        onpointercancel={stopSidebarPanelsResize}
+        onlostpointercapture={stopSidebarPanelsResize}
+        onkeydown={handleSidebarPanelsSplitterKeydown}
+      ></div>
+
+      <div class="hierarchy-panel">
+        <SceneHierarchy
+          objects={$sceneObjects}
+          selectedId={$selectedSceneObjectId}
+          onSelect={selectSceneObject}
+        />
+      </div>
+    </div>
 
     <Inspector
       selectedObject={selectedObject}
@@ -435,6 +526,58 @@
     overflow: hidden;
     border-right: 1px solid var(--border-soft);
     background: var(--bg-panel);
+  }
+
+  .sidebar-panels {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    min-height: 220px;
+    overflow: hidden;
+  }
+
+  .asset-panel,
+  .hierarchy-panel {
+    display: flex;
+    flex: 1 1 0;
+    flex-direction: column;
+    min-height: 110px;
+    overflow: hidden;
+  }
+
+  .sidebar-panel-splitter {
+    position: relative;
+    z-index: 2;
+    flex: 0 0 5px;
+    height: 5px;
+    margin-top: -2px;
+    cursor: row-resize;
+    touch-action: none;
+    background: transparent;
+    transition: background 120ms ease;
+  }
+
+  .sidebar-panel-splitter::after {
+    position: absolute;
+    top: 2px;
+    right: 0;
+    left: 0;
+    height: 1px;
+    background: var(--border-soft);
+    content: '';
+  }
+
+  .sidebar-panel-splitter:hover,
+  .sidebar-panel-splitter.active,
+  .sidebar-panel-splitter:focus-visible {
+    outline: 0;
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+
+  .sidebar-panel-splitter:hover::after,
+  .sidebar-panel-splitter.active::after,
+  .sidebar-panel-splitter:focus-visible::after {
+    background: var(--accent);
   }
 
   .panel-splitter {
