@@ -306,158 +306,43 @@
 </div>
 
 <style>
-  .map { flex: 1; display: flex; min-height: 0; }
+  .map {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    background: var(--bg-app);
+  }
 
-  /* === Левая панель ассетов === */
   .side {
+    display: flex;
+    flex: 0 0 300px;
+    flex-direction: column;
     width: 300px;
+    min-width: 260px;
+    max-width: 380px;
+    min-height: 0;
+    overflow: hidden;
     border-right: 1px solid var(--border-soft);
     background: var(--bg-panel);
-    display: flex; flex-direction: column; min-height: 0;
-  }
-  .list-head {
-    display: flex; justify-content: space-between; align-items: center;
-    padding: 10px 12px 8px; gap: 6px;
-  }
-  .side-title { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.6px; color: var(--text-muted); }
-  .mini {
-    font-size: 11px; padding: 3px 10px;
-    border: 1px solid var(--border); border-radius: 999px; color: var(--text-dim);
-  }
-  .mini:hover { border-color: var(--accent); color: var(--accent); }
-
-  .tabs { display: flex; gap: 4px; padding: 0 10px 8px; }
-  .tabs button {
-    flex: 1; padding: 5px; font-size: 11px; font-weight: 600;
-    border-radius: var(--radius-sm); color: var(--text-dim);
-  }
-  .tabs button:hover { background: var(--bg-hover); }
-  .tabs button.active { background: var(--accent-soft); color: var(--accent); }
-
-  input {
-    margin: 0 10px 8px; padding: 7px 10px;
-    border-radius: var(--radius-sm); border: 1px solid var(--border);
-    background: var(--bg-input); color: var(--text);
   }
 
-  .list { flex: 1; overflow: auto; min-height: 40px; max-height: 42%; }
-  .row {
-    display: block; width: 100%; text-align: left; padding: 6px 14px;
-    font-size: 12px; color: var(--text-dim); cursor: grab; user-select: none;
-  }
-  .row:hover { background: var(--bg-elevated); color: var(--text); }
-
-  .placed { border-top: 1px solid var(--border-soft); flex: 1; display: flex; flex-direction: column; min-height: 60px; }
-  .placed-head { padding: 8px 12px 6px; font-size: 11px; color: var(--text-muted); font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; }
-  .placed-list { overflow: auto; flex: 1; }
-  .prow {
-    display: flex; justify-content: space-between; width: 100%;
-    padding: 6px 14px; font-size: 12px; color: var(--text-dim); text-align: left;
-    border-left: 2px solid transparent;
-  }
-  .prow.on, .prow:hover { background: var(--accent-soft); color: var(--text); }
-  .prow.on { border-left-color: var(--accent); }
-  .prow small { color: var(--text-muted); }
-  .empty { padding: 10px 14px; font-size: 11.5px; color: var(--text-muted); }
-  .err { padding: 4px 12px 8px; font-size: 11px; color: #ffb4b0; }
-
-  /* === Колонка вьюпорта === */
-  .viewport-col { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-
-  /* Тулбар над сценой */
-  .vk-toolbar {
-    height: 42px; flex-shrink: 0;
-    display: flex; align-items: center; gap: 8px; padding: 0 12px;
-    background: var(--bg-panel); border-bottom: 1px solid var(--border-soft);
-  }
-  .tool-group { display: flex; gap: 3px; }
-  .tbtn {
-    width: 30px; height: 30px; display: grid; place-items: center;
-    border-radius: 8px; color: var(--text-dim);
-  }
-  .tbtn:hover { background: var(--bg-hover); color: var(--text); }
-  .tbtn.active {
-    background: var(--accent-soft); color: var(--accent);
-    box-shadow: inset 0 0 0 1px rgba(255, 122, 47, 0.3);
-  }
-  .tbtn.danger:hover { background: rgba(229, 72, 77, 0.12); color: var(--danger); }
-  .sep { width: 1px; height: 18px; background: var(--border); }
-  .spacer { flex: 1; }
-
-  .stat { font-size: 11.5px; color: var(--text-muted); }
-  .txd-input {
-    width: 110px; padding: 5px 9px;
-    font-size: 11.5px; border-radius: 7px;
-  }
-  .stat b { color: var(--text-dim); }
-
-  /* Статус-чип Vulkan с пульсацией */
-  .vk-chip {
-    display: inline-flex; align-items: center; gap: 7px;
-    padding: 4px 11px; border-radius: 999px;
-    font-size: 11px; font-weight: 600;
-    background: rgba(229, 72, 77, 0.1); color: #ffb4b0;
-    border: 1px solid rgba(229, 72, 77, 0.25);
-  }
-  .vk-chip .pulse { width: 7px; height: 7px; border-radius: 50%; background: var(--danger); }
-  .vk-chip.ok {
-    background: rgba(61, 214, 140, 0.08); color: #8dffb0;
-    border: 1px solid rgba(61, 214, 140, 0.25);
-  }
-  .vk-chip.ok .pulse {
-    background: var(--success);
-    box-shadow: 0 0 8px rgba(61, 214, 140, 0.7);
-    animation: pulse 2s ease infinite;
-  }
-  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
-
-  /* Вьюпорт */
-  .viewport { flex: 1; min-width: 0; position: relative; background: transparent; }
-  .viewport.drag { outline: 2px dashed var(--accent); outline-offset: -8px; }
-  .ph {
-    position: absolute; inset: 0; display: grid; place-items: center;
-    color: var(--text-muted); font-size: 14px; pointer-events: none;
-  }
-
-  /* Статус-бар под сценой */
-  .vk-statusbar {
-    height: 26px; flex-shrink: 0;
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 0 12px; font-size: 11px; color: var(--text-muted);
-    background: var(--bg-panel); border-top: 1px solid var(--border-soft);
-  }
-  .hints b { color: var(--text-dim); font-weight: 600; }
-  .status-text { max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-  .object-transform {
-    flex-shrink: 0;
-    padding: 8px 10px 10px;
-    border-top: 1px solid var(--border-soft);
-  }
-
-  .transform-grid {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 6px;
-    margin-bottom: 7px;
-  }
-
-  .transform-grid label,
-  .scale-field {
+  .viewport-col {
     display: flex;
-    min-width: 0;
+    flex: 1;
     flex-direction: column;
-    gap: 4px;
-    color: var(--text-muted);
-    font-size: 10px;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    background: var(--bg-app);
   }
 
-  .transform-grid input,
-  .scale-field input {
-    width: 100%;
-    min-width: 0;
-    margin: 0;
-    padding: 5px;
-    font-size: 11px;
+  @media (max-width: 820px) {
+    .side {
+      flex-basis: 260px;
+      width: 260px;
+      min-width: 220px;
+    }
   }
 </style>
