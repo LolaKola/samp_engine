@@ -658,7 +658,7 @@ fn validate_visual_graph_graph(
         // Валидация рекурсивна: лимиты узлов/связей общие для всего проекта.
         let has_nested_graph = node.get("nestedGraph").is_some();
         let has_nested_mappings = node.get("nestedPinMappings").is_some();
-        if matches!(node_kind.as_str(), "macro" | "collapsed_nodes") {
+        if matches!(node_kind, "macro" | "collapsed_nodes") {
             let nested_graph = node
                 .get("nestedGraph")
                 .ok_or_else(|| format!("{node_context}: отсутствует nestedGraph"))?;

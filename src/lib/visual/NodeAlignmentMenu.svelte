@@ -63,6 +63,7 @@
   style:left={position.x + 'px'}
   style:top={position.y + 'px'}
   role="menu"
+  tabindex="-1"
   aria-label="Выравнивание выбранных нод"
   onpointerdown={(event) => event.stopPropagation()}
   oncontextmenu={(event) => event.preventDefault()}
