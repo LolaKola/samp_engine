@@ -118,6 +118,8 @@ pub struct SceneObjectSpec {
     pub position: [f32; 3],
     pub rotation_deg: [f32; 3],
     pub scale: f32,
+    #[serde(default)]
+    pub parent_id: Option<String>,
     #[serde(default = "default_scene_object_visibility")]
     pub visible: bool,
 }
@@ -140,6 +142,8 @@ pub struct SceneObject<'gpu> {
     pub rot: [f32; 3],
     pub scale: f32,
     pub visible: bool,
+    pub parent_id: Option<String>,
+    pub world_transform: Matrix4<f32>,
 
     #[allow(dead_code)]
     pub name: String,
@@ -149,13 +153,42 @@ pub struct SceneObject<'gpu> {
 }
 
 impl SceneObject<'_> {
-    pub fn world_matrix(&self) -> Matrix4<f32> {
+    /// Локальная матрица объекта; порядок операций совместим с прежним Renderer.
+    pub fn local_matrix(&self) -> Matrix4<f32> {
         Matrix4::from_translation(Vector3::new(self.pos[0], self.pos[1], self.pos[2] + 1.0))
             * Matrix4::from_angle_z(cgmath::Rad(self.rot[2]))
             * Matrix4::from_angle_y(cgmath::Rad(self.rot[1]))
             * Matrix4::from_angle_x(cgmath::Rad(self.rot[0]))
             * Matrix4::from_scale(self.scale)
     }
+
+    pub fn world_matrix(&self) -> Matrix4<f32> { self.world_transform }
+}
+
+/// Валидирует граф и возвращает parent-before-child порядок индексов.
+pub fn scene_hierarchy_order(specs: &[SceneObjectSpec]) -> Result<Vec<usize>> {
+    fn visit(i: usize, specs: &[SceneObjectSpec], ids: &HashMap<String, usize>, state: &mut [u8], out: &mut Vec<usize>) -> Result<()> {
+        if state[i] == 2 { return Ok(()); }
+        if state[i] == 1 { anyhow::bail!("Обнаружен цикл Parent/Child около объекта {}", specs[i].id); }
+        state[i] = 1;
+        if let Some(parent) = specs[i].parent_id.as_deref() {
+            let p = *ids.get(parent).ok_or_else(|| anyhow::anyhow!("Родитель {} объекта {} отсутствует в сцене", parent, specs[i].id))?;
+            if p == i { anyhow::bail!("Объект {} не может быть родителем самому себе", specs[i].id); }
+            visit(p, specs, ids, state, out)?;
+        }
+        state[i] = 2;
+        out.push(i);
+        Ok(())
+    }
+    let mut ids = HashMap::with_capacity(specs.len());
+    for (i, spec) in specs.iter().enumerate() {
+        if spec.id.trim().is_empty() { anyhow::bail!("Scene Object ID не может быть пустым"); }
+        if ids.insert(spec.id.clone(), i).is_some() { anyhow::bail!("Повторяющийся Scene Object ID: {}", spec.id); }
+    }
+    let mut state = vec![0; specs.len()];
+    let mut out = Vec::with_capacity(specs.len());
+    for i in 0..specs.len() { visit(i, specs, &ids, &mut state, &mut out)?; }
+    Ok(out)
 }
 
 /// Конвертация вершин DFF (GTA Y-up) → Vulkan Z-up + нормализация масштаба
@@ -607,6 +640,8 @@ pub fn load_dff_to_scene_with_txd<'gpu>(
         rot: [0.0, 0.0, 0.0],
         scale: 1.0,
         visible: true,
+        parent_id: None,
+        world_transform: Matrix4::identity(),
 
         name: model.to_string(),
         skeleton: None,
@@ -814,4 +849,26 @@ fn preview_falls_back_when_ide_txd_is_empty() {
         preview_txd_candidates("vehicle", Some("  ")),
         vec!["vehicle"]
     );
+}
+
+#[cfg(test)]
+mod hierarchy_tests {
+    use super::{scene_hierarchy_order, SceneObjectSpec};
+    fn spec(id: &str, parent: Option<&str>) -> SceneObjectSpec {
+        SceneObjectSpec { id: id.into(), gta_root: String::new(), model: String::new(), position: [0.0; 3], rotation_deg: [0.0; 3], scale: 1.0, parent_id: parent.map(str::to_string), visible: true }
+    }
+    #[test] fn parent_is_ordered_before_child() {
+        let v = vec![spec("child", Some("parent")), spec("parent", None)];
+        assert_eq!(scene_hierarchy_order(&v).expect("valid graph"), vec![1, 0]);
+    }
+    #[test] fn nested_hierarchy_is_ordered() {
+        let v = vec![spec("leaf", Some("child")), spec("root", None), spec("child", Some("root"))];
+        let o = scene_hierarchy_order(&v).expect("valid graph");
+        let p = |id: &str| o.iter().position(|i| v[*i].id == id).expect("node");
+        assert!(p("root") < p("child") && p("child") < p("leaf"));
+    }
+    #[test] fn missing_parent_is_rejected() { assert!(scene_hierarchy_order(&[spec("a", Some("missing"))]).is_err()); }
+    #[test] fn self_parent_is_rejected() { assert!(scene_hierarchy_order(&[spec("a", Some("a"))]).is_err()); }
+    #[test] fn cycle_is_rejected() { assert!(scene_hierarchy_order(&[spec("a", Some("b")), spec("b", Some("a"))]).is_err()); }
+    #[test] fn duplicate_ids_are_rejected() { assert!(scene_hierarchy_order(&[spec("a", None), spec("a", None)]).is_err()); }
 }

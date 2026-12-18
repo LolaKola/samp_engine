@@ -389,9 +389,13 @@ fn process_renderer_command<'gpu>(
                 anyhow::bail!("ReplaceScene получена не для Editor Scene");
             }
 
+            // Валидируем граф до загрузки DFF и создания GPU-ресурсов.
+            let order = scene::scene_hierarchy_order(&specs)?;
             let mut replacement = Vec::with_capacity(specs.len());
+            let mut world_matrices = std::collections::HashMap::with_capacity(specs.len());
 
-            for spec in specs {
+            for spec_index in order {
+                let spec = &specs[spec_index];
                 let model = spec.model.clone();
                 let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     scene::load_dff_to_scene(
@@ -416,11 +420,18 @@ fn process_renderer_command<'gpu>(
                     }
                 };
 
-                object.id = spec.id;
+                object.id = spec.id.clone();
                 object.pos = spec.position;
                 object.rot = spec.rotation_deg.map(f32::to_radians);
                 object.scale = spec.scale;
                 object.visible = spec.visible;
+                object.parent_id = spec.parent_id.clone();
+                let local = object.local_matrix();
+                object.world_transform = if let Some(parent_id) = object.parent_id.as_deref() {
+                    let parent_world = world_matrices.get(parent_id).ok_or_else(|| anyhow::anyhow!("Не рассчитана мировая матрица родителя {parent_id}"))?;
+                    *parent_world * local
+                } else { local };
+                world_matrices.insert(object.id.clone(), object.world_transform);
                 replacement.push(object);
             }
 

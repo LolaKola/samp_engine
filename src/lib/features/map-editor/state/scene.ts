@@ -11,6 +11,7 @@ export type SceneObject = {
   position: Vec3;
   rotationDeg: Vec3;
   scale: number;
+  parentId: string | null;
   visible: boolean;
   locked: boolean;
 };
@@ -65,6 +66,7 @@ function scheduleSceneSync(snapshot: SceneObject[]) {
     position: [...object.position],
     rotationDeg: [...object.rotationDeg],
     scale: object.scale,
+    parentId: object.parentId,
     visible: object.visible
   }));
 
@@ -81,6 +83,7 @@ function scheduleSceneSync(snapshot: SceneObject[]) {
           position: object.position as [number, number, number],
           rotationDeg: object.rotationDeg as [number, number, number],
           scale: object.scale,
+          parentId: object.parentId,
           visible: object.visible
         })));
 
@@ -155,6 +158,7 @@ export function addSceneObject(data: NewSceneObject): string {
     id,
     position: cloneVec3(data.position),
     rotationDeg: cloneVec3(data.rotationDeg),
+    parentId: null,
     visible: true,
     locked: false
   };

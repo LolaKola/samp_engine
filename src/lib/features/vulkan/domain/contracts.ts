@@ -47,6 +47,7 @@ export type RendererSceneObjectSpec = {
   position: [number, number, number];
   rotationDeg: [number, number, number];
   scale: number;
+  parentId: string | null;
   visible: boolean;
 };
 
