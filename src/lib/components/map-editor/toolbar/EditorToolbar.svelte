@@ -2,6 +2,7 @@
   import Move from '@lucide/svelte/icons/move';
   import MousePointer from '@lucide/svelte/icons/mouse-pointer';
   import RotateCw from '@lucide/svelte/icons/rotate-cw';
+  import Scaling from '@lucide/svelte/icons/scaling';
   import Box from '@lucide/svelte/icons/box';
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
   import Focus from '@lucide/svelte/icons/focus';
