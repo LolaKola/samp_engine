@@ -30,13 +30,15 @@
   const sourceAssets = $derived(
     !assets ? [] : assetTab === 'vehicles' ? assets.vehicles : assetTab === 'peds' ? assets.peds : assets.objects
   );
-  const filteredAssets = $derived.by(() => {
+  // Сначала считаем все совпадения, чтобы интерфейс не скрывал действие лимита.
+  const matchingAssets = $derived.by(() => {
     const query = filter.trim().toLocaleLowerCase();
-    const filtered = query
+    return query
       ? sourceAssets.filter((name) => name.toLocaleLowerCase().includes(query))
       : sourceAssets;
-    return filtered.slice(0, 1000);
   });
+  // Ограничиваем только отображаемый список, не теряя общее число совпадений.
+  const filteredAssets = $derived(matchingAssets.slice(0, 1000));
 </script>
 
 <section class="asset-browser" aria-label="Браузер ассетов GTA San Andreas">
@@ -108,8 +110,14 @@
     {/if}
   </div>
 
+  {#if matchingAssets.length > filteredAssets.length}
+    <p class="result-limit-notice" role="status" aria-live="polite">
+      Показаны первые 1000 результатов из {matchingAssets.length}. Уточните поиск, чтобы увидеть остальные.
+    </p>
+  {/if}
+
   <footer class="browser-footer">
-    <span>{filteredAssets.length} из {sourceAssets.length} элементов</span>
+    <span>{filteredAssets.length} из {matchingAssets.length} совпадений</span>
     <span>Нажмите или перетащите на сцену</span>
   </footer>
 </section>
@@ -264,6 +272,17 @@
     animation: spin 800ms linear infinite;
   }
   @keyframes spin { to { transform: rotate(360deg); } }
+
+  .result-limit-notice {
+    margin: 0 10px 7px;
+    padding: 7px 8px;
+    border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));
+    border-radius: 6px;
+    background: var(--accent-soft);
+    color: var(--text-dim);
+    font-size: 9px;
+    line-height: 1.4;
+  }
 
   .browser-footer {
     display: flex;
