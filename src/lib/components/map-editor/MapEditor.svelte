@@ -18,6 +18,7 @@
     addSceneObject,
     selectSceneObject,
     updateSceneObjects,
+  translateSceneObjectsWorld,
     removeSceneObject,
     toggleSceneObjectVisibility,
     toggleSceneObjectLock,
@@ -357,10 +358,12 @@
     ];
     next[axis] = value;
 
-    updateSceneObjects(
-      getTransformTargetIds(),
-      field === 'position' ? { position: next } : { rotationDeg: next }
-    );
+    if (field === 'position') {
+      // Перемещение применяется ко всей ветви выбранных корневых объектов.
+      translateSceneObjectsWorld(getTransformTargetIds(), selectedObject.id, next);
+    } else {
+      updateSceneObjects(getTransformTargetIds(), { rotationDeg: next });
+    }
   }
 
   function updateSelectedScale(value: number) {
@@ -373,7 +376,7 @@
     if (!selectedObject) return;
 
     if (field === 'position') {
-      updateSceneObjects(getTransformTargetIds(), { position: [0, 0, 0] });
+      translateSceneObjectsWorld(getTransformTargetIds(), selectedObject.id, [0, 0, 0]);
     } else if (field === 'rotationDeg') {
       updateSceneObjects(getTransformTargetIds(), { rotationDeg: [0, 0, 0] });
     } else {
