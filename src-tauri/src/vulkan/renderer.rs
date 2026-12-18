@@ -1022,6 +1022,8 @@ fn run_render(
     let mut locked_object_ids = HashSet::<String>::new();
     let mut gizmo_mode = GizmoMode::Hidden;
     let mut active_gizmo_drag: Option<ActiveGizmoDrag> = None;
+    // Удерживает click capture между кадрами, пока кольцо Rotate нажато.
+    let mut gizmo_pointer_captured = false;
 
     let mut sc = swapchain::create_swapchain(&gpu, surface.handle, w, h, vk::SwapchainKHR::null())?;
 
@@ -1277,6 +1279,7 @@ fn run_render(
         // Escape отменяет preview: возвращаем исходные матрицы и не отправляем событие commit.
         let mut gizmo_consumed_click = false;
         if pending_escape {
+            gizmo_pointer_captured = false;
             if let Some(drag) = active_gizmo_drag.take() {
                 apply_gizmo_preview(
                     scenes.objects_mut(scene_id),
@@ -1356,6 +1359,8 @@ fn run_render(
                             )
                             .is_some()
                             {
+                                // WM_LBUTTONUP может прийти в следующем render frame.
+                                gizmo_pointer_captured = true;
                                 gizmo_consumed_click = true;
                             }
                         }
@@ -1383,6 +1388,10 @@ fn run_render(
                     }
                 }
                 ViewportPointerKind::Up => {
+                    if gizmo_pointer_captured {
+                        gizmo_pointer_captured = false;
+                        gizmo_consumed_click = true;
+                    }
                     if let Some(drag) = active_gizmo_drag.take() {
                         gizmo_consumed_click = true;
                         let delta = viewport_ray(pointer.x, pointer.y, sc.extent.width, sc.extent.height, view_proj)
