@@ -1,7 +1,8 @@
 use crate::filesystem::canonical_directory;
 use crate::gta_assets::{list_img_entries, parse_all_ide, IdeObject};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::hash::{Hash, Hasher};
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -15,7 +16,7 @@ const MAX_IMG_ARCHIVES: usize = 1_024;
 const MAX_WARNINGS: usize = 32;
 const MAX_SCAN_ROOTS: usize = 3;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AssetKind {
     Model,
@@ -29,7 +30,7 @@ pub enum AssetKind {
     Audio,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AssetSource {
     File {
@@ -537,6 +538,55 @@ where
     scan_gta_assets_with_callbacks_and_cancel(root, additional_roots, is_cancelled, |_, _| {})
 }
 
+/// Строит отпечаток каталогов для быстрого повторного открытия Asset Browser.
+/// Учитываются пути, размеры и время изменения файлов; символические ссылки пропускаются.
+fn catalog_sources_fingerprint(root: &Path, additional_roots: &[(PathBuf, String)]) -> String {
+    let mut roots = Vec::with_capacity(additional_roots.len() + 1);
+    roots.push((root.to_path_buf(), "GTA SA".to_string()));
+    roots.extend(additional_roots.iter().cloned());
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    "asset-catalog-v2".hash(&mut hasher);
+
+    for (path, label) in roots {
+        label.hash(&mut hasher);
+        path.to_string_lossy().to_ascii_lowercase().hash(&mut hasher);
+
+        let Ok(canonical) = canonical_directory(&path) else {
+            "missing-or-invalid".hash(&mut hasher);
+            continue;
+        };
+
+        let mut pending = vec![canonical.clone()];
+        let mut visited = 0usize;
+        while let Some(directory) = pending.pop() {
+            if visited >= MAX_VISITED_ENTRIES {
+                "fingerprint-truncated".hash(&mut hasher);
+                break;
+            }
+            let Ok(entries) = fs::read_dir(&directory) else { continue; };
+            for entry in entries.flatten() {
+                visited = visited.saturating_add(1);
+                if visited >= MAX_VISITED_ENTRIES { break; }
+                let path = entry.path();
+                let Ok(metadata) = fs::symlink_metadata(&path) else { continue; };
+                if metadata.file_type().is_symlink() { continue; }
+                let Ok(relative) = path.strip_prefix(&canonical) else { continue; };
+                relative.to_string_lossy().to_ascii_lowercase().hash(&mut hasher);
+                if metadata.is_dir() {
+                    let name = entry.file_name();
+                    if name.to_str().is_some_and(should_skip_directory) { continue; }
+                    pending.push(path);
+                } else if metadata.is_file() {
+                    metadata.len().hash(&mut hasher);
+                    modified_unix_ms(&metadata).hash(&mut hasher);
+                }
+            }
+        }
+    }
+    format!("{:016x}", hasher.finish())
+}
+
 /// Индексирует все источники с кооперативной отменой и пакетным progress callback.
 pub fn scan_gta_assets_with_callbacks_and_cancel<F, P>(
     root: &Path,
@@ -550,6 +600,24 @@ where
 {
     if is_cancelled() {
         return Err("Сканирование Asset Browser отменено".to_string());
+    }
+
+    // Кеш каталога ускоряет повторное открытие; изменение файлов инвалидирует запись.
+    const CATALOG_CACHE_LIMIT: u64 = 128 * 1024 * 1024;
+    let cache_key = format!("asset-browser-catalog-v2:{}", catalog_sources_fingerprint(root, &additional_roots));
+
+    if let Some(bytes) = crate::asset_cache::read_disk_cache("catalog", &cache_key, CATALOG_CACHE_LIMIT) {
+        use bincode::Options;
+        if let Ok(catalog) = bincode::DefaultOptions::new()
+            .with_limit(CATALOG_CACHE_LIMIT)
+            .deserialize::<AssetCatalog>(&bytes)
+        {
+            if !is_cancelled() {
+                on_progress(1, catalog.assets.len());
+                return Ok(catalog);
+            }
+            return Err("Сканирование Asset Browser отменено".to_string());
+        }
     }
 
     let primary_root = canonical_directory(root)?;
@@ -658,6 +726,15 @@ where
             .then_with(|| a.source_id.cmp(&b.source_id))
             .then_with(|| a.id.cmp(&b.id))
     });
+
+    // Ошибка сериализации/записи кеша не должна ломать работу Asset Browser.
+    use bincode::Options;
+    if let Ok(bytes) = bincode::DefaultOptions::new()
+        .with_limit(CATALOG_CACHE_LIMIT)
+        .serialize(&combined)
+    {
+        crate::asset_cache::write_disk_cache("catalog", &cache_key, &bytes, CATALOG_CACHE_LIMIT as usize);
+    }
 
     Ok(combined)
 }
