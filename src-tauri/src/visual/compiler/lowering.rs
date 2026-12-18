@@ -1321,6 +1321,184 @@ mod tests {
     }
 
     #[test]
+    fn nested_pure_macros_lower_with_typed_inputs_outputs_and_source_map() {
+        let mut document: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/visual-codegen-integration.json"
+        ))
+        .expect("Integration fixture должен быть валидным JSON");
+
+        // Child Macro: принимает Integer и возвращает его без изменения.
+        let child_macro = serde_json::json!({
+            "id": "macro_child",
+            "name": "Child",
+            "pure": true,
+            "inputs": [
+                { "id": "child_input_signature", "name": "Value", "type": "integer", "direction": "input" }
+            ],
+            "outputs": [
+                { "id": "child_output_signature", "name": "Result", "type": "integer", "direction": "output" }
+            ],
+            "nodes": [
+                {
+                    "id": "child_entry",
+                    "kind": "entry",
+                    "title": "Child",
+                    "subtitle": "Entry",
+                    "pins": [
+                        { "id": "child_entry_value", "name": "Value", "type": "integer", "direction": "output" }
+                    ],
+                    "pinValues": {}
+                },
+                {
+                    "id": "child_return",
+                    "kind": "return",
+                    "title": "Return",
+                    "subtitle": "Child",
+                    "pins": [
+                        { "id": "child_return_result", "name": "Result", "type": "integer", "direction": "input" }
+                    ],
+                    "pinValues": {}
+                }
+            ],
+            "connections": [
+                {
+                    "id": "child_value_to_return",
+                    "fromNode": "child_entry",
+                    "fromPin": "child_entry_value",
+                    "toNode": "child_return",
+                    "toPin": "child_return_result"
+                }
+            ],
+            "localVariables": []
+        });
+
+        // Parent Macro: передаёт собственный Input во вложенный Child Macro.
+        let parent_macro = serde_json::json!({
+            "id": "macro_parent",
+            "name": "Parent",
+            "pure": true,
+            "inputs": [
+                { "id": "parent_input_signature", "name": "Value", "type": "integer", "direction": "input" }
+            ],
+            "outputs": [
+                { "id": "parent_output_signature", "name": "Result", "type": "integer", "direction": "output" }
+            ],
+            "nodes": [
+                {
+                    "id": "parent_entry",
+                    "kind": "entry",
+                    "title": "Parent",
+                    "subtitle": "Entry",
+                    "pins": [
+                        { "id": "parent_entry_value", "name": "Value", "type": "integer", "direction": "output" }
+                    ],
+                    "pinValues": {}
+                },
+                {
+                    "id": "parent_child_call",
+                    "kind": "macro_call",
+                    "title": "Child",
+                    "subtitle": "Macro",
+                    "macroId": "macro_child",
+                    "x": 180.0,
+                    "y": 80.0,
+                    "pins": [
+                        { "id": "parent_child_value", "name": "Value", "type": "integer", "direction": "input", "macroPinId": "child_input_signature" },
+                        { "id": "parent_child_result", "name": "Result", "type": "integer", "direction": "output", "macroPinId": "child_output_signature" }
+                    ],
+                    "pinValues": {}
+                },
+                {
+                    "id": "parent_return",
+                    "kind": "return",
+                    "title": "Return",
+                    "subtitle": "Parent",
+                    "pins": [
+                        { "id": "parent_return_result", "name": "Result", "type": "integer", "direction": "input" }
+                    ],
+                    "pinValues": {}
+                }
+            ],
+            "connections": [
+                {
+                    "id": "parent_entry_to_child",
+                    "fromNode": "parent_entry",
+                    "fromPin": "parent_entry_value",
+                    "toNode": "parent_child_call",
+                    "toPin": "parent_child_value"
+                },
+                {
+                    "id": "parent_child_to_return",
+                    "fromNode": "parent_child_call",
+                    "fromPin": "parent_child_result",
+                    "toNode": "parent_return",
+                    "toPin": "parent_return_result"
+                }
+            ],
+            "localVariables": []
+        });
+
+        document["macros"] = serde_json::json!([child_macro, parent_macro]);
+        document["eventGraph"]["nodes"].as_array_mut().expect("Event Graph nodes").push(
+            serde_json::json!({
+                "id": "event_parent_call",
+                "kind": "macro_call",
+                "title": "Parent",
+                "subtitle": "Macro",
+                "macroId": "macro_parent",
+                "x": 1800.0,
+                "y": 120.0,
+                "pins": [
+                    { "id": "event_parent_value", "name": "Value", "type": "integer", "direction": "input", "macroPinId": "parent_input_signature" },
+                    { "id": "event_parent_result", "name": "Result", "type": "integer", "direction": "output", "macroPinId": "parent_output_signature" }
+                ],
+                "pinValues": {}
+            })
+        );
+
+        let lowered = lower_visual_project_json(&document.to_string())
+            .expect("Pure Macro и вложенный Macro Call должны проходить Typed IR Lowering");
+
+        let child_id = "__samp_engine_macro__macro_child";
+        let parent_id = "__samp_engine_macro__macro_parent";
+        assert!(lowered.ir.functions.iter().any(|function| {
+            function.id == child_id && function.pure && function.inputs.len() == 1 && function.outputs.len() == 1
+        }));
+        assert!(lowered.ir.functions.iter().any(|function| {
+            function.id == parent_id && function.pure && function.inputs.len() == 1 && function.outputs.len() == 1
+        }));
+
+        let parent_graph = lowered.ir.graphs.iter()
+            .find(|graph| graph.id == format!("function:{parent_id}"))
+            .expect("Parent Macro должен стать отдельной IR Function");
+        let nested_call = parent_graph.operations.iter()
+            .find(|operation| operation.source_node_id == "parent_child_call")
+            .expect("Вложенный Child Macro должен сохраниться в Parent Graph");
+        assert!(matches!(
+            &nested_call.opcode,
+            IrOpcode::FunctionCall { function_id: Some(id), .. } if id == child_id
+        ));
+
+        let event_call = lowered.ir.graphs[0].operations.iter()
+            .find(|operation| operation.source_node_id == "event_parent_call")
+            .expect("Event Graph должен содержать вызов Parent Macro");
+        assert!(matches!(
+            &event_call.opcode,
+            IrOpcode::FunctionCall { function_id: Some(id), .. } if id == parent_id
+        ));
+
+        let parent_entry_id = OperationId {
+            graph_id: format!("function:{parent_id}"),
+            node_id: "parent_entry".to_string(),
+            ordinal: 0,
+        };
+        assert_eq!(
+            lowered.source_map.get(&parent_entry_id).map(|origin| origin.node_id.as_str()),
+            Some("parent_entry")
+        );
+    }
+
+    #[test]
     fn macro_calls_lower_to_internal_function_calls_with_source_ownership() {
         let mut document: serde_json::Value = serde_json::from_str(include_str!(
             "../../../../tests/fixtures/visual-codegen-integration.json"
