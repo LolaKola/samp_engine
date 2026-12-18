@@ -159,7 +159,7 @@ impl Skeleton {
 
 /// Один материал геометрии: отдельный Index Buffer и DescriptorSet.
 pub struct SceneSubmesh<'gpu> {
-    pub index_buffer: Rc<GpuBuffer<'gpu>>;
+    pub index_buffer: Rc<GpuBuffer<'gpu>>,
     pub index_count: u32,
     pub descriptor_set: vk::DescriptorSet,
     /// CPU-копия индексов для точного ray-triangle picking.
@@ -168,7 +168,7 @@ pub struct SceneSubmesh<'gpu> {
 
 /// Geometry использует общий Vertex Buffer для всех своих материалов.
 pub struct SceneGeometry<'gpu> {
-    pub vertex_buffer: Rc<GpuBuffer<'gpu>>;
+    pub vertex_buffer: Rc<GpuBuffer<'gpu>>,
     /// Позиции в том же нормализованном локальном пространстве, что и GPU VBO.
     pub cpu_vertices: Vec<[f32; 3]>,
     pub submeshes: Vec<SceneSubmesh<'gpu>>,
