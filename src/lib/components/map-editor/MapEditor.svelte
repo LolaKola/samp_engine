@@ -26,6 +26,10 @@
   let pickerTxdName = $state('');
 
   let host: HTMLDivElement;
+  let sidebarWidth = $state(300);
+  let resizingSidebar = $state(false);
+  let resizeStartX = 0;
+  let resizeStartWidth = 300;
   let tool = $state<'select' | 'place'>('select');
   let assets = $state<AssetLists | null>(null);
   let assetErr = $state('');
@@ -42,6 +46,47 @@
   const selectedObject = $derived(
     $sceneObjects.find((object) => object.id === $selectedSceneObjectId) ?? null
   );
+
+  /** Начинает изменение ширины левой панели без потери размеров viewport. */
+  function startSidebarResize(event: PointerEvent) {
+    if (event.button !== 0) return;
+
+    resizingSidebar = true;
+    resizeStartX = event.clientX;
+    resizeStartWidth = sidebarWidth;
+    event.currentTarget.setPointerCapture(event.pointerId);
+  }
+
+  /** Ограничивает ширину панели и отдаёт освободившееся место viewport. */
+  function moveSidebarResize(event: PointerEvent) {
+    if (!resizingSidebar) return;
+
+    sidebarWidth = Math.max(
+      220,
+      Math.min(420, resizeStartWidth + event.clientX - resizeStartX)
+    );
+  }
+
+  function stopSidebarResize() {
+    resizingSidebar = false;
+  }
+
+  /** Поддерживает изменение ширины разделителя с клавиатуры. */
+  function handleSidebarSplitterKeydown(event: KeyboardEvent) {
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      sidebarWidth = Math.max(220, sidebarWidth - 12);
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      sidebarWidth = Math.min(420, sidebarWidth + 12);
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      sidebarWidth = 220;
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      sidebarWidth = 420;
+    }
+  }
 
   // Загрузка текстуры из TXD в Vulkan-рендерер
   async function loadTxd() {
@@ -219,7 +264,7 @@
 
 <div class="map">
   <!-- Левая панель: только ассеты -->
-  <aside class="side">
+  <aside class="side" style:width={`${sidebarWidth}px`} style:flex-basis={`${sidebarWidth}px`}>
     <AssetBrowser
       {assets}
       {assetErr}
@@ -265,6 +310,24 @@
       />
     {/if}
   </aside>
+
+  <div
+    class="panel-splitter"
+    class:active={resizingSidebar}
+    role="separator"
+    aria-label="Изменить ширину панели ассетов"
+    aria-orientation="vertical"
+    aria-valuemin="220"
+    aria-valuemax="420"
+    aria-valuenow={sidebarWidth}
+    tabindex="0"
+    onpointerdown={startSidebarResize}
+    onpointermove={moveSidebarResize}
+    onpointerup={stopSidebarResize}
+    onpointercancel={stopSidebarResize}
+    onlostpointercapture={stopSidebarResize}
+    onkeydown={handleSidebarSplitterKeydown}
+  ></div>
 
   <!-- Правая колонка: тулбар + вьюпорт + статус-бар -->
   <div class="viewport-col">
@@ -328,6 +391,41 @@
     background: var(--bg-panel);
   }
 
+  .panel-splitter {
+    position: relative;
+    z-index: 2;
+    flex: 0 0 5px;
+    width: 5px;
+    margin-left: -2px;
+    cursor: col-resize;
+    touch-action: none;
+    background: transparent;
+    transition: background 120ms ease;
+  }
+
+  .panel-splitter::after {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 2px;
+    width: 1px;
+    background: var(--border-soft);
+    content: '';
+  }
+
+  .panel-splitter:hover,
+  .panel-splitter.active,
+  .panel-splitter:focus-visible {
+    outline: 0;
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+
+  .panel-splitter:hover::after,
+  .panel-splitter.active::after,
+  .panel-splitter:focus-visible::after {
+    background: var(--accent);
+  }
+
   .viewport-col {
     display: flex;
     flex: 1;
@@ -339,10 +437,6 @@
   }
 
   @media (max-width: 820px) {
-    .side {
-      flex-basis: 260px;
-      width: 260px;
-      min-width: 220px;
-    }
+    .side { min-width: 220px; }
   }
 </style>
