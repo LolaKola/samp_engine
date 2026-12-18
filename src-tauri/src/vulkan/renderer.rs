@@ -203,10 +203,26 @@ fn apply_gizmo_rotation_preview(
     }
 }
 
+/// Возвращает активный выделенный объект, если он доступен для трансформации.
+fn find_gizmo_object<'a, 'gpu>(
+    objects: &'a [SceneObject<'gpu>],
+    selected_ids: &HashSet<String>,
+    active_id: Option<&str>,
+    locked_ids: &HashSet<String>,
+) -> Option<&'a SceneObject<'gpu>> {
+    let eligible = |object: &&SceneObject<'gpu>| {
+        object.visible && selected_ids.contains(&object.id) && !locked_ids.contains(&object.id)
+    };
+    active_id
+        .and_then(|id| objects.iter().find(|object| object.id == id && eligible(object)))
+        .or_else(|| objects.iter().find(eligible))
+}
+
 /// Определяет ось под курсором по экранной геометрии Move Gizmo.
 fn hit_test_move_gizmo(
     objects: &[SceneObject<'_>],
     selected_ids: &HashSet<String>,
+    active_id: Option<&str>,
     locked_ids: &HashSet<String>,
     cursor_x: i32,
     cursor_y: i32,
@@ -215,9 +231,7 @@ fn hit_test_move_gizmo(
     view_projection: Matrix4<f32>,
     eye: Vector3<f32>,
 ) -> Option<(String, Point3<f32>, gizmo::GizmoAxis, (Point3<f32>, Vector3<f32>))> {
-    let selected = objects.iter().find(|object| {
-        object.visible && selected_ids.contains(&object.id) && !locked_ids.contains(&object.id)
-    })?;
+    let selected = find_gizmo_object(objects, selected_ids, active_id, locked_ids)?;
     let world = selected.world_matrix();
     let pivot = Point3::new(world.w.x, world.w.y, world.w.z);
     let center = gizmo::project_point(view_projection, [pivot.x, pivot.y, pivot.z], width, height)?;
@@ -608,11 +622,11 @@ pub fn set_gizmo_mode(handle: &VkHandle, mode: GizmoMode) -> Result<(), String> 
 }
 
 /// Передаёт набор выделенных ID в render thread для подсветки объектов.
-pub fn set_selection(handle: &VkHandle, ids: Vec<String>) -> Result<(), String> {
+pub fn set_selection(handle: &VkHandle, ids: Vec<String>, active_id: Option<String>) -> Result<(), String> {
     if handle.scene != SceneId::Editor {
         return Err("Выделение доступно только в Editor Scene".into());
     }
-    handle.commands.submit(RendererCommand::SetSelection(ids)).map(|_| ())
+    handle.commands.submit(RendererCommand::SetSelection { ids, active_id }).map(|_| ())
 }
 
 /// Передаёт locked ID отдельно от scene replacement, не пересоздавая GPU-ресурсы.
@@ -753,6 +767,7 @@ fn process_renderer_command<'gpu>(
     cam: &Mutex<camera::Camera>,
     scenes: &mut SceneStore<SceneObject<'gpu>>,
     selected_object_ids: &mut HashSet<String>,
+    active_object_id: &mut Option<String>,
     locked_object_ids: &mut HashSet<String>,
     gizmo_mode: &mut GizmoMode,
     current_texture: &mut Texture<'gpu>,
@@ -763,11 +778,12 @@ fn process_renderer_command<'gpu>(
     descriptor_set_layout: vk::DescriptorSetLayout,
 ) -> Result<()> {
     match command {
-        RendererCommand::SetSelection(ids) => {
+        RendererCommand::SetSelection { ids, active_id } => {
             if scene_id != SceneId::Editor {
                 anyhow::bail!("SetSelection получена не для Editor Scene");
             }
             *selected_object_ids = ids.into_iter().collect();
+            *active_object_id = active_id.filter(|id| selected_object_ids.contains(id));
         }
 
         RendererCommand::SetLockedObjects(ids) => {
@@ -1090,6 +1106,7 @@ fn run_render(
 
     let mut scenes: SceneStore<SceneObject<'_>> = SceneStore::default();
     let mut selected_object_ids = HashSet::<String>::new();
+    let mut active_object_id: Option<String> = None;
     let mut locked_object_ids = HashSet::<String>::new();
     let mut gizmo_mode = GizmoMode::Hidden;
     let mut active_gizmo_drag: Option<ActiveGizmoDrag> = None;
@@ -1204,6 +1221,7 @@ fn run_render(
                     cam,
                     &mut scenes,
                     &mut selected_object_ids,
+                    &mut active_object_id,
                     &mut locked_object_ids,
                     &mut gizmo_mode,
                     &mut cur_tex,
@@ -1425,6 +1443,7 @@ fn run_render(
                         if let Some((object_id, pivot, axis, start_ray)) = hit_test_move_gizmo(
                             scenes.objects(scene_id),
                             &selected_object_ids,
+                            active_object_id.as_deref(),
                             &locked_object_ids,
                             pointer.x,
                             pointer.y,
@@ -1453,11 +1472,12 @@ fn run_render(
                         }
                     } else if gizmo_mode == GizmoMode::Rotate {
                         // Кольцо перехватывает клик, чтобы он не выбирал меш под gizmo.
-                        let selected = scenes.objects(scene_id).iter().find(|object| {
-                            object.visible
-                                && selected_object_ids.contains(&object.id)
-                                && !locked_object_ids.contains(&object.id)
-                        });
+                        let selected = find_gizmo_object(
+                            scenes.objects(scene_id),
+                            &selected_object_ids,
+                            active_object_id.as_deref(),
+                            &locked_object_ids,
+                        );
 
                         if let Some(selected) = selected {
                             let world = selected.world_matrix();
@@ -1513,11 +1533,12 @@ fn run_render(
                         }
                     } else if gizmo_mode == GizmoMode::Scale {
                         // Центральный куб включает равномерное масштабирование группы.
-                        if let Some(selected) = scenes.objects(scene_id).iter().find(|object| {
-                            object.visible
-                                && selected_object_ids.contains(&object.id)
-                                && !locked_object_ids.contains(&object.id)
-                        }) {
+                        if let Some(selected) = find_gizmo_object(
+                            scenes.objects(scene_id),
+                            &selected_object_ids,
+                            active_object_id.as_deref(),
+                            &locked_object_ids,
+                        ) {
                             let world = selected.world_matrix();
                             let pivot = Point3::new(world.w.x, world.w.y, world.w.z);
                             let center = gizmo::project_point(
@@ -1940,10 +1961,10 @@ fn run_render(
             // --- Проход 3: Transform Gizmo ---
             // Геометрия gizmo рисуется поверх мешей; размер зависит от дистанции камеры.
             if scene_id == SceneId::Editor {
-                if let Some(selected) = scenes
-                    .objects(scene_id)
-                    .iter()
-                    .find(|object| object.visible && selected_object_ids.contains(&object.id))
+                if let Some(selected) = active_object_id
+                    .as_deref()
+                    .and_then(|active_id| scenes.objects(scene_id).iter().find(|object| object.visible && object.id == active_id && selected_object_ids.contains(&object.id)))
+                    .or_else(|| scenes.objects(scene_id).iter().find(|object| object.visible && selected_object_ids.contains(&object.id)))
                 {
                     let world = selected.world_matrix();
                     let center = Vector3::new(world.w.x, world.w.y, world.w.z);
