@@ -1239,6 +1239,7 @@ fn run_render(
                 .map_err(|error| anyhow::anyhow!("Camera mutex poisoned: {error}"))?;
             let pending_click = c.take_pending_click();
             let pointer_events = c.take_pending_pointer_events();
+            let pending_escape = c.take_pending_escape();
             let eye = c.eye();
             let view = Matrix4::look_at_rh(
                 Point3::from_vec(eye),
@@ -1251,12 +1252,28 @@ fn run_render(
                 eye,
                 pending_click,
                 pointer_events,
+                pending_escape,
             )
         };
 
-        // Обрабатываем pointer-события до picking: клик по оси не выбирает меш под ней.
+        // Escape отменяет preview: возвращаем исходные матрицы и не отправляем событие commit.
         let mut gizmo_consumed_click = false;
+        if pending_escape {
+            if let Some(drag) = active_gizmo_drag.take() {
+                apply_gizmo_preview(
+                    scenes.objects_mut(scene_id),
+                    &drag.preview_objects,
+                    Vector3::new(0.0, 0.0, 0.0),
+                );
+                gizmo_consumed_click = true;
+            }
+        }
+
+        // Обрабатываем pointer-события до picking: клик по оси не выбирает меш под ней.
         for pointer in pointer_events {
+            if pending_escape {
+                break;
+            }
             match pointer.kind {
                 ViewportPointerKind::Down if scene_id == SceneId::Editor => {
                     if let Some((object_id, pivot, axis, start_ray)) = hit_test_move_gizmo(
@@ -1586,12 +1603,25 @@ fn run_render(
 
                     for (axis, rotation) in axis_specs {
                         let direction = Vector3::from(axis.direction());
+                        let axis_is_active = active_gizmo_drag
+                            .as_ref()
+                            .is_some_and(|drag| drag.axis == axis);
+                        // Активная ось становится жёлтой и толще, остальные сохраняют базовые цвета.
+                        let axis_radius = if axis_is_active {
+                            gizmo_radius * 1.45
+                        } else {
+                            gizmo_radius
+                        };
                         let model = Matrix4::from_translation(center + direction * (gizmo_length * 0.5))
                             * rotation
-                            * Matrix4::from_nonuniform_scale(gizmo_radius, gizmo_radius, gizmo_length * 0.5);
+                            * Matrix4::from_nonuniform_scale(axis_radius, axis_radius, gizmo_length * 0.5);
                         let mpc = MeshPc {
                             mvp: (view_proj * model).into(),
-                            color: axis.color(),
+                            color: if axis_is_active {
+                                [1.0, 0.95, 0.18, 1.0]
+                            } else {
+                                axis.color()
+                            },
                         };
                         gpu.device.cmd_push_constants(
                             cmd,

@@ -44,6 +44,8 @@ pub struct Camera {
     click_start: Option<(i32, i32, bool, bool)>,
     pending_clicks: VecDeque<ViewportClick>,
     pending_pointer_events: VecDeque<ViewportPointerEvent>,
+    /// Флаг отмены текущего Gizmo drag, выставляемый Win32 message pump.
+    pending_escape: bool,
 }
 pub type SharedCam = Arc<Mutex<Camera>>;
 
@@ -62,6 +64,7 @@ impl Default for Camera {
             click_start: None,
             pending_clicks: VecDeque::new(),
             pending_pointer_events: VecDeque::new(),
+            pending_escape: false,
         }
     }
 }
@@ -102,6 +105,11 @@ impl Camera {
         self.pending_pointer_events.drain(..).collect()
     }
 
+    /// Сбрасывает одноразовый сигнал Escape после передачи в render thread.
+    pub fn take_pending_escape(&mut self) -> bool {
+        std::mem::take(&mut self.pending_escape)
+    }
+
     /// Ограничивает очередь, чтобы удержание мыши не накапливало бесконечные события.
     fn push_pointer_event(&mut self, event: ViewportPointerEvent) {
         const MAX_POINTER_EVENTS: usize = 256;
@@ -127,6 +135,7 @@ impl Camera {
         self.click_start = None;
         self.pending_clicks.clear();
         self.pending_pointer_events.clear();
+        self.pending_escape = false;
     }
 }
 
@@ -138,6 +147,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         let mx = (lparam.0 & 0xFFFF) as i16 as i32;
         let my = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
         match msg {
+            WM_KEYDOWN if wparam.0 == 0x1B => {
+                if let Ok(mut c) = cam.lock() {
+                    c.pending_escape = true;
+                }
+                return LRESULT(0);
+            }
             WM_MBUTTONDOWN => {
                 SetCapture(hwnd);
                 let _ = SetFocus(hwnd);
