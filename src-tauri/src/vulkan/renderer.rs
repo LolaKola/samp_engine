@@ -11,7 +11,7 @@ pub use queue::{AssetPreviewRequest, GizmoMode};
 
 use anyhow::{Context, Result};
 use ash::vk;
-use cgmath::{EuclideanSpace, InnerSpace, Matrix4, Point3, Rad, Rotation3, SquareMatrix, Transform, Vector3, Vector4};
+use cgmath::{EuclideanSpace, InnerSpace, Matrix3, Matrix4, Point3, Rad, Rotation3, SquareMatrix, Transform, Vector3, Vector4};
 use lifecycle::RendererLifecycle;
 use queue::{
     bounded_command_queue, RendererCommand, RendererCommandReceiver, RendererCommandSender,
@@ -178,7 +178,7 @@ fn apply_gizmo_rotation_preview(
     axis: Vector3<f32>,
     angle: f32,
 ) {
-    let rotation = Matrix4::from_axis_angle(axis, Rad(angle));
+    let rotation = Matrix4::from(Matrix3::from_axis_angle(axis, Rad(angle)));
     let around_pivot = Matrix4::from_translation(pivot.to_vec())
         * rotation
         * Matrix4::from_translation(-pivot.to_vec());
