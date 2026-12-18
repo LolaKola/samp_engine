@@ -55,6 +55,11 @@ export const rendererClient = {
     return invoke<void>('vk_set_selection', { ids });
   },
 
+  /** Переключает отображение Move/Rotate Gizmo в Vulkan Renderer. */
+  setEditorGizmoMode(mode: 'hidden' | 'move' | 'rotate'): Promise<void> {
+    return invoke<void>('vk_set_gizmo_mode', { mode });
+  },
+
   /** Передаёт заблокированные ID без пересоздания GPU-сцены. */
   setEditorLockedObjects(ids: string[]): Promise<void> {
     return invoke<void>('vk_set_locked_objects', { ids });
