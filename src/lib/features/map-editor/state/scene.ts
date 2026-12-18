@@ -150,6 +150,8 @@ function createRendererSceneSpecs(objects: SceneObject[]): RendererSceneObjectSp
 const MAX_HISTORY = 100;
 
 export const sceneObjects = writable<SceneObject[]>([]);
+// Полное выделение принадлежит domain state, а active ID задаёт Inspector и pivot Gizmo.
+export const selectedSceneObjectIds = writable<string[]>([]);
 export const selectedSceneObjectId = writable<string | null>(null);
 
 export const canUndoScene = writable(false);
@@ -277,7 +279,7 @@ export function addSceneObject(data: NewSceneObject): string {
   };
 
   sceneObjects.update((objects) => [...objects, object]);
-  selectedSceneObjectId.set(id);
+  setSceneObjectSelection([id], id);
 
   return id;
 }
@@ -323,8 +325,29 @@ export function detachSceneObjects(ids: string[]): boolean {
   return setSceneObjectsParent(ids, null);
 }
 
+export function setSceneObjectSelection(ids: string[], activeId: string | null = ids[ids.length - 1] ?? null) {
+  const existingIds = new Set(get(sceneObjects).map((object) => object.id));
+  const uniqueIds = [...new Set(ids)].filter((id) => existingIds.has(id));
+  const nextActiveId = activeId && uniqueIds.includes(activeId)
+    ? activeId
+    : uniqueIds[uniqueIds.length - 1] ?? null;
+
+  selectedSceneObjectIds.set(uniqueIds);
+  selectedSceneObjectId.set(nextActiveId);
+}
+
+/** Заменяет выделение одним объектом либо полностью очищает его. */
 export function selectSceneObject(id: string | null) {
-  selectedSceneObjectId.set(id);
+  setSceneObjectSelection(id ? [id] : [], id);
+}
+
+/** Переключает объект в множественном выделении; активным становится последний добавленный. */
+export function toggleSceneObjectSelection(id: string) {
+  const current = get(selectedSceneObjectIds);
+  const next = current.includes(id)
+    ? current.filter((selectedId) => selectedId !== id)
+    : [...current, id];
+  setSceneObjectSelection(next, next.includes(id) ? id : next[next.length - 1] ?? null);
 }
 
 export function updateSceneObject(
@@ -710,12 +733,9 @@ export function removeSceneObjects(ids: string[]) {
       .map((object) => removableIds.has(object.parentId ?? '') ? { ...object, parentId: null } : object)
   );
 
-  const selectedId = get(selectedSceneObjectId);
-  if (selectedId && removableIds.has(selectedId)) {
-    // Если активный объект удалён, сохраняем выделение оставшихся заблокированных объектов.
-    const remainingSelected = get(sceneObjects).find((object) => targets.has(object.id));
-    selectedSceneObjectId.set(remainingSelected?.id ?? null);
-  }
+  const remainingIds = get(selectedSceneObjectIds).filter((id) => !removableIds.has(id));
+  const activeId = get(selectedSceneObjectId);
+  setSceneObjectSelection(remainingIds, activeId && remainingIds.includes(activeId) ? activeId : remainingIds[remainingIds.length - 1] ?? null);
 }
 
 export function removeSceneObject(id: string) {
@@ -728,17 +748,18 @@ export function removeSceneObject(id: string) {
       .map((object) => object.parentId === id ? { ...object, parentId: null } : object)
   );
 
-  if (get(selectedSceneObjectId) === id) {
-    selectedSceneObjectId.set(null);
+  const remainingIds = get(selectedSceneObjectIds).filter((selectedId) => selectedId !== id);
+  const activeId = get(selectedSceneObjectId);
+  if (remainingIds.length !== get(selectedSceneObjectIds).length) {
+    setSceneObjectSelection(remainingIds, activeId === id ? remainingIds[remainingIds.length - 1] ?? null : activeId);
   }
 }
 
 function normalizeSelection(objects: SceneObject[]) {
-  const selected = get(selectedSceneObjectId);
-
-  if (selected && !objects.some((object) => object.id === selected)) {
-    selectedSceneObjectId.set(null);
-  }
+  const existingIds = new Set(objects.map((object) => object.id));
+  const selectedIds = get(selectedSceneObjectIds).filter((id) => existingIds.has(id));
+  const activeId = get(selectedSceneObjectId);
+  setSceneObjectSelection(selectedIds, activeId && existingIds.has(activeId) ? activeId : selectedIds[selectedIds.length - 1] ?? null);
 }
 
 export function undoScene(): boolean {
