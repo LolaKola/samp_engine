@@ -288,13 +288,13 @@
   const cam = $derived($camera);
 
   const nestedBreadcrumbs = $derived.by(() => {
-    let nodes = $currentView === 'event'
-      ? $project.eventGraph.nodes
-      : $project.functions.find((fn) => fn.id === $currentView)?.nodes ?? [];
+    const macroView = $currentView.startsWith('macro:');
+    const macroId = macroView ? $currentView.slice('macro:'.length) : '';
+    const macro = macroView ? ($project.macros ?? []).find((item) => item.id === macroId) : undefined;
+    const fn = !macroView && $currentView !== 'event' ? $project.functions.find((item) => item.id === $currentView) : undefined;
+    let nodes = $currentView === 'event' ? $project.eventGraph.nodes : macro ? macro.nodes : fn?.nodes ?? [];
     const items: Array<{ label: string; depth: number }> = [
-      { label: $currentView === 'event'
-        ? 'Event Graph'
-        : $project.functions.find((fn) => fn.id === $currentView)?.name ?? 'Function', depth: 0 }
+      { label: $currentView === 'event' ? 'Event Graph' : macro?.name ?? fn?.name ?? 'Graph', depth: 0 }
     ];
     for (let index = 0; index < $nestedGraphPath.length; index++) {
       const container = nodes.find((node) => node.id === $nestedGraphPath[index]);

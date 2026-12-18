@@ -17,5 +17,6 @@ export * from './connections';
 export * from './variables';
 export * from './structures';
 export * from './functions';
+export * from './macros';
 export * from './native-call';
 export * from './pin-commands';

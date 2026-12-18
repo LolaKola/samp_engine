@@ -12,10 +12,13 @@ type ActiveGraph = {
 
 function getRootGraph(p: VisualProject, view: GraphView): ActiveGraph {
   if (view === 'event') return p.eventGraph;
+  if (view.startsWith('macro:')) {
+    const macroId = view.slice('macro:'.length);
+    const macro = p.macros?.find((item) => item.id === macroId);
+    return macro ? { nodes: macro.nodes, connections: macro.connections, annotations: macro.annotations ?? [] } : { nodes: [], connections: [], annotations: [] };
+  }
   const fn = p.functions.find((item) => item.id === view);
-  return fn
-    ? { nodes: fn.nodes, connections: fn.connections, annotations: fn.annotations ?? [] }
-    : p.eventGraph;
+  return fn ? { nodes: fn.nodes, connections: fn.connections, annotations: fn.annotations ?? [] } : p.eventGraph;
 }
 
 /** Получает текущий вложенный граф по цепочке Collapse Node ID. */
@@ -62,6 +65,10 @@ export function updateActiveGraph(
     if (view === 'event') {
       const updated = updateRoot(p.eventGraph);
       return { ...p, eventGraph: { ...p.eventGraph, ...updated } };
+    }
+    if (view.startsWith('macro:')) {
+      const macroId = view.slice('macro:'.length);
+      return { ...p, macros: (p.macros ?? []).map((macro) => macro.id === macroId ? { ...macro, ...updateRoot(macro) } : macro) };
     }
     return {
       ...p,
