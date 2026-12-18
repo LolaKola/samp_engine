@@ -19,7 +19,11 @@
     selectSceneObject,
     updateSceneObject,
     removeSceneObject,
-    setSceneRendererReady
+    setSceneRendererReady,
+    canUndoScene,
+    canRedoScene,
+    undoScene,
+    redoScene
   } from '$lib/features/map-editor/state/scene';
 
   let showTexturePicker = $state(false);
@@ -74,6 +78,33 @@
 
   function stopSidebarResize() {
     resizingSidebar = false;
+  }
+
+  /** Обрабатывает Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z и Ctrl/Cmd+Y вне текстовых полей. */
+  function handleHistoryKeydown(event: KeyboardEvent) {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+
+    const target = event.target;
+    if (
+      target instanceof HTMLElement &&
+      (target.isContentEditable ||
+        target.closest('input, textarea, select, [contenteditable="true"]'))
+    ) {
+      return;
+    }
+
+    const key = event.key.toLowerCase();
+    if (key === 'z') {
+      event.preventDefault();
+      if (event.shiftKey) {
+        redoScene();
+      } else {
+        undoScene();
+      }
+    } else if (key === 'y' && !event.shiftKey) {
+      event.preventDefault();
+      redoScene();
+    }
   }
 
   /** Поддерживает изменение ширины разделителя с клавиатуры. */
@@ -221,6 +252,9 @@
     let ro: ResizeObserver | null = null;
     let alive = true;
 
+    // Горячие клавиши истории активны только вне полей ввода.
+    window.addEventListener('keydown', handleHistoryKeydown);
+
     (async () => {
       await new Promise((r) => requestAnimationFrame(() => r(null)));
       await new Promise((r) => setTimeout(r, 100));
@@ -260,6 +294,7 @@
 
     return () => {
       alive = false;
+      window.removeEventListener('keydown', handleHistoryKeydown);
       ro?.disconnect();
       setSceneRendererReady(false);
       mapEditorClient.stopViewport().catch(() => {});
@@ -350,6 +385,10 @@
         if ($selectedSceneObjectId) removeSceneObject($selectedSceneObjectId);
       }}
       canDelete={Boolean($selectedSceneObjectId)}
+      canUndo={$canUndoScene}
+      canRedo={$canRedoScene}
+      onUndo={undoScene}
+      onRedo={redoScene}
       {txdName}
       onTxdNameChange={(value) => (txdName = value)}
       onLoadTexture={loadTxd}
