@@ -1961,11 +1961,12 @@ fn run_render(
             // --- Проход 3: Transform Gizmo ---
             // Геометрия gizmo рисуется поверх мешей; размер зависит от дистанции камеры.
             if scene_id == SceneId::Editor {
-                if let Some(selected) = active_object_id
-                    .as_deref()
-                    .and_then(|active_id| scenes.objects(scene_id).iter().find(|object| object.visible && object.id == active_id && selected_object_ids.contains(&object.id)))
-                    .or_else(|| scenes.objects(scene_id).iter().find(|object| object.visible && selected_object_ids.contains(&object.id)))
-                {
+                if let Some(selected) = find_gizmo_object(
+                    scenes.objects(scene_id),
+                    &selected_object_ids,
+                    active_object_id.as_deref(),
+                    &locked_object_ids,
+                ) {
                     let world = selected.world_matrix();
                     let center = Vector3::new(world.w.x, world.w.y, world.w.z);
                     let gizmo_length = (eye - center).magnitude().max(0.5) * 0.14;
