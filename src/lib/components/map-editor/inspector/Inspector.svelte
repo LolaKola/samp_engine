@@ -23,7 +23,7 @@
   <header class="inspector-header">
     <div>
       <span class="eyebrow">{isMultiSelection ? `Групповое выделение · ${selectedCount}` : 'Свойства объекта'}</span>
-      <span class="inspector-title">Трансформация</span>
+      <span class="inspector-title">Свойства объекта</span>
     </div>
     {#if selectedObject}
       <span class="selected-indicator" title="Объект выбран"></span>
