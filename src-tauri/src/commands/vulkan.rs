@@ -92,6 +92,7 @@ pub fn vk_set_selection(window: Window, ids: Vec<String>) -> Result<(), String> 
     renderer::set_selection(vk, ids)
 }
 
+#[tauri::command]
 pub fn vk_reset_camera(window: Window) -> Result<(), String> {
     let state = window.state::<AppState>();
     let guard = state.renderer.lock().map_err(|error| error.to_string())?;
