@@ -7208,7 +7208,7 @@ mod visual_graph_io_tests {
             {
                 "id": "macro_duplicate",
                 "name": "First",
-                "pure": true,
+                "pure": false,
                 "inputs": [],
                 "outputs": [],
                 "nodes": [],
@@ -7218,7 +7218,7 @@ mod visual_graph_io_tests {
             {
                 "id": "macro_duplicate",
                 "name": "Second",
-                "pure": true,
+                "pure": false,
                 "inputs": [],
                 "outputs": [],
                 "nodes": [],
