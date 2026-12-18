@@ -641,7 +641,8 @@ pub fn load_dff_to_scene_with_txd<'gpu>(
         scale: 1.0,
         visible: true,
         parent_id: None,
-        world_transform: Matrix4::identity(),
+        // SpawnModel и AssetPreview тоже должны сразу иметь корректную root-матрицу.
+        world_transform: Matrix4::from_translation(Vector3::new(pos[0], pos[1], pos[2] + 1.0)),
 
         name: model.to_string(),
         skeleton: None,

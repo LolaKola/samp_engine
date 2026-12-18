@@ -16,7 +16,7 @@ export type SceneObject = {
   locked: boolean;
 };
 
-type NewSceneObject = Omit<SceneObject, 'id' | 'visible' | 'locked'>;
+type NewSceneObject = Omit<SceneObject, 'id' | 'visible' | 'locked' | 'parentId'>;
 
 /** Клонирует Vec3, сохраняя tuple-тип из трёх координат. */
 function cloneVec3(value: Vec3): Vec3 {
@@ -109,6 +109,7 @@ function hasRendererChanges(previous: SceneObject[], next: SceneObject[]): boole
       old.id !== object.id ||
       old.gtaRoot !== object.gtaRoot ||
       old.name !== object.name ||
+      old.parentId !== object.parentId ||
       old.position.some((value, axis) => value !== object.position[axis]) ||
       old.rotationDeg.some((value, axis) => value !== object.rotationDeg[axis]) ||
       old.scale !== object.scale ||
