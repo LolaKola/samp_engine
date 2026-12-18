@@ -407,7 +407,8 @@ export function translateSceneObjectsWorld(ids: string[], activeId: string, next
       if (!targets.has(object.id) || object.locked) return false;
       let parentId = object.parentId;
       while (parentId) {
-        if (targets.has(parentId)) return false;
+        // Заблокированный выделенный родитель не двигается и не должен подавлять дочерний корень.
+        if (targets.has(parentId) && !byId.get(parentId)?.locked) return false;
         parentId = byId.get(parentId)?.parentId ?? null;
       }
       return true;
@@ -505,7 +506,8 @@ export function rotateSceneObjectsWorld(
       if (!targets.has(object.id) || object.locked) return false;
       let parentId = object.parentId;
       while (parentId) {
-        if (targets.has(parentId)) return false;
+        // Заблокированный выделенный родитель не двигается и не должен подавлять дочерний корень.
+        if (targets.has(parentId) && !byId.get(parentId)?.locked) return false;
         parentId = byId.get(parentId)?.parentId ?? null;
       }
       return true;
@@ -566,7 +568,8 @@ export function scaleSceneObjectsWorld(
       if (!targets.has(object.id) || object.locked) return false;
       let parentId = object.parentId;
       while (parentId) {
-        if (targets.has(parentId)) return false;
+        // Заблокированный выделенный родитель не двигается и не должен подавлять дочерний корень.
+        if (targets.has(parentId) && !byId.get(parentId)?.locked) return false;
         parentId = byId.get(parentId)?.parentId ?? null;
       }
       return true;
