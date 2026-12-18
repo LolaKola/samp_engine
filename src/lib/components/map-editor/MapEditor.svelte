@@ -18,6 +18,7 @@
     addSceneObject,
     selectSceneObject,
     updateSceneObject,
+    updateSceneObjects,
     removeSceneObject,
     toggleSceneObjectVisibility,
     toggleSceneObjectLock,
@@ -334,6 +335,15 @@
     status = `Добавлен объект: ${n}`;
   }
 
+  /** Возвращает ID группы или активного объекта для изменения трансформации. */
+  function getTransformTargetIds(): string[] {
+    return selectedObjectIds.length > 1
+      ? selectedObjectIds
+      : selectedObject
+        ? [selectedObject.id]
+        : [];
+  }
+
   function updateSelectedAxis(
     field: 'position' | 'rotationDeg',
     axis: 0 | 1 | 2,
@@ -342,44 +352,39 @@
     if (!selectedObject || !Number.isFinite(value)) return;
 
     const next: [number, number, number] = [
-      ...(field === 'position'
-        ? selectedObject.position
-        : selectedObject.rotationDeg)
+      ...(field === 'position' ? selectedObject.position : selectedObject.rotationDeg)
     ];
-
     next[axis] = value;
 
-    if (field === 'position') {
-      updateSceneObject(selectedObject.id, { position: next });
-    } else {
-      updateSceneObject(selectedObject.id, { rotationDeg: next });
-    }
+    updateSceneObjects(
+      getTransformTargetIds(),
+      field === 'position' ? { position: next } : { rotationDeg: next }
+    );
   }
 
   function updateSelectedScale(value: number) {
-    if (!selectedObject || !Number.isFinite(value) || value <= 0) return;
-
-    updateSceneObject(selectedObject.id, { scale: value });
+    if (!selectedObject || !Number.isFinite(value) || value <= 0 || value > 1000) return;
+    updateSceneObjects(getTransformTargetIds(), { scale: value });
   }
 
-  /** Возвращает выбранную группу трансформации к исходному значению. */
+  /** Сбрасывает выбранную группу трансформации одной операцией истории. */
   function resetSelectedTransform(field: 'position' | 'rotationDeg' | 'scale') {
-    if (!selectedObject || selectedObject.locked) return;
+    if (!selectedObject) return;
 
     if (field === 'position') {
-      updateSceneObject(selectedObject.id, { position: [0, 0, 0] });
+      updateSceneObjects(getTransformTargetIds(), { position: [0, 0, 0] });
     } else if (field === 'rotationDeg') {
-      updateSceneObject(selectedObject.id, { rotationDeg: [0, 0, 0] });
+      updateSceneObjects(getTransformTargetIds(), { rotationDeg: [0, 0, 0] });
     } else {
-      updateSceneObject(selectedObject.id, { scale: 1 });
+      updateSceneObjects(getTransformTargetIds(), { scale: 1 });
     }
   }
 
-  /** Сбрасывает все параметры трансформации одной операцией истории. */
+  /** Сбрасывает всю трансформацию выбранной группы одной операцией истории. */
   function resetSelectedAllTransforms() {
-    if (!selectedObject || selectedObject.locked) return;
+    if (!selectedObject) return;
 
-    updateSceneObject(selectedObject.id, {
+    updateSceneObjects(getTransformTargetIds(), {
       position: [0, 0, 0],
       rotationDeg: [0, 0, 0],
       scale: 1
@@ -514,6 +519,8 @@
 
     <Inspector
       selectedObject={selectedObject}
+      selectedCount={selectedObjectIds.length}
+      canEditSelection={$sceneObjects.some((object) => selectedObjectIds.includes(object.id) && !object.locked)}
       onUpdateAxis={updateSelectedAxis}
       onUpdateScale={updateSelectedScale}
       onResetTransform={resetSelectedTransform}
