@@ -93,6 +93,21 @@ pub fn vk_set_selection(window: Window, ids: Vec<String>) -> Result<(), String> 
 }
 
 #[tauri::command]
+/// Переключает режим Move/Rotate Gizmo в Vulkan render thread.
+pub fn vk_set_gizmo_mode(window: Window, mode: String) -> Result<(), String> {
+    let mode = match mode.as_str() {
+        "hidden" => renderer::GizmoMode::Hidden,
+        "move" => renderer::GizmoMode::Move,
+        "rotate" => renderer::GizmoMode::Rotate,
+        _ => return Err(format!("Неизвестный режим Transform Gizmo: {mode}")),
+    };
+    let state = window.state::<AppState>();
+    let guard = state.renderer.lock().map_err(|error| error.to_string())?;
+    let vk = guard.as_ref().ok_or("Vulkan Renderer не запущен")?;
+    renderer::set_gizmo_mode(vk, mode)
+}
+
+#[tauri::command]
 /// Передаёт Renderer список заблокированных объектов без перезагрузки DFF.
 pub fn vk_set_locked_objects(window: Window, ids: Vec<String>) -> Result<(), String> {
     const MAX_SCENE_OBJECTS: usize = 256;
