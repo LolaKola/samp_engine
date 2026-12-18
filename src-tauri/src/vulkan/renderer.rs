@@ -28,7 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use super::camera::{self, SharedCam, ViewportPointerKind};
 use super::init::{create_surface, init_gpu, Gpu};
 use super::mesh::{self, Mesh};
-use super::pipeline::{create_grid_pipeline, create_mesh_pipeline};
+use super::pipeline::{create_gizmo_pipeline, create_grid_pipeline, create_mesh_pipeline};
 use super::render_pass::{create_framebuffers, create_render_pass};
 use super::scene::{self, SceneId, SceneObject, SceneObjectSpec, SceneStore};
 use super::swapchain;
@@ -1074,6 +1074,9 @@ fn run_render(
 
     let mesh_pipeline = create_mesh_pipeline(&gpu.device, rp.handle)?;
 
+    // Gizmo использует отдельный pipeline: всегда поверх геометрии и без текстур.
+    let gizmo_pipeline = create_gizmo_pipeline(&gpu.device, rp.handle)?;
+
     let tex_set_layout = mesh_pipeline
         .descriptor_set_layout
         .ok_or_else(|| anyhow::anyhow!("Mesh pipeline has no descriptor set layout"))?;
@@ -1930,8 +1933,8 @@ fn run_render(
                     let world = selected.world_matrix();
                     let center = Vector3::new(world.w.x, world.w.y, world.w.z);
                     let gizmo_length = (eye - center).magnitude().max(0.5) * 0.14;
-                    let axis_sets = [all_sets[0]];
-                    gpu.device.cmd_bind_descriptor_sets(cmd, vk::PipelineBindPoint::GRAPHICS, mesh_pipeline.layout, 0, &axis_sets, &[]);
+                    // Depth test/write отключены в gizmo_pipeline: оси видны сквозь любой меш.
+                    gpu.device.cmd_bind_pipeline(cmd, vk::PipelineBindPoint::GRAPHICS, gizmo_pipeline.pipeline);
                     let gizmo_mesh = cube.as_ref().ok_or_else(|| anyhow::anyhow!("Transform Gizmo mesh is unavailable"))?;
                     gpu.device.cmd_bind_vertex_buffers(cmd, 0, &[gizmo_mesh.vbo.buffer], &[0u64]);
                     gpu.device.cmd_bind_index_buffer(cmd, gizmo_mesh.ebo.buffer, 0, vk::IndexType::UINT32);
@@ -1954,7 +1957,7 @@ fn run_render(
                                 mvp: (view_proj * model).into(),
                                 color: if axis_is_active { [1.0, 0.95, 0.18, 1.0] } else { axis.color() },
                             };
-                            gpu.device.cmd_push_constants(cmd, mesh_pipeline.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, std::slice::from_raw_parts(&mpc as *const MeshPc as *const u8, 80));
+                            gpu.device.cmd_push_constants(cmd, gizmo_pipeline.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, std::slice::from_raw_parts(&mpc as *const MeshPc as *const u8, 80));
                             gpu.device.cmd_draw_indexed(cmd, gizmo_mesh.index_count, 1, 0, 0, 0);
                         }
                     } else if gizmo_mode == GizmoMode::Scale {
@@ -1970,7 +1973,7 @@ fn run_render(
                         };
                         gpu.device.cmd_push_constants(
                             cmd,
-                            mesh_pipeline.layout,
+                            gizmo_pipeline.layout,
                             vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
                             0,
                             std::slice::from_raw_parts(&mpc as *const MeshPc as *const u8, 80),
@@ -2013,7 +2016,7 @@ fn run_render(
                                     Vector4::new(midpoint.x, midpoint.y, midpoint.z, 1.0),
                                 ) * Matrix4::from_nonuniform_scale(ring_thickness, ring_thickness, segment_half_length);
                                 let mpc = MeshPc { mvp: (view_proj * model).into(), color: ring_color };
-                                gpu.device.cmd_push_constants(cmd, mesh_pipeline.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, std::slice::from_raw_parts(&mpc as *const MeshPc as *const u8, 80));
+                                gpu.device.cmd_push_constants(cmd, gizmo_pipeline.layout, vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT, 0, std::slice::from_raw_parts(&mpc as *const MeshPc as *const u8, 80));
                                 gpu.device.cmd_draw_indexed(cmd, gizmo_mesh.index_count, 1, 0, 0, 0);
                             }
                         }
