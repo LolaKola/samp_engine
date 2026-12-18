@@ -40,6 +40,12 @@ pub enum RendererCommand {
     SetSelection { ids: Vec<String>, active_id: Option<String> },
     SetLockedObjects(Vec<String>),
     SetGizmoMode(GizmoMode),
+    SetGizmoSnapSettings {
+        enabled: bool,
+        move_step: f32,
+        rotate_step_degrees: f32,
+        scale_step: f32,
+    },
     SpawnModel {
         gta_root: String,
         model: String,
