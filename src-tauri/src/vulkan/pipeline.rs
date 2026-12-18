@@ -6,6 +6,7 @@ use std::ffi::CString;
 
 const VERT_SPV: &[u8] = include_bytes!(concat!(env!("SHADER_DIR"), "/shader_vert.spv"));
 const FRAG_SPV: &[u8] = include_bytes!(concat!(env!("SHADER_DIR"), "/shader_frag.spv"));
+const GIZMO_FRAG_SPV: &[u8] = include_bytes!(concat!(env!("SHADER_DIR"), "/gizmo_frag.spv"));
 const GRID_VERT_SPV: &[u8] = include_bytes!(concat!(env!("SHADER_DIR"), "/grid_vert.spv"));
 const GRID_FRAG_SPV: &[u8] = include_bytes!(concat!(env!("SHADER_DIR"), "/grid_frag.spv"));
 
@@ -289,6 +290,33 @@ pub fn create_mesh_pipeline<'device>(
         pipeline,
         layout,
         descriptor_set_layout: Some(descriptor_layout),
+    })
+}
+
+/// Gizmo: push = mvp(64) + solid color(16), depth test/write OFF, без текстур и descriptor sets.
+pub fn create_gizmo_pipeline<'device>(
+    device: &'device ash::Device,
+    rp: vk::RenderPass,
+) -> Result<GraphicsPipeline<'device>> {
+    let (pipeline, layout) = build(
+        device,
+        rp,
+        VERT_SPV,
+        GIZMO_FRAG_SPV,
+        80,
+        Some((
+            Vertex::binding_description(),
+            Vertex::attribute_descriptions(),
+        )),
+        false,
+        &[],
+    )?;
+
+    Ok(GraphicsPipeline {
+        device,
+        pipeline,
+        layout,
+        descriptor_set_layout: None,
     })
 }
 
