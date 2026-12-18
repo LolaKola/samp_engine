@@ -548,6 +548,104 @@ export function rotateSceneObjectsWorld(
   });
 }
 
+/** Масштабирует выбранные корневые ветви равномерно вокруг мирового pivot одной записью Undo. */
+export function scaleSceneObjectsWorld(
+  ids: string[],
+  activeId: string,
+  factor: number
+) {
+  const targets = new Set(ids);
+  if (targets.size === 0 || !Number.isFinite(factor) || factor <= 0 || Math.abs(factor - 1) < 1e-8) return;
+
+  sceneObjects.update((objects) => {
+    const byId = new Map(objects.map((object) => [object.id, object]));
+    const active = byId.get(activeId);
+    if (!active || active.locked || !targets.has(activeId)) return objects;
+
+    const roots = objects.filter((object) => {
+      if (!targets.has(object.id) || object.locked) return false;
+      let parentId = object.parentId;
+      while (parentId) {
+        if (targets.has(parentId)) return false;
+        parentId = byId.get(parentId)?.parentId ?? null;
+      }
+      return true;
+    });
+    if (roots.length === 0) return objects;
+
+    // Собираем потомков каждого выбранного корня; locked-узлы пропускаются,
+    // но обход через них продолжается, как и в Renderer preview.
+    const affectedIds = new Set<string>();
+    const visit = (parentId: string) => {
+      for (const child of objects) {
+        if (child.parentId !== parentId || affectedIds.has(child.id)) continue;
+        affectedIds.add(child.id);
+        visit(child.id);
+      }
+    };
+    for (const root of roots) {
+      affectedIds.add(root.id);
+      visit(root.id);
+    }
+
+    // Pivot совпадает с world origin модели в Vulkan (позиция + смещение Z=1).
+    const pivot: Vec3 = [active.position[0], active.position[1], active.position[2] + 1];
+    const toPivot = [
+      [1, 0, 0, pivot[0]],
+      [0, 1, 0, pivot[1]],
+      [0, 0, 1, pivot[2]],
+      [0, 0, 0, 1]
+    ];
+    const fromPivot = [
+      [1, 0, 0, -pivot[0]],
+      [0, 1, 0, -pivot[1]],
+      [0, 0, 1, -pivot[2]],
+      [0, 0, 0, 1]
+    ];
+    const scaleMatrix = [
+      [factor, 0, 0, 0],
+      [0, factor, 0, 0],
+      [0, 0, factor, 0],
+      [0, 0, 0, 1]
+    ];
+    const aroundPivot = multiplyMatrix4(
+      multiplyMatrix4(toPivot, scaleMatrix),
+      fromPivot
+    );
+
+    let changed = false;
+    const nextObjects = objects.map((object) => {
+      if (!affectedIds.has(object.id) || object.locked) return object;
+
+      const transform = decomposeLocalMatrix(
+        multiplyMatrix4(aroundPivot, composeWorldMatrix(object))
+      );
+      // Сохраняем ограничения масштаба, принятые IPC-контрактом Renderer.
+      if (
+        !Number.isFinite(transform.scale) ||
+        transform.scale < 0.001 ||
+        transform.scale > 1000 ||
+        !transform.position.every(Number.isFinite) ||
+        !transform.rotationDeg.every(Number.isFinite)
+      ) return object;
+
+      const next = {
+        ...object,
+        position: transform.position,
+        rotationDeg: transform.rotationDeg,
+        scale: transform.scale
+      };
+      if (
+        next.position.some((value, index) => Math.abs(value - object.position[index]) > 1e-8) ||
+        Math.abs(next.scale - object.scale) > 1e-8
+      ) changed = true;
+      return next;
+    });
+
+    return changed ? nextObjects : objects;
+  });
+}
+
 /** Переключает видимость объекта; состояние синхронизируется с Vulkan Renderer. */
 export function toggleSceneObjectVisibility(id: string) {
   sceneObjects.update((objects) =>
