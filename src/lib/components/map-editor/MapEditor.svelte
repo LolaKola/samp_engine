@@ -33,13 +33,14 @@
 
   // $state нужен, чтобы bind:this обновлял ссылку для ResizeObserver и расчёта viewport.
   let host = $state<HTMLDivElement>(null!);
-  let sidebarWidth = $state(300);
+  // Начальные размеры берутся из общих настроек и восстанавливаются после перезапуска.
+  let sidebarWidth = $state($appSettings.mapEditorLayout.sidebarWidth);
   let resizingSidebar = $state(false);
   let resizeStartX = 0;
   let resizeStartWidth = 300;
   let sidebarPanels = $state<HTMLDivElement>(null!);
   let assetPanel = $state<HTMLDivElement>(null!);
-  let assetPanelHeight = $state(0);
+  let assetPanelHeight = $state($appSettings.mapEditorLayout.assetBrowserHeight);
   let resizingSidebarPanels = $state(false);
   let resizeStartY = 0;
   let resizeStartAssetHeight = 0;
@@ -85,8 +86,21 @@
     );
   }
 
+  /** Сохраняет геометрию панелей в общий store настроек приложения. */
+  function persistMapEditorLayout() {
+    appSettings.update((settings) => ({
+      ...settings,
+      mapEditorLayout: {
+        sidebarWidth,
+        assetBrowserHeight: assetPanelHeight
+      }
+    }));
+  }
+
   function stopSidebarResize() {
+    if (!resizingSidebar) return;
     resizingSidebar = false;
+    persistMapEditorLayout();
   }
 
   /** Начинает изменение высоты браузера ассетов внутри левой панели. */
@@ -120,7 +134,9 @@
   }
 
   function stopSidebarPanelsResize() {
+    if (!resizingSidebarPanels) return;
     resizingSidebarPanels = false;
+    persistMapEditorLayout();
   }
 
   /** Управляет высотой секций клавиатурой. */
@@ -148,7 +164,12 @@
     } else if (event.key === 'End') {
       event.preventDefault();
       assetPanelHeight = maxAssetHeight;
+    } else {
+      return;
     }
+
+    // Клавиатурное изменение сохраняется сразу после применения.
+    persistMapEditorLayout();
   }
 
   /** Обрабатывает Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z и Ctrl/Cmd+Y вне текстовых полей. */
@@ -192,7 +213,12 @@
     } else if (event.key === 'End') {
       event.preventDefault();
       sidebarWidth = 420;
+    } else {
+      return;
     }
+
+    // Не записываем настройки на каждое движение указателя — только по завершении действия.
+    persistMapEditorLayout();
   }
 
   // Загрузка текстуры из TXD в Vulkan-рендерер
@@ -533,8 +559,8 @@
     flex: 0 0 300px;
     flex-direction: column;
     width: 300px;
-    min-width: 260px;
-    max-width: 380px;
+    min-width: 220px;
+    max-width: 420px;
     min-height: 0;
     overflow: hidden;
     border-right: 1px solid var(--border-soft);
@@ -556,6 +582,15 @@
     flex-direction: column;
     min-height: 110px;
     overflow: hidden;
+  }
+
+  /* Браузер ассетов использует сохранённую высоту, иерархия занимает остаток. */
+  .asset-panel {
+    flex: 0 1 auto;
+  }
+
+  .hierarchy-panel {
+    flex: 1 1 0;
   }
 
   .sidebar-panel-splitter {
