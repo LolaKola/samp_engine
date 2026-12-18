@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import type { SceneObject } from '$lib/features/map-editor/state/scene';
 
   type ContextMenuState = {
@@ -24,6 +25,8 @@
   } = $props();
 
   let contextMenu = $state<ContextMenuState>(null);
+  let contextMenuElement = $state<HTMLDivElement | null>(null);
+  let contextTrigger = $state<HTMLElement | null>(null);
 
   const contextObject = $derived(
     objects.find((object) => object.id === contextMenu?.objectId) ?? null
@@ -33,6 +36,13 @@
   function openContextMenu(object: SceneObject, event: MouseEvent | KeyboardEvent) {
     event.preventDefault();
     onSelect(object.id);
+
+    const target = event.currentTarget;
+    contextTrigger = target instanceof HTMLElement
+      ? target.matches('.object-select')
+        ? target
+        : target.querySelector<HTMLButtonElement>('.object-select')
+      : null;
 
     let x = 0;
     let y = 0;
@@ -55,6 +65,11 @@
       x: Math.max(8, Math.min(x, window.innerWidth - 196)),
       y: Math.max(8, Math.min(y, window.innerHeight - 164))
     };
+
+    // После отрисовки переносим фокус внутрь меню, чтобы им можно было управлять без мыши.
+    void tick().then(() => {
+      contextMenuElement?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus();
+    });
   }
 
   /** Поддерживает стандартное открытие меню клавишей ContextMenu и Shift+F10. */
@@ -64,8 +79,15 @@
     }
   }
 
-  function closeContextMenu() {
+  function closeContextMenu(restoreFocus = false) {
     contextMenu = null;
+
+    if (restoreFocus) {
+      // Возвращаем фокус на строку, с которой было открыто контекстное меню.
+      void tick().then(() => contextTrigger?.focus());
+    }
+
+    contextTrigger = null;
   }
 
   function handleWindowClick(event: MouseEvent) {
@@ -78,28 +100,56 @@
   }
 
   function handleWindowKeydown(event: KeyboardEvent) {
-    if (event.key === 'Escape' && contextMenu) {
+    if (!contextMenu) return;
+
+    if (event.key === 'Escape') {
       event.preventDefault();
-      closeContextMenu();
+      closeContextMenu(true);
+      return;
     }
+
+    // Стрелки и Home/End перемещают фокус между доступными пунктами меню.
+    const navigationKeys = ['ArrowDown', 'ArrowUp', 'Home', 'End'];
+    if (!navigationKeys.includes(event.key)) return;
+
+    const menuItems = contextMenuElement
+      ? Array.from(contextMenuElement.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)'))
+      : [];
+    if (menuItems.length === 0) return;
+
+    event.preventDefault();
+    const currentIndex = menuItems.indexOf(document.activeElement as HTMLButtonElement);
+    let nextIndex = currentIndex < 0 ? 0 : currentIndex;
+
+    if (event.key === 'ArrowDown') {
+      nextIndex = (nextIndex + 1) % menuItems.length;
+    } else if (event.key === 'ArrowUp') {
+      nextIndex = (nextIndex - 1 + menuItems.length) % menuItems.length;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = menuItems.length - 1;
+    }
+
+    menuItems[nextIndex]?.focus();
   }
 
   function toggleVisibilityFromMenu() {
     if (!contextObject) return;
     onToggleVisibility(contextObject.id);
-    closeContextMenu();
+    closeContextMenu(true);
   }
 
   function toggleLockFromMenu() {
     if (!contextObject) return;
     onToggleLock(contextObject.id);
-    closeContextMenu();
+    closeContextMenu(true);
   }
 
   function deleteFromMenu() {
     if (!contextObject || contextObject.locked) return;
     onDelete(contextObject.id);
-    closeContextMenu();
+    closeContextMenu(true);
   }
 </script>
 
@@ -166,6 +216,7 @@
 
   {#if contextMenu && contextObject}
     <div
+      bind:this={contextMenuElement}
       class="context-menu"
       role="menu"
       tabindex="-1"
