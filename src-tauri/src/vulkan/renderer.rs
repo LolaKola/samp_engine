@@ -1158,6 +1158,7 @@ fn run_render(
             };
 
             let command_id = envelope.id;
+            let previous_gizmo_mode = gizmo_mode;
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 process_renderer_command(
                     envelope.command,
@@ -1179,10 +1180,32 @@ fn run_render(
 
             match result {
                 Ok(command_result) => {
+                    let mode_changed = command_result.is_ok() && previous_gizmo_mode != gizmo_mode;
                     command_receiver.complete(command_result.is_err());
 
                     if let Err(error) = command_result {
                         eprintln!("[vulkan] command #{command_id} failed: {error:#}");
+                    }
+
+                    // Смена инструмента отменяет незавершённый drag без события commit.
+                    if mode_changed {
+                        gizmo_pointer_captured = false;
+                        if let Some(rotation) = active_gizmo_rotation.take() {
+                            apply_gizmo_rotation_preview(
+                                scenes.objects_mut(scene_id),
+                                &rotation.preview_objects,
+                                rotation.pivot,
+                                rotation.axis.vector(),
+                                0.0,
+                            );
+                        }
+                        if let Some(drag) = active_gizmo_drag.take() {
+                            apply_gizmo_preview(
+                                scenes.objects_mut(scene_id),
+                                &drag.preview_objects,
+                                Vector3::new(0.0, 0.0, 0.0),
+                            );
+                        }
                     }
                 }
                 Err(_) => {
