@@ -388,7 +388,9 @@
     }
 
     const n = name ?? placeName;
-    const mid = modelId ?? placeModelId;
+    // Asset Browser передаёт IDE label «model (ID)»: извлекаем ID автоматически.
+    const parsedModelId = n.match(/\((\d+)\)\s*$/)?.[1];
+    const mid = modelId ?? (parsedModelId ? Number(parsedModelId) : placeModelId);
 
     // Расставляем новые модели по спирали.
     const index = $sceneObjects.length;
@@ -396,7 +398,10 @@
     const y = Math.sin(index * 0.7) * (2 + index * 0.4);
 
     // IDE связывает числовой model ID с TXD, где лежат diffuse-текстуры модели.
-    const ideObject = assets?.ide_objects?.find((item) => item.id === mid);
+    const cleanModelName = n.replace(/\s*\(\d+\)\s*$/, '').replace(/\.dff$/i, '').trim().toLocaleLowerCase();
+    const ideObject = assets?.ide_objects?.find((item) =>
+      (mid > 0 && item.id === mid) || item.model.toLocaleLowerCase() === cleanModelName
+    );
     const objectId = addSceneObject({
       name: n,
       modelId: mid,
