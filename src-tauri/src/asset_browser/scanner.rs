@@ -619,11 +619,7 @@ where
     let cache_key = format!("asset-browser-catalog-v2:{}", catalog_sources_fingerprint(root, &additional_roots));
 
     if let Some(bytes) = crate::asset_cache::read_disk_cache("catalog", &cache_key, CATALOG_CACHE_LIMIT) {
-        use bincode::Options;
-        if let Ok(catalog) = bincode::DefaultOptions::new()
-            .with_limit(CATALOG_CACHE_LIMIT)
-            .deserialize::<AssetCatalog>(&bytes)
-        {
+        if let Ok(catalog) = serde_json::from_slice::<AssetCatalog>(&bytes) {
             if !is_cancelled() {
                 on_progress(1, catalog.assets.len());
                 return Ok(catalog);
@@ -740,11 +736,7 @@ where
     });
 
     // Ошибка сериализации/записи кеша не должна ломать работу Asset Browser.
-    use bincode::Options;
-    if let Ok(bytes) = bincode::DefaultOptions::new()
-        .with_limit(CATALOG_CACHE_LIMIT)
-        .serialize(&combined)
-    {
+    if let Ok(bytes) = serde_json::to_vec(&combined) {
         crate::asset_cache::write_disk_cache("catalog", &cache_key, &bytes, CATALOG_CACHE_LIMIT as usize);
     }
 
