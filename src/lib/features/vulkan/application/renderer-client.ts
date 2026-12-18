@@ -56,7 +56,7 @@ export const rendererClient = {
   },
 
   /** Переключает отображение Move/Rotate Gizmo в Vulkan Renderer. */
-  setEditorGizmoMode(mode: 'hidden' | 'move' | 'rotate'): Promise<void> {
+  setEditorGizmoMode(mode: 'hidden' | 'move' | 'rotate' | 'scale'): Promise<void> {
     return invoke<void>('vk_set_gizmo_mode', { mode });
   },
 
