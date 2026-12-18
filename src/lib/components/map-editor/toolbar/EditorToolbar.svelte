@@ -11,7 +11,7 @@
   import Redo2 from '@lucide/svelte/icons/redo-2';
   import ImageUp from '@lucide/svelte/icons/image-up';
 
-  type EditorTool = 'select' | 'move' | 'rotate' | 'place';
+  type EditorTool = 'select' | 'move' | 'rotate' | 'scale' | 'place';
 
   let {
     tool,
