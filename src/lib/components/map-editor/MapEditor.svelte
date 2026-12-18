@@ -24,6 +24,8 @@
     setSceneObjectsVisibility,
     setSceneObjectsLock,
     removeSceneObjects,
+    setSceneObjectsParent,
+    detachSceneObjects,
     setSceneRendererReady,
     canUndoScene,
     canRedoScene,
@@ -512,6 +514,8 @@
           onSetVisibility={setSceneObjectsVisibility}
           onSetLock={setSceneObjectsLock}
           onDeleteMany={removeSceneObjects}
+          onSetParent={setSceneObjectsParent}
+          onDetach={detachSceneObjects}
         />
       </div>
     </div>

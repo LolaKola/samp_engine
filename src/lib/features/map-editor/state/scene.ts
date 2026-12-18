@@ -23,6 +23,129 @@ function cloneVec3(value: Vec3): Vec3 {
   return [value[0], value[1], value[2]];
 }
 
+
+/** Строит affine TRS-матрицу в row-major виде; Inspector хранит world-space. */
+function composeWorldMatrix(object: SceneObject): number[][] {
+  const [x, y, z] = object.rotationDeg.map((value) => value * Math.PI / 180);
+  const cx = Math.cos(x), sx = Math.sin(x);
+  const cy = Math.cos(y), sy = Math.sin(y);
+  const cz = Math.cos(z), sz = Math.sin(z);
+  const scale = object.scale;
+
+  return [
+    [cz * cy * scale, (cz * sy * sx - sz * cx) * scale, (cz * sy * cx + sz * sx) * scale, object.position[0]],
+    [sz * cy * scale, (sz * sy * sx + cz * cx) * scale, (sz * sy * cx - cz * sx) * scale, object.position[1]],
+    [-sy * scale, cy * sx * scale, cy * cx * scale, object.position[2] + 1],
+    [0, 0, 0, 1]
+  ];
+}
+
+/** Умножает две 4x4 матрицы. */
+function multiplyMatrix4(a: number[][], b: number[][]): number[][] {
+  return Array.from({ length: 4 }, (_, row) =>
+    Array.from({ length: 4 }, (_, column) =>
+      a[row].reduce((sum, value, index) => sum + value * b[index][column], 0)
+    )
+  );
+}
+
+/** Обращает матрицу методом Гаусса с выбором ведущего элемента. */
+function invertMatrix4(matrix: number[][]): number[][] {
+  const rows = matrix.map((row, index) => [
+    ...row,
+    ...Array.from({ length: 4 }, (_, column) => Number(index === column))
+  ]);
+
+  for (let column = 0; column < 4; column++) {
+    let pivot = column;
+    for (let row = column + 1; row < 4; row++) {
+      if (Math.abs(rows[row][column]) > Math.abs(rows[pivot][column])) pivot = row;
+    }
+    if (Math.abs(rows[pivot][column]) < 1e-10) {
+      throw new Error('Нельзя назначить родителя: матрица родителя вырождена');
+    }
+    [rows[column], rows[pivot]] = [rows[pivot], rows[column]];
+
+    const divisor = rows[column][column];
+    rows[column] = rows[column].map((value) => value / divisor);
+    for (let row = 0; row < 4; row++) {
+      if (row === column) continue;
+      const factor = rows[row][column];
+      rows[row] = rows[row].map((value, index) => value - factor * rows[column][index]);
+    }
+  }
+
+  return rows.map((row) => row.slice(4));
+}
+
+/** Разбирает uniform-scale TRS обратно в локальные координаты и Euler XYZ. */
+function decomposeLocalMatrix(matrix: number[][]): Pick<RendererSceneObject, 'position' | 'rotationDeg' | 'scale'> {
+  const columns = [0, 1, 2].map((column) =>
+    Math.hypot(matrix[0][column], matrix[1][column], matrix[2][column])
+  );
+  const scale = (columns[0] + columns[1] + columns[2]) / 3;
+  if (!Number.isFinite(scale) || scale < 1e-8 ||
+      columns.some((value) => Math.abs(value - scale) > Math.max(1e-4, scale * 1e-3))) {
+    throw new Error('Иерархия требует uniform scale без shear');
+  }
+
+  const r00 = matrix[0][0] / scale;
+  const r10 = matrix[1][0] / scale;
+  const r20 = matrix[2][0] / scale;
+  const r21 = matrix[2][1] / scale;
+  const r22 = matrix[2][2] / scale;
+  const r11 = matrix[1][1] / scale;
+  const r12 = matrix[1][2] / scale;
+  const r01 = matrix[0][1] / scale;
+
+  const y = Math.asin(Math.max(-1, Math.min(1, -r20)));
+  const cosineY = Math.cos(y);
+  const x = Math.abs(cosineY) > 1e-6
+    ? Math.atan2(r21, r22)
+    : Math.atan2(-r12, r11);
+  const z = Math.abs(cosineY) > 1e-6 ? Math.atan2(r10, r00) : Math.atan2(-r01, r11);
+
+  return {
+    position: [matrix[0][3], matrix[1][3], matrix[2][3] - 1],
+    rotationDeg: [x, y, z].map((value) => value * 180 / Math.PI) as Vec3,
+    scale
+  };
+}
+
+/** Переводит world-space состояние редактора в local-space DTO для Renderer. */
+function createRendererSceneSpecs(objects: SceneObject[]): RendererSceneObjectSpec[] {
+  const byId = new Map(objects.map((object) => [object.id, object]));
+
+  return objects.map((object) => {
+    let transform = {
+      position: cloneVec3(object.position),
+      rotationDeg: cloneVec3(object.rotationDeg),
+      scale: object.scale
+    };
+
+    if (object.parentId) {
+      const parent = byId.get(object.parentId);
+      if (!parent) throw new Error(`Родитель объекта «${object.name}» отсутствует в сцене`);
+      const localMatrix = multiplyMatrix4(
+        invertMatrix4(composeWorldMatrix(parent)),
+        composeWorldMatrix(object)
+      );
+      transform = decomposeLocalMatrix(localMatrix);
+    }
+
+    return {
+      id: object.id,
+      gtaRoot: object.gtaRoot,
+      model: object.name,
+      position: transform.position,
+      rotationDeg: transform.rotationDeg,
+      scale: transform.scale,
+      parentId: object.parentId,
+      visible: object.visible
+    };
+  });
+}
+
 const MAX_HISTORY = 100;
 
 export const sceneObjects = writable<SceneObject[]>([]);
@@ -59,16 +182,13 @@ function pushHistory(stack: SceneObject[][], snapshot: SceneObject[]) {
 function scheduleSceneSync(snapshot: SceneObject[]) {
   const version = ++syncVersion;
 
-  const objects = snapshot.map((object) => ({
-    id: object.id,
-    gtaRoot: object.gtaRoot,
-    model: object.name,
-    position: [...object.position],
-    rotationDeg: [...object.rotationDeg],
-    scale: object.scale,
-    parentId: object.parentId,
-    visible: object.visible
-  }));
+  let objects: RendererSceneObjectSpec[];
+  try {
+    objects = createRendererSceneSpecs(snapshot);
+  } catch (error) {
+    sceneSyncError.set(String(error));
+    return;
+  }
 
   syncQueue = syncQueue
     .catch(() => undefined)
@@ -76,16 +196,7 @@ function scheduleSceneSync(snapshot: SceneObject[]) {
       if (!rendererReady || version !== syncVersion) return;
 
       try {
-        await rendererClient.replaceEditorScene(objects.map((object) => ({
-          id: object.id,
-          gtaRoot: object.gtaRoot,
-          model: object.model,
-          position: object.position as [number, number, number],
-          rotationDeg: object.rotationDeg as [number, number, number],
-          scale: object.scale,
-          parentId: object.parentId,
-          visible: object.visible
-        })));
+        await rendererClient.replaceEditorScene(objects);
 
         if (version === syncVersion) {
           sceneSyncError.set('');
@@ -168,6 +279,43 @@ export function addSceneObject(data: NewSceneObject): string {
   selectedSceneObjectId.set(id);
 
   return id;
+}
+
+
+/** Назначает общего родителя выделенным объектам без изменения их World Transform. */
+export function setSceneObjectsParent(childIds: string[], parentId: string | null): boolean {
+  const current = get(sceneObjects);
+  const parent = parentId ? current.find((object) => object.id === parentId) : null;
+  if (parentId && (!parent || parent.locked)) return false;
+
+  const targets = new Set(childIds.filter((id) => id !== parentId));
+  if (targets.size === 0) return false;
+
+  const byId = new Map(current.map((object) => [object.id, object]));
+  for (const childId of targets) {
+    const child = byId.get(childId);
+    if (!child || child.locked) return false;
+
+    // Родителем нельзя сделать самого себя или собственного потомка.
+    let ancestor = parent;
+    while (ancestor) {
+      if (ancestor.id === childId) return false;
+      ancestor = ancestor.parentId ? byId.get(ancestor.parentId) ?? null : null;
+    }
+  }
+
+  let changed = false;
+  sceneObjects.update((objects) => objects.map((object) => {
+    if (!targets.has(object.id) || object.parentId === parentId) return object;
+    changed = true;
+    return { ...object, parentId };
+  }));
+  return changed;
+}
+
+/** Отсоединяет объект от родителя, сохраняя его мировую трансформацию. */
+export function detachSceneObjects(ids: string[]): boolean {
+  return setSceneObjectsParent(ids, null);
 }
 
 export function selectSceneObject(id: string | null) {
@@ -286,7 +434,10 @@ export function removeSceneObjects(ids: string[]) {
   if (removableIds.size === 0) return;
 
   sceneObjects.update((objects) =>
-    objects.filter((object) => !removableIds.has(object.id))
+    objects
+      .filter((object) => !removableIds.has(object.id))
+      // Дети удалённого родителя становятся корневыми без изменения World Transform.
+      .map((object) => removableIds.has(object.parentId ?? '') ? { ...object, parentId: null } : object)
   );
 
   const selectedId = get(selectedSceneObjectId);
@@ -302,7 +453,9 @@ export function removeSceneObject(id: string) {
   if (!target || target.locked) return;
 
   sceneObjects.update((objects) =>
-    objects.filter((object) => object.id !== id)
+    objects
+      .filter((object) => object.id !== id)
+      .map((object) => object.parentId === id ? { ...object, parentId: null } : object)
   );
 
   if (get(selectedSceneObjectId) === id) {

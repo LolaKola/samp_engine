@@ -19,7 +19,9 @@
     onDelete,
     onSetVisibility,
     onSetLock,
-    onDeleteMany
+    onDeleteMany,
+    onSetParent,
+    onDetach
   }: {
     objects: SceneObject[];
     selectedId: string | null;
@@ -32,6 +34,8 @@
     onSetVisibility: (ids: string[], visible: boolean) => void;
     onSetLock: (ids: string[], locked: boolean) => void;
     onDeleteMany: (ids: string[]) => void;
+    onSetParent: (childIds: string[], parentId: string) => boolean;
+    onDetach: (ids: string[]) => boolean;
   } = $props();
 
   let contextMenu = $state<ContextMenuState>(null);
@@ -43,6 +47,31 @@
     objects.find((object) => object.id === contextMenu?.objectId) ?? null
   );
   const selectedObjects = $derived(objects.filter((object) => selectedIds.includes(object.id)));
+  const displayObjects = $derived.by(() => {
+    const children = new Map<string | null, SceneObject[]>();
+    for (const object of objects) {
+      const parentId = object.parentId && objects.some((candidate) => candidate.id === object.parentId)
+        ? object.parentId
+        : null;
+      const group = children.get(parentId) ?? [];
+      group.push(object);
+      children.set(parentId, group);
+    }
+    const result: Array<{ object: SceneObject; depth: number }> = [];
+    const visit = (parentId: string | null, depth: number) => {
+      for (const object of children.get(parentId) ?? []) {
+        result.push({ object, depth });
+        visit(object.id, depth + 1);
+      }
+    };
+    visit(null, 0);
+    return result;
+  });
+  const activeParent = $derived(objects.find((object) => object.id === selectedId) ?? null);
+  const canAttachSelection = $derived(
+    selectedObjects.length > 1 && Boolean(activeParent) &&
+    selectedObjects.some((object) => object.id !== activeParent?.id)
+  );
   const hasVisibleSelected = $derived(selectedObjects.some((object) => object.visible));
   const hasUnlockedSelected = $derived(selectedObjects.some((object) => !object.locked));
 
@@ -253,12 +282,25 @@
   {/if}
 
   <div class="object-list">
-    {#each objects as object (object.id)}
+    {#if canAttachSelection && activeParent}
+      <div class="selection-actions hierarchy-actions">
+        <span class="selection-count">Родитель: {activeParent.name}</span>
+        <button type="button" onclick={() => {
+          const children = selectedIds.filter((id) => id !== activeParent.id);
+          if (onSetParent(children, activeParent.id)) {
+            onSelectionChange([activeParent.id, ...children]);
+          }
+        }}>Сделать дочерними</button>
+      </div>
+    {/if}
+    {#each displayObjects as entry (entry.object.id)}
+      {@const object = entry.object}
       <div
         class="object-row"
         class:selected={selectedIds.includes(object.id) || selectedId === object.id}
         class:hidden={!object.visible}
         class:locked={object.locked}
+        style:padding-left={`${7 + entry.depth * 16}px`}
         role="group"
         aria-label={`Объект сцены: ${object.name}`}
         oncontextmenu={(event) => openContextMenu(object, event)}
@@ -275,7 +317,10 @@
           <span class="object-name">{object.name}</span>
           <span class="model-id">#{object.modelId}</span>
         </button>
-        <button
+        {#if object.parentId}
+        <button class="row-action" aria-label="Отсоединить от родителя" title="Отсоединить от родителя" onclick={() => onDetach([object.id])}>↥</button>
+      {/if}
+      <button
           class="row-action"
           class:active={!object.visible}
           aria-label={object.visible ? 'Скрыть объект' : 'Показать объект'}
@@ -319,6 +364,15 @@
         <span aria-hidden="true">{contextObject.visible ? '○' : '◉'}</span>
         {contextObject.visible ? 'Скрыть объект' : 'Показать объект'}
       </button>
+      {#if contextObject.parentId}
+        <button role="menuitem" onclick={() => {
+          onDetach([contextObject.id]);
+          closeContextMenu(true);
+        }}>
+          <span aria-hidden="true">↥</span>
+          Отсоединить от родителя
+        </button>
+      {/if}
       <button role="menuitem" onclick={toggleLockFromMenu}>
         <span aria-hidden="true">{contextObject.locked ? '▢' : '▣'}</span>
         {contextObject.locked ? 'Разблокировать' : 'Заблокировать'}
@@ -399,6 +453,7 @@
   .selection-actions button:disabled { cursor: not-allowed; opacity: 0.4; }
 
   .object-list { flex: 1; min-height: 0; overflow: auto; padding: 2px 6px 8px; }
+  .hierarchy-actions { padding-top: 5px; }
   .object-row {
     display: flex;
     align-items: center;
