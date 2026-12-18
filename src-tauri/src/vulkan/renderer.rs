@@ -1295,7 +1295,7 @@ fn run_render(
             match pointer.kind {
                 ViewportPointerKind::Down if scene_id == SceneId::Editor => {
                     if *gizmo_mode == GizmoMode::Move {
-                    if let Some((object_id, pivot, axis, start_ray)) = hit_test_move_gizmo(
+                        if let Some((object_id, pivot, axis, start_ray)) = hit_test_move_gizmo(
                         scenes.objects(scene_id),
                         &selected_object_ids,
                         &locked_object_ids,
@@ -1323,6 +1323,31 @@ fn run_render(
                             gizmo_consumed_click = true;
                         }
                     }
+                    } else if *gizmo_mode == GizmoMode::Rotate {
+                        // Кольцо перехватывает клик, чтобы он не выбирал меш под gizmo.
+                        let selected = scenes.objects(scene_id).iter().find(|object| {
+                            object.visible
+                                && selected_object_ids.contains(&object.id)
+                                && !locked_object_ids.contains(&object.id)
+                        });
+                        if let Some(selected) = selected {
+                            let world = selected.world_matrix();
+                            let pivot = [world.w.x, world.w.y, world.w.z];
+                            let radius = (eye - Vector3::new(world.w.x, world.w.y, world.w.z))
+                                .magnitude().max(0.5) * 0.14 * 0.72;
+                            if gizmo::pick_rotation_axis(
+                                gizmo::ScreenPoint { x: pointer.x as f32, y: pointer.y as f32 },
+                                view_proj,
+                                pivot,
+                                radius,
+                                sc.extent.width,
+                                sc.extent.height,
+                                11.0,
+                                48,
+                            ).is_some() {
+                                gizmo_consumed_click = true;
+                            }
+                        }
                     }
                 }
                 ViewportPointerKind::Move => {
