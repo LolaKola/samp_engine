@@ -863,8 +863,34 @@ fn expand_macro_calls_in_project_document(document: &mut serde_json::Value) -> R
         .filter_map(|function| function.get("id").and_then(serde_json::Value::as_str))
         .map(str::to_string)
         .collect::<std::collections::HashSet<_>>();
+    // Macro helpers используют отдельные Pawn symbols, чтобы не конфликтовать
+    // с пользовательскими функциями и глобальными переменными проекта.
+    let mut used_symbol_names = document
+        .get("functions")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|function| function.get("name").and_then(serde_json::Value::as_str))
+        .chain(
+            document
+                .get("globals")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|variable| variable.get("name").and_then(serde_json::Value::as_str)),
+        )
+        .chain(
+            document
+                .get("structs")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|structure| structure.get("name").and_then(serde_json::Value::as_str)),
+        )
+        .map(str::to_ascii_lowercase)
+        .collect::<std::collections::HashSet<_>>();
 
-    let mut contracts = HashMap::<String, (String, bool)>::new();
+    let mut contracts = HashMap::<String, (String, bool, String)>::new();
     for (index, macro_asset) in macro_assets.iter().enumerate() {
         let context = format!("project.macros[{index}]");
         let macro_id = macro_asset
@@ -872,6 +898,11 @@ fn expand_macro_calls_in_project_document(document: &mut serde_json::Value) -> R
             .and_then(serde_json::Value::as_str)
             .filter(|value| !value.trim().is_empty())
             .ok_or_else(|| format!("{context}: отсутствует ID Macro Asset"))?;
+        let macro_name = macro_asset
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| format!("{context}: отсутствует имя Macro Asset"))?;
         let pure = macro_asset
             .get("pure")
             .and_then(serde_json::Value::as_bool)
@@ -879,17 +910,35 @@ fn expand_macro_calls_in_project_document(document: &mut serde_json::Value) -> R
 
         let base_id = format!("__samp_engine_macro__{macro_id}");
         let mut function_id = base_id.clone();
-        let mut suffix = 2usize;
+        let mut id_suffix = 2usize;
         while !used_function_ids.insert(function_id.clone()) {
-            function_id = format!("{base_id}_{suffix}");
-            suffix = suffix.saturating_add(1);
+            function_id = format!("{base_id}_{id_suffix}");
+            id_suffix = id_suffix.saturating_add(1);
         }
-        contracts.insert(macro_id.to_string(), (function_id, pure));
+
+        let safe_name = macro_name
+            .chars()
+            .map(|character| {
+                if character.is_ascii_alphanumeric() || character == '_' {
+                    character
+                } else {
+                    '_'
+                }
+            })
+            .collect::<String>();
+        let base_name = format!("__SE_Macro_{safe_name}");
+        let mut function_name = base_name.clone();
+        let mut name_suffix = 2usize;
+        while !used_symbol_names.insert(function_name.to_ascii_lowercase()) {
+            function_name = format!("{base_name}_{name_suffix}");
+            name_suffix = name_suffix.saturating_add(1);
+        }
+        contracts.insert(macro_id.to_string(), (function_id, pure, function_name));
     }
 
     fn rewrite_graph(
         graph: &mut serde_json::Value,
-        contracts: &HashMap<String, (String, bool)>,
+        contracts: &HashMap<String, (String, bool, String)>,
         context: &str,
     ) -> Result<(), String> {
         let nodes = graph
@@ -912,7 +961,7 @@ fn expand_macro_calls_in_project_document(document: &mut serde_json::Value) -> R
                 .and_then(serde_json::Value::as_str)
                 .filter(|value| !value.trim().is_empty())
                 .ok_or_else(|| format!("{node_context}: Macro Call не содержит macroId"))?;
-            let (function_id, pure) = contracts
+            let (function_id, pure, function_name) = contracts
                 .get(macro_id)
                 .ok_or_else(|| format!("{node_context}: Macro Asset {macro_id} не найден"))?;
 
@@ -921,6 +970,7 @@ fn expand_macro_calls_in_project_document(document: &mut serde_json::Value) -> R
                 .ok_or_else(|| format!("{node_context}: Macro Call должен быть JSON-объектом"))?;
             object.insert("kind".to_string(), serde_json::Value::String("call".to_string()));
             object.insert("functionId".to_string(), serde_json::Value::String(function_id.clone()));
+            object.insert("title".to_string(), serde_json::Value::String(function_name.clone()));
             object.insert(
                 "subtitle".to_string(),
                 serde_json::Value::String(if *pure { "Pure" } else { "Function" }.to_string()),
@@ -956,7 +1006,7 @@ fn expand_macro_calls_in_project_document(document: &mut serde_json::Value) -> R
                 .get("id")
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| "Macro Expansion: Macro Asset без ID".to_string())?;
-            let (function_id, _) = contracts
+            let (function_id, _, function_name) = contracts
                 .get(macro_id)
                 .ok_or_else(|| format!("Macro Expansion: потерян контракт {macro_id}"))?;
             let mut function = macro_asset.clone();
@@ -964,6 +1014,22 @@ fn expand_macro_calls_in_project_document(document: &mut serde_json::Value) -> R
                 .as_object_mut()
                 .ok_or_else(|| format!("Macro Expansion: Macro Asset {macro_id} должен быть объектом"))?;
             object.insert("id".to_string(), serde_json::Value::String(function_id.clone()));
+            object.insert("name".to_string(), serde_json::Value::String(function_name.clone()));
+            // Локальные переменные Macro принадлежат синтетической функции,
+            // а не исходному Macro Asset ID.
+            if let Some(local_variables) = object
+                .get_mut("localVariables")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                for variable in local_variables {
+                    if let Some(variable_object) = variable.as_object_mut() {
+                        variable_object.insert(
+                            "functionId".to_string(),
+                            serde_json::Value::String(function_id.clone()),
+                        );
+                    }
+                }
+            }
             synthetic_functions.push(function);
         }
         synthetic_functions
