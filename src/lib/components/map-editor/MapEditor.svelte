@@ -480,8 +480,8 @@
       </div>
 
       <!-- Разделитель управляет высотой браузера ассетов и иерархии. -->
-      <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions -->
-      <div
+      <button
+        type="button"
         class="sidebar-panel-splitter"
         class:active={resizingSidebarPanels}
         role="separator"
@@ -497,7 +497,7 @@
         onpointercancel={stopSidebarPanelsResize}
         onlostpointercapture={stopSidebarPanelsResize}
         onkeydown={handleSidebarPanelsSplitterKeydown}
-      ></div>
+      ></button>
 
       <div class="hierarchy-panel">
         <SceneHierarchy
@@ -542,9 +542,8 @@
     {/if}
   </aside>
 
-  <!-- Svelte не распознаёт separator как интерактивный элемент, хотя ARIA и клавиатурное управление заданы явно. -->
-  <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions -->
-  <div
+  <button
+    type="button"
     class="panel-splitter"
     class:active={resizingSidebar}
     role="separator"
@@ -560,7 +559,7 @@
     onpointercancel={stopSidebarResize}
     onlostpointercapture={stopSidebarResize}
     onkeydown={handleSidebarSplitterKeydown}
-  ></div>
+  ></button>
 
   <!-- Правая колонка: тулбар + вьюпорт + статус-бар -->
   <div class="viewport-col">
@@ -655,6 +654,9 @@
   }
 
   .sidebar-panel-splitter {
+    appearance: none;
+    padding: 0;
+    border: 0;
     position: relative;
     z-index: 2;
     flex: 0 0 5px;
@@ -690,6 +692,9 @@
   }
 
   .panel-splitter {
+    appearance: none;
+    padding: 0;
+    border: 0;
     position: relative;
     z-index: 2;
     flex: 0 0 5px;
