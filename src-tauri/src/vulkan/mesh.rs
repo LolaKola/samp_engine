@@ -39,7 +39,7 @@ pub struct GpuBuffer<'gpu> {
     device: &'gpu ash::Device,
     pub buffer: vk::Buffer,
     pub memory: vk::DeviceMemory,
-    upload: RefCell<Option<PendingBufferUpload<'gpu>>>,
+    upload: RefCell<Option<Box<PendingBufferUpload<'gpu>>>>,
 }
 
 impl Drop for GpuBuffer<'_> {
@@ -187,7 +187,7 @@ fn submit_buffer_copy<'gpu>(gpu: &'gpu Gpu, staging: GpuBuffer<'gpu>, destinatio
         return Err(error.into());
     }
     std::mem::forget(pool_guard);
-    destination.upload.replace(Some(PendingBufferUpload { device: &gpu.device, fence, command_pool: pool, _staging: staging }));
+    destination.upload.replace(Some(Box::new(PendingBufferUpload { device: &gpu.device, fence, command_pool: pool, _staging: staging })));
     Ok(destination)
 }
 
