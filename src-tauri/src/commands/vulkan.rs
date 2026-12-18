@@ -292,8 +292,37 @@ fn init_vulkan_for_scene(
         }))
     } else { None };
 
-    let handle = renderer::start_on_hwnd(hwnd, cam, scene_id, on_pick, on_gizmo_drag)
-        .map_err(|e| e.to_string())?;
+    let on_gizmo_rotate: Option<renderer::GizmoRotateCallback> = if scene_id == SceneId::Editor {
+        let event_window = window.clone();
+        Some(std::sync::Arc::new(move |object_id, axis, angle_radians| {
+            #[derive(Clone, serde::Serialize)]
+            #[serde(rename_all = "camelCase")]
+            struct GizmoRotatedEvent {
+                object_id: String,
+                axis: [f32; 3],
+                angle_radians: f32,
+            }
+
+            if let Err(error) = event_window.emit(
+                "map-editor-gizmo-rotated",
+                GizmoRotatedEvent { object_id, axis, angle_radians },
+            ) {
+                eprintln!("[map-editor] не удалось отправить вращение Gizmo: {error}");
+            }
+        }))
+    } else {
+        None
+    };
+
+    let handle = renderer::start_on_hwnd(
+        hwnd,
+        cam,
+        scene_id,
+        on_pick,
+        on_gizmo_drag,
+        on_gizmo_rotate,
+    )
+    .map_err(|e| e.to_string())?;
 
     *renderer_guard = Some(handle);
 
