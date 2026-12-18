@@ -176,11 +176,98 @@ pub fn axis_drag_delta(
     delta.is_finite().then_some(delta)
 }
 
+/// Пересекает луч курсора с плоскостью вращения вокруг pivot. 
+///
+/// Возвращает мировую точку только для пересечения перед началом луча.
+/// Параллельные лучи и нечисловые результаты безопасно отклоняются.
+pub fn ray_plane_intersection(
+    ray_origin: Point3<f32>,
+    ray_direction: Vector3<f32>,
+    plane_point: Point3<f32>,
+    plane_normal: Vector3<f32>,
+) -> Option<Point3<f32>> {
+    let direction_length_squared = ray_direction.magnitude2();
+    let normal_length_squared = plane_normal.magnitude2();
+
+    if !direction_length_squared.is_finite()
+        || !normal_length_squared.is_finite()
+        || direction_length_squared <= 1.0e-12
+        || normal_length_squared <= 1.0e-12
+    {
+        return None;
+    }
+
+    let direction = ray_direction / direction_length_squared.sqrt();
+    let normal = plane_normal / normal_length_squared.sqrt();
+    let denominator = direction.dot(normal);
+
+    if !denominator.is_finite() || denominator.abs() <= 1.0e-6 {
+        return None;
+    }
+
+    let distance = (plane_point - ray_origin).dot(normal) / denominator;
+    if !distance.is_finite() || distance < 0.0 {
+        return None;
+    }
+
+    let point = ray_origin + direction * distance;
+    (point.x.is_finite() && point.y.is_finite() && point.z.is_finite())
+        .then_some(point)
+}
+
+/// Вычисляет подписанный угол вращения между двумя точками в плоскости оси.
+///
+/// Результат находится в диапазоне [-PI, PI] и измеряется в радианах.
+pub fn signed_rotation_angle(
+    start: Vector3<f32>,
+    current: Vector3<f32>,
+    axis: Vector3<f32>,
+) -> Option<f32> {
+    let start_length_squared = start.magnitude2();
+    let current_length_squared = current.magnitude2();
+    let axis_length_squared = axis.magnitude2();
+
+    if !start_length_squared.is_finite()
+        || !current_length_squared.is_finite()
+        || !axis_length_squared.is_finite()
+        || start_length_squared <= 1.0e-12
+        || current_length_squared <= 1.0e-12
+        || axis_length_squared <= 1.0e-12
+    {
+        return None;
+    }
+
+    let start = start / start_length_squared.sqrt();
+    let current = current / current_length_squared.sqrt();
+    let axis = axis / axis_length_squared.sqrt();
+
+    // atan2 сохраняет направление вращения и корректно обрабатывает переход через PI.
+    let sine = axis.dot(start.cross(current));
+    let cosine = start.dot(current);
+    let angle = sine.atan2(cosine);
+
+    angle.is_finite().then_some(angle)
+}
+
+/// Вычисляет угол drag по двум лучам мыши вокруг мировой оси.
+pub fn rotation_drag_angle(
+    start_ray: (Point3<f32>, Vector3<f32>),
+    current_ray: (Point3<f32>, Vector3<f32>),
+    pivot: Point3<f32>,
+    axis: Vector3<f32>,
+) -> Option<f32> {
+    let start_hit = ray_plane_intersection(start_ray.0, start_ray.1, pivot, axis)?;
+    let current_hit = ray_plane_intersection(current_ray.0, current_ray.1, pivot, axis)?;
+
+    signed_rotation_angle(start_hit - pivot, current_hit - pivot, axis)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         axis_drag_delta, distance_to_segment, pick_axis, project_point, ray_axis_parameter,
-        GizmoAxis, ScreenPoint,
+        ray_plane_intersection, rotation_drag_angle, signed_rotation_angle, GizmoAxis,
+        ScreenPoint,
     };
     use cgmath::{Matrix4, Point3, SquareMatrix, Vector3};
 
@@ -242,6 +329,88 @@ mod tests {
         );
 
         assert!(parameter.is_none());
+    }
+
+    #[test]
+    fn ray_plane_intersection_finds_forward_hit() {
+        let hit = ray_plane_intersection(
+            Point3::new(1.0, 2.0, 5.0),
+            Vector3::new(0.0, 0.0, -1.0),
+            Point3::new(0.0, 0.0, 0.0),
+            Vector3::new(0.0, 0.0, 1.0),
+        )
+        .expect("ray should hit the rotation plane");
+
+        assert!((hit.x - 1.0).abs() < 1.0e-5);
+        assert!((hit.y - 2.0).abs() < 1.0e-5);
+        assert!(hit.z.abs() < 1.0e-5);
+    }
+
+    #[test]
+    fn ray_plane_intersection_rejects_parallel_and_behind_rays() {
+        assert!(ray_plane_intersection(
+            Point3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+            Point3::new(0.0, 0.0, 0.0),
+            Vector3::new(0.0, 0.0, 1.0),
+        )
+        .is_none());
+
+        assert!(ray_plane_intersection(
+            Point3::new(0.0, 0.0, 1.0),
+            Vector3::new(0.0, 0.0, 1.0),
+            Point3::new(0.0, 0.0, 0.0),
+            Vector3::new(0.0, 0.0, 1.0),
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn signed_rotation_angle_preserves_rotation_direction() {
+        let angle = signed_rotation_angle(
+            Vector3::new(1.0, 0.0, 0.0),
+            Vector3::new(0.0, 1.0, 0.0),
+            Vector3::new(0.0, 0.0, 1.0),
+        )
+        .expect("valid vectors should produce an angle");
+
+        assert!((angle - std::f32::consts::FRAC_PI_2).abs() < 1.0e-5);
+    }
+
+    #[test]
+    fn rotation_drag_angle_uses_cursor_ray_intersections() {
+        let start = (
+            Point3::new(1.0, 0.0, 10.0),
+            Vector3::new(0.0, 0.0, -1.0),
+        );
+        let current = (
+            Point3::new(0.0, 1.0, 10.0),
+            Vector3::new(0.0, 0.0, -1.0),
+        );
+        let angle = rotation_drag_angle(
+            start,
+            current,
+            Point3::new(0.0, 0.0, 0.0),
+            Vector3::new(0.0, 0.0, 1.0),
+        )
+        .expect("cursor rays should intersect the rotation plane");
+
+        assert!((angle - std::f32::consts::FRAC_PI_2).abs() < 1.0e-5);
+    }
+
+    #[test]
+    fn rotation_drag_angle_rejects_cursor_at_pivot() {
+        let ray = (
+            Point3::new(0.0, 0.0, 10.0),
+            Vector3::new(0.0, 0.0, -1.0),
+        );
+        assert!(rotation_drag_angle(
+            ray,
+            ray,
+            Point3::new(0.0, 0.0, 0.0),
+            Vector3::new(0.0, 0.0, 1.0),
+        )
+        .is_none());
     }
 
     #[test]
