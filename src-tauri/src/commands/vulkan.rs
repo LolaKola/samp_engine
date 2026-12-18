@@ -315,6 +315,27 @@ fn init_vulkan_for_scene(
         None
     };
 
+    let on_gizmo_scale: Option<renderer::GizmoScaleCallback> = if scene_id == SceneId::Editor {
+        let event_window = window.clone();
+        Some(std::sync::Arc::new(move |object_id, factor| {
+            #[derive(Clone, serde::Serialize)]
+            #[serde(rename_all = "camelCase")]
+            struct GizmoScaledEvent {
+                object_id: String,
+                factor: f32,
+            }
+
+            if let Err(error) = event_window.emit(
+                "map-editor-gizmo-scaled",
+                GizmoScaledEvent { object_id, factor },
+            ) {
+                eprintln!("[map-editor] не удалось отправить масштабирование Gizmo: {error}");
+            }
+        }))
+    } else {
+        None
+    };
+
     let handle = renderer::start_on_hwnd(
         hwnd,
         cam,
@@ -322,6 +343,7 @@ fn init_vulkan_for_scene(
         on_pick,
         on_gizmo_drag,
         on_gizmo_rotate,
+        on_gizmo_scale,
     )
     .map_err(|e| e.to_string())?;
 
