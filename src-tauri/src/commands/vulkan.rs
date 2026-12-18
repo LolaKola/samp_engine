@@ -93,7 +93,7 @@ pub fn vk_set_selection(window: Window, ids: Vec<String>) -> Result<(), String> 
 }
 
 #[tauri::command]
-/// Переключает режим Move/Rotate Gizmo в Vulkan render thread.
+/// Переключает режим Move/Rotate/Scale Gizmo в Vulkan render thread.
 pub fn vk_set_gizmo_mode(window: Window, mode: String) -> Result<(), String> {
     let mode = match mode.as_str() {
         "hidden" => renderer::GizmoMode::Hidden,
