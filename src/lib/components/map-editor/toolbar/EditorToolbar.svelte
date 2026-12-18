@@ -1,5 +1,7 @@
 <script lang="ts">
   import Move from '@lucide/svelte/icons/move';
+  import MousePointer from '@lucide/svelte/icons/mouse-pointer';
+  import RotateCw from '@lucide/svelte/icons/rotate-cw';
   import Box from '@lucide/svelte/icons/box';
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
   import Focus from '@lucide/svelte/icons/focus';
@@ -8,7 +10,7 @@
   import Redo2 from '@lucide/svelte/icons/redo-2';
   import ImageUp from '@lucide/svelte/icons/image-up';
 
-  type EditorTool = 'select' | 'place';
+  type EditorTool = 'select' | 'move' | 'rotate' | 'place';
 
   let {
     tool,
@@ -48,7 +50,13 @@
 <div class="toolbar">
   <div class="tool-group" aria-label="Инструменты сцены">
     <button class="tool-button" class:active={tool === 'select'} onclick={() => onToolChange('select')} title="Выбор объекта" aria-label="Выбор объекта">
+      <MousePointer size={15} />
+    </button>
+    <button class="tool-button" class:active={tool === 'move'} onclick={() => onToolChange('move')} title="Перемещение (W)" aria-label="Перемещение">
       <Move size={15} />
+    </button>
+    <button class="tool-button" class:active={tool === 'rotate'} onclick={() => onToolChange('rotate')} title="Вращение (E)" aria-label="Вращение">
+      <RotateCw size={15} />
     </button>
     <button class="tool-button" class:active={tool === 'place'} onclick={() => onToolChange('place')} title="Разместить объект" aria-label="Разместить объект">
       <Box size={15} />
