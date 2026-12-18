@@ -320,7 +320,7 @@
     const x = Math.cos(index * 0.7) * (2 + index * 0.4);
     const y = Math.sin(index * 0.7) * (2 + index * 0.4);
 
-    addSceneObject({
+    const objectId = addSceneObject({
       name: n,
       modelId: mid,
       gtaRoot: root,
@@ -329,6 +329,8 @@
       scale: 1
     });
 
+    // Новый объект становится единственным выделенным, не наследуя старую группу.
+    selectedObjectIds = [objectId];
     status = `Добавлен объект: ${n}`;
   }
 
