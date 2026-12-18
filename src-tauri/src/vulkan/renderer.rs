@@ -9,7 +9,7 @@ pub use queue::AssetPreviewRequest;
 
 use anyhow::{Context, Result};
 use ash::vk;
-use cgmath::{EuclideanSpace, Matrix4, Point3, SquareMatrix, Transform, Vector3};
+use cgmath::{EuclideanSpace, InnerSpace, Matrix4, Point3, SquareMatrix, Transform, Vector3};
 use lifecycle::RendererLifecycle;
 use queue::{
     bounded_command_queue, RendererCommand, RendererCommandReceiver, RendererCommandSender,
@@ -163,8 +163,12 @@ fn viewport_ray(
     let ndc_y = (y as f32 / height as f32) * 2.0 - 1.0;
     let near = inverse.transform_point(Point3::new(ndc_x, ndc_y, 0.0));
     let far = inverse.transform_point(Point3::new(ndc_x, ndc_y, 1.0));
-    let direction = (far - near).try_normalize()?;
-    Some((near, direction))
+    let direction = far - near;
+    let magnitude_squared = direction.magnitude2();
+    if !magnitude_squared.is_finite() || magnitude_squared <= 1.0e-12 {
+        return None;
+    }
+    Some((near, direction / magnitude_squared.sqrt()))
 }
 
 /// Möller–Trumbore: возвращает параметр луча для положительного пересечения.
@@ -221,7 +225,7 @@ fn pick_scene_object(
                         continue;
                     };
 
-                    if nearest.as_ref().is_none_or(|(best, _)| distance < *best) {
+                    if nearest.as_ref().map_or(true, |(best, _)| distance < *best) {
                         nearest = Some((distance, object.id.clone()));
                     }
                 }
