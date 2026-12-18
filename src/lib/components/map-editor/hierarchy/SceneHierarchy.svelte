@@ -26,9 +26,7 @@
   let contextMenu = $state<ContextMenuState>(null);
 
   const contextObject = $derived(
-    contextMenu
-      ? objects.find((object) => object.id === contextMenu.objectId) ?? null
-      : null
+    objects.find((object) => object.id === contextMenu?.objectId) ?? null
   );
 
   /** Открывает меню мышью или клавишей контекстного меню. */
@@ -123,6 +121,8 @@
         class:selected={selectedId === object.id}
         class:hidden={!object.visible}
         class:locked={object.locked}
+        role="group"
+        aria-label={`Объект сцены: ${object.name}`}
         oncontextmenu={(event) => openContextMenu(object, event)}
       >
         <button
@@ -168,6 +168,7 @@
     <div
       class="context-menu"
       role="menu"
+      tabindex="-1"
       aria-label={`Действия для объекта ${contextObject.name}`}
       style:left={`${contextMenu.x}px`}
       style:top={`${contextMenu.y}px`}
