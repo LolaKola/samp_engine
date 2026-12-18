@@ -52,7 +52,7 @@
   let resizeStartY = 0;
   let resizeStartAssetHeight = 0;
   let sidebarPanelsHeight = $state(0);
-  let tool = $state<'select' | 'move' | 'rotate' | 'place'>('select');
+  let tool = $state<'select' | 'move' | 'rotate' | 'scale' | 'place'>('select');
   let assets = $state<AssetLists | null>(null);
   let assetErr = $state('');
   let loading = $state(false);
