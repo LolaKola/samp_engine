@@ -7,7 +7,7 @@ mod lifecycle;
 mod queue;
 
 pub use lifecycle::{RendererRuntimeSnapshot, RendererStatus};
-pub use queue::AssetPreviewRequest;
+pub use queue::{AssetPreviewRequest, GizmoMode};
 
 use anyhow::{Context, Result};
 use ash::vk;
