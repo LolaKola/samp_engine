@@ -99,6 +99,7 @@ pub fn vk_set_gizmo_mode(window: Window, mode: String) -> Result<(), String> {
         "hidden" => renderer::GizmoMode::Hidden,
         "move" => renderer::GizmoMode::Move,
         "rotate" => renderer::GizmoMode::Rotate,
+        "scale" => renderer::GizmoMode::Scale,
         _ => return Err(format!("Неизвестный режим Transform Gizmo: {mode}")),
     };
     let state = window.state::<AppState>();
