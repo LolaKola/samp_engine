@@ -11,9 +11,11 @@ export type SceneObject = {
   position: Vec3;
   rotationDeg: Vec3;
   scale: number;
+  visible: boolean;
+  locked: boolean;
 };
 
-type NewSceneObject = Omit<SceneObject, 'id'>;
+type NewSceneObject = Omit<SceneObject, 'id' | 'visible' | 'locked'>;
 
 const MAX_HISTORY = 100;
 
@@ -57,7 +59,8 @@ function scheduleSceneSync(snapshot: SceneObject[]) {
     model: object.name,
     position: [...object.position],
     rotationDeg: [...object.rotationDeg],
-    scale: object.scale
+    scale: object.scale,
+    visible: object.visible
   }));
 
   syncQueue = syncQueue
@@ -72,7 +75,8 @@ function scheduleSceneSync(snapshot: SceneObject[]) {
           model: object.model,
           position: object.position as [number, number, number],
           rotationDeg: object.rotationDeg as [number, number, number],
-          scale: object.scale
+          scale: object.scale,
+          visible: object.visible
         })));
 
         if (version === syncVersion) {
@@ -122,7 +126,9 @@ export function addSceneObject(data: NewSceneObject): string {
     ...data,
     id,
     position: [...data.position],
-    rotationDeg: [...data.rotationDeg]
+    rotationDeg: [...data.rotationDeg],
+    visible: true,
+    locked: false
   };
 
   sceneObjects.update((objects) => [...objects, object]);
@@ -141,7 +147,7 @@ export function updateSceneObject(
 ) {
   sceneObjects.update((objects) =>
     objects.map((object) => {
-      if (object.id !== id) return object;
+      if (object.id !== id || object.locked) return object;
 
       return {
         ...object,
@@ -157,7 +163,28 @@ export function updateSceneObject(
   );
 }
 
+/** Переключает видимость объекта; состояние синхронизируется с Vulkan Renderer. */
+export function toggleSceneObjectVisibility(id: string) {
+  sceneObjects.update((objects) =>
+    objects.map((object) =>
+      object.id === id ? { ...object, visible: !object.visible } : object
+    )
+  );
+}
+
+/** Блокировка запрещает трансформацию и удаление, но сохраняет возможность выбора. */
+export function toggleSceneObjectLock(id: string) {
+  sceneObjects.update((objects) =>
+    objects.map((object) =>
+      object.id === id ? { ...object, locked: !object.locked } : object
+    )
+  );
+}
+
 export function removeSceneObject(id: string) {
+  const target = get(sceneObjects).find((object) => object.id === id);
+  if (!target || target.locked) return;
+
   sceneObjects.update((objects) =>
     objects.filter((object) => object.id !== id)
   );
