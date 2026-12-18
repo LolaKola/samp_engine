@@ -150,7 +150,7 @@ fn modified_unix_ms(metadata: &fs::Metadata) -> Option<u64> {
 fn should_skip_directory(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
-        ".git" | "node_modules" | "target" | ".samp_engine_cache"
+        ".git" | "node_modules" | "target" | ".samp_engine" | ".samp_engine_cache"
     )
 }
 
@@ -557,33 +557,45 @@ fn catalog_sources_fingerprint(root: &Path, additional_roots: &[(PathBuf, String
             continue;
         };
 
+        // Сортировка делает ключ стабильным независимо от порядка read_dir.
+        let mut records = Vec::<(String, u64, u64)>::new();
         let mut pending = vec![canonical.clone()];
         let mut visited = 0usize;
+
         while let Some(directory) = pending.pop() {
             if visited >= MAX_VISITED_ENTRIES {
                 "fingerprint-truncated".hash(&mut hasher);
                 break;
             }
+
             let Ok(entries) = fs::read_dir(&directory) else { continue; };
             for entry in entries.flatten() {
                 visited = visited.saturating_add(1);
                 if visited >= MAX_VISITED_ENTRIES { break; }
+
                 let path = entry.path();
                 let Ok(metadata) = fs::symlink_metadata(&path) else { continue; };
                 if metadata.file_type().is_symlink() { continue; }
-                let Ok(relative) = path.strip_prefix(&canonical) else { continue; };
-                relative.to_string_lossy().to_ascii_lowercase().hash(&mut hasher);
+
                 if metadata.is_dir() {
                     let name = entry.file_name();
                     if name.to_str().is_some_and(should_skip_directory) { continue; }
-                    pending.push(path);
+                    pending.push(path.clone());
                 } else if metadata.is_file() {
-                    metadata.len().hash(&mut hasher);
-                    modified_unix_ms(&metadata).hash(&mut hasher);
+                    let Ok(relative) = path.strip_prefix(&canonical) else { continue; };
+                    records.push((
+                        relative.to_string_lossy().to_ascii_lowercase(),
+                        metadata.len(),
+                        modified_unix_ms(&metadata).unwrap_or_default(),
+                    ));
                 }
             }
         }
+
+        records.sort();
+        records.hash(&mut hasher);
     }
+
     format!("{:016x}", hasher.finish())
 }
 
