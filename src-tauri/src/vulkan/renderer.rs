@@ -1580,7 +1580,6 @@ fn run_render(
                         let exponent = (scale.start_y - pointer.y) as f32 * 0.01;
                         let factor = exponent.exp().clamp(scale.min_factor, scale.max_factor);
                         if factor.is_finite() {
-                            scale.factor = factor;
                             apply_gizmo_scale_preview(
                                 scenes.objects_mut(scene_id),
                                 &scale.preview_objects,
