@@ -89,28 +89,21 @@
       </div>
     {:else}
       {#each filteredAssets as name}
-        <div
+        <button
+          type="button"
           class="asset-row"
-          role="listitem"
-          tabindex="0"
           draggable="true"
+          onclick={() => onAssetPlace(name)}
           ondragstart={(event) => {
             event.dataTransfer?.setData('text/plain', name);
             onAssetDragStart(name);
           }}
-          onkeydown={(event) => {
-            if (event.key === 'Enter' || event.key === ' ') {
-              event.preventDefault();
-              onAssetPlace(name);
-            }
-          }}
-          ondblclick={() => onAssetPlace(name)}
-          title="Двойной клик или Enter — добавить на сцену"
+          title="Нажмите или перетащите на сцену"
         >
           <span class="asset-glyph" aria-hidden="true">◇</span>
           <span class="asset-name">{name}</span>
-          <span class="asset-action">+</span>
-        </div>
+          <span class="asset-action" aria-hidden="true">+</span>
+        </button>
       {/each}
     {/if}
   </div>
@@ -225,12 +218,15 @@
 
   .asset-list { flex: 1; min-height: 0; overflow: auto; padding: 2px 6px 8px; }
   .asset-row {
+    width: 100%;
+    border: 1px solid transparent;
+    background: transparent;
+    text-align: left;
     display: flex;
     align-items: center;
     gap: 8px;
     min-height: 31px;
     padding: 5px 8px;
-    border: 1px solid transparent;
     border-radius: 6px;
     color: var(--text-dim);
     cursor: grab;
