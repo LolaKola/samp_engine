@@ -25,7 +25,8 @@
   let showTexturePicker = $state(false);
   let pickerTxdName = $state('');
 
-  let host: HTMLDivElement;
+  // $state нужен, чтобы bind:this обновлял ссылку для ResizeObserver и расчёта viewport.
+  let host = $state<HTMLDivElement>(null!);
   let sidebarWidth = $state(300);
   let resizingSidebar = $state(false);
   let resizeStartX = 0;
@@ -54,7 +55,11 @@
     resizingSidebar = true;
     resizeStartX = event.clientX;
     resizeStartWidth = sidebarWidth;
-    event.currentTarget.setPointerCapture(event.pointerId);
+    // currentTarget типизирован как EventTarget, поэтому проверяем DOM-узел перед захватом указателя.
+    const splitter = event.currentTarget;
+    if (splitter instanceof HTMLElement) {
+      splitter.setPointerCapture(event.pointerId);
+    }
   }
 
   /** Ограничивает ширину панели и отдаёт освободившееся место viewport. */
@@ -311,6 +316,8 @@
     {/if}
   </aside>
 
+  <!-- Svelte не распознаёт separator как интерактивный элемент, хотя ARIA и клавиатурное управление заданы явно. -->
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions -->
   <div
     class="panel-splitter"
     class:active={resizingSidebar}
