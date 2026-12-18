@@ -205,7 +205,18 @@
 
   function deleteFromMenu() {
     if (!contextObject || contextObject.locked) return;
-    onDelete(contextObject.id);
+
+    const deletedId = contextObject.id;
+    const nextSelection = selectedIds.filter((id) => id !== deletedId);
+    const nextActive = objects.find((object) => nextSelection.includes(object.id));
+
+    onDelete(deletedId);
+    onSelectionChange(nextSelection);
+    // При удалении активного элемента оставляем фокус на другом объекте группы.
+    if (selectedId === deletedId) {
+      onSelect(nextActive?.id ?? null);
+    }
+
     closeContextMenu(true);
   }
 </script>
