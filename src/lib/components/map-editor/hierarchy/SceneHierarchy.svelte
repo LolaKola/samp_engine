@@ -52,9 +52,12 @@
     const anchorIndex = objects.findIndex((object) => object.id === selectionAnchorId);
 
     if (event.shiftKey && currentIndex >= 0) {
+      const selectedIndex = objects.findIndex((object) => object.id === selectedId);
       const start = anchorIndex >= 0
         ? anchorIndex
-        : Math.max(0, objects.findIndex((object) => object.id === selectedId));
+        : selectedIndex >= 0
+          ? selectedIndex
+          : currentIndex;
       const [from, to] = [Math.min(start, currentIndex), Math.max(start, currentIndex)];
       const rangeIds = objects.slice(from, to + 1).map((object) => object.id);
       const nextIds = event.ctrlKey || event.metaKey
