@@ -52,6 +52,8 @@
   let filter = $state('');
   let status = $state('Vulkan…');
   let assetTab = $state<'objects' | 'vehicles' | 'peds'>('objects');
+  // Иерархия хранит полный набор выделения, а общий store — активный объект Inspector.
+  let selectedObjectIds = $state<string[]>([]);
   let placeName = $state('object');
   let placeModelId = $state(0);
   let vkReady = $state(false);
@@ -61,6 +63,21 @@
   const selectedObject = $derived(
     $sceneObjects.find((object) => object.id === $selectedSceneObjectId) ?? null
   );
+
+  // Синхронизируем выделение с внешними действиями: добавлением, удалением и Undo/Redo.
+  $effect(() => {
+    const existingIds = new Set($sceneObjects.map((object) => object.id));
+    const validIds = selectedObjectIds.filter((id) => existingIds.has(id));
+    const activeId = $selectedSceneObjectId;
+
+    if (activeId && !validIds.includes(activeId)) {
+      selectedObjectIds = [...validIds, activeId];
+    } else if (!activeId && validIds.length > 0) {
+      selectedObjectIds = [];
+    } else if (validIds.length !== selectedObjectIds.length) {
+      selectedObjectIds = validIds;
+    }
+  });
 
   /** Начинает изменение ширины левой панели без потери размеров viewport. */
   function startSidebarResize(event: PointerEvent) {
@@ -477,7 +494,9 @@
         <SceneHierarchy
           objects={$sceneObjects}
           selectedId={$selectedSceneObjectId}
+          selectedIds={selectedObjectIds}
           onSelect={selectSceneObject}
+          onSelectionChange={(ids) => (selectedObjectIds = ids)}
           onToggleVisibility={toggleSceneObjectVisibility}
           onToggleLock={toggleSceneObjectLock}
           onDelete={removeSceneObject}
