@@ -1,20 +1,111 @@
 <script lang="ts">
   import type { SceneObject } from '$lib/features/map-editor/state/scene';
 
+  type ContextMenuState = {
+    objectId: string;
+    x: number;
+    y: number;
+  } | null;
+
   let {
     objects,
     selectedId,
     onSelect,
     onToggleVisibility,
-    onToggleLock
+    onToggleLock,
+    onDelete
   }: {
     objects: SceneObject[];
     selectedId: string | null;
     onSelect: (id: string | null) => void;
     onToggleVisibility: (id: string) => void;
     onToggleLock: (id: string) => void;
+    onDelete: (id: string) => void;
   } = $props();
+
+  let contextMenu = $state<ContextMenuState>(null);
+
+  const contextObject = $derived(
+    contextMenu
+      ? objects.find((object) => object.id === contextMenu.objectId) ?? null
+      : null
+  );
+
+  /** Открывает меню мышью или клавишей контекстного меню. */
+  function openContextMenu(object: SceneObject, event: MouseEvent | KeyboardEvent) {
+    event.preventDefault();
+    onSelect(object.id);
+
+    let x = 0;
+    let y = 0;
+
+    if (event instanceof MouseEvent) {
+      x = event.clientX;
+      y = event.clientY;
+    } else {
+      const target = event.currentTarget;
+      if (!(target instanceof HTMLElement)) return;
+
+      const rect = target.getBoundingClientRect();
+      x = rect.left;
+      y = rect.bottom;
+    }
+
+    // Не даём меню выходить за границы окна.
+    contextMenu = {
+      objectId: object.id,
+      x: Math.max(8, Math.min(x, window.innerWidth - 196)),
+      y: Math.max(8, Math.min(y, window.innerHeight - 164))
+    };
+  }
+
+  /** Поддерживает стандартное открытие меню клавишей ContextMenu и Shift+F10. */
+  function handleObjectKeydown(object: SceneObject, event: KeyboardEvent) {
+    if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+      openContextMenu(object, event);
+    }
+  }
+
+  function closeContextMenu() {
+    contextMenu = null;
+  }
+
+  function handleWindowClick(event: MouseEvent) {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+
+    if (!target.closest('.context-menu')) {
+      closeContextMenu();
+    }
+  }
+
+  function handleWindowKeydown(event: KeyboardEvent) {
+    if (event.key === 'Escape' && contextMenu) {
+      event.preventDefault();
+      closeContextMenu();
+    }
+  }
+
+  function toggleVisibilityFromMenu() {
+    if (!contextObject) return;
+    onToggleVisibility(contextObject.id);
+    closeContextMenu();
+  }
+
+  function toggleLockFromMenu() {
+    if (!contextObject) return;
+    onToggleLock(contextObject.id);
+    closeContextMenu();
+  }
+
+  function deleteFromMenu() {
+    if (!contextObject || contextObject.locked) return;
+    onDelete(contextObject.id);
+    closeContextMenu();
+  }
 </script>
+
+<svelte:window onclick={handleWindowClick} onkeydown={handleWindowKeydown} />
 
 <section class="hierarchy" aria-label="Иерархия сцены">
   <header class="section-header">
@@ -27,14 +118,40 @@
 
   <div class="object-list">
     {#each objects as object (object.id)}
-      <div class="object-row" class:selected={selectedId === object.id} class:hidden={!object.visible} class:locked={object.locked}>
-        <button class="object-select" aria-current={selectedId === object.id ? 'true' : undefined} onclick={() => onSelect(object.id)} title={object.name}>
+      <div
+        class="object-row"
+        class:selected={selectedId === object.id}
+        class:hidden={!object.visible}
+        class:locked={object.locked}
+        oncontextmenu={(event) => openContextMenu(object, event)}
+      >
+        <button
+          class="object-select"
+          aria-current={selectedId === object.id ? 'true' : undefined}
+          onclick={() => onSelect(object.id)}
+          onkeydown={(event) => handleObjectKeydown(object, event)}
+          title={object.name}
+        >
           <span class="object-icon" aria-hidden="true">◇</span>
           <span class="object-name">{object.name}</span>
           <span class="model-id">#{object.modelId}</span>
         </button>
-        <button class="row-action" class:active={!object.visible} aria-label={object.visible ? 'Скрыть объект' : 'Показать объект'} aria-pressed={!object.visible} title={object.visible ? 'Скрыть объект' : 'Показать объект'} onclick={() => onToggleVisibility(object.id)}>{object.visible ? '◉' : '○'}</button>
-        <button class="row-action" class:active={object.locked} aria-label={object.locked ? 'Разблокировать объект' : 'Заблокировать объект'} aria-pressed={object.locked} title={object.locked ? 'Разблокировать объект' : 'Заблокировать объект'} onclick={() => onToggleLock(object.id)}>{object.locked ? '▣' : '▢'}</button>
+        <button
+          class="row-action"
+          class:active={!object.visible}
+          aria-label={object.visible ? 'Скрыть объект' : 'Показать объект'}
+          aria-pressed={!object.visible}
+          title={object.visible ? 'Скрыть объект' : 'Показать объект'}
+          onclick={() => onToggleVisibility(object.id)}
+        >{object.visible ? '◉' : '○'}</button>
+        <button
+          class="row-action"
+          class:active={object.locked}
+          aria-label={object.locked ? 'Разблокировать объект' : 'Заблокировать объект'}
+          aria-pressed={object.locked}
+          title={object.locked ? 'Разблокировать объект' : 'Заблокировать объект'}
+          onclick={() => onToggleLock(object.id)}
+        >{object.locked ? '▣' : '▢'}</button>
       </div>
     {/each}
 
@@ -46,10 +163,42 @@
       </div>
     {/if}
   </div>
+
+  {#if contextMenu && contextObject}
+    <div
+      class="context-menu"
+      role="menu"
+      aria-label={`Действия для объекта ${contextObject.name}`}
+      style:left={`${contextMenu.x}px`}
+      style:top={`${contextMenu.y}px`}
+      oncontextmenu={(event) => event.preventDefault()}
+    >
+      <div class="context-menu-heading">{contextObject.name}</div>
+      <button role="menuitem" onclick={toggleVisibilityFromMenu}>
+        <span aria-hidden="true">{contextObject.visible ? '○' : '◉'}</span>
+        {contextObject.visible ? 'Скрыть объект' : 'Показать объект'}
+      </button>
+      <button role="menuitem" onclick={toggleLockFromMenu}>
+        <span aria-hidden="true">{contextObject.locked ? '▢' : '▣'}</span>
+        {contextObject.locked ? 'Разблокировать' : 'Заблокировать'}
+      </button>
+      <div class="context-menu-divider"></div>
+      <button
+        class="danger"
+        role="menuitem"
+        disabled={contextObject.locked}
+        onclick={deleteFromMenu}
+      >
+        <span aria-hidden="true">⌫</span>
+        Удалить объект
+      </button>
+    </div>
+  {/if}
 </section>
 
 <style>
   .hierarchy {
+    position: relative;
     display: flex;
     flex: 1;
     flex-direction: column;
@@ -97,12 +246,52 @@
   .object-row.hidden .object-name { opacity: 0.48; }
   .object-row.locked .object-icon { color: var(--warning, var(--text-muted)); }
   .object-select { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; min-height: 26px; padding: 2px 3px; border: 0; background: transparent; color: inherit; text-align: left; font-size: inherit; }
-  .object-select:focus-visible, .row-action:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .object-select:focus-visible, .row-action:focus-visible, .context-menu button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .object-icon { color: var(--accent); font-size: 14px; }
   .object-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .model-id { color: var(--text-muted); font-size: 9px; font-variant-numeric: tabular-nums; }
   .row-action { display: grid; flex: 0 0 22px; width: 22px; height: 24px; padding: 0; place-items: center; border: 0; border-radius: 4px; background: transparent; color: var(--text-muted); font-size: 13px; }
   .row-action:hover, .row-action.active { background: var(--bg-elevated); color: var(--text); }
+
+  .context-menu {
+    position: fixed;
+    z-index: 1000;
+    display: flex;
+    flex-direction: column;
+    width: 188px;
+    padding: 5px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg-elevated);
+    box-shadow: 0 10px 28px rgb(0 0 0 / 28%);
+  }
+  .context-menu-heading {
+    overflow: hidden;
+    padding: 7px 9px 8px;
+    color: var(--text-muted);
+    font-size: 10px;
+    font-weight: 700;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .context-menu button {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-height: 30px;
+    padding: 5px 9px;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: 11px;
+    text-align: left;
+  }
+  .context-menu button:hover:not(:disabled) { background: var(--bg-hover); }
+  .context-menu button:disabled { cursor: not-allowed; opacity: 0.42; }
+  .context-menu button.danger { color: var(--danger, #e06c75); }
+  .context-menu-divider { height: 1px; margin: 4px 3px; background: var(--border-soft); }
 
   .empty-state {
     display: flex;
