@@ -150,6 +150,35 @@ pub type GizmoDragCallback = Arc<dyn Fn(String, [f32; 3]) + Send + Sync>;
 pub type GizmoRotateCallback = Arc<dyn Fn(String, [f32; 3], f32) + Send + Sync>;
 pub type GizmoScaleCallback = Arc<dyn Fn(String, f32) + Send + Sync>;
 
+/// Настройки привязки Transform Gizmo, обновляемые из Map Editor.
+#[derive(Debug, Clone, Copy)]
+struct GizmoSnapSettings {
+    enabled: bool,
+    move_step: f32,
+    rotate_step_degrees: f32,
+    scale_step: f32,
+}
+
+impl Default for GizmoSnapSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            move_step: 1.0,
+            rotate_step_degrees: 15.0,
+            scale_step: 0.1,
+        }
+    }
+}
+
+/// Округляет значение до ближайшего шага, не меняя его при некорректном шаге.
+fn snap_gizmo_value(value: f32, step: f32) -> f32 {
+    if !value.is_finite() || !step.is_finite() || step <= 0.0 {
+        return value;
+    }
+    (value / step).round() * step
+}
+
+
 /// Состояние одного перетаскивания мировой оси.
 struct ActiveGizmoDrag {
     object_id: String,
@@ -621,6 +650,34 @@ pub fn set_gizmo_mode(handle: &VkHandle, mode: GizmoMode) -> Result<(), String> 
     handle.commands.submit(RendererCommand::SetGizmoMode(mode)).map(|_| ())
 }
 
+/// Обновляет настройки SHIFT-привязки Move/Rotate/Scale.
+pub fn set_gizmo_snap_settings(
+    handle: &VkHandle,
+    enabled: bool,
+    move_step: f32,
+    rotate_step_degrees: f32,
+    scale_step: f32,
+) -> Result<(), String> {
+    if handle.scene != SceneId::Editor {
+        return Err("Привязка Transform Gizmo доступна только в Editor Scene".into());
+    }
+    if !move_step.is_finite()
+        || !(0.001..=1000.0).contains(&move_step)
+        || !rotate_step_degrees.is_finite()
+        || !(0.1..=180.0).contains(&rotate_step_degrees)
+        || !scale_step.is_finite()
+        || !(0.001..=10.0).contains(&scale_step)
+    {
+        return Err("Некорректные значения привязки Transform Gizmo".into());
+    }
+    handle.commands.submit(RendererCommand::SetGizmoSnapSettings {
+        enabled,
+        move_step,
+        rotate_step_degrees,
+        scale_step,
+    }).map(|_| ())
+}
+
 /// Передаёт набор выделенных ID в render thread для подсветки объектов.
 pub fn set_selection(handle: &VkHandle, ids: Vec<String>, active_id: Option<String>) -> Result<(), String> {
     if handle.scene != SceneId::Editor {
@@ -770,6 +827,7 @@ fn process_renderer_command<'gpu>(
     active_object_id: &mut Option<String>,
     locked_object_ids: &mut HashSet<String>,
     gizmo_mode: &mut GizmoMode,
+    gizmo_snap_settings: &mut GizmoSnapSettings,
     current_texture: &mut Texture<'gpu>,
     deferred_scene_objects: &mut DeferredDropQueue<Vec<SceneObject<'gpu>>>,
     frame_fences: &mut FrameFenceTracker,
@@ -798,6 +856,32 @@ fn process_renderer_command<'gpu>(
                 anyhow::bail!("SetGizmoMode получена не для Editor Scene");
             }
             *gizmo_mode = mode;
+        }
+
+        RendererCommand::SetGizmoSnapSettings {
+            enabled,
+            move_step,
+            rotate_step_degrees,
+            scale_step,
+        } => {
+            if scene_id != SceneId::Editor {
+                anyhow::bail!("SetGizmoSnapSettings получена не для Editor Scene");
+            }
+            if !move_step.is_finite()
+                || !(0.001..=1000.0).contains(&move_step)
+                || !rotate_step_degrees.is_finite()
+                || !(0.1..=180.0).contains(&rotate_step_degrees)
+                || !scale_step.is_finite()
+                || !(0.001..=10.0).contains(&scale_step)
+            {
+                anyhow::bail!("Некорректные значения привязки Transform Gizmo");
+            }
+            *gizmo_snap_settings = GizmoSnapSettings {
+                enabled,
+                move_step,
+                rotate_step_degrees,
+                scale_step,
+            };
         }
 
         RendererCommand::ReplaceScene(specs) => {
@@ -1112,6 +1196,7 @@ fn run_render(
     let mut active_object_id: Option<String> = None;
     let mut locked_object_ids = HashSet::<String>::new();
     let mut gizmo_mode = GizmoMode::Hidden;
+    let mut gizmo_snap_settings = GizmoSnapSettings::default();
     let mut active_gizmo_drag: Option<ActiveGizmoDrag> = None;
     let mut active_gizmo_rotation: Option<ActiveGizmoRotation> = None;
     let mut active_gizmo_scale: Option<ActiveGizmoScale> = None;
@@ -1227,6 +1312,7 @@ fn run_render(
                     &mut active_object_id,
                     &mut locked_object_ids,
                     &mut gizmo_mode,
+                    &mut gizmo_snap_settings,
                     &mut cur_tex,
                     &mut deferred_scene_objects,
                     &mut frame_fences,
@@ -1603,7 +1689,11 @@ fn run_render(
                         gizmo_consumed_click = true;
                         // Экспоненциальная шкала симметрична: вверх увеличивает, вниз уменьшает.
                         let exponent = (scale.start_y - pointer.y) as f32 * 0.01;
-                        let factor = exponent.exp().clamp(scale.min_factor, scale.max_factor);
+                        let raw_factor = exponent.exp().clamp(scale.min_factor, scale.max_factor);
+                        let factor = if pointer.shift && gizmo_snap_settings.enabled {
+                            (1.0 + snap_gizmo_value(raw_factor - 1.0, gizmo_snap_settings.scale_step))
+                                .clamp(scale.min_factor, scale.max_factor)
+                        } else { raw_factor };
                         if factor.is_finite() {
                             apply_gizmo_scale_preview(
                                 scenes.objects_mut(scene_id),
@@ -1634,12 +1724,15 @@ fn run_render(
                                 if angle.is_finite() {
                                     rotation.angle = angle;
                                     rotation.last_ray = ray;
+                                    let preview_angle = if pointer.shift && gizmo_snap_settings.enabled {
+                                        snap_gizmo_value(angle, gizmo_snap_settings.rotate_step_degrees.to_radians())
+                                    } else { angle };
                                     apply_gizmo_rotation_preview(
                                         scenes.objects_mut(scene_id),
                                         &rotation.preview_objects,
                                         rotation.pivot,
                                         rotation.axis.vector(),
-                                        angle,
+                                        preview_angle,
                                     );
                                 }
                             }
@@ -1654,8 +1747,11 @@ fn run_render(
                                 drag.pivot,
                                 drag.axis.vector(),
                             ) {
-                                drag.delta = delta;
-                                let movement = drag.axis.vector() * delta;
+                                let snapped_delta = if pointer.shift && gizmo_snap_settings.enabled {
+                                    snap_gizmo_value(delta, gizmo_snap_settings.move_step)
+                                } else { delta };
+                                drag.delta = snapped_delta;
+                                let movement = drag.axis.vector() * snapped_delta;
                                 apply_gizmo_preview(
                                     scenes.objects_mut(scene_id),
                                     &drag.preview_objects,
@@ -1673,7 +1769,11 @@ fn run_render(
                     if let Some(scale) = active_gizmo_scale.take() {
                         gizmo_consumed_click = true;
                         let exponent = (scale.start_y - pointer.y) as f32 * 0.01;
-                        let factor = exponent.exp().clamp(scale.min_factor, scale.max_factor);
+                        let raw_factor = exponent.exp().clamp(scale.min_factor, scale.max_factor);
+                        let factor = if pointer.shift && gizmo_snap_settings.enabled {
+                            (1.0 + snap_gizmo_value(raw_factor - 1.0, gizmo_snap_settings.scale_step))
+                                .clamp(scale.min_factor, scale.max_factor)
+                        } else { raw_factor };
                         if factor.is_finite() {
                             apply_gizmo_scale_preview(
                                 scenes.objects_mut(scene_id),
@@ -1708,6 +1808,10 @@ fn run_render(
                         })
                         .unwrap_or(rotation.angle);
 
+                        let angle = if pointer.shift && gizmo_snap_settings.enabled {
+                            snap_gizmo_value(angle, gizmo_snap_settings.rotate_step_degrees.to_radians())
+                        } else { angle };
+
                         if angle.is_finite() {
                             apply_gizmo_rotation_preview(
                                 scenes.objects_mut(scene_id),
@@ -1733,6 +1837,9 @@ fn run_render(
                         let delta = viewport_ray(pointer.x, pointer.y, sc.extent.width, sc.extent.height, view_proj)
                             .and_then(|ray| gizmo::axis_drag_delta(drag.start_ray, ray, drag.pivot, drag.axis.vector()))
                             .unwrap_or(drag.delta);
+                        let delta = if pointer.shift && gizmo_snap_settings.enabled {
+                            snap_gizmo_value(delta, gizmo_snap_settings.move_step)
+                        } else { delta };
                         if delta.is_finite() {
                             let movement = drag.axis.vector() * delta;
                             apply_gizmo_preview(
