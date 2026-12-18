@@ -206,7 +206,7 @@ fn ray_triangle(
 #[cfg(test)]
 mod picking_tests {
     use super::{ray_triangle, viewport_ray};
-    use cgmath::{Matrix4, Point3, Vector3};
+    use cgmath::{InnerSpace, Matrix4, Point3, SquareMatrix, Vector3};
 
     #[test]
     fn ray_triangle_returns_nearest_positive_intersection() {
