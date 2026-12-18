@@ -43,6 +43,7 @@
             <span class:axis-x={index === 0} class:axis-y={index === 1} class:axis-z={index === 2}>{axis}</span>
             <input
               type="number"
+              disabled={selectedObject.locked}
               step="0.1"
               value={selectedObject.position[index as Axis]}
               onchange={(event) => onUpdateAxis('position', index as Axis, Number(event.currentTarget.value))}
@@ -60,6 +61,7 @@
             <span class:axis-x={index === 0} class:axis-y={index === 1} class:axis-z={index === 2}>{axis}</span>
             <input
               type="number"
+              disabled={selectedObject.locked}
               step="1"
               value={selectedObject.rotationDeg[index as Axis]}
               onchange={(event) => onUpdateAxis('rotationDeg', index as Axis, Number(event.currentTarget.value))}
@@ -74,6 +76,7 @@
       <label class="scale-field">
         <input
           type="number"
+          disabled={selectedObject.locked}
           min="0.001"
           max="1000"
           step="0.1"
