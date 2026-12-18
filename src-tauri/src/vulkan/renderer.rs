@@ -9,7 +9,7 @@ pub use queue::AssetPreviewRequest;
 
 use anyhow::{Context, Result};
 use ash::vk;
-use cgmath::{EuclideanSpace, Matrix4, Point3, SquareMatrix, Vector3};
+use cgmath::{EuclideanSpace, Matrix4, Point3, SquareMatrix, Transform, Vector3};
 use lifecycle::RendererLifecycle;
 use queue::{
     bounded_command_queue, RendererCommand, RendererCommandReceiver, RendererCommandSender,
@@ -142,7 +142,102 @@ impl Drop for VkHandle {
     }
 }
 
-pub fn start_on_hwnd(hwnd_val: isize, cam: SharedCam, scene_id: SceneId) -> Result<VkHandle> {
+pub type PickCallback = Arc<dyn Fn(Option<String>, bool) + Send + Sync>;
+
+
+/// Строит мировой луч по координатам нативного viewport.
+fn viewport_ray(
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    view_projection: Matrix4<f32>,
+) -> Option<(Point3<f32>, Vector3<f32>)> {
+    if width == 0 || height == 0 || x < 0 || y < 0 || x as u32 >= width || y as u32 >= height {
+        return None;
+    }
+
+    let inverse = view_projection.invert()?;
+    let ndc_x = (x as f32 / width as f32) * 2.0 - 1.0;
+    // perspective_vk уже выполняет Y-flip для положительной Vulkan viewport.
+    let ndc_y = (y as f32 / height as f32) * 2.0 - 1.0;
+    let near = inverse.transform_point(Point3::new(ndc_x, ndc_y, 0.0));
+    let far = inverse.transform_point(Point3::new(ndc_x, ndc_y, 1.0));
+    let direction = (far - near).try_normalize()?;
+    Some((near, direction))
+}
+
+/// Möller–Trumbore: возвращает параметр луча для положительного пересечения.
+fn ray_triangle(
+    origin: Point3<f32>,
+    direction: Vector3<f32>,
+    a: [f32; 3],
+    b: [f32; 3],
+    c: [f32; 3],
+) -> Option<f32> {
+    let a = Point3::new(a[0], a[1], a[2]);
+    let b = Point3::new(b[0], b[1], b[2]);
+    let c = Point3::new(c[0], c[1], c[2]);
+    let edge1 = b - a;
+    let edge2 = c - a;
+    let p = direction.cross(edge2);
+    let determinant = edge1.dot(p);
+    if determinant.abs() < 1.0e-7 { return None; }
+
+    let inverse_determinant = 1.0 / determinant;
+    let offset = origin - a;
+    let u = offset.dot(p) * inverse_determinant;
+    if !(0.0..=1.0).contains(&u) { return None; }
+
+    let q = offset.cross(edge1);
+    let v = direction.dot(q) * inverse_determinant;
+    if v < 0.0 || u + v > 1.0 { return None; }
+
+    let distance = edge2.dot(q) * inverse_determinant;
+    (distance >= 0.0 && distance.is_finite()).then_some(distance)
+}
+
+/// Возвращает ближайший видимый объект; локальные лучи учитывают Parent/Child и scale.
+fn pick_scene_object(
+    objects: &[SceneObject<'_>],
+    ray_origin: Point3<f32>,
+    ray_direction: Vector3<f32>,
+) -> Option<String> {
+    let mut nearest: Option<(f32, String)> = None;
+
+    for object in objects.iter().filter(|object| object.visible) {
+        let world = object.world_matrix();
+        let Some(inverse_world) = world.invert() else { continue };
+        let local_origin = inverse_world.transform_point(ray_origin);
+        let local_direction = inverse_world.transform_vector(ray_direction);
+
+        for geometry in &object.geometries {
+            for submesh in &geometry.submeshes {
+                for triangle in submesh.cpu_indices.chunks_exact(3) {
+                    let Some(&a) = geometry.cpu_vertices.get(triangle[0] as usize) else { continue };
+                    let Some(&b) = geometry.cpu_vertices.get(triangle[1] as usize) else { continue };
+                    let Some(&c) = geometry.cpu_vertices.get(triangle[2] as usize) else { continue };
+                    let Some(distance) = ray_triangle(local_origin, local_direction, a, b, c) else {
+                        continue;
+                    };
+
+                    if nearest.as_ref().is_none_or(|(best, _)| distance < *best) {
+                        nearest = Some((distance, object.id.clone()));
+                    }
+                }
+            }
+        }
+    }
+
+    nearest.map(|(_, id)| id)
+}
+
+pub fn start_on_hwnd(
+    hwnd_val: isize,
+    cam: SharedCam,
+    scene_id: SceneId,
+    on_pick: Option<PickCallback>,
+) -> Result<VkHandle> {
     let stop = Arc::new(AtomicBool::new(false));
     let resized = Arc::new(AtomicBool::new(true));
     let hidden = Arc::new(AtomicBool::new(false));
@@ -155,6 +250,7 @@ pub fn start_on_hwnd(hwnd_val: isize, cam: SharedCam, scene_id: SceneId) -> Resu
     let lifecycle_thread = Arc::clone(&lifecycle);
     let deferred_retirement_thread = Arc::clone(&deferred_retirement);
     let cam_thread = cam.clone();
+    let on_pick_thread = on_pick.clone();
 
     let thread = std::thread::Builder::new()
         .name("vk-render".into())
@@ -170,6 +266,7 @@ pub fn start_on_hwnd(hwnd_val: isize, cam: SharedCam, scene_id: SceneId) -> Resu
                     &lifecycle_thread,
                     deferred_retirement_thread,
                     scene_id,
+                    on_pick_thread,
                 )
             }));
 
@@ -627,6 +724,7 @@ fn run_render(
     lifecycle: &RendererLifecycle,
     deferred_retirement: Arc<DeferredRetirementMetrics>,
     scene_id: SceneId,
+    on_pick: Option<PickCallback>,
 ) -> Result<()> {
     let gpu = init_gpu().context("init_gpu")?;
     let surface = create_surface(&gpu, hwnd.0 as isize).context("create_surface")?;
@@ -911,10 +1009,11 @@ fn run_render(
         unsafe { gpu.device.reset_fences(&[frame_sync.fences[frame]])? };
 
         let cmd = cmds[frame];
-        let (view_proj, eye) = {
-            let c = cam
+        let (view_proj, eye, pending_click) = {
+            let mut c = cam
                 .lock()
                 .map_err(|error| anyhow::anyhow!("Camera mutex poisoned: {error}"))?;
+            let pending_click = c.take_pending_click();
             let eye = c.eye();
             let view = Matrix4::look_at_rh(
                 Point3::from_vec(eye),
@@ -925,8 +1024,23 @@ fn run_render(
             (
                 camera::perspective_vk(60.0f32.to_radians(), aspect, 0.1, 5000.0) * view,
                 eye,
+                pending_click,
             )
         };
+
+        if let (Some(click), Some(callback)) = (pending_click, on_pick.as_ref()) {
+            let picked_id = viewport_ray(
+                click.x,
+                click.y,
+                sc.extent.width,
+                sc.extent.height,
+                view_proj,
+            )
+            .and_then(|(origin, direction)| {
+                pick_scene_object(scenes.objects(scene_id), origin, direction)
+            });
+            callback(picked_id, click.additive);
+        }
 
         unsafe {
             gpu.device

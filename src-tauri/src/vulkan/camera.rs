@@ -1,6 +1,7 @@
 //! Камера-орбита и создание дочернего Win32-окна.
 use anyhow::Result;
 use cgmath::{InnerSpace, Matrix4, SquareMatrix, Vector3};
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -11,6 +12,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 // ===== Камера =====
+#[derive(Debug, Clone, Copy)]
+pub struct ViewportClick {
+    pub x: i32,
+    pub y: i32,
+    pub additive: bool,
+}
+
 pub struct Camera {
     pub yaw: f32,
     pub pitch: f32,
@@ -21,6 +29,8 @@ pub struct Camera {
     drag: bool,
     last_x: i32,
     last_y: i32,
+    click_start: Option<(i32, i32, bool, bool)>,
+    pending_clicks: VecDeque<ViewportClick>,
 }
 pub type SharedCam = Arc<Mutex<Camera>>;
 
@@ -36,6 +46,8 @@ impl Default for Camera {
             drag: false,
             last_x: 0,
             last_y: 0,
+            click_start: None,
+            pending_clicks: VecDeque::new(),
         }
     }
 }
@@ -66,6 +78,11 @@ impl Camera {
         *self = Self::default();
     }
 
+    /// Передаёт render thread один накопленный клик, не блокируя Win32 message pump.
+    pub fn take_pending_click(&mut self) -> Option<ViewportClick> {
+        self.pending_clicks.pop_front()
+    }
+
     /// DFF в Preview нормализуется до размера около 2 единиц.
     pub fn fit_preview(&mut self) {
         self.yaw = -45.0;
@@ -79,6 +96,8 @@ impl Camera {
         self.drag = false;
         self.last_x = 0;
         self.last_y = 0;
+        self.click_start = None;
+        self.pending_clicks.clear();
     }
 }
 
@@ -107,11 +126,40 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 return LRESULT(0);
             }
-            WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
+            WM_LBUTTONDOWN => {
+                let _ = SetFocus(hwnd);
+                let _ = SetCapture(hwnd);
+                if let Ok(mut c) = cam.lock() {
+                    let additive = (GetAsyncKeyState(0x10) as u16 & 0x8000) != 0;
+                    c.click_start = Some((mx, my, additive, false));
+                }
+                return LRESULT(0);
+            }
+            WM_LBUTTONUP => {
+                let _ = ReleaseCapture();
+                if let Ok(mut c) = cam.lock() {
+                    if let Some((start_x, start_y, additive, moved)) = c.click_start.take() {
+                        // Перетаскивание не должно случайно выбирать объект.
+                        if !moved && (mx - start_x).abs() <= 4 && (my - start_y).abs() <= 4 {
+                            if c.pending_clicks.len() >= 16 {
+                                c.pending_clicks.pop_front();
+                            }
+                            c.pending_clicks.push_back(ViewportClick { x: mx, y: my, additive });
+                        }
+                    }
+                }
+                return LRESULT(0);
+            }
+            WM_RBUTTONDOWN => {
                 let _ = SetFocus(hwnd);
             }
             WM_MOUSEMOVE => {
                 if let Ok(mut c) = cam.lock() {
+                    if let Some((start_x, start_y, additive, moved)) = c.click_start {
+                        if !moved && ((mx - start_x).abs() > 4 || (my - start_y).abs() > 4) {
+                            c.click_start = Some((start_x, start_y, additive, true));
+                        }
+                    }
                     if c.drag {
                         let dx = (mx - c.last_x) as f32;
                         let dy = (my - c.last_y) as f32;

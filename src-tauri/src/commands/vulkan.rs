@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
-use tauri::{Manager, Window};
+use tauri::{Emitter, Manager, Window};
 
 use crate::dff_parser;
 use crate::txd_parser;
@@ -218,7 +218,29 @@ fn init_vulkan_for_scene(
         .map_err(|_| "timeout: CreateWindow на main thread (5s)".to_string())?
         .map_err(|e| format!("CreateWindow: {e}"))?;
 
-    let handle = renderer::start_on_hwnd(hwnd, cam, scene_id).map_err(|e| e.to_string())?;
+    let on_pick: Option<renderer::PickCallback> = if scene_id == SceneId::Editor {
+        let event_window = window.clone();
+        Some(std::sync::Arc::new(move |object_id, additive| {
+            #[derive(serde::Serialize)]
+            #[serde(rename_all = "camelCase")]
+            struct PickedObjectEvent {
+                object_id: Option<String>,
+                additive: bool,
+            }
+
+            if let Err(error) = event_window.emit(
+                "map-editor-object-picked",
+                PickedObjectEvent { object_id, additive },
+            ) {
+                eprintln!("[map-editor] не удалось отправить событие выбора: {error}");
+            }
+        }))
+    } else {
+        None
+    };
+
+    let handle = renderer::start_on_hwnd(hwnd, cam, scene_id, on_pick)
+        .map_err(|e| e.to_string())?;
 
     *renderer_guard = Some(handle);
 

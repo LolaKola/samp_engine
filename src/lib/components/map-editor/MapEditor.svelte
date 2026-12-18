@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { listen } from '@tauri-apps/api/event';
   import { appSettings } from '$lib/stores/app';
   import TexturePickerModal from '$lib/components/map-editor/asset-browser/TexturePickerModal.svelte';
   import EditorToolbar from '$lib/components/map-editor/toolbar/EditorToolbar.svelte';
@@ -403,6 +404,42 @@
   onMount(() => {
     let ro: ResizeObserver | null = null;
     let alive = true;
+    let unlistenPicked: (() => void) | null = null;
+
+    // Выбор приходит из Win32/Vulkan viewport, а не из DOM WebView.
+    listen<{ objectId: string | null; additive: boolean }>('map-editor-object-picked', (event) => {
+      if (!alive) return;
+      const { objectId, additive } = event.payload;
+
+      if (!objectId) {
+        if (!additive) {
+          selectedObjectIds = [];
+          selectSceneObject(null);
+        }
+        return;
+      }
+
+      if (!additive) {
+        selectedObjectIds = [objectId];
+        selectSceneObject(objectId);
+        return;
+      }
+
+      const alreadySelected = selectedObjectIds.includes(objectId);
+      const nextIds = alreadySelected
+        ? selectedObjectIds.filter((id) => id !== objectId)
+        : [...selectedObjectIds, objectId];
+
+      selectedObjectIds = nextIds;
+      selectSceneObject(alreadySelected
+        ? (nextIds[nextIds.length - 1] ?? null)
+        : objectId);
+    }).then((unlisten) => {
+      if (alive) unlistenPicked = unlisten;
+      else unlisten();
+    }).catch((error) => {
+      console.error('map-editor-object-picked listener', error);
+    });
 
     // Горячие клавиши истории активны только вне полей ввода.
     window.addEventListener('keydown', handleHistoryKeydown);
@@ -446,6 +483,7 @@
 
     return () => {
       alive = false;
+      unlistenPicked?.();
       window.removeEventListener('keydown', handleHistoryKeydown);
       ro?.disconnect();
       setSceneRendererReady(false);

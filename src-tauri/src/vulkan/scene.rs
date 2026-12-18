@@ -49,11 +49,15 @@ pub struct SceneSubmesh<'gpu> {
     pub index_buffer: GpuBuffer<'gpu>,
     pub index_count: u32,
     pub descriptor_set: vk::DescriptorSet,
+    /// CPU-копия индексов для точного ray-triangle picking.
+    pub cpu_indices: Vec<u32>,
 }
 
 /// Geometry использует общий Vertex Buffer для всех своих материалов.
 pub struct SceneGeometry<'gpu> {
     pub vertex_buffer: GpuBuffer<'gpu>,
+    /// Позиции в том же нормализованном локальном пространстве, что и GPU VBO.
+    pub cpu_vertices: Vec<[f32; 3]>,
     pub submeshes: Vec<SceneSubmesh<'gpu>>,
 }
 
@@ -602,14 +606,18 @@ pub fn load_dff_to_scene_with_txd<'gpu>(
                 index_buffer,
                 index_count,
                 descriptor_set,
+                cpu_indices: group.indices,
             });
         }
 
         total_vertices = total_vertices.saturating_add(vertex_count);
         total_submeshes = total_submeshes.saturating_add(submeshes.len());
 
+        let cpu_vertices = vertices.iter().map(|vertex| vertex.position).collect();
+
         gpu_geometries.push(SceneGeometry {
             vertex_buffer,
+            cpu_vertices,
             submeshes,
         });
     }
