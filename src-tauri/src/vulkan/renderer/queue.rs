@@ -37,7 +37,7 @@ pub enum GizmoMode {
 #[derive(Debug)]
 pub enum RendererCommand {
     ReplaceScene(Vec<SceneObjectSpec>),
-    SetSelection(Vec<String>),
+    SetSelection { ids: Vec<String>, active_id: Option<String> },
     SetLockedObjects(Vec<String>),
     SetGizmoMode(GizmoMode),
     SpawnModel {
