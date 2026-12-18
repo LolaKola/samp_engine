@@ -64,14 +64,12 @@ export async function bindMapEditorNativeEvents(): Promise<UnlistenFn> {
       if (!delta.every(Number.isFinite)) return;
 
       const ids = get(selectedSceneObjectIds);
-      const activeId = objectId;
-      if (!ids.includes(objectId) && objectId !== activeId) return;
+      if (!ids.includes(objectId)) return;
 
-      const active = get(sceneObjects).find((object) => object.id === activeId);
+      const active = get(sceneObjects).find((object) => object.id === objectId);
       if (!active || active.locked) return;
 
-      const targets = ids.length > 0 ? ids : [objectId];
-      translateSceneObjectsWorld(targets, activeId, [
+      translateSceneObjectsWorld(ids, objectId, [
         active.position[0] + delta[0],
         active.position[1] + delta[1],
         active.position[2] + delta[2]
@@ -85,11 +83,12 @@ export async function bindMapEditorNativeEvents(): Promise<UnlistenFn> {
       if (!axis.every(Number.isFinite) || !Number.isFinite(angleRadians)) return;
 
       const ids = get(selectedSceneObjectIds);
-      const activeId = objectId;
-      if (!ids.includes(objectId) && objectId !== activeId) return;
+      if (!ids.includes(objectId)) return;
 
-      const targets = ids.length > 0 ? ids : [objectId];
-      rotateSceneObjectsWorld(targets, activeId, axis, angleRadians);
+      const active = get(sceneObjects).find((object) => object.id === objectId);
+      if (!active || active.locked) return;
+
+      rotateSceneObjectsWorld(ids, objectId, axis, angleRadians);
     })
   );
 
@@ -99,11 +98,12 @@ export async function bindMapEditorNativeEvents(): Promise<UnlistenFn> {
       if (!Number.isFinite(factor) || factor <= 0) return;
 
       const ids = get(selectedSceneObjectIds);
-      const activeId = objectId;
-      if (!ids.includes(objectId) && objectId !== activeId) return;
+      if (!ids.includes(objectId)) return;
 
-      const targets = ids.length > 0 ? ids : [objectId];
-      scaleSceneObjectsWorld(targets, activeId, factor);
+      const active = get(sceneObjects).find((object) => object.id === objectId);
+      if (!active || active.locked) return;
+
+      scaleSceneObjectsWorld(ids, objectId, factor);
     })
   );
 
