@@ -29,6 +29,8 @@ pub struct ViewportPointerEvent {
     pub kind: ViewportPointerKind,
     pub x: i32,
     pub y: i32,
+    /// Состояние Shift фиксируется на каждом событии, чтобы его можно было менять во время drag.
+    pub shift: bool,
 }
 
 pub struct Camera {
@@ -179,14 +181,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 if let Ok(mut c) = cam.lock() {
                     let additive = (GetAsyncKeyState(0x10) as u16 & 0x8000) != 0;
                     c.click_start = Some((mx, my, additive, false));
-                    c.push_pointer_event(ViewportPointerEvent { kind: ViewportPointerKind::Down, x: mx, y: my });
+                    c.push_pointer_event(ViewportPointerEvent { kind: ViewportPointerKind::Down, x: mx, y: my, shift: additive });
                 }
                 return LRESULT(0);
             }
             WM_LBUTTONUP => {
                 let _ = ReleaseCapture();
                 if let Ok(mut c) = cam.lock() {
-                    c.push_pointer_event(ViewportPointerEvent { kind: ViewportPointerKind::Up, x: mx, y: my });
+                    c.push_pointer_event(ViewportPointerEvent { kind: ViewportPointerKind::Up, x: mx, y: my, shift: (GetAsyncKeyState(0x10) as u16 & 0x8000) != 0 });
                     if let Some((start_x, start_y, additive, moved)) = c.click_start.take() {
                         // Перетаскивание не должно случайно выбирать объект.
                         if !moved && (mx - start_x).abs() <= 4 && (my - start_y).abs() <= 4 {
@@ -209,7 +211,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             c.click_start = Some((start_x, start_y, additive, true));
                         }
                         if moved || (mx - start_x).abs() > 4 || (my - start_y).abs() > 4 {
-                            c.push_pointer_event(ViewportPointerEvent { kind: ViewportPointerKind::Move, x: mx, y: my });
+                            c.push_pointer_event(ViewportPointerEvent { kind: ViewportPointerKind::Move, x: mx, y: my, shift: (GetAsyncKeyState(0x10) as u16 & 0x8000) != 0 });
                         }
                     }
                     if c.drag {
