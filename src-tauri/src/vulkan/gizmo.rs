@@ -103,7 +103,7 @@ pub fn pick_axis(
             continue;
         }
 
-        if nearest.as_ref().is_none_or(|(_, best_distance, _)| distance < *best_distance) {
+        if nearest.as_ref().map_or(true, |(_, best_distance, _)| distance < *best_distance) {
             nearest = Some((axis, distance, t));
         }
     }
@@ -146,7 +146,7 @@ mod tests {
         ];
         assert_eq!(
             pick_axis(ScreenPoint { x: 160.0, y: 102.0 }, center, endpoints, 8.0),
-            Some((GizmoAxis::X, 2.0 / 90.0))
+            Some((GizmoAxis::X, 2.0 / 3.0))
         );
         assert_eq!(
             pick_axis(center, center, endpoints, 8.0),

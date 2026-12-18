@@ -1255,6 +1255,66 @@ fn run_render(
                     .cmd_draw_indexed(cmd, cube.index_count, 1, 0, 0, 0);
             }
 
+            for object in scenes.objects(scene_id) {
+                // Скрытые объекты остаются загруженными, но пропускаются при записи draw calls.
+                if !object.visible {
+                    continue;
+                }
+
+                let model = object.world_matrix();
+
+                let mpc = MeshPc {
+                    mvp: (view_proj * model).into(),
+                    // Выделенные объекты получают янтарный тон поверх исходной текстуры.
+                    color: if selected_object_ids.contains(&object.id) {
+                        [1.0, 0.62, 0.16, 1.0]
+                    } else {
+                        [1.0, 1.0, 1.0, 1.0]
+                    },
+                };
+
+                gpu.device.cmd_push_constants(
+                    cmd,
+                    mesh_pipeline.layout,
+                    vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
+                    0,
+                    std::slice::from_raw_parts(&mpc as *const MeshPc as *const u8, 80),
+                );
+
+                for geometry in &object.geometries {
+                    // Все Submesh используют один Vertex Buffer Geometry.
+                    gpu.device.cmd_bind_vertex_buffers(
+                        cmd,
+                        0,
+                        &[geometry.vertex_buffer.buffer],
+                        &[0u64],
+                    );
+
+                    for submesh in &geometry.submeshes {
+                        let sets = [submesh.descriptor_set];
+
+                        gpu.device.cmd_bind_descriptor_sets(
+                            cmd,
+                            vk::PipelineBindPoint::GRAPHICS,
+                            mesh_pipeline.layout,
+                            0,
+                            &sets,
+                            &[],
+                        );
+
+                        gpu.device.cmd_bind_index_buffer(
+                            cmd,
+                            submesh.index_buffer.buffer,
+                            0,
+                            vk::IndexType::UINT32,
+                        );
+
+                        gpu.device
+                            .cmd_draw_indexed(cmd, submesh.index_count, 1, 0, 0, 0);
+                    }
+                }
+            }
+
             // --- Проход 3: Move Gizmo --- 
             // Рисуем мировые оси поверх активного выделения; длина масштабируется камерой.
             if scene_id == SceneId::Editor {
@@ -1313,66 +1373,6 @@ fn run_render(
                             std::slice::from_raw_parts(&mpc as *const MeshPc as *const u8, 80),
                         );
                         gpu.device.cmd_draw_indexed(cmd, gizmo_mesh.index_count, 1, 0, 0, 0);
-                    }
-                }
-            }
-
-            for object in scenes.objects(scene_id) {
-                // Скрытые объекты остаются загруженными, но пропускаются при записи draw calls.
-                if !object.visible {
-                    continue;
-                }
-
-                let model = object.world_matrix();
-
-                let mpc = MeshPc {
-                    mvp: (view_proj * model).into(),
-                    // Выделенные объекты получают янтарный тон поверх исходной текстуры.
-                    color: if selected_object_ids.contains(&object.id) {
-                        [1.0, 0.62, 0.16, 1.0]
-                    } else {
-                        [1.0, 1.0, 1.0, 1.0]
-                    },
-                };
-
-                gpu.device.cmd_push_constants(
-                    cmd,
-                    mesh_pipeline.layout,
-                    vk::ShaderStageFlags::VERTEX | vk::ShaderStageFlags::FRAGMENT,
-                    0,
-                    std::slice::from_raw_parts(&mpc as *const MeshPc as *const u8, 80),
-                );
-
-                for geometry in &object.geometries {
-                    // Все Submesh используют один Vertex Buffer Geometry.
-                    gpu.device.cmd_bind_vertex_buffers(
-                        cmd,
-                        0,
-                        &[geometry.vertex_buffer.buffer],
-                        &[0u64],
-                    );
-
-                    for submesh in &geometry.submeshes {
-                        let sets = [submesh.descriptor_set];
-
-                        gpu.device.cmd_bind_descriptor_sets(
-                            cmd,
-                            vk::PipelineBindPoint::GRAPHICS,
-                            mesh_pipeline.layout,
-                            0,
-                            &sets,
-                            &[],
-                        );
-
-                        gpu.device.cmd_bind_index_buffer(
-                            cmd,
-                            submesh.index_buffer.buffer,
-                            0,
-                            vk::IndexType::UINT32,
-                        );
-
-                        gpu.device
-                            .cmd_draw_indexed(cmd, submesh.index_count, 1, 0, 0, 0);
                     }
                 }
             }
