@@ -7,6 +7,7 @@
   import AssetBrowser from '$lib/components/map-editor/asset-browser/AssetBrowser.svelte';
   import SceneHierarchy from '$lib/components/map-editor/hierarchy/SceneHierarchy.svelte';
   import Inspector from '$lib/components/map-editor/inspector/Inspector.svelte';
+  import ViewportHost from '$lib/components/map-editor/viewport/ViewportHost.svelte';
   import type { SceneObject } from '$lib/features/map-editor/state/scene';
   import { mapEditorClient, type AssetLists } from '$lib/features/map-editor';
 
@@ -34,7 +35,6 @@
   let assetTab = $state<'objects' | 'vehicles' | 'peds'>('objects');
   let placeName = $state('object');
   let placeModelId = $state(0);
-  let dragOver = $state(false);
   let vkReady = $state(false);
 
   let txdName = $state('generic');
@@ -287,31 +287,14 @@
       {vkReady}
     />
 
-    <!-- Host: сюда нативный HWND рисует сцену -->
-    <div
-      class="viewport"
-      class:drag={dragOver}
-      role="region"
-      aria-label="Область 3D-просмотра. Перетащите сюда объект."
-      bind:this={host}
-      ondragover={(e) => {
-        e.preventDefault();
-        dragOver = true;
+    <ViewportHost
+      bind:element={host}
+      {vkReady}
+      onDropAsset={(raw) => {
+        const parsed = parseAssetLabel(raw);
+        place(parsed.name, parsed.id);
       }}
-      ondragleave={() => (dragOver = false)}
-      ondrop={(e) => {
-        e.preventDefault();
-        dragOver = false;
-        const raw = e.dataTransfer?.getData('text/plain') || '';
-        if (!raw) return;
-        const p = parseAssetLabel(raw);
-        place(p.name, p.id);
-      }}
-    >
-      {#if !vkReady}
-        <div class="ph">Ожидание Vulkan…</div>
-      {/if}
-    </div>
+    />
 
     <EditorStatusBar
       syncError={$sceneSyncError}
