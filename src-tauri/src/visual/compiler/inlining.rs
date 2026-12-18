@@ -1405,9 +1405,12 @@ pub fn apply_function_inline_clone(
         .find(|function| function.id == clone.function_id)
         .cloned()
         .ok_or_else(|| "Inline Function отсутствует в Visual IR".to_string())?;
-    if !function.pure || function.outputs.len() != 1 || !is_scalar(function.outputs[0].data_type) {
-        return Err("Inlining разрешён только для Pure Function с одним scalar output".to_string());
+    if function.outputs.len() != 1 || !is_scalar(function.outputs[0].data_type) {
+        return Err("Inlining разрешён только для функции с одним scalar output".to_string());
     }
+
+    // Отсутствие side effects уже доказано rejection_reason через межграфовый анализ.
+    // Поэтому Exec-функцию без побочных эффектов можно безопасно встроить в caller CFG.
 
     let function_graph = next_ir.graphs.iter()
         .find(|graph| {
@@ -2155,9 +2158,8 @@ fn rejection_reason(
 ) -> Result<(), String> {
     let function = ir.functions.iter().find(|function| function.id == function_id)
         .ok_or_else(|| "Function IR отсутствует".to_string())?;
-    if !function.pure {
-        return Err("функция не объявлена Pure".to_string());
-    }
+    // Pure ABI не является обязательным условием для inlining:
+    // Impure-функция также безопасна, если анализ доказал отсутствие side effects.
     if cross_graph.side_effecting_function_ids.iter().any(|id| id == function_id) {
         return Err("обнаружены прямые или транзитивные side effects".to_string());
     }
