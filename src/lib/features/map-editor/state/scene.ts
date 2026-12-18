@@ -613,6 +613,15 @@ export function scaleSceneObjectsWorld(
       fromPivot
     );
 
+    // Проверяем всю группу заранее: нельзя допустить частичное применение масштаба.
+    const affectedObjects = objects.filter((object) =>
+      affectedIds.has(object.id) && !object.locked
+    );
+    if (affectedObjects.some((object) => {
+      const nextScale = object.scale * factor;
+      return !Number.isFinite(nextScale) || nextScale < 0.001 || nextScale > 1000;
+    })) return objects;
+
     let changed = false;
     const nextObjects = objects.map((object) => {
       if (!affectedIds.has(object.id) || object.locked) return object;
@@ -620,15 +629,6 @@ export function scaleSceneObjectsWorld(
       const transform = decomposeLocalMatrix(
         multiplyMatrix4(aroundPivot, composeWorldMatrix(object))
       );
-      // Сохраняем ограничения масштаба, принятые IPC-контрактом Renderer.
-      if (
-        !Number.isFinite(transform.scale) ||
-        transform.scale < 0.001 ||
-        transform.scale > 1000 ||
-        !transform.position.every(Number.isFinite) ||
-        !transform.rotationDeg.every(Number.isFinite)
-      ) return object;
-
       const next = {
         ...object,
         position: transform.position,
