@@ -6,23 +6,32 @@
 
   let {
     selectedObject,
+    selectedCount = 0,
+    canEditSelection = false,
     onUpdateAxis,
     onUpdateScale,
     onResetTransform,
     onResetAllTransforms
   }: {
     selectedObject: SceneObject | null;
+    selectedCount?: number;
+    canEditSelection?: boolean;
     onUpdateAxis: (field: TransformField, axis: Axis, value: number) => void;
     onUpdateScale: (value: number) => void;
     onResetTransform: (field: TransformField | 'scale') => void;
     onResetAllTransforms: () => void;
   } = $props();
+
+  const isMultiSelection = $derived(selectedCount > 1);
+  const targetLabel = $derived(
+    isMultiSelection ? `${selectedCount} объекта` : 'Объект'
+  );
 </script>
 
 <section class="inspector" aria-label="Свойства выбранного объекта">
   <header class="inspector-header">
     <div>
-      <span class="eyebrow">Свойства объекта</span>
+      <span class="eyebrow">{isMultiSelection ? `Групповое выделение · ${selectedCount}` : 'Свойства объекта'}</span>
       <span class="inspector-title">Трансформация</span>
     </div>
     {#if selectedObject}
@@ -34,8 +43,8 @@
     <div class="selected-object">
       <span class="object-mark">◇</span>
       <div class="object-meta">
-        <strong>{selectedObject.name}</strong>
-        <small>Модель #{selectedObject.modelId}</small>
+        <strong>{isMultiSelection ? targetLabel : selectedObject.name}</strong>
+        <small>{isMultiSelection ? 'Активный объект группы задаёт отображаемые значения' : `Модель #${selectedObject.modelId}`}</small>
       </div>
     </div>
 
@@ -43,7 +52,7 @@
       <button
         type="button"
         class="reset-all-button"
-        disabled={selectedObject.locked}
+        disabled={!canEditSelection}
         onclick={onResetAllTransforms}
       >
         Сбросить всю трансформацию
@@ -61,8 +70,15 @@
       </div>
     </div>
 
-    {#if selectedObject.locked}
+    {#if isMultiSelection}
+      <p class="locked-notice" role="status">
+        Изменения применяются ко всем {selectedCount} выбранным объектам. Заблокированные объекты пропускаются.
+      </p>
+    {:else if selectedObject.locked}
       <p class="locked-notice" role="status">Объект заблокирован. Трансформацию нельзя изменять.</p>
+    {/if}
+    {#if !canEditSelection}
+      <p class="locked-notice" role="status">Все выбранные объекты заблокированы.</p>
     {/if}
 
     <div class="property-group">
@@ -70,7 +86,7 @@
         <span>Положение</span>
         <div class="group-actions">
           <small>WORLD</small>
-          <button type="button" disabled={selectedObject.locked} onclick={() => onResetTransform('position')} aria-label="Сбросить положение">Сбросить</button>
+          <button type="button" disabled={!canEditSelection} onclick={() => onResetTransform('position')} aria-label="Сбросить положение">Сбросить</button>
         </div>
       </div>
       <div class="axis-grid">
@@ -79,7 +95,7 @@
             <span class:axis-x={index === 0} class:axis-y={index === 1} class:axis-z={index === 2}>{axis}</span>
             <input
               type="number"
-              disabled={selectedObject.locked}
+              disabled={!canEditSelection}
               step="0.1"
               value={selectedObject.position[index as Axis]}
               onchange={(event) => onUpdateAxis('position', index as Axis, Number(event.currentTarget.value))}
@@ -94,7 +110,7 @@
         <span>Вращение</span>
         <div class="group-actions">
           <small>DEGREES</small>
-          <button type="button" disabled={selectedObject.locked} onclick={() => onResetTransform('rotationDeg')} aria-label="Сбросить вращение">Сбросить</button>
+          <button type="button" disabled={!canEditSelection} onclick={() => onResetTransform('rotationDeg')} aria-label="Сбросить вращение">Сбросить</button>
         </div>
       </div>
       <div class="axis-grid">
@@ -103,7 +119,7 @@
             <span class:axis-x={index === 0} class:axis-y={index === 1} class:axis-z={index === 2}>{axis}</span>
             <input
               type="number"
-              disabled={selectedObject.locked}
+              disabled={!canEditSelection}
               step="1"
               value={selectedObject.rotationDeg[index as Axis]}
               onchange={(event) => onUpdateAxis('rotationDeg', index as Axis, Number(event.currentTarget.value))}
@@ -118,13 +134,13 @@
         <span>Масштаб</span>
         <div class="group-actions">
           <small>UNIFORM</small>
-          <button type="button" disabled={selectedObject.locked} onclick={() => onResetTransform('scale')} aria-label="Сбросить масштаб">Сбросить</button>
+          <button type="button" disabled={!canEditSelection} onclick={() => onResetTransform('scale')} aria-label="Сбросить масштаб">Сбросить</button>
         </div>
       </div>
       <label class="scale-field">
         <input
           type="number"
-          disabled={selectedObject.locked}
+          disabled={!canEditSelection}
           min="0.001"
           max="1000"
           step="0.1"
