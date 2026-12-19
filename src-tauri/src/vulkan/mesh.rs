@@ -397,6 +397,8 @@ struct PendingMeshChunk<'gpu> {
     gpu: &'gpu Gpu,
     fence: vk::Fence,
     command_buffer: vk::CommandBuffer,
+    /// Точная порция, переданная в queue_submit и ожидающая fence.
+    submitted_chunk: crate::vulkan::renderer::UploadChunk,
     _staging: StagingBufferLease<'gpu>,
 }
 
@@ -468,16 +470,14 @@ impl<'gpu> IncrementalBufferUpload<'gpu> {
         if let Some(pending) = self.pending.as_ref() {
             match unsafe { self.gpu.device.get_fence_status(pending.fence) } {
                 Ok(true) => {
-                    drop(self.pending.take());
-                    let chunk = self.cursor.peek_chunk(frame_budget.max(4)).map_err(anyhow::Error::msg)?
-                        .ok_or_else(|| anyhow::anyhow!("Mesh upload cursor потерял подтверждаемую порцию"))?;
-                    // После завершения fence подтверждаем ровно тот chunk,
-                    // который был отправлен в предыдущем advance.
-                    let submitted_offset = self.cursor.committed_bytes();
-                    if chunk.offset != submitted_offset {
-                        anyhow::bail!("Mesh upload cursor сместился до завершения fence");
-                    }
-                    self.cursor.commit_chunk(chunk).map_err(anyhow::Error::msg)?;
+                    // Забираем fence-завершённую порцию до освобождения staging.
+                    // Cursor подтверждает именно submitted chunk, а не повторно
+                    // вычисленный диапазон на основании нового frame budget.
+                    let completed = self.pending.take()
+                        .ok_or_else(|| anyhow::anyhow!("Mesh upload pending chunk исчез"))?;
+                    let submitted_chunk = completed.submitted_chunk;
+                    drop(completed);
+                    self.cursor.commit_chunk(submitted_chunk).map_err(anyhow::Error::msg)?;
                 }
                 Ok(false) => return Ok(false),
                 Err(error) => anyhow::bail!("Не удалось проверить mesh chunk fence: {error:?}"),
@@ -557,6 +557,7 @@ impl<'gpu> IncrementalBufferUpload<'gpu> {
             gpu: self.gpu,
             fence,
             command_buffer,
+            submitted_chunk: chunk,
             _staging: staging,
         });
         Ok(false)
