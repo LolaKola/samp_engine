@@ -52,6 +52,48 @@ export type RendererSceneObjectSpec = {
   visible: boolean;
 };
 
+/** CPU snapshot загрузчика мира GTA SA. */
+export type GtaWorldSnapshot = {
+  root: string;
+  config: {
+    root: string;
+    configFiles: string[];
+    imgArchives: string[];
+    ideFiles: string[];
+    iplFiles: string[];
+  };
+  models: Array<{
+    modelId: number;
+    modelName: string;
+    txdName: string;
+    category: string;
+    drawDistance: number;
+    flags: number;
+    sourceIde: string;
+  }>;
+  instances: Array<{
+    instanceId: string;
+    modelId: number;
+    modelName: string;
+    interior: number;
+    position: [number, number, number];
+    rotation: [number, number, number, number];
+    lodIndex: number;
+    sourceIpl: string;
+    sourceLine: number;
+  }>;
+  stats: {
+    configFiles: number;
+    imgArchives: number;
+    ideFiles: number;
+    modelDefinitions: number;
+    iplFiles: number;
+    instances: number;
+    unresolvedModelIds: number;
+    skippedIplFiles: number;
+  };
+};
+
 /** Геометрия нативного child viewport в координатах окна. */
 export type NativeViewportBounds = {
   x: number;
