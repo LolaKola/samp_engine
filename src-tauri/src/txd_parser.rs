@@ -193,8 +193,13 @@ fn expected_texture_data_size(d3d: u32, depth: u8, width: u32, height: u32) -> O
             let blocks_y = h.checked_add(3)? / 4;
             blocks_x.checked_mul(blocks_y)?.checked_mul(16)?
         }
+        // Явные D3DFORMAT важнее общей глубины: A8 не является палитрой,
+        // а 32-битные форматы могут хранить каналы в разном порядке.
         20 => pixels.checked_mul(3)?,
-        25 => pixels.checked_mul(2)?,
+        21 | 22 | 32 | 33 => pixels.checked_mul(4)?,
+        23..=26 | 30 => pixels.checked_mul(2)?,
+        27 | 28 | 41 => pixels,
+        29 => pixels.checked_mul(2)?,
         _ => match depth {
             32 => pixels.checked_mul(4)?,
             16 => pixels.checked_mul(2)?,
@@ -247,7 +252,7 @@ fn parse_texture_data(d: &[u8]) -> Option<TxdRaster> {
     let mut p = 88usize;
     let mut palette: Vec<u8> = Vec::new();
 
-    if depth == 8 && d3d != 20 && d3d != 25 {
+    if depth == 8 && !matches!(d3d, 20 | 25 | 28 | 29) {
         let palette_end = p.checked_add(1024)?;
 
         palette = d.get(p..palette_end)?.to_vec();
@@ -353,8 +358,20 @@ fn decode_texture(
         return Some(dxt5(data, w, h));
     }
     match d3d {
-        20 => Some(bgr888(data, w, h)),  // D3DFMT_R8G8B8
-        25 => Some(bgr1555(data, w, h)), // D3DFMT_A1R5G5B5
+        20 => Some(bgr888(data, w, h)), // R8G8B8
+        21 => Some(bgra8888(data, w, h)), // A8R8G8B8
+        22 => Some(bgrx8888(data, w, h)), // X8R8G8B8
+        23 => Some(bgr565(data, w, h)), // R5G6B5
+        24 => Some(bgrx1555(data, w, h)), // X1R5G5B5
+        25 => Some(bgr1555(data, w, h)), // A1R5G5B5
+        26 => Some(bgr4444(data, w, h)), // A4R4G4B4
+        27 => Some(rgb332(data, w, h)), // R3G3B2
+        28 => Some(alpha8(data, w, h)), // A8
+        29 => Some(argb332(data, w, h)), // A8R3G3B2
+        30 => Some(bgrx4444(data, w, h)), // X4R4G4B4
+        32 => Some(rgba8888(data, w, h)), // A8B8G8R8
+        33 => Some(rgbx8888(data, w, h)), // X8B8G8R8
+        41 => Some(pal8(palette, data, w, h)), // P8
         _ => match depth {
             32 => Some(bgra8888(data, w, h)),
             16 => Some(bgr565(data, w, h)),
@@ -363,6 +380,82 @@ fn decode_texture(
             _ => None,
         },
     }
+}
+
+/// XRGB32: альфа-байт не используется.
+fn bgrx8888(d: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let mut rgba = bgra8888(d, w, h);
+    for pixel in rgba.chunks_exact_mut(4) { pixel[3] = 255; }
+    rgba
+}
+
+/// Форматы A8B8G8R8 хранят каналы в порядке RGBA.
+fn rgba8888(d: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let count = (w * h) as usize;
+    let mut rgba = vec![255u8; count * 4];
+    for (index, pixel) in rgba.chunks_exact_mut(4).enumerate() {
+        let offset = index * 4;
+        if let Some(source) = d.get(offset..offset + 4) { pixel.copy_from_slice(source); }
+    }
+    rgba
+}
+
+/// X8B8G8R8: RGB в прямом порядке, альфа принудительно непрозрачная.
+fn rgbx8888(d: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let mut rgba = rgba8888(d, w, h);
+    for pixel in rgba.chunks_exact_mut(4) { pixel[3] = 255; }
+    rgba
+}
+
+/// X1R5G5B5: RGB без альфа-канала.
+fn bgrx1555(d: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let mut rgba = bgr1555(d, w, h);
+    for pixel in rgba.chunks_exact_mut(4) { pixel[3] = 255; }
+    rgba
+}
+
+/// X4R4G4B4: RGB без альфа-канала.
+fn bgrx4444(d: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let mut rgba = bgr4444(d, w, h);
+    for pixel in rgba.chunks_exact_mut(4) { pixel[3] = 255; }
+    rgba
+}
+
+/// R3G3B2: упакованный непрозрачный RGB.
+fn rgb332(d: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let count = (w * h) as usize;
+    let mut rgba = vec![255u8; count * 4];
+    for (index, value) in d.iter().take(count).enumerate() {
+        rgba[index * 4] = ((value >> 5) & 7) * 255 / 7;
+        rgba[index * 4 + 1] = ((value >> 2) & 7) * 255 / 7;
+        rgba[index * 4 + 2] = (value & 3) * 255 / 3;
+    }
+    rgba
+}
+
+/// A8: альфа-маска с белым цветом.
+fn alpha8(d: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let count = (w * h) as usize;
+    let mut rgba = vec![255u8; count * 4];
+    for (index, alpha) in d.iter().take(count).enumerate() {
+        rgba[index * 4 + 3] = *alpha;
+    }
+    rgba
+}
+
+/// A8R3G3B2: младший байт содержит RGB332, старший — alpha.
+fn argb332(d: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let count = (w * h) as usize;
+    let mut rgba = vec![255u8; count * 4];
+    for index in 0..count {
+        let offset = index * 2;
+        let (Some(&packed), Some(&alpha)) = (d.get(offset), d.get(offset + 1)) else { break; };
+        rgba[index * 4] = ((packed >> 5) & 7) * 255 / 7;
+        rgba[index * 4 + 1] = ((packed >> 2) & 7) * 255 / 7;
+        rgba[index * 4 + 2] = (packed & 3) * 255 / 3;
+        rgba[index * 4 + 3] = alpha;
+    }
+    rgba
 }
 
 /// 8-bit палитровая текстура: BGRA-палитра 256×4
@@ -1488,6 +1581,35 @@ mod strict_rw_chunk_tests {
             expected_texture_data_size(fourcc(b"DXT5"), 32, u32::MAX, u32::MAX),
             None
         );
+    }
+
+    #[test]
+    fn validates_explicit_d3d_format_sizes() {
+        assert_eq!(expected_texture_data_size(21, 32, 2, 2), Some(16));
+        assert_eq!(expected_texture_data_size(22, 32, 2, 2), Some(16));
+        assert_eq!(expected_texture_data_size(23, 16, 2, 2), Some(8));
+        assert_eq!(expected_texture_data_size(24, 16, 2, 2), Some(8));
+        assert_eq!(expected_texture_data_size(26, 16, 2, 2), Some(8));
+        assert_eq!(expected_texture_data_size(28, 8, 2, 2), Some(4));
+        assert_eq!(expected_texture_data_size(29, 16, 2, 2), Some(8));
+        assert_eq!(expected_texture_data_size(41, 8, 2, 2), Some(4));
+    }
+
+    #[test]
+    fn decodes_alpha_and_xrgb_formats_without_channel_confusion() {
+        assert_eq!(decode_texture(21, 32, &[], &[10, 20, 30, 40], 1, 1), Some(vec![30, 20, 10, 40]));
+        assert_eq!(decode_texture(22, 32, &[], &[10, 20, 30, 0], 1, 1), Some(vec![30, 20, 10, 255]));
+        assert_eq!(decode_texture(28, 8, &[], &[64], 1, 1), Some(vec![255, 255, 255, 64]));
+        assert_eq!(decode_texture(29, 16, &[], &[0b111_111_00, 128], 1, 1), Some(vec![255, 255, 0, 128]));
+        assert_eq!(decode_texture(32, 32, &[], &[10, 20, 30, 40], 1, 1), Some(vec![10, 20, 30, 40]));
+        assert_eq!(decode_texture(33, 32, &[], &[10, 20, 30, 0], 1, 1), Some(vec![10, 20, 30, 255]));
+    }
+
+    #[test]
+    fn decodes_opaque_16_bit_formats_with_forced_alpha() {
+        let pixel = 0xFFFFu16.to_le_bytes();
+        assert_eq!(decode_texture(24, 16, &[], &pixel, 1, 1).as_ref().map(|rgba| rgba[3]), Some(255));
+        assert_eq!(decode_texture(30, 16, &[], &pixel, 1, 1).as_ref().map(|rgba| rgba[3]), Some(255));
     }
 
     #[test]
