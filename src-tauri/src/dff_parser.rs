@@ -410,19 +410,71 @@ fn parse_material_list(data: &[u8]) -> Vec<Option<String>> {
     resolved
 }
 
-/// Читает имя из стандартного RenderWare Texture STRUCT:
-/// filterAddressing (4 байта) + name (32 байта) + mask (32 байта).
+/// Извлекает имя текстуры из RenderWare Texture STRUCT.
+/// Стандартный layout начинается с четырёхбайтового filter/addressing;
+/// некоторые экспортёры добавляют ещё четыре байта platform metadata.
 fn texture_name_from_struct(data: &[u8]) -> Option<String> {
-    let name_bytes = data.get(4..36)?;
-    let name_end = name_bytes.iter().position(|byte| *byte == 0).unwrap_or(name_bytes.len());
-    let name = String::from_utf8_lossy(&name_bytes[..name_end]).trim().to_string();
+    // Сначала проверяем стандартный layout, затем распространённый variant
+    // с дополнительным DWORD перед фиксированными строками name/mask.
+    for offset in [4usize, 8usize] {
+        let Some(name_bytes) = data.get(offset..offset.saturating_add(32)) else {
+            continue;
+        };
+        let name_end = name_bytes
+            .iter()
+            .position(|byte| *byte == 0)
+            .unwrap_or(name_bytes.len());
+        let candidate = &name_bytes[..name_end];
+        if candidate.is_empty()
+            || !candidate.iter().all(|byte| byte.is_ascii_graphic() || *byte == b' ')
+        {
+            continue;
+        }
+        let name = String::from_utf8_lossy(candidate).trim().to_string();
+        if !name.is_empty() {
+            return Some(name);
+        }
+    }
 
-    (!name.is_empty()).then_some(name)
+    None
+}
+
+/// Разбирает отдельный Texture chunk, включая вложенные Extension.
+fn collect_texture_chunk(data: &[u8], out: &mut Vec<String>, depth: usize) {
+    if depth > 24 {
+        return;
+    }
+
+    let mut texture = Reader::new(data);
+    while texture.remaining() >= 12 {
+        let Some((child_id, child_size, _)) = texture.chunk_header() else {
+            break;
+        };
+        let Ok(child_size) = usize::try_from(child_size) else {
+            break;
+        };
+        let Some(child_payload) = texture.slice(child_size) else {
+            break;
+        };
+
+        match child_id {
+            ID_STRUCT => {
+                if let Some(name) = texture_name_from_struct(child_payload) {
+                    out.push(name);
+                }
+            }
+            ID_EXTENSION => {
+                let mut extension = Reader::new(child_payload);
+                collect_names_from_extension(&mut extension, out, depth + 1);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Собирает diffuse texture names из RenderWare Material → Texture.
-/// Имя находится в Texture STRUCT, а не в Extension; Extension читается
-/// дополнительно для совместимости с нестандартными экспортёрами.
+/// Имя находится в Texture STRUCT; поддерживаем и нестандартное вложение
+/// Texture chunk в Extension, встречающееся у отдельных экспортёров.
 fn collect_texture_names(data: &[u8], out: &mut Vec<String>, depth: usize) {
     if depth > 24 {
         return;
@@ -442,31 +494,7 @@ fn collect_texture_names(data: &[u8], out: &mut Vec<String>, depth: usize) {
         };
 
         if id == ID_TEXTURE {
-            let mut texture = Reader::new(payload);
-            while texture.remaining() >= 12 {
-                let Some((child_id, child_size, _child_version)) = texture.chunk_header() else {
-                    break;
-                };
-                let Ok(child_size) = usize::try_from(child_size) else {
-                    break;
-                };
-                let Some(child_payload) = texture.slice(child_size) else {
-                    break;
-                };
-
-                match child_id {
-                    ID_STRUCT => {
-                        if let Some(name) = texture_name_from_struct(child_payload) {
-                            out.push(name);
-                        }
-                    }
-                    ID_EXTENSION => {
-                        let mut extension = Reader::new(child_payload);
-                        collect_names_from_extension(&mut extension, out, depth + 1);
-                    }
-                    _ => {}
-                }
-            }
+            collect_texture_chunk(payload, out, depth + 1);
         } else if id == ID_MATLIST
             || id == ID_MATERIAL
             || id == ID_EXTENSION
@@ -501,7 +529,7 @@ fn collect_names_from_extension(r: &mut Reader, out: &mut Vec<String>, depth: us
         let payload = &r.data[r.pos..r.pos + plen];
         r.pos += plen;
         if id == ID_STRING {
-            // RW string: u32 len + bytes
+            // RW string: u32 len + bytes.
             if payload.len() >= 4 {
                 let len = u32::from_le_bytes(payload[0..4].try_into().unwrap()) as usize;
                 if len > 0 && len < 64 && payload.len() >= 4 + len {
@@ -513,7 +541,10 @@ fn collect_names_from_extension(r: &mut Reader, out: &mut Vec<String>, depth: us
                     }
                 }
             }
-        } else if id == ID_EXTENSION {
+        } else if id == ID_TEXTURE {
+            // Некоторые инструменты помещают Texture chunk внутрь Extension.
+            collect_texture_chunk(payload, out, depth + 1);
+        } else if id == ID_EXTENSION || id == ID_MATERIAL || id == ID_MATLIST {
             let mut sub = Reader::new(payload);
             collect_names_from_extension(&mut sub, out, depth + 1);
         }
