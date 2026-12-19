@@ -50,6 +50,7 @@ export type RendererSceneObjectSpec = {
   scale: number;
   parentId: string | null;
   visible: boolean;
+  worldGeometry?: boolean;
 };
 
 /** CPU snapshot загрузчика мира GTA SA. */
