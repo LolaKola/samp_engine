@@ -5,6 +5,16 @@ use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
+/// Счётчики временной GPU staging-памяти.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StagingStatistics {
+    pub pooled_bytes: u64,
+    pub active_bytes: u64,
+    pub allocations_created: u64,
+    pub allocations_reused: u64,
+    pub pooled_allocations: usize,
+}
+
 pub struct Gpu {
     pub entry: Entry,
     pub instance: Instance,
@@ -18,6 +28,9 @@ pub struct Gpu {
     // Переиспользуем host-visible staging allocations между VBO/EBO и TXD.
     staging_pool: Mutex<Vec<StagingAllocation>>,
     staging_pool_bytes: AtomicU64,
+    staging_active_bytes: AtomicU64,
+    staging_allocations_created: AtomicU64,
+    staging_reuses: AtomicU64,
 }
 
 
@@ -35,6 +48,11 @@ pub struct StagingBufferLease<'gpu> {
 }
 
 impl StagingBufferLease<'_> {
+    /// Размер allocation, доступный для записи.
+    pub fn capacity(&self) -> u64 {
+        self.allocation.as_ref().map(|value| value.capacity).unwrap_or(0)
+    }
+
     pub fn buffer(&self) -> vk::Buffer {
         self.allocation.as_ref().map(|value| value.buffer).unwrap_or(vk::Buffer::null())
     }
@@ -54,7 +72,12 @@ impl Drop for StagingBufferLease<'_> {
 impl Gpu {
     /// Выдаёт staging allocation подходящего размера или создаёт новую.
     pub fn acquire_staging_buffer(&self, size: u64) -> Result<StagingBufferLease<'_>> {
-        if size == 0 { anyhow::bail!("Размер staging buffer не может быть нулевым"); }
+        if size == 0 {
+            anyhow::bail!("Размер staging buffer не может быть нулевым");
+        }
+
+        // Lock удерживается только на время поиска/изъятия allocation.
+        // GPU copy и map_memory выполняются без блокировки общего пула.
         let reused = {
             let mut pool = self.staging_pool.lock()
                 .map_err(|_| anyhow::anyhow!("Vulkan staging pool mutex poisoned"))?;
@@ -67,6 +90,7 @@ impl Gpu {
 
         let allocation = if let Some(allocation) = reused {
             self.staging_pool_bytes.fetch_sub(allocation.capacity, Ordering::Relaxed);
+            self.staging_reuses.fetch_add(1, Ordering::Relaxed);
             allocation
         } else {
             let buffer = unsafe {
@@ -86,10 +110,13 @@ impl Gpu {
                 .find(|index| {
                     (requirements.memory_type_bits & (1 << *index)) != 0
                         && properties.memory_types[*index as usize].property_flags.contains(
-                            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT
+                            vk::MemoryPropertyFlags::HOST_VISIBLE
+                                | vk::MemoryPropertyFlags::HOST_COHERENT,
                         )
                 })
-                .ok_or_else(|| anyhow::anyhow!("Не найден HOST_VISIBLE|HOST_COHERENT тип staging memory"))?;
+                .ok_or_else(|| anyhow::anyhow!(
+                    "Не найден HOST_VISIBLE|HOST_COHERENT тип staging memory"
+                ))?;
             let memory = match unsafe {
                 self.device.allocate_memory(
                     &vk::MemoryAllocateInfo::default()
@@ -111,31 +138,53 @@ impl Gpu {
                 }
                 return Err(error.into());
             }
+            self.staging_allocations_created.fetch_add(1, Ordering::Relaxed);
             StagingAllocation { buffer, memory, capacity: requirements.size }
         };
 
+        self.staging_active_bytes.fetch_add(allocation.capacity, Ordering::Relaxed);
         Ok(StagingBufferLease { gpu: self, allocation: Some(allocation) })
     }
 
     fn release_staging_allocation(&self, allocation: StagingAllocation) {
         const MAX_STAGING_POOL_BYTES: u64 = 64 * 1024 * 1024;
         const MAX_CACHED_ALLOCATION: u64 = 16 * 1024 * 1024;
-        let cached = self.staging_pool_bytes.load(Ordering::Relaxed);
-        if allocation.capacity <= MAX_CACHED_ALLOCATION
-            && cached.saturating_add(allocation.capacity) <= MAX_STAGING_POOL_BYTES
-        {
-            if let Ok(mut pool) = self.staging_pool.lock() {
-                pool.push(allocation);
-                self.staging_pool_bytes.fetch_add(
-                    pool.last().map(|value| value.capacity).unwrap_or(0),
-                    Ordering::Relaxed,
-                );
-                return;
+
+        self.staging_active_bytes.fetch_sub(allocation.capacity, Ordering::Relaxed);
+
+        // Лимит проверяется под тем же mutex, что и вставка: параллельные Drop
+        // не смогут одновременно превысить бюджет пула.
+        let mut allocation = Some(allocation);
+        if let Ok(mut pool) = self.staging_pool.lock() {
+            let capacity = allocation.as_ref().map(|value| value.capacity).unwrap_or(0);
+            let cached = self.staging_pool_bytes.load(Ordering::Relaxed);
+            if capacity <= MAX_CACHED_ALLOCATION
+                && cached.saturating_add(capacity) <= MAX_STAGING_POOL_BYTES
+            {
+                if let Some(value) = allocation.take() {
+                    self.staging_pool_bytes.fetch_add(value.capacity, Ordering::Relaxed);
+                    pool.push(value);
+                    return;
+                }
             }
         }
-        unsafe {
-            self.device.destroy_buffer(allocation.buffer, None);
-            self.device.free_memory(allocation.memory, None);
+
+        if let Some(value) = allocation {
+            unsafe {
+                self.device.destroy_buffer(value.buffer, None);
+                self.device.free_memory(value.memory, None);
+            }
+        }
+    }
+
+    /// Снимок метрик staging subsystem для диагностики производительности.
+    pub fn staging_statistics(&self) -> StagingStatistics {
+        StagingStatistics {
+            pooled_bytes: self.staging_pool_bytes.load(Ordering::Relaxed),
+            active_bytes: self.staging_active_bytes.load(Ordering::Relaxed),
+            allocations_created: self.staging_allocations_created.load(Ordering::Relaxed),
+            allocations_reused: self.staging_reuses.load(Ordering::Relaxed),
+            pooled_allocations: self.staging_pool.lock().map(|pool| pool.len()).unwrap_or(0),
         }
     }
 
@@ -325,6 +374,9 @@ pub fn init_gpu() -> Result<Gpu> {
         upload_pool_lock: Mutex::new(()),
         staging_pool: Mutex::new(Vec::new()),
         staging_pool_bytes: AtomicU64::new(0),
+        staging_active_bytes: AtomicU64::new(0),
+        staging_allocations_created: AtomicU64::new(0),
+        staging_reuses: AtomicU64::new(0),
     })
 }
 
