@@ -449,9 +449,9 @@ fn preview_txd_candidates<'a>(model: &'a str, preferred_txd: Option<&'a str>) ->
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct MaterialGroup {
-    texture_name: Option<String>,
-    indices: Vec<u32>,
+pub(crate) struct MaterialGroup {
+    pub(crate) texture_name: Option<String>,
+    pub(crate) indices: Vec<u32>,
 }
 
 /// Разделяет треугольники по Material ID.
@@ -577,19 +577,21 @@ fn load_preview_txd_rasters(
 
 /// Полностью владеющие CPU-данные модели. Структура безопасно передаётся worker → render thread.
 /// Полностью проверенная CPU-геометрия, готовая к передаче в GPU upload queue.
-struct PreparedGeometryCpu {
-    vertices: Vec<Vertex>,
-    groups: Vec<MaterialGroup>,
+/// CPU-геометрия, готовая к передаче в incremental GPU upload pipeline.
+pub(crate) struct PreparedGeometryCpu {
+    pub(crate) vertices: Vec<Vertex>,
+    pub(crate) groups: Vec<MaterialGroup>,
 }
 
 /// CPU-пакет модели. В нём больше нет необходимости повторно разбирать DFF
 /// или конвертировать вершины на render thread.
 pub struct PreparedSceneCpuAssets {
-    geometries: Vec<PreparedGeometryCpu>,
-    txd_rasters: HashMap<String, (String, txd_parser::TxdRaster)>,
-    source_fingerprint: String,
-    wanted_textures: HashSet<String>,
-    estimated_geometry_bytes: u64,
+    /// Геометрия остаётся CPU-owned до завершения admission в GPU очередь.
+    pub(crate) geometries: Vec<PreparedGeometryCpu>,
+    pub(crate) txd_rasters: HashMap<String, (String, txd_parser::TxdRaster)>,
+    pub(crate) source_fingerprint: String,
+    pub(crate) wanted_textures: HashSet<String>,
+    pub(crate) estimated_geometry_bytes: u64,
 }
 
 impl PreparedSceneCpuAssets {
