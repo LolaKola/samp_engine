@@ -158,7 +158,7 @@ pub fn parse_txd(data: &[u8]) -> Result<Vec<TxdRaster>> {
             diagnostics.join("; ")
         };
         return Err(anyhow!(
-            "TXD не содержит декодируемых растров: NativeTexture={}, отклонено payload={}, платформы=[{}]. Причины: {}",
+            "TXD не содержит декодируемых растров: NativeTexture={}, отклонено payload={}, неподдерживаемые платформы=[{}]. Причины: {}",
             native_texture_count, rejected_payloads, platform_summary, details
         ));
     }
