@@ -268,6 +268,11 @@ pub struct Mesh<'gpu> {
 }
 
 impl<'gpu> Mesh<'gpu> {
+    /// Gizmo может использовать куб только после завершения обоих GPU uploads.
+    pub fn is_ready(&self) -> bool {
+        self.vbo.is_ready() && self.ebo.is_ready()
+    }
+
     pub fn new(gpu: &'gpu Gpu, vertices: &[Vertex], indices: &[u32]) -> Result<Self> {
         if vertices.is_empty() || indices.is_empty() {
             anyhow::bail!("Mesh не может содержать пустую геометрию");
