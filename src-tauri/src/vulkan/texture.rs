@@ -179,7 +179,9 @@ pub fn create_textures_rgba_batch_async<'gpu>(
     );
 
     let mut textures = Vec::with_capacity(entries.len());
-    let mut staging_buffers = Vec::with_capacity(entries.len());
+    // Смещения всех raster внутри одной общей staging allocation.
+    let mut staging_offsets = Vec::with_capacity(entries.len());
+    let mut total_staging_size = 0u64;
 
     // Сначала создаём все изображения и staging. Любая ошибка до submit
     // безопасно освобождает уже созданные ресурсы через Texture::drop и RAII.
@@ -200,6 +202,14 @@ pub fn create_textures_rgba_batch_async<'gpu>(
                 rgba.len()
             );
         }
+
+        // RGBA8 занимает кратное четырём число байт: offsets удовлетворяют
+        // требованиям Vulkan для buffer-to-image копирования.
+        let source_offset = total_staging_size;
+        total_staging_size = total_staging_size
+            .checked_add(rgba.len() as u64)
+            .ok_or_else(|| anyhow::anyhow!("Переполнение общей staging allocation"))?;
+        staging_offsets.push(source_offset);
 
         let mip_levels = if supports_linear_blit {
             (32 - w.max(h).leading_zeros()).max(1)
@@ -258,18 +268,34 @@ pub fn create_textures_rgba_batch_async<'gpu>(
         texture.memory = memory;
         unsafe { gpu.device.bind_image_memory(image, memory, 0)?; }
 
-        let staging = gpu.acquire_staging_buffer(rgba.len() as u64)?;
-        unsafe {
-            let ptr = gpu.device.map_memory(
-                staging.memory(),
-                0,
-                rgba.len() as u64,
-                vk::MemoryMapFlags::empty(),
-            )?;
-            std::ptr::copy_nonoverlapping(rgba.as_ptr(), ptr as *mut u8, rgba.len());
-            gpu.device.unmap_memory(staging.memory());
+    }
+
+    // Одна allocation, одно отображение памяти и одна серия CPU-копирований
+    // вместо отдельного staging buffer/map/unmap для каждого raster в TXD.
+    let staging = gpu.acquire_staging_buffer(total_staging_size)?;
+    if staging.capacity() < total_staging_size {
+        anyhow::bail!(
+            "Staging allocation меньше запрошенного размера: {} < {}",
+            staging.capacity(),
+            total_staging_size
+        );
+    }
+    unsafe {
+        let ptr = gpu.device.map_memory(
+            staging.memory(),
+            0,
+            total_staging_size,
+            vk::MemoryMapFlags::empty(),
+        )?;
+        let destination = ptr as *mut u8;
+        for ((_, _, rgba), source_offset) in entries.iter().zip(staging_offsets.iter()) {
+            std::ptr::copy_nonoverlapping(
+                rgba.as_ptr(),
+                destination.add(*source_offset as usize),
+                rgba.len(),
+            );
         }
-        staging_buffers.push(staging);
+        gpu.device.unmap_memory(staging.memory());
     }
 
     let command_buffer = gpu.allocate_upload_command_buffer()?;
@@ -286,8 +312,9 @@ pub fn create_textures_rgba_batch_async<'gpu>(
                 .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
         )?;
 
-        // Все texture copies и mipmap blits записываются в один command buffer.
-        for (texture, staging) in textures.iter().zip(staging_buffers.iter()) {
+        // Все texture copies и mipmap blits читают общую staging allocation
+        // и записываются в один command buffer.
+        for (texture, source_offset) in textures.iter().zip(staging_offsets.iter()) {
             let image = texture.image;
             let w = texture.width;
             let h = texture.height;
@@ -308,7 +335,7 @@ pub fn create_textures_rgba_batch_async<'gpu>(
             );
 
             let region = vk::BufferImageCopy::default()
-                .buffer_offset(0)
+                .buffer_offset(*source_offset)
                 .buffer_row_length(0)
                 .buffer_image_height(0)
                 .image_subresource(
@@ -489,7 +516,7 @@ pub fn create_textures_rgba_batch_async<'gpu>(
         gpu,
         fence,
         command_buffer,
-        _staging: staging_buffers,
+        _staging: vec![staging],
     });
     for texture in &textures {
         texture.upload.replace(Some(Rc::clone(&pending)));
