@@ -578,6 +578,127 @@ impl<'gpu> IncrementalBufferUpload<'gpu> {
     pub fn is_complete(&self) -> bool { self.completed }
 }
 
+/// Поэтапная загрузка полной геометрии: один VBO и все EBO.
+/// Каждый вызов advance продвигает только один буфер, поэтому одна геометрия
+/// не может забрать весь бюджет кадра несколькими одновременными submit.
+pub struct IncrementalGeometryUpload<'gpu> {
+    buffers: Vec<IncrementalBufferUpload<'gpu>>,
+    vertex_count: usize,
+    index_counts: Vec<usize>,
+    total_bytes: u64,
+}
+
+impl<'gpu> IncrementalGeometryUpload<'gpu> {
+    /// Создаёт device-local назначения для VBO/EBO, не отправляя upload-команды.
+    pub fn new(gpu: &'gpu Gpu, vertices: &[Vertex], index_groups: &[&[u32]]) -> Result<Self> {
+        if vertices.is_empty() || index_groups.is_empty() {
+            anyhow::bail!("Геометрия должна содержать вершины и хотя бы один Submesh");
+        }
+
+        let vertex_data = unsafe {
+            std::slice::from_raw_parts(
+                vertices.as_ptr() as *const u8,
+                std::mem::size_of_val(vertices),
+            )
+        };
+        let mut buffers = Vec::with_capacity(index_groups.len() + 1);
+        let mut total_bytes = 0u64;
+        total_bytes = total_bytes.saturating_add(u64::try_from(vertex_data.len())?);
+        buffers.push(IncrementalBufferUpload::new(
+            gpu,
+            vertex_data.to_vec(),
+            vk::BufferUsageFlags::VERTEX_BUFFER,
+        )?);
+
+        let mut index_counts = Vec::with_capacity(index_groups.len());
+        for indices in index_groups {
+            if indices.is_empty() {
+                anyhow::bail!("Индексная группа геометрии не может быть пустой");
+            }
+            let index_data = unsafe {
+                std::slice::from_raw_parts(
+                    indices.as_ptr() as *const u8,
+                    std::mem::size_of_val(*indices),
+                )
+            };
+            total_bytes = total_bytes.saturating_add(u64::try_from(index_data.len())?);
+            index_counts.push(indices.len());
+            buffers.push(IncrementalBufferUpload::new(
+                gpu,
+                index_data.to_vec(),
+                vk::BufferUsageFlags::INDEX_BUFFER,
+            )?);
+        }
+
+        Ok(Self {
+            buffers,
+            vertex_count: vertices.len(),
+            index_counts,
+            total_bytes,
+        })
+    }
+
+    /// За кадр продвигается ровно один VBO/EBO chunk; fence проверяется неблокирующе.
+    pub fn advance(&mut self, frame_budget: u64) -> Result<bool> {
+        if frame_budget < 4 {
+            anyhow::bail!("Бюджет incremental geometry upload меньше четырёх байт");
+        }
+
+        for buffer in &mut self.buffers {
+            if !buffer.is_complete() {
+                // Не запускаем следующий EBO, пока текущий буфер не завершён.
+                return buffer.advance(frame_budget);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Извлекает буферы только после fence последнего VBO/EBO.
+    pub fn take_buffers(&mut self) -> Result<(GpuBuffer<'gpu>, Vec<GpuBuffer<'gpu>>)> {
+        if self.buffers.iter().any(|buffer| !buffer.is_complete()) {
+            anyhow::bail!("Нельзя публиковать геометрию до завершения всех VBO/EBO chunks");
+        }
+
+        if self.buffers.len() != self.index_counts.len().saturating_add(1) {
+            anyhow::bail!("Incremental geometry содержит некорректное число буферов");
+        }
+
+        let mut completed = Vec::with_capacity(self.buffers.len());
+        for buffer in &mut self.buffers {
+            completed.push(buffer.take_buffer()?);
+        }
+        let mut completed = completed.into_iter();
+        let vertex = completed
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("Incremental geometry не содержит VBO"))?;
+
+        Ok((vertex, completed.collect()))
+    }
+
+    pub fn vertex_count(&self) -> usize {
+        self.vertex_count
+    }
+
+    pub fn index_counts(&self) -> &[usize] {
+        &self.index_counts
+    }
+
+    pub fn total_bytes(&self) -> u64 {
+        self.total_bytes
+    }
+
+    pub fn committed_bytes(&self) -> u64 {
+        self.buffers
+            .iter()
+            .map(IncrementalBufferUpload::committed_bytes)
+            .fold(0u64, u64::saturating_add)
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.buffers.iter().all(IncrementalBufferUpload::is_complete)
+    }
+}
+
 pub struct Mesh<'gpu> {
     pub vbo: GpuBuffer<'gpu>,
     pub ebo: GpuBuffer<'gpu>,
