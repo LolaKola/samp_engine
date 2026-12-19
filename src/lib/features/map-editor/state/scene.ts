@@ -277,8 +277,14 @@ sceneObjects.subscribe((next) => {
 
 /** Обновляет editor state без ReplaceScene; GPU получает данные отдельными append-пакетами. */
 export function setSceneObjectsLocally(objects: SceneObject[]) {
+  // Загрузка GTA World создаёт новую базовую сцену, а не пользовательскую операцию Undo.
+  undoStack = [];
+  redoStack = [];
   suppressNextRendererSync = true;
+  applyingHistory = true;
   sceneObjects.set(objects);
+  applyingHistory = false;
+  publishHistory();
 }
 
 /** Ожидает отправки snapshot и пробрасывает ошибки IPC синхронизации сцены. */
