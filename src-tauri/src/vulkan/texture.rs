@@ -160,7 +160,7 @@ impl Texture<'_> {
 /// копирования. Это сокращает число queue_submit при загрузке TXD с множеством raster.
 pub fn create_textures_rgba_batch_async<'gpu>(
     gpu: &'gpu Gpu,
-    entries: &[(u32, u32, &[u8])],
+    entries: &[(u32, u32, Vec<u8>)],
 ) -> Result<Vec<Texture<'gpu>>> {
     if entries.is_empty() {
         return Ok(Vec::new());
@@ -183,7 +183,9 @@ pub fn create_textures_rgba_batch_async<'gpu>(
 
     // Сначала создаём все изображения и staging. Любая ошибка до submit
     // безопасно освобождает уже созданные ресурсы через Texture::drop и RAII.
-    for &(w, h, rgba) in entries {
+    for (width, height, rgba) in entries {
+        let w = *width;
+        let h = *height;
         if w == 0 || h == 0 {
             anyhow::bail!("Размер Texture не может быть нулевым");
         }
