@@ -116,7 +116,7 @@ function decomposeLocalMatrix(matrix: number[][], originOffset = 1): Pick<Render
 }
 
 /** Переводит world-space состояние редактора в local-space DTO для Renderer. */
-function createRendererSceneSpecs(objects: SceneObject[]): RendererSceneObjectSpec[] {
+export function createRendererSceneSpecs(objects: SceneObject[]): RendererSceneObjectSpec[] {
   const byId = new Map(objects.map((object) => [object.id, object]));
 
   return objects.map((object) => {

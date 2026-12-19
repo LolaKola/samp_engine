@@ -34,6 +34,7 @@
     detachSceneObjects,
     setSceneRendererReady,
     setSceneObjectsLocally,
+    createRendererSceneSpecs,
     canUndoScene,
     canRedoScene,
     undoScene,
@@ -530,7 +531,7 @@
       let queuedObjects = 0;
       for (let offset = 0; offset < worldObjects.length; offset += WORLD_APPEND_BATCH_SIZE) {
         const batch = worldObjects.slice(offset, offset + WORLD_APPEND_BATCH_SIZE);
-        await mapEditorClient.appendEditorScene(batch, offset === 0);
+        await mapEditorClient.appendEditorScene(createRendererSceneSpecs(batch), offset === 0);
         queuedObjects += batch.length;
         status = 'Передача карты в Vulkan: ' + queuedObjects + '/' + worldObjects.length +
           ' объектов · пакет ' + Math.floor(offset / WORLD_APPEND_BATCH_SIZE + 1);
