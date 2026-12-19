@@ -470,6 +470,7 @@ fn parse_ipl_instance(
     path: &Path,
     line_number: usize,
     output_index: usize,
+    source_index: usize,
 ) -> Result<WorldInstance, String> {
     if fields.len() < 11 {
         return Err(format!(
