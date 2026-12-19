@@ -1302,7 +1302,11 @@ mod tests {
 
     #[test]
     fn parses_gta_sa_texture_name_from_raw_id_string_and_ignores_mask() {
-        let mut payload = make_rw_chunk(ID_STRUCT, &1u32.to_le_bytes());
+        // Material List STRUCT: количество материалов, затем индекс нового Material (-1).
+        let mut material_indices = Vec::new();
+        material_indices.extend_from_slice(&1u32.to_le_bytes());
+        material_indices.extend_from_slice(&(-1i32).to_le_bytes());
+        let mut payload = make_rw_chunk(ID_STRUCT, &material_indices);
         payload.extend(make_test_material_with_rw_strings("admiral92wheel64", "admiral92wheel64a"));
         let material_list = make_rw_chunk(ID_MATLIST, &payload);
 
@@ -1318,7 +1322,7 @@ mod tests {
         length_prefixed.extend_from_slice(&4u32.to_le_bytes());
         length_prefixed.extend_from_slice(b"body");
         assert_eq!(decode_texture_string(&length_prefixed).as_deref(), Some("body"));
-        assert_eq!(decode_texture_string(b"vehiclelights128\\0").as_deref(), Some("vehiclelights128"));
+        assert_eq!(decode_texture_string(b"vehiclelights128\0").as_deref(), Some("vehiclelights128"));
         assert_eq!(decode_texture_string(b"\\0"), None);
         assert_eq!(decode_texture_string(&[0xFF, 0xFE]), None);
     }
