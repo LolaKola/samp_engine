@@ -106,17 +106,23 @@ impl Gpu {
             let properties = unsafe {
                 self.instance.get_physical_device_memory_properties(self.physical_device)
             };
-            let memory_type = (0..properties.memory_type_count)
-                .find(|index| {
-                    (requirements.memory_type_bits & (1 << *index)) != 0
-                        && properties.memory_types[*index as usize].property_flags.contains(
-                            vk::MemoryPropertyFlags::HOST_VISIBLE
-                                | vk::MemoryPropertyFlags::HOST_COHERENT,
-                        )
-                })
-                .ok_or_else(|| anyhow::anyhow!(
-                    "Не найден HOST_VISIBLE|HOST_COHERENT тип staging memory"
-                ))?;
+            let memory_type = match (0..properties.memory_type_count).find(|index| {
+                (requirements.memory_type_bits & (1 << *index)) != 0
+                    && properties.memory_types[*index as usize].property_flags.contains(
+                        vk::MemoryPropertyFlags::HOST_VISIBLE
+                            | vk::MemoryPropertyFlags::HOST_COHERENT,
+                    )
+            }) {
+                Some(memory_type) => memory_type,
+                None => {
+                    // Освобождаем VkBuffer, если устройство не предоставляет
+                    // подходящий host-visible coherent тип памяти.
+                    unsafe { self.device.destroy_buffer(buffer, None); }
+                    anyhow::bail!(
+                        "Не найден HOST_VISIBLE|HOST_COHERENT тип staging memory"
+                    );
+                }
+            };
             let memory = match unsafe {
                 self.device.allocate_memory(
                     &vk::MemoryAllocateInfo::default()
