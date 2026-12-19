@@ -1130,7 +1130,7 @@ fn advance_pending_scene_replacement<'gpu>(
         let (assets, completed) = pending.pending_upload.take()
             .ok_or_else(|| anyhow::anyhow!("PendingSceneObject исчез до финализации"))?
             .1.into_completed()?;
-        let spec = pending.specs.get(spec_index)
+        let spec = pending.specs.get(*spec_index)
             .ok_or_else(|| anyhow::anyhow!("Не найден SceneObjectSpec #{spec_index}"))?;
 
         let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
