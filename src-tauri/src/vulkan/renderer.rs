@@ -905,6 +905,9 @@ struct PendingSpawnModel {
     gta_root: String,
     model: String,
     position: [f32; 3],
+    preferred_txd: Option<String>,
+    /// Индекс объекта присутствует только у заданий транзакции ReplaceScene.
+    scene_index: Option<usize>,
 }
 
 /// Результат CPU-подготовки. Внутри нет Vulkan handles — только статус задачи.
@@ -946,7 +949,11 @@ impl SpawnAssetWorkers {
                     };
 
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        scene::prepare_scene_cpu_assets(&request.gta_root, &request.model, None)
+                        scene::prepare_scene_cpu_assets(
+                            &request.gta_root,
+                            &request.model,
+                            request.preferred_txd.as_deref(),
+                        )
                     }))
                     .map_err(|_| format!("CPU asset worker panicked: {}", request.model))
                     .and_then(|result| result.map_err(|error| format!("{error:#}")));
@@ -1005,6 +1012,9 @@ impl PendingSpawnModels {
 struct PendingSceneReplacement<'gpu> {
     specs: Vec<SceneObjectSpec>,
     scheduler: UploadScheduler<usize>,
+    /// CPU-парсинг DFF/TXD выполняется вне render thread.
+    workers: SpawnAssetWorkers,
+    in_flight: usize,
     objects: Vec<SceneObject<'gpu>>,
     world_matrices: HashMap<String, Matrix4<f32>>,
 }
@@ -1096,8 +1106,112 @@ fn advance_pending_scene_replacement<'gpu>(
         return Ok(false);
     };
 
-    // Когда очередь пуста, новая сцена полностью готова к атомарной замене.
-    if pending.scheduler.queued_jobs() == 0 {
+    // Сначала принимаем завершившуюся CPU-подготовку, не блокируя render thread.
+    if pending.in_flight > 0 {
+        match pending.workers.result_rx.try_recv() {
+            Ok(prepared) => {
+                pending.in_flight = pending.in_flight.saturating_sub(1);
+                let Some(spec_index) = prepared.request.scene_index else {
+                    anyhow::bail!("CPU worker вернул SpawnModel в очередь ReplaceScene");
+                };
+                let spec = pending.specs.get(spec_index)
+                    .ok_or_else(|| anyhow::anyhow!("CPU worker вернул неизвестный индекс SceneObject"))?;
+
+                let cpu_assets = match prepared.result {
+                    Ok(assets) => assets,
+                    Err(error) => {
+                        eprintln!(
+                            "[vulkan] Новая Editor Scene отменена: CPU-подготовка {} завершилась ошибкой: {}",
+                            spec.model, error
+                        );
+                        *pending_scene = None;
+                        return Ok(true);
+                    }
+                };
+
+                // GPU upload пока остаётся отдельной render-thread стадией.
+                // CPU DFF/TXD parsing и конвертация вершин уже не блокируют кадр.
+                let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    scene::load_prepared_dff_to_scene(
+                        gpu,
+                        &spec.gta_root,
+                        &spec.model,
+                        spec.position,
+                        cpu_assets,
+                        fallback_set,
+                        descriptor_pool,
+                        descriptor_set_layout,
+                        texture_cache,
+                        mesh_cache,
+                        &|g, set, texture| write_tex_set(g, set, texture),
+                    )
+                }));
+
+                let mut object = match loaded {
+                    Ok(Ok(object)) => object,
+                    Ok(Err(error)) => {
+                        eprintln!(
+                            "[vulkan] Новая Editor Scene отменена: GPU-загрузка {} завершилась ошибкой: {error:#}",
+                            spec.model
+                        );
+                        *pending_scene = None;
+                        return Ok(true);
+                    }
+                    Err(_) => {
+                        eprintln!(
+                            "[vulkan] Новая Editor Scene отменена: GPU-загрузчик {} завершился panic",
+                            spec.model
+                        );
+                        *pending_scene = None;
+                        return Ok(true);
+                    }
+                };
+
+                object.id = spec.id.clone();
+                object.pos = spec.position;
+                object.rot = spec.rotation_deg.map(f32::to_radians);
+                object.scale = spec.scale;
+                object.visible = spec.visible;
+                object.parent_id = spec.parent_id.clone();
+
+                let local = object.local_matrix();
+                object.world_transform = if let Some(parent_id) = object.parent_id.as_deref() {
+                    let Some(parent_world) = pending.world_matrices.get(parent_id) else {
+                        eprintln!(
+                            "[vulkan] Новая Editor Scene отменена: не найдена мировая матрица родителя {parent_id}"
+                        );
+                        *pending_scene = None;
+                        return Ok(true);
+                    };
+                    *parent_world * local
+                } else {
+                    local
+                };
+
+                pending.world_matrices.insert(object.id.clone(), object.world_transform);
+                pending.objects.push(object);
+                return Ok(true);
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                anyhow::bail!("CPU asset worker result channel disconnected для Editor Scene");
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                // Worker ещё занят: кадр продолжается без ожидания CPU.
+                return Ok(true);
+            }
+        }
+    }
+
+    // Когда все CPU-задачи приняты и применены, публикуем сцену одной заменой.
+    if pending.scheduler.queued_jobs() == 0 && pending.in_flight == 0 {
+        if pending.objects.len() != pending.specs.len() {
+            anyhow::bail!(
+                "Editor Scene завершилась неполной: готово {} из {} объектов",
+                pending.objects.len(),
+                pending.specs.len()
+            );
+        }
+
         let replacement = std::mem::take(&mut pending.objects);
         *pending_scene = None;
 
@@ -1114,92 +1228,31 @@ fn advance_pending_scene_replacement<'gpu>(
             );
         }
         eprintln!(
-            "[vulkan] Editor Scene восстановлена поэтапно: {} объектов",
+            "[vulkan] Editor Scene восстановлена: {} объектов",
             scenes.objects(SceneId::Editor).len()
         );
         return Ok(true);
-    };
-
-    // Планировщик ограничивает число моделей и оценочный объём работы на кадр.
-    // FIFO внутри Normal гарантирует parent-before-child порядок из hierarchy_order.
-    let (jobs, frame_stats) = pending.scheduler.take_frame_batch(frame_serial);
-    if jobs.is_empty() {
-        return Ok(false);
     }
 
-    for job in jobs {
+    // Отправляем следующую CPU-задачу в bounded worker channel.
+    // Parent-before-child сохраняется порядком, рассчитанным при ReplaceScene.
+    let (jobs, _frame_stats) = pending.scheduler.take_frame_batch(frame_serial);
+    let Some(job) = jobs.into_iter().next() else {
+        return Ok(true);
+    };
     let spec_index = job.payload;
-    let spec = &pending.specs[spec_index];
-    let model = spec.model.clone();
-    let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        scene::load_dff_to_scene_with_txd(
-            gpu,
-            &spec.gta_root,
-            &spec.model,
-            spec.txd_name.as_deref(),
-            spec.position,
-            fallback_set,
-            descriptor_pool,
-            descriptor_set_layout,
-            texture_cache,
-            mesh_cache,
-            &|g, set, texture| write_tex_set(g, set, texture),
-        )
-    }));
+    let spec = pending.specs.get(spec_index)
+        .ok_or_else(|| anyhow::anyhow!("Очередь Editor Scene содержит неизвестный индекс"))?;
 
-    let mut object = match loaded {
-        Ok(Ok(object)) => object,
-        Ok(Err(error)) => {
-            eprintln!(
-                "[vulkan] Новая Editor Scene отменена: модель {model} не загружена: {error:#}"
-            );
-            *pending_scene = None;
-            return Ok(true);
-        }
-        Err(_) => {
-            eprintln!(
-                "[vulkan] Новая Editor Scene отменена: загрузчик модели {model} завершился panic"
-            );
-            *pending_scene = None;
-            return Ok(true);
-        }
-    };
+    pending.workers.request_tx.send(PendingSpawnModel {
+        gta_root: spec.gta_root.clone(),
+        model: spec.model.clone(),
+        position: spec.position,
+        preferred_txd: spec.txd_name.clone(),
+        scene_index: Some(spec_index),
+    }).map_err(|_| anyhow::anyhow!("CPU asset worker request channel disconnected для Editor Scene"))?;
+    pending.in_flight = pending.in_flight.saturating_add(1);
 
-    object.id = spec.id.clone();
-    object.pos = spec.position;
-    object.rot = spec.rotation_deg.map(f32::to_radians);
-    object.scale = spec.scale;
-    object.visible = spec.visible;
-    object.parent_id = spec.parent_id.clone();
-
-    let local = object.local_matrix();
-    object.world_transform = if let Some(parent_id) = object.parent_id.as_deref() {
-        let Some(parent_world) = pending.world_matrices.get(parent_id) else {
-            eprintln!(
-                "[vulkan] Новая Editor Scene отменена: не найдена мировая матрица родителя {parent_id}"
-            );
-            *pending_scene = None;
-            return Ok(true);
-        };
-        *parent_world * local
-    } else {
-        local
-    };
-
-    pending
-        .world_matrices
-        .insert(object.id.clone(), object.world_transform);
-    pending.objects.push(object);
-    }
-
-    eprintln!(
-        "[vulkan] Scene load frame: jobs={}, estimated_bytes={}, deferred={}",
-        frame_stats.submitted_jobs,
-        frame_stats.submitted_bytes,
-        frame_stats.deferred_jobs
-    );
-
-    // Commit выполняется в следующем кадре после проверки пустой очереди.
     Ok(true)
 }
 
@@ -1219,7 +1272,7 @@ fn advance_pending_spawn_models<'gpu>(
     match pending_spawns.workers.result_rx.try_recv() {
         Ok(prepared) => {
             pending_spawns.in_flight = pending_spawns.in_flight.saturating_sub(1);
-            let PendingSpawnModel { gta_root, model, position } = prepared.request;
+            let PendingSpawnModel { gta_root, model, position, .. } = prepared.request;
 
             match prepared.result {
                 Ok(cpu_assets) => {
@@ -1397,6 +1450,8 @@ fn process_renderer_command<'gpu>(
             *pending_scene_replacement = Some(PendingSceneReplacement {
                 objects: Vec::with_capacity(specs.len()),
                 world_matrices: HashMap::with_capacity(specs.len()),
+                workers: SpawnAssetWorkers::new(2)?,
+                in_flight: 0,
                 specs,
                 scheduler,
             });
@@ -1454,6 +1509,8 @@ fn process_renderer_command<'gpu>(
                         gta_root,
                         model: model.clone(),
                         position,
+                        preferred_txd: None,
+                        scene_index: None,
                     },
                 )
                 .map_err(|job| anyhow::anyhow!(
