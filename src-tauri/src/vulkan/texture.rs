@@ -1,6 +1,6 @@
 //! Текстуры: RGBA8 → VkImage (device-local) + view + sampler.
 use super::init::{Gpu, StagingBufferLease};
-use super::mesh::{create_buffer, find_memory_type};
+use super::mesh::find_memory_type;
 use anyhow::Result;
 use std::cell::RefCell;
 use ash::vk;
