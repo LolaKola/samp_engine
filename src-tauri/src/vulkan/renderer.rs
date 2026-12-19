@@ -2272,7 +2272,7 @@ fn run_render(
             .wait_semaphores(&present_sems)
             .swapchains(&present_swapchains)
             .image_indices(&present_indices);
-        match unsafe { sc.loader.queue_present(gpu.queue, &present) } {
+        match gpu.queue_present(&sc.loader, &present) {
             Ok(present_suboptimal) => {
                 if acquire_suboptimal || present_suboptimal {
                     resized.store(true, Ordering::Relaxed);
