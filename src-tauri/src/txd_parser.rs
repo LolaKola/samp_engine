@@ -897,6 +897,31 @@ pub fn load_txd_rasters_for_textures(
         }
     }
 
+    // Между запусками приложения сохраняем результат поиска растров:
+    // повторное открытие той же модели не должно заново обходить тысячи TXD.
+    const DISK_BUDGET: u64 = 512 * 1024 * 1024;
+    if let Some(bytes) = crate::asset_cache::read_disk_cache("textures", &key, DISK_BUDGET) {
+        if let Ok(found) = bincode::DefaultOptions::new()
+            .with_limit(DISK_BUDGET)
+            .deserialize::<HashMap<String, (String, TxdRaster)>>(&bytes)
+        {
+            let weight = found.values().fold(0usize, |total, (_, raster)| {
+                total
+                    .saturating_add(raster.rgba.len())
+                    .saturating_add(raster.name.len())
+                    .saturating_add(64)
+            });
+            if let Ok(mut guard) = cache.lock() {
+                guard.insert(key.clone(), found.clone(), weight);
+            }
+            eprintln!(
+                "[txd-index] disk cache hit: найдено растров={}, ключ источников актуален",
+                found.len()
+            );
+            return Ok(found);
+        }
+    }
+
     let models = resolve_directory_path(&root, "models", false)
         .map_err(anyhow::Error::msg)?;
     let imgs = collect_model_img_files(&root, &models);
@@ -989,7 +1014,16 @@ pub fn load_txd_rasters_for_textures(
             .saturating_add(64)
     });
     if let Ok(mut guard) = cache.lock() {
-        guard.insert(key, found.clone(), weight);
+        guard.insert(key.clone(), found.clone(), weight);
+    }
+
+    // Кешируем только успешно разобранный результат; ошибка дискового кеша
+    // не влияет на найденные текстуры и продолжение загрузки сцены.
+    if let Ok(bytes) = bincode::DefaultOptions::new()
+        .with_limit(DISK_BUDGET)
+        .serialize(&found)
+    {
+        crate::asset_cache::write_disk_cache("textures", &key, &bytes, DISK_BUDGET as usize);
     }
 
     Ok(found)
