@@ -458,6 +458,79 @@ fn parse_all_ide_uncached(root: &Path) -> Vec<IdeObject> {
     all
 }
 
+/// Разбирает секции TXDP: дочерний TXD может наследовать общие растры родителя.
+fn parse_txd_parent_links_text(text: &str, links: &mut std::collections::HashMap<String, Vec<String>>) {
+    let mut in_txdp = false;
+
+    for raw_line in text.lines() {
+        let line = raw_line.split('#').next().unwrap_or_default().trim();
+        if line.is_empty() {
+            continue;
+        }
+
+        let section = line.to_ascii_lowercase();
+        if matches!(section.as_str(), "objs" | "tobj" | "cars" | "peds" | "hier" | "weap" | "anim" | "txdp" | "end") {
+            in_txdp = section == "txdp";
+            continue;
+        }
+
+        if !in_txdp {
+            continue;
+        }
+
+        let mut parts = line.split(',').map(str::trim);
+        let Some(child) = parts.next().filter(|value| !value.is_empty()) else { continue; };
+        let Some(parent) = parts.next().filter(|value| !value.is_empty()) else { continue; };
+        if child.eq_ignore_ascii_case(parent) {
+            continue;
+        }
+
+        let parents = links.entry(child.to_ascii_lowercase()).or_default();
+        if !parents.iter().any(|value| value.eq_ignore_ascii_case(parent)) {
+            parents.push(parent.to_string());
+        }
+    }
+}
+
+/// Читает TXDP из обычных IDE и map IDE без следования по symlink.
+fn append_txd_parent_links_in_dir(dir: &Path, links: &mut std::collections::HashMap<String, Vec<String>>) {
+    let Ok(entries) = fs::read_dir(dir) else { return; };
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else { continue; };
+        if file_type.is_symlink() || !file_type.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        if !path.extension().and_then(|value| value.to_str()).is_some_and(|value| value.eq_ignore_ascii_case("ide")) {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(path) else { continue; };
+        parse_txd_parent_links_text(&text, links);
+    }
+}
+
+/// Возвращает цепочки наследования TXD для поиска общих текстур моделей.
+pub fn parse_txd_parent_links(root: &Path) -> std::collections::HashMap<String, Vec<String>> {
+    let Ok(root) = canonical_directory(root) else { return std::collections::HashMap::new(); };
+    let mut links = std::collections::HashMap::new();
+    let data = resolve_directory_path(&root, "data", false).ok();
+
+    for directory in [Some(root.as_path()), data.as_deref()].into_iter().flatten() {
+        append_txd_parent_links_in_dir(directory, &mut links);
+
+        let maps = directory.join("maps");
+        let Ok(map_entries) = fs::read_dir(maps) else { continue; };
+        for entry in map_entries.flatten() {
+            let Ok(file_type) = entry.file_type() else { continue; };
+            if file_type.is_dir() && !file_type.is_symlink() {
+                append_txd_parent_links_in_dir(&entry.path(), &mut links);
+            }
+        }
+    }
+
+    links
+}
+
 
 /// Собирает отпечаток только тех IDE-директорий, которые читает parse_all_ide.
 fn append_ide_fingerprint(dir: &Path, records: &mut Vec<(String, u64, u128)>) {

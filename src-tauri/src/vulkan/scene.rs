@@ -428,21 +428,33 @@ fn convert_dff_vertices_with_bounds(
     verts
 }
 
-/// Формирует порядок поиска TXD:
-/// 1. Словарь из IDE.
-/// 2. Словарь с именем модели, если он ещё не проверялся.
-fn preview_txd_candidates<'a>(model: &'a str, preferred_txd: Option<&'a str>) -> Vec<&'a str> {
-    let mut candidates = Vec::with_capacity(2);
+/// Формирует порядок поиска TXD с учётом цепочки наследования TXDP.
+fn preview_txd_candidates(
+    model: &str,
+    preferred_txd: Option<&str>,
+    parent_links: &HashMap<String, Vec<String>>,
+) -> Vec<String> {
+    let mut candidates = Vec::<String>::new();
+    let mut pending = Vec::<String>::new();
 
     if let Some(name) = preferred_txd.filter(|name| !name.trim().is_empty()) {
-        candidates.push(name);
+        pending.push(name.trim().to_string());
     }
+    pending.push(model.to_string());
 
-    if !candidates
-        .iter()
-        .any(|name| name.eq_ignore_ascii_case(model))
-    {
-        candidates.push(model);
+    // Обходим родителей в ширину: сначала словарь модели, затем общие словари.
+    while !pending.is_empty() {
+        let candidate = pending.remove(0);
+        if candidate.trim().is_empty()
+            || candidates.iter().any(|value| value.eq_ignore_ascii_case(&candidate))
+        {
+            continue;
+        }
+        let key = candidate.to_ascii_lowercase();
+        candidates.push(candidate);
+        if let Some(parents) = parent_links.get(&key) {
+            pending.extend(parents.iter().cloned());
+        }
     }
 
     candidates
@@ -534,7 +546,11 @@ fn load_preview_txd_rasters(
         return result;
     }
 
-    for candidate in preview_txd_candidates(model, preferred_txd) {
+    // TXDP связывает индивидуальный словарь модели с общими vehicle/общими текстурами.
+    let parent_links = crate::gta_assets::parse_txd_parent_links(std::path::Path::new(root));
+    let candidates = preview_txd_candidates(model, preferred_txd, &parent_links);
+
+    for candidate in candidates {
         match txd_parser::load_txd_rasters(root, candidate) {
             Ok(rasters) if !rasters.is_empty() => {
                 let before = result.len();
