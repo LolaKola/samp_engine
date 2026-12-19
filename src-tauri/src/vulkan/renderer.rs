@@ -1585,13 +1585,13 @@ fn process_renderer_command<'gpu>(
                 anyhow::bail!("AppendScene принимает не более 256 объектов за пакет");
             }
             let order = scene::scene_hierarchy_order(&specs)?;
-            lifecycle.begin_scene_batch(specs.len(), clear_existing);
             let mut ids = HashSet::with_capacity(specs.len());
             for spec in &specs {
                 if spec.id.trim().is_empty() || !ids.insert(spec.id.clone()) {
                     anyhow::bail!("AppendScene содержит пустой или повторяющийся ID: {}", spec.id);
                 }
             }
+            lifecycle.begin_scene_batch(specs.len(), clear_existing);
 
             if clear_existing {
                 // Удаляем старую сцену на render thread; GPU-ресурсы освобождаются после fence.
@@ -2063,6 +2063,7 @@ fn run_render(
                 lifecycle,
             ) {
                 eprintln!("[vulkan] Ошибка поэтапной загрузки Editor Scene: {error:#}");
+                lifecycle.finish_scene_streaming();
                 pending_scene_replacement = None;
             }
         } else if spawn_load_was_pending {
@@ -2134,6 +2135,9 @@ fn run_render(
                     command_receiver.complete(command_result.is_err());
 
                     if let Err(error) = command_result {
+                        if starts_scene_append {
+                            lifecycle.finish_scene_streaming();
+                        }
                         eprintln!("[vulkan] command #{command_id} failed: {error:#}");
                     }
 
