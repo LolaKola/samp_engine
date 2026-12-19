@@ -60,10 +60,35 @@ impl Drop for GpuBuffer<'_> {
     }
 }
 
-struct UploadCommandBufferGuard<'gpu> { gpu: &'gpu Gpu, command_buffer: vk::CommandBuffer, armed: bool }
-impl Drop for UploadCommandBufferGuard<'_> { fn drop(&mut self) { if self.armed { self.gpu.free_upload_command_buffer(self.command_buffer); } } }
-struct PendingBufferUpload<'gpu> { gpu: &'gpu Gpu, fence: vk::Fence, command_buffer: vk::CommandBuffer, _staging: GpuBuffer<'gpu> }
-impl Drop for PendingBufferUpload<'_> { fn drop(&mut self) { self.gpu.free_upload_command_buffer(self.command_buffer); unsafe { self.gpu.device.destroy_fence(self.fence, None); } } }
+struct UploadCommandBufferGuard<'gpu> {
+    gpu: &'gpu Gpu,
+    command_buffer: vk::CommandBuffer,
+    armed: bool,
+}
+
+impl Drop for UploadCommandBufferGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.gpu.free_upload_command_buffer(self.command_buffer);
+        }
+    }
+}
+
+struct PendingBufferUpload<'gpu> {
+    gpu: &'gpu Gpu,
+    fence: vk::Fence,
+    command_buffer: vk::CommandBuffer,
+    _staging: GpuBuffer<'gpu>,
+}
+
+impl Drop for PendingBufferUpload<'_> {
+    fn drop(&mut self) {
+        self.gpu.free_upload_command_buffer(self.command_buffer);
+        unsafe {
+            self.gpu.device.destroy_fence(self.fence, None);
+        }
+    }
+}
 impl GpuBuffer<'_> {
     pub fn is_ready(&self) -> bool {
         let mut upload = self.upload.borrow_mut();
@@ -148,7 +173,7 @@ pub fn create_buffer<'gpu>(
     Ok(resource)
 }
 
-/// Копирует данные асинхронно; fence удерживает staging и command pool.
+/// Копирует данные асинхронно; fence удерживает staging и command buffer.
 fn submit_buffer_copy<'gpu>(gpu: &'gpu Gpu, staging: GpuBuffer<'gpu>, destination: GpuBuffer<'gpu>, size: u64) -> Result<GpuBuffer<'gpu>> {
     // Общий upload pool устраняет создание command pool для каждого VBO/EBO.
     let command_buffer = gpu.allocate_upload_command_buffer()?;
