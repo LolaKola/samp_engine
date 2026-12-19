@@ -187,40 +187,63 @@ fn create_buffers_with_data<'gpu>(
         anyhow::bail!("Upload batch не может быть пустым");
     }
 
-    let mut staging_buffers = Vec::with_capacity(entries.len());
-    let mut destinations = Vec::with_capacity(entries.len());
-
-    // Сначала полностью подготавливаем staging и destination resources.
-    // Если любая операция завершится ошибкой, RAII освободит уже созданные ресурсы.
-    for (data, usage) in entries {
+    // Считаем общий размер заранее: один staging allocation обслуживает
+    // VBO и все EBO геометрии, уменьшая число map/unmap и Vulkan allocations.
+    let mut total_size = 0u64;
+    let mut source_offsets = Vec::with_capacity(entries.len());
+    for (data, _) in entries {
         if data.is_empty() {
             anyhow::bail!("Upload batch не принимает пустые буферы");
         }
-
-        let staging = gpu.acquire_staging_buffer(data.len() as u64)?;
-        unsafe {
-            let ptr = gpu.device.map_memory(
-                staging.memory(),
-                0,
-                data.len() as u64,
-                vk::MemoryMapFlags::empty(),
-            )?;
-            std::ptr::copy_nonoverlapping(data.as_ptr(), ptr as *mut u8, data.len());
-            gpu.device.unmap_memory(staging.memory());
+        // Все вызывающие пути передают Vertex (20 байт) либо u32 индексы.
+        // Четырёхбайтовое выравнивание обязательно для vkCmdCopyBuffer.
+        if data.len() % 4 != 0 {
+            anyhow::bail!("Размер mesh upload должен быть кратен четырём байтам");
         }
+        source_offsets.push(total_size);
+        total_size = total_size
+            .checked_add(u64::try_from(data.len())?)
+            .ok_or_else(|| anyhow::anyhow!("Переполнение размера mesh upload batch"))?;
+    }
 
-        let destination = create_buffer(
+    // Staging lease остаётся живым до fence завершения GPU-копирования.
+    let staging = gpu.acquire_staging_buffer(total_size)?;
+    if staging.capacity() < total_size {
+        anyhow::bail!("Staging pool вернул allocation меньшего размера");
+    }
+
+    // Одна CPU mapping операция вместо отдельной для каждого VBO/EBO.
+    unsafe {
+        let mapped = gpu.device.map_memory(
+            staging.memory(),
+            0,
+            total_size,
+            vk::MemoryMapFlags::empty(),
+        )?;
+        let destination = mapped as *mut u8;
+        for ((data, _), offset) in entries.iter().zip(source_offsets.iter()) {
+            std::ptr::copy_nonoverlapping(
+                data.as_ptr(),
+                destination.add(*offset as usize),
+                data.len(),
+            );
+        }
+        gpu.device.unmap_memory(staging.memory());
+    }
+
+    // Destination buffers создаются один раз и остаются device-local.
+    // При любой ошибке RAII освобождает уже созданные VkBuffer/VkDeviceMemory.
+    let mut destinations = Vec::with_capacity(entries.len());
+    for (data, usage) in entries {
+        destinations.push(create_buffer(
             gpu,
             data.len() as u64,
             *usage | vk::BufferUsageFlags::TRANSFER_DST,
             vk::MemoryPropertyFlags::DEVICE_LOCAL,
-        )?;
-
-        staging_buffers.push(staging);
-        destinations.push(destination);
+        )?);
     }
 
-    // Все копирования VBO/EBO попадают в один command buffer.
+    // Все VBO/EBO копируются из общей staging allocation одним command buffer.
     let command_buffer = gpu.allocate_upload_command_buffer()?;
     let mut command_guard = UploadCommandBufferGuard {
         gpu,
@@ -235,10 +258,15 @@ fn create_buffers_with_data<'gpu>(
                 .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
         )?;
 
-        for ((data, _), (staging, destination)) in
-            entries.iter().zip(staging_buffers.iter().zip(destinations.iter()))
+        for (((data, _), offset), destination) in entries
+            .iter()
+            .zip(source_offsets.iter())
+            .zip(destinations.iter())
         {
-            let region = [vk::BufferCopy::default().size(data.len() as u64)];
+            let region = [vk::BufferCopy::default()
+                .src_offset(*offset)
+                .dst_offset(0)
+                .size(data.len() as u64)];
             gpu.device.cmd_copy_buffer(
                 command_buffer,
                 staging.buffer(),
@@ -261,15 +289,15 @@ fn create_buffers_with_data<'gpu>(
         return Err(error.into());
     }
 
-    // Shared Rc удерживает batch до готовности всех VBO/EBO-получателей.
-    // При проверке первого буфера ресурсы не освобождаются, пока второй
-    // буфер всё ещё ссылается на тот же upload.
+    // Fence совместно удерживает общую staging allocation и command buffer.
+    // Каждый destination ссылается на один Rc: staging освобождается только
+    // после готовности последнего VBO/EBO-получателя.
     command_guard.armed = false;
     let pending = Rc::new(PendingBufferUpload {
         gpu,
         fence,
         command_buffer,
-        _staging: staging_buffers,
+        _staging: vec![staging],
     });
 
     for destination in &destinations {
