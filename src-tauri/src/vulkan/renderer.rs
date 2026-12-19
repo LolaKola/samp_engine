@@ -906,7 +906,7 @@ struct PendingSpawnModel {
 /// Результат CPU-подготовки. Внутри нет Vulkan handles — только статус задачи.
 struct PreparedSpawnModel {
     request: PendingSpawnModel,
-    result: std::result::Result<(), String>,
+    result: std::result::Result<scene::PreparedSceneCpuAssets, String>,
 }
 
 /// Ограниченный пул CPU workers. Все GPU-операции остаются на render thread.
@@ -1218,14 +1218,15 @@ fn advance_pending_spawn_models<'gpu>(
             let PendingSpawnModel { gta_root, model, position } = prepared.request;
 
             match prepared.result {
-                Ok(()) => {
-                    // CPU-кеши уже прогреты worker-ом; здесь создаются только Vulkan-ресурсы.
+                Ok(cpu_assets) => {
+                    // Владение DFF/TXD передаётся напрямую: повторного чтения и копирования кешей нет.
                     let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        scene::load_dff_to_scene(
+                        scene::load_prepared_dff_to_scene(
                             gpu,
                             &gta_root,
                             &model,
                             position,
+                            cpu_assets,
                             fallback_set,
                             descriptor_pool,
                             descriptor_set_layout,
