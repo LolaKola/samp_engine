@@ -185,6 +185,7 @@ pub fn run() {
             commands::vulkan::vk_set_locked_objects,
             commands::vulkan::vk_set_gizmo_mode,
             commands::vulkan::vk_set_gizmo_snap_settings,
+            commands::vulkan::vk_focus_camera,
             commands::vulkan::vk_reset_camera,
             commands::vulkan::vk_preview_object,
             commands::vulkan::vk_clear_asset_preview,
