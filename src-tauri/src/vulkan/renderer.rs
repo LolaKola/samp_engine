@@ -924,10 +924,53 @@ fn estimate_scene_model_bytes(spec: &SceneObjectSpec) -> u64 {
         .join("models")
         .join(format!("{stem}.dff"));
 
-    match std::fs::symlink_metadata(path) {
+    let dff_bytes = match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_file() => metadata.len().max(1),
         _ => IMG_MODEL_ESTIMATE,
+    };
+
+    // TXD тоже создаёт GPU-ресурсы, поэтому учитываем его размер в бюджете.
+    // Для отсутствующего loose TXD оставляем оценку DFF: архивный путь не читаем
+    // синхронно только ради статистики планировщика.
+    let txd_bytes = spec
+        .txd_name
+        .as_deref()
+        .filter(|name| txd_parser::validate_txd_name(name).is_ok())
+        .and_then(|name| {
+            let txd_path = std::path::Path::new(&spec.gta_root)
+                .join("models")
+                .join(format!("{name}.txd"));
+            std::fs::symlink_metadata(txd_path)
+                .ok()
+                .filter(|metadata| metadata.file_type().is_file())
+                .map(|metadata| metadata.len())
+        })
+        .unwrap_or(0);
+
+    dff_bytes.saturating_add(txd_bytes).max(1)
+}
+
+/// Находит видимые объекты и всех их предков, чтобы приоритетная очередь
+/// никогда не загружала видимого Child раньше необходимого Parent.
+fn collect_visible_scene_dependencies(specs: &[SceneObjectSpec]) -> HashSet<String> {
+    let parents = specs
+        .iter()
+        .map(|spec| (spec.id.as_str(), spec.parent_id.as_deref()))
+        .collect::<HashMap<_, _>>();
+    let mut required = HashSet::new();
+
+    for spec in specs.iter().filter(|spec| spec.visible) {
+        let mut current = Some(spec.id.as_str());
+        while let Some(id) = current {
+            if !required.insert(id.to_string()) {
+                // Предок уже обработан: вся его цепочка также добавлена.
+                break;
+            }
+            current = parents.get(id).copied().flatten();
+        }
     }
+
+    required
 }
 
 /// Загружает пакет задач pending-сцены в пределах бюджета кадра.
@@ -1140,7 +1183,8 @@ fn process_renderer_command<'gpu>(
             let mut scheduler = UploadScheduler::with_limits(
                 UploadBudget {
                     max_bytes: 32 * 1024 * 1024,
-                    max_jobs: 2,
+                    // Одна модель за кадр: её DFF/TXD и GPU batch могут быть тяжёлыми.
+                    max_jobs: 1,
                     promotion_after_frames: 120,
                 },
                 UploadQueueLimits {
@@ -1149,15 +1193,21 @@ fn process_renderer_command<'gpu>(
                 },
             );
 
-            // Задания добавляются в топологическом порядке и с одинаковым
-            // приоритетом: планировщик не может поставить Child раньше Parent.
+            // Видимые объекты и вся их цепочка родителей получают высокий приоритет.
+            // Это сохраняет parent-before-child даже при обходе нескольких веток.
+            let visible_dependencies = collect_visible_scene_dependencies(&specs);
             for spec_index in order {
                 let spec = &specs[spec_index];
                 let estimated_bytes = estimate_scene_model_bytes(spec);
+                let priority = if visible_dependencies.contains(&spec.id) {
+                    UploadPriority::Visible
+                } else {
+                    UploadPriority::Background
+                };
                 scheduler
                     .enqueue(
                         spec_index as u64,
-                        UploadPriority::Normal,
+                        priority,
                         estimated_bytes,
                         spec_index,
                     )
