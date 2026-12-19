@@ -635,6 +635,67 @@ pub fn load_dff_to_scene_with_txd<'gpu>(
     // При ошибке DescriptorSet будут освобождены раньше текстур.
     let mut gpu_textures: Vec<Rc<Texture<'gpu>>> = Vec::new();
 
+    // Заранее собираем все cache miss. TXD raster загружаются одной GPU batch-
+    // операцией, а не отдельным queue_submit для каждого материала.
+    let mut loaded_textures = HashMap::<String, Rc<Texture<'gpu>>>::new();
+    let mut pending_textures = Vec::<(String, String, u32, u32, Vec<u8>)>::new();
+
+    for texture_name in &wanted_textures {
+        let Some((source_txd, raster)) = txd_rasters.get(texture_name) else {
+            continue;
+        };
+        let cache_key = format!(
+            "{}:{}:{}:{}",
+            root.to_ascii_lowercase(),
+            source_txd.to_ascii_lowercase(),
+            texture_name,
+            source_fingerprint
+        );
+
+        if let Some(cached) = texture_cache.get(&cache_key) {
+            loaded_textures.insert(texture_name.clone(), Rc::clone(&cached));
+            gpu_textures.push(cached);
+        } else {
+            pending_textures.push((
+                texture_name.clone(),
+                cache_key,
+                raster.width,
+                raster.height,
+                raster.rgba.clone(),
+            ));
+        }
+    }
+
+    if !pending_textures.is_empty() {
+        let batch_entries = pending_textures
+            .iter()
+            .map(|(_, _, width, height, rgba)| (*width, *height, rgba.as_slice()))
+            .collect::<Vec<_>>();
+
+        match texture::create_textures_rgba_batch_async(gpu, &batch_entries) {
+            Ok(created_textures) => {
+                for ((texture_name, cache_key, _, _, _), created) in
+                    pending_textures.into_iter().zip(created_textures)
+                {
+                    let shared = Rc::new(created);
+                    texture_cache.insert(cache_key, Rc::clone(&shared));
+                    loaded_textures.insert(texture_name, Rc::clone(&shared));
+                    gpu_textures.push(shared);
+                }
+            }
+            Err(error) => {
+                // Ошибка одного batch не ломает геометрию: материалы без
+                // доступной GPU-текстуры ниже получат штатный fallback descriptor.
+                eprintln!(
+                    "[scene] Не удалось пакетно загрузить {} текстур для {}: {}",
+                    pending_textures.len(),
+                    model,
+                    error
+                );
+            }
+        }
+    }
+
     let mut gpu_geometries = Vec::with_capacity(dff.meshes.len());
 
     let mut texture_sets = HashMap::<String, vk::DescriptorSet>::new();
@@ -706,35 +767,10 @@ pub fn load_dff_to_scene_with_txd<'gpu>(
                 if let Some(set) = texture_sets.get(&key) {
                     *set
                 } else {
-                    let resolved_set = if let Some((source_txd, raster)) = txd_rasters.get(&key) {
-                        // Один VkImage переиспользуется моделями с одинаковыми TXD и raster.
-                        let cache_key = format!(
-                            "{}:{}:{}:{}",
-                            root.to_ascii_lowercase(),
-                            source_txd.to_ascii_lowercase(),
-                            key,
-                            source_fingerprint
-                        );
-                        let shared_texture = if let Some(cached) = texture_cache.get(&cache_key) {
-                            Some(cached)
-                        } else {
-                            match texture::create_texture_rgba_async(gpu, raster.width, raster.height, &raster.rgba) {
-                                Ok(created) => {
-                                    let shared = Rc::new(created);
-                                    texture_cache.insert(cache_key, Rc::clone(&shared));
-                                    Some(shared)
-                                }
-                                Err(error) => {
-                                    eprintln!("[scene] Не удалось создать текстуру {} для {}: {}", texture_name, model, error);
-                                    None
-                                }
-                            }
-                        };
-
-                        if let Some(shared_texture) = shared_texture {
+                    let resolved_set = if let Some((_, raster)) = txd_rasters.get(&key) {
+                        if let Some(shared_texture) = loaded_textures.get(&key).cloned() {
                             let set = descriptor_sets.allocate(descriptor_set_layout)?;
                             write_tex_set(gpu, set, &shared_texture);
-                            gpu_textures.push(shared_texture);
                             eprintln!("[scene] DFF {}: материал использует текстуру {}", model, raster.name);
                             set
                         } else {
