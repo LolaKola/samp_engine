@@ -671,6 +671,12 @@ pub fn load_prepared_dff_to_scene<'gpu>(
     let PreparedSceneCpuAssets { dff, txd_rasters, source_fingerprint } = prepared;
     let (model_min, model_max) = model_bounds(&dff.meshes)
         .ok_or_else(|| anyhow::anyhow!("Пустая или некорректная геометрия"))?;
+    let wanted_textures: HashSet<String> = dff
+        .meshes
+        .iter()
+        .flat_map(|geometry| geometry.material_texture_names.iter().flatten())
+        .map(|name| name.to_lowercase())
+        .collect();
 
     // Ресурсы объявлены до DescriptorSetCollection.
     // При ошибке DescriptorSet будут освобождены раньше текстур.
