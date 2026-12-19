@@ -1380,7 +1380,7 @@ fn model_bounds_include_all_geometry_chunks() {
 fn preview_prefers_ide_txd_before_model_name() {
     assert_eq!(
         preview_txd_candidates("vehicle", Some("vehicles"), &HashMap::new()),
-        vec!["vehicles".to_string(), "vehicle".to_string(), "generic".to_string()]
+        vec!["vehicles".to_string(), "vehicle".to_string()]
     );
 }
 
@@ -1388,7 +1388,7 @@ fn preview_prefers_ide_txd_before_model_name() {
 fn preview_does_not_duplicate_same_txd() {
     assert_eq!(
         preview_txd_candidates("vehicle", Some("Vehicle"), &HashMap::new()),
-        vec!["Vehicle".to_string(), "generic".to_string()]
+        vec!["Vehicle".to_string()]
     );
 }
 
@@ -1396,7 +1396,7 @@ fn preview_does_not_duplicate_same_txd() {
 fn preview_falls_back_when_ide_txd_is_empty() {
     assert_eq!(
         preview_txd_candidates("vehicle", Some("  "), &HashMap::new()),
-        vec!["vehicle".to_string(), "generic".to_string()]
+        vec!["vehicle".to_string()]
     );
 }
 
@@ -1406,14 +1406,14 @@ mod texture_lookup_tests {
     use std::collections::HashMap;
 
     #[test]
-    fn model_txd_is_followed_by_txdp_and_global_vehicle_fallbacks() {
+    fn model_txd_is_followed_only_by_explicit_txdp_parents() {
         let mut parents = HashMap::new();
         parents.insert("admiral".to_string(), vec!["cars".to_string()]);
         parents.insert("cars".to_string(), vec!["vehicle".to_string()]);
 
         let candidates = preview_txd_candidates("admiral", None, &parents);
 
-        assert_eq!(candidates, vec!["admiral", "cars", "vehicle", "generic"]);
+        assert_eq!(candidates, vec!["admiral", "cars", "vehicle"]);
     }
 
     #[test]
@@ -1423,7 +1423,7 @@ mod texture_lookup_tests {
 
         let candidates = preview_txd_candidates("admiral", Some("custom"), &parents);
 
-        assert_eq!(candidates, vec!["custom", "admiral", "vehicle", "generic"]);
+        assert_eq!(candidates, vec!["custom", "admiral", "vehicle"]);
     }
 }
 
