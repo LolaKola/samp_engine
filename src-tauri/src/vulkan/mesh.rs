@@ -740,6 +740,8 @@ pub struct IncrementalGeometryQueue<'gpu> {
     queued_bytes: u64,
     max_jobs: usize,
     max_bytes: u64,
+    /// Последний submit, включая геометрию, завершившуюся и покинувшую pending.
+    last_submitted_bytes: u64,
 }
 
 impl<'gpu> IncrementalGeometryQueue<'gpu> {
@@ -754,6 +756,7 @@ impl<'gpu> IncrementalGeometryQueue<'gpu> {
             queued_bytes: 0,
             max_jobs,
             max_bytes,
+            last_submitted_bytes: 0,
         })
     }
 
@@ -794,11 +797,14 @@ impl<'gpu> IncrementalGeometryQueue<'gpu> {
     /// Продвигает одну геометрию на один chunk в пределах бюджета кадра.
     /// Возвращает ID, если геометрия полностью завершена и перемещена в completed.
     pub fn advance(&mut self, frame_budget: u64) -> Result<Option<String>> {
+        self.last_submitted_bytes = 0;
         let Some((id, upload)) = self.pending.front_mut() else {
             return Ok(None);
         };
 
-        if !upload.advance(frame_budget)? {
+        let complete = upload.advance(frame_budget)?;
+        self.last_submitted_bytes = upload.take_last_submitted_bytes();
+        if !complete {
             return Ok(None);
         }
 
@@ -833,10 +839,9 @@ impl<'gpu> IncrementalGeometryQueue<'gpu> {
         }
 
         let result = self.advance(budget.remaining_bytes())?;
-        let submitted_bytes = self.pending.front_mut()
-            .map(|(_, upload)| upload.take_last_submitted_bytes())
-            .unwrap_or(0);
-
+        // Счётчик хранится на уровне очереди: completed-геометрия уже могла
+        // покинуть pending, поэтому читать его из следующего задания нельзя.
+        let submitted_bytes = std::mem::take(&mut self.last_submitted_bytes);
         if submitted_bytes > 0 {
             budget.record_submission(submitted_bytes)?;
         }
