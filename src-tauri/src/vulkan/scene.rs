@@ -1368,7 +1368,7 @@ fn model_bounds_include_all_geometry_chunks() {
 fn preview_prefers_ide_txd_before_model_name() {
     assert_eq!(
         preview_txd_candidates("vehicle", Some("vehicles"), &HashMap::new()),
-        vec!["vehicles".to_string(), "vehicle".to_string()]
+        vec!["vehicles".to_string(), "vehicle".to_string(), "generic".to_string()]
     );
 }
 
@@ -1376,7 +1376,7 @@ fn preview_prefers_ide_txd_before_model_name() {
 fn preview_does_not_duplicate_same_txd() {
     assert_eq!(
         preview_txd_candidates("vehicle", Some("Vehicle"), &HashMap::new()),
-        vec!["Vehicle".to_string()]
+        vec!["Vehicle".to_string(), "generic".to_string()]
     );
 }
 
@@ -1384,7 +1384,7 @@ fn preview_does_not_duplicate_same_txd() {
 fn preview_falls_back_when_ide_txd_is_empty() {
     assert_eq!(
         preview_txd_candidates("vehicle", Some("  "), &HashMap::new()),
-        vec!["vehicle".to_string()]
+        vec!["vehicle".to_string(), "generic".to_string()]
     );
 }
 
