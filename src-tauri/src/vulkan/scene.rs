@@ -1235,10 +1235,14 @@ pub(crate) fn load_prepared_dff_to_scene_with_uploads<'gpu>(
         rot: [0.0, 0.0, 0.0],
         scale: 1.0,
         visible: true,
-        world_geometry: false,
+        world_geometry,
         parent_id: None,
-        // SpawnModel и AssetPreview тоже должны сразу иметь корректную root-матрицу.
-        world_transform: Matrix4::from_translation(Vector3::new(pos[0], pos[1], pos[2] + 1.0)),
+        // Preview сохраняет legacy offset; GTA World использует абсолютную координату.
+        world_transform: Matrix4::from_translation(Vector3::new(
+            pos[0],
+            pos[1],
+            pos[2] + if world_geometry { 0.0 } else { 1.0 },
+        )),
 
         name: model.to_string(),
         skeleton: None,
