@@ -26,7 +26,7 @@ impl Drop for Texture<'_> {
         // Не освобождаем VkImage, пока upload-команда ещё использует staging.
         if let Some(upload) = self.upload.get_mut().take() {
             unsafe {
-                if let Err(error) = upload.device.wait_for_fences(&[upload.fence], true, u64::MAX) {
+                if let Err(error) = upload.gpu.device.wait_for_fences(&[upload.fence], true, u64::MAX) {
                     eprintln!("[vulkan] Не удалось дождаться texture upload при Drop: {error:?}");
                 }
             }
@@ -41,15 +41,16 @@ impl Drop for Texture<'_> {
     }
 }
 
-struct CommandPoolGuard<'gpu> {
-    device: &'gpu ash::Device,
-    pool: vk::CommandPool,
+struct UploadCommandBufferGuard<'gpu> {
+    gpu: &'gpu Gpu,
+    command_buffer: vk::CommandBuffer,
+    armed: bool,
 }
 
-impl Drop for CommandPoolGuard<'_> {
+impl Drop for UploadCommandBufferGuard<'_> {
     fn drop(&mut self) {
-        unsafe {
-            self.device.destroy_command_pool(self.pool, None);
+        if self.armed {
+            self.gpu.free_upload_command_buffer(self.command_buffer);
         }
     }
 }
@@ -97,18 +98,21 @@ fn image_barrier(
 }
 
 /// Незавершённая загрузка: staging и command pool живут до upload fence.
+/// Незавершённая загрузка удерживает staging и command buffer до upload fence.
 struct PendingTextureUpload<'gpu> {
-    device: &'gpu ash::Device,
+    gpu: &'gpu Gpu,
     fence: vk::Fence,
-    command_pool: vk::CommandPool,
+    command_buffer: vk::CommandBuffer,
     _staging: super::mesh::GpuBuffer<'gpu>,
 }
 
 impl Drop for PendingTextureUpload<'_> {
     fn drop(&mut self) {
+        self.gpu.free_upload_command_buffer(self.command_buffer);
         unsafe {
-            if self.fence != vk::Fence::null() { self.device.destroy_fence(self.fence, None); }
-            if self.command_pool != vk::CommandPool::null() { self.device.destroy_command_pool(self.command_pool, None); }
+            if self.fence != vk::Fence::null() {
+                self.gpu.device.destroy_fence(self.fence, None);
+            }
         }
     }
 }
@@ -118,7 +122,7 @@ impl Texture<'_> {
     pub fn is_ready(&self) -> bool {
         let mut upload = self.upload.borrow_mut();
         let Some(pending) = upload.as_ref() else { return true; };
-        match unsafe { pending.device.get_fence_status(pending.fence) } {
+        match unsafe { pending.gpu.device.get_fence_status(pending.fence) } {
             Ok(true) => { drop(upload.take()); true }
             Ok(false) => false,
             Err(error) => {
@@ -131,7 +135,7 @@ impl Texture<'_> {
     fn wait_until_ready(&self) -> Result<()> {
         let mut upload = self.upload.borrow_mut();
         let Some(pending) = upload.as_ref() else { return Ok(()); };
-        unsafe { pending.device.wait_for_fences(&[pending.fence], true, u64::MAX)?; }
+        unsafe { pending.gpu.device.wait_for_fences(&[pending.fence], true, u64::MAX)?; }
         drop(upload.take());
         Ok(())
     }
@@ -192,22 +196,13 @@ pub fn create_texture_rgba_async<'gpu>(
         gpu.device.unmap_memory(staging.memory);
     }
 
-    let command_pool = unsafe {
-        gpu.device.create_command_pool(
-            &vk::CommandPoolCreateInfo::default()
-                .queue_family_index(gpu.queue_family)
-                .flags(vk::CommandPoolCreateFlags::TRANSIENT),
-            None,
-        )?
+    // Текстуры используют тот же upload pool, что и VBO/EBO.
+    let cmd = gpu.allocate_upload_command_buffer()?;
+    let mut command_guard = UploadCommandBufferGuard {
+        gpu,
+        command_buffer: cmd,
+        armed: true,
     };
-    let pool_guard = CommandPoolGuard { device: &gpu.device, pool: command_pool };
-    let allocated = unsafe {
-        gpu.device.allocate_command_buffers(
-            &vk::CommandBufferAllocateInfo::default().command_pool(command_pool)
-                .level(vk::CommandBufferLevel::PRIMARY).command_buffer_count(1),
-        )?
-    };
-    let cmd = *allocated.first().ok_or_else(|| anyhow::anyhow!("Не удалось выделить texture upload command buffer"))?;
 
     unsafe {
         gpu.device.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default()
@@ -234,10 +229,10 @@ pub fn create_texture_rgba_async<'gpu>(
         return Err(error.into());
     }
 
-    // Передаём временные ресурсы владельцу Texture после успешного submit.
-    std::mem::forget(pool_guard);
+    // Fence удерживает staging и command buffer до завершения image copy.
+    command_guard.armed = false;
     texture.upload.replace(Some(PendingTextureUpload {
-        device: &gpu.device, fence, command_pool, _staging: staging,
+        gpu, fence, command_buffer: cmd, _staging: staging,
     }));
 
     texture.view = unsafe {
