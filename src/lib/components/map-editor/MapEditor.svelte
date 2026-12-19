@@ -41,7 +41,7 @@
   } from '$lib/features/map-editor/state/scene';
 
   // Размер append-пакета ограничен native command validation.
-  const WORLD_APPEND_BATCH_SIZE = 128;
+  const WORLD_APPEND_BATCH_SIZE = 256;
 
   let showTexturePicker = $state(false);
   let pickerTxdName = $state('');
