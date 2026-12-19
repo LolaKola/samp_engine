@@ -21,7 +21,7 @@ use queue::{
     DEFAULT_RENDER_COMMAND_CAPACITY,
 };
 use deferred::{DeferredDropQueue, DeferredRetirementMetrics, FrameFenceTracker};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -895,6 +895,129 @@ fn retire_asset_preview_scene<'gpu>(
     }
 }
 
+/// Незавершённая транзакция восстановления Editor Scene.
+///
+/// Новые GPU-объекты создаются по одному за кадр. Текущая сцена остаётся
+/// активной до полного успеха, поэтому пользователь не видит частичную карту.
+struct PendingSceneReplacement<'gpu> {
+    specs: Vec<SceneObjectSpec>,
+    order: Vec<usize>,
+    next: usize,
+    objects: Vec<SceneObject<'gpu>>,
+    world_matrices: HashMap<String, Matrix4<f32>>,
+}
+
+/// Загружает один объект pending-сцены и фиксирует замену только после последнего.
+///
+/// Возвращает true, если на этом кадре выполнялась работа над новой сценой.
+fn advance_pending_scene_replacement<'gpu>(
+    pending_scene: &mut Option<PendingSceneReplacement<'gpu>>,
+    gpu: &'gpu Gpu,
+    texture_cache: &mut scene::TextureCache<'gpu>,
+    mesh_cache: &mut scene::MeshCache<'gpu>,
+    deferred_scene_objects: &mut DeferredDropQueue<Vec<SceneObject<'gpu>>>,
+    frame_fences: &FrameFenceTracker,
+    scenes: &mut SceneStore<SceneObject<'gpu>>,
+    fallback_set: vk::DescriptorSet,
+    descriptor_pool: vk::DescriptorPool,
+    descriptor_set_layout: vk::DescriptorSetLayout,
+) -> Result<bool> {
+    let Some(pending) = pending_scene.as_mut() else {
+        return Ok(false);
+    };
+
+    // Пустая карта также проходит через транзакционный commit.
+    let Some(spec_index) = pending.order.get(pending.next).copied() else {
+        let replacement = std::mem::take(&mut pending.objects);
+        *pending_scene = None;
+
+        let previous = std::mem::replace(
+            scenes.objects_mut(SceneId::Editor),
+            replacement,
+        );
+        if !previous.is_empty() {
+            let resource_count = previous.len();
+            deferred_scene_objects.retire(
+                frame_fences.latest_submitted_serial(),
+                previous,
+                resource_count,
+            );
+        }
+        eprintln!(
+            "[vulkan] Editor Scene восстановлена поэтапно: {} объектов",
+            scenes.objects(SceneId::Editor).len()
+        );
+        return Ok(true);
+    };
+
+    let spec = &pending.specs[spec_index];
+    let model = spec.model.clone();
+    let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        scene::load_dff_to_scene_with_txd(
+            gpu,
+            &spec.gta_root,
+            &spec.model,
+            spec.txd_name.as_deref(),
+            spec.position,
+            fallback_set,
+            descriptor_pool,
+            descriptor_set_layout,
+            texture_cache,
+            mesh_cache,
+            &|g, set, texture| write_tex_set(g, set, texture),
+        )
+    }));
+
+    let mut object = match loaded {
+        Ok(Ok(object)) => object,
+        Ok(Err(error)) => {
+            eprintln!(
+                "[vulkan] Новая Editor Scene отменена: модель {model} не загружена: {error:#}"
+            );
+            *pending_scene = None;
+            return Ok(true);
+        }
+        Err(_) => {
+            eprintln!(
+                "[vulkan] Новая Editor Scene отменена: загрузчик модели {model} завершился panic"
+            );
+            *pending_scene = None;
+            return Ok(true);
+        }
+    };
+
+    object.id = spec.id.clone();
+    object.pos = spec.position;
+    object.rot = spec.rotation_deg.map(f32::to_radians);
+    object.scale = spec.scale;
+    object.visible = spec.visible;
+    object.parent_id = spec.parent_id.clone();
+
+    let local = object.local_matrix();
+    object.world_transform = if let Some(parent_id) = object.parent_id.as_deref() {
+        let Some(parent_world) = pending.world_matrices.get(parent_id) else {
+            eprintln!(
+                "[vulkan] Новая Editor Scene отменена: не найдена мировая матрица родителя {parent_id}"
+            );
+            *pending_scene = None;
+            return Ok(true);
+        };
+        *parent_world * local
+    } else {
+        local
+    };
+
+    pending
+        .world_matrices
+        .insert(object.id.clone(), object.world_transform);
+    pending.objects.push(object);
+    pending.next = pending.next.saturating_add(1);
+
+    // Последний объект фиксируется на следующем вызове: это даёт один
+    // единый путь commit и для пустой, и для непустой сцены.
+    Ok(true)
+}
+
 /// Исполняет одну команду строго на render thread.
 /// Вызовов Vulkan из Tauri/UI producer threads здесь нет.
 fn process_renderer_command<'gpu>(
@@ -913,6 +1036,7 @@ fn process_renderer_command<'gpu>(
     current_texture: &mut Texture<'gpu>,
     deferred_scene_objects: &mut DeferredDropQueue<Vec<SceneObject<'gpu>>>,
     frame_fences: &mut FrameFenceTracker,
+    pending_scene_replacement: &mut Option<PendingSceneReplacement<'gpu>>,
     fallback_set: vk::DescriptorSet,
     descriptor_pool: vk::DescriptorPool,
     descriptor_set_layout: vk::DescriptorSetLayout,
@@ -971,72 +1095,22 @@ fn process_renderer_command<'gpu>(
                 anyhow::bail!("ReplaceScene получена не для Editor Scene");
             }
 
-            // Валидируем граф до загрузки DFF и создания GPU-ресурсов.
+            // Сначала проверяем всю иерархию: ошибки Parent/Child не должны
+            // запускать длительную загрузку и не должны затрагивать активную сцену.
             let order = scene::scene_hierarchy_order(&specs)?;
-            let mut replacement = Vec::with_capacity(specs.len());
-            let mut world_matrices = std::collections::HashMap::with_capacity(specs.len());
-
-            for spec_index in order {
-                let spec = &specs[spec_index];
-                let model = spec.model.clone();
-                let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    scene::load_dff_to_scene_with_txd(
-                        gpu,
-                        &spec.gta_root,
-                        &spec.model,
-                        spec.txd_name.as_deref(),
-                        spec.position,
-                        fallback_set,
-                        descriptor_pool,
-                        descriptor_set_layout,
-                        texture_cache,
-                        mesh_cache,
-                        &|g, set, texture| write_tex_set(g, set, texture),
-                    )
-                }));
-
-                let mut object = match loaded {
-                    Ok(Ok(object)) => object,
-                    Ok(Err(error)) => {
-                        anyhow::bail!("Не удалось восстановить объект {model}: {error:#}");
-                    }
-                    Err(_) => {
-                        anyhow::bail!("Загрузчик модели {model} завершился panic");
-                    }
-                };
-
-                object.id = spec.id.clone();
-                object.pos = spec.position;
-                object.rot = spec.rotation_deg.map(f32::to_radians);
-                object.scale = spec.scale;
-                object.visible = spec.visible;
-                object.parent_id = spec.parent_id.clone();
-                let local = object.local_matrix();
-                object.world_transform = if let Some(parent_id) = object.parent_id.as_deref() {
-                    let parent_world = world_matrices.get(parent_id).ok_or_else(|| anyhow::anyhow!("Не рассчитана мировая матрица родителя {parent_id}"))?;
-                    *parent_world * local
-                } else { local };
-                world_matrices.insert(object.id.clone(), object.world_transform);
-                replacement.push(object);
-            }
-
-            // Сначала полностью загружаем replacement, затем заменяем сцену.
-            // Старые объекты удерживаются до завершения последнего submit,
-            // который мог читать предыдущую версию Editor Scene.
-            let previous = std::mem::replace(scenes.objects_mut(SceneId::Editor), replacement);
-
-            if !previous.is_empty() {
-                let resource_count = previous.len();
-                deferred_scene_objects.retire(
-                    frame_fences.latest_submitted_serial(),
-                    previous,
-                    resource_count,
-                );
-            }
+            *pending_scene_replacement = Some(PendingSceneReplacement {
+                objects: Vec::with_capacity(specs.len()),
+                world_matrices: HashMap::with_capacity(specs.len()),
+                specs,
+                order,
+                next: 0,
+            });
 
             eprintln!(
-                "[vulkan] Editor Scene восстановлена: {} объектов",
-                scenes.objects(SceneId::Editor).len()
+                "[vulkan] Начата поэтапная загрузка Editor Scene: {} объектов",
+                pending_scene_replacement
+                    .as_ref()
+                    .map_or(0, |pending| pending.order.len())
             );
         }
 
@@ -1357,6 +1431,9 @@ fn run_render(
     let mut frame = 0usize;
     let mut frame_fences = FrameFenceTracker::new(FRAMES).map_err(anyhow::Error::msg)?;
     let mut deferred_scene_objects = DeferredDropQueue::new(Arc::clone(&deferred_retirement));
+    // Pending replacement живёт только на render thread и владеет частично
+    // созданными GPU-ресурсами до успешного commit либо безопасной отмены.
+    let mut pending_scene_replacement: Option<PendingSceneReplacement<'_>> = None;
     let mut msg = MSG::default();
     eprintln!("[vulkan] loop start");
 
@@ -1376,10 +1453,31 @@ fn run_render(
             }
         }
 
+        // Пока строится replacement, каждый кадр загружаем ровно одну модель.
+        // Команды остаются в bounded queue, чтобы сохранять FIFO после commit.
+        let scene_load_was_pending = pending_scene_replacement.is_some();
+        if scene_load_was_pending {
+            if let Err(error) = advance_pending_scene_replacement(
+                &mut pending_scene_replacement,
+                &gpu,
+                &mut texture_cache,
+                &mut mesh_cache,
+                &mut deferred_scene_objects,
+                &frame_fences,
+                &mut scenes,
+                all_sets[0],
+                desc_pool.handle,
+                tex_set_layout,
+            ) {
+                eprintln!("[vulkan] Ошибка поэтапной загрузки Editor Scene: {error:#}");
+                pending_scene_replacement = None;
+            }
+        }
+
         // Команды исполняются до чтения сцены и записи GPU command buffer.
         // Tauri producer threads не получают доступ к Vulkan handles.
-        // Ограничиваем CPU/GPU work-per-frame: длинная очередь не должна
-        // замораживать окно во время массовой загрузки ресурсов.
+        // Длинная загрузка сцены не блокирует обработку кадров и ввод камеры.
+        if !scene_load_was_pending {
         for _ in 0..MAX_COMMANDS_PER_FRAME {
             // После stop request новые GPU-операции не начинаем:
             // очередь ниже будет учтена как discarded при shutdown.
@@ -1392,6 +1490,7 @@ fn run_render(
             };
 
             let command_id = envelope.id;
+            let starts_scene_replacement = matches!(&envelope.command, RendererCommand::ReplaceScene(_));
             let previous_gizmo_mode = gizmo_mode;
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 process_renderer_command(
@@ -1410,6 +1509,7 @@ fn run_render(
                     &mut cur_tex,
                     &mut deferred_scene_objects,
                     &mut frame_fences,
+                    &mut pending_scene_replacement,
                     all_sets[0],
                     desc_pool.handle,
                     tex_set_layout,
@@ -1464,6 +1564,13 @@ fn run_render(
                     eprintln!("[vulkan] command #{command_id} panicked");
                 }
             }
+
+            // Не исполняем команды после ReplaceScene в том же кадре:
+            // сначала даём новой сцене завершить поэтапную загрузку.
+            if starts_scene_replacement {
+                break;
+            }
+        }
         }
 
         // Не начинаем новый frame после команды остановки.
