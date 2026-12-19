@@ -1181,6 +1181,7 @@ fn advance_pending_scene_replacement<'gpu>(
                 eprintln!("[vulkan] ReplaceScene: финализация {} завершилась ошибкой: {error:#}", spec.model);
                 if spec.world_geometry {
                     pending.skipped_objects = pending.skipped_objects.saturating_add(1);
+                    lifecycle.record_scene_skipped();
                     return Ok(true);
                 }
                 *pending_scene = None;
@@ -1190,6 +1191,7 @@ fn advance_pending_scene_replacement<'gpu>(
                 eprintln!("[vulkan] ReplaceScene: финализатор {} завершился panic", spec.model);
                 if spec.world_geometry {
                     pending.skipped_objects = pending.skipped_objects.saturating_add(1);
+                    lifecycle.record_scene_skipped();
                     return Ok(true);
                 }
                 *pending_scene = None;
@@ -1209,6 +1211,7 @@ fn advance_pending_scene_replacement<'gpu>(
         object.world_transform = if let Some(parent_id) = object.parent_id.as_deref() {
             let Some(parent_world) = pending.world_matrices.get(parent_id) else {
                 eprintln!("[vulkan] ReplaceScene отменена: отсутствует матрица родителя {parent_id}");
+                if spec.world_geometry { lifecycle.record_scene_skipped(); }
                 *pending_scene = None;
                 return Ok(true);
             };
