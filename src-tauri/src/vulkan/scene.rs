@@ -580,6 +580,27 @@ pub struct PreparedSceneCpuAssets {
     dff: dff_parser::DffModel,
     txd_rasters: HashMap<String, (String, txd_parser::TxdRaster)>,
     source_fingerprint: String,
+    // Границы, имена текстур и оценка VBO/EBO вычисляются CPU worker-ом заранее.
+    model_bounds: ([f32; 3], [f32; 3]),
+    wanted_textures: HashSet<String>,
+    estimated_geometry_bytes: u64,
+}
+
+impl PreparedSceneCpuAssets {
+    /// Оценка полного объёма VBO/EBO для admission control очереди GPU upload.
+    pub fn estimated_geometry_bytes(&self) -> u64 {
+        self.estimated_geometry_bytes
+    }
+
+    /// Количество геометрий, которые предстоит передать в GPU upload pipeline.
+    pub fn geometry_count(&self) -> usize {
+        self.dff.meshes.len()
+    }
+
+    /// Количество уникальных текстур, найденных в материалах DFF.
+    pub fn texture_count(&self) -> usize {
+        self.wanted_textures.len()
+    }
 }
 
 /// Читает DFF, декодирует нужные TXD и подготавливает CPU-данные вне render thread.
@@ -590,12 +611,25 @@ pub fn prepare_scene_cpu_assets(
 ) -> Result<PreparedSceneCpuAssets> {
     let dff = dff_parser::load_dff_model(std::path::Path::new(root), model)
         .map_err(|error| anyhow::anyhow!("{error}"))?;
+    // Bounds и список материалов считаются на worker-е, чтобы не занимать render thread.
+    let model_bounds = model_bounds(&dff.meshes)
+        .ok_or_else(|| anyhow::anyhow!("Пустая или некорректная геометрия"))?;
     let wanted_textures: HashSet<String> = dff
         .meshes
         .iter()
         .flat_map(|geometry| geometry.material_texture_names.iter().flatten())
         .map(|name| name.to_lowercase())
         .collect();
+    // Оцениваем размер будущих device-local VBO/EBO без создания Vulkan ресурсов.
+    // Конвертированная вершина занимает ровно 20 байт: position + UV.
+    let estimated_geometry_bytes = dff.meshes.iter().fold(0u64, |total, geometry| {
+        let vertices = u64::try_from(geometry.positions.len() / 3).unwrap_or(u64::MAX);
+        let vertex_bytes = vertices.saturating_mul(std::mem::size_of::<Vertex>() as u64);
+        let index_bytes = u64::try_from(geometry.indices.len())
+            .unwrap_or(u64::MAX)
+            .saturating_mul(std::mem::size_of::<u32>() as u64);
+        total.saturating_add(vertex_bytes).saturating_add(index_bytes)
+    });
     let txd_rasters = load_preview_txd_rasters(root, model, preferred_txd, &wanted_textures);
     let source_fingerprint =
         crate::asset_cache::model_sources_fingerprint(std::path::Path::new(root));
@@ -604,6 +638,9 @@ pub fn prepare_scene_cpu_assets(
         dff,
         txd_rasters,
         source_fingerprint,
+        model_bounds,
+        wanted_textures,
+        estimated_geometry_bytes,
     })
 }
 
@@ -668,15 +705,14 @@ pub fn load_prepared_dff_to_scene<'gpu>(
     mesh_cache: &mut MeshCache<'gpu>,
     write_tex_set: &dyn Fn(&Gpu, vk::DescriptorSet, &Texture<'gpu>),
 ) -> Result<SceneObject<'gpu>> {
-    let PreparedSceneCpuAssets { dff, mut txd_rasters, source_fingerprint } = prepared;
-    let (model_min, model_max) = model_bounds(&dff.meshes)
-        .ok_or_else(|| anyhow::anyhow!("Пустая или некорректная геометрия"))?;
-    let wanted_textures: HashSet<String> = dff
-        .meshes
-        .iter()
-        .flat_map(|geometry| geometry.material_texture_names.iter().flatten())
-        .map(|name| name.to_lowercase())
-        .collect();
+    let PreparedSceneCpuAssets {
+        dff,
+        mut txd_rasters,
+        source_fingerprint,
+        model_bounds: (model_min, model_max),
+        wanted_textures,
+        estimated_geometry_bytes: _,
+    } = prepared;
 
     // Ресурсы объявлены до DescriptorSetCollection.
     // При ошибке DescriptorSet будут освобождены раньше текстур.
