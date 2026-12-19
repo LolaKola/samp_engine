@@ -45,7 +45,7 @@ use super::texture::{self, Texture};
 use crate::{dff_parser, txd_parser};
 
 const FRAMES: usize = 2;
-const MAX_DESCRIPTOR_SETS: u32 = 4096;
+const MAX_DESCRIPTOR_SETS: u32 = 16_384;
 const MAX_COMMANDS_PER_FRAME: usize = 8;
 
 struct DescriptorPoolGuard<'device> {
@@ -1420,7 +1420,8 @@ fn process_renderer_command<'gpu>(
                 },
                 UploadQueueLimits {
                     max_jobs: 4096,
-                    max_bytes: 512 * 1024 * 1024,
+                    // CPU scheduler хранит только индексы/метаданные; 16 GiB позволяют принять стартовую GTA map batch.
+                    max_bytes: 16 * 1024 * 1024 * 1024,
                 },
             );
 
