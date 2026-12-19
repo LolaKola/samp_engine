@@ -575,13 +575,19 @@ fn load_preview_txd_rasters(
     result
 }
 
-/// Прогревает CPU-кеши DFF/TXD в фоновом потоке до создания Vulkan-ресурсов.
-/// Повторный вызов загрузчика на render thread получит готовые данные из кеша.
+/// Полностью владеющие CPU-данные модели. Структура безопасно передаётся worker → render thread.
+pub struct PreparedSceneCpuAssets {
+    dff: dff_parser::DffModel,
+    txd_rasters: HashMap<String, (String, txd_parser::TxdRaster)>,
+    source_fingerprint: String,
+}
+
+/// Читает DFF, декодирует нужные TXD и подготавливает CPU-данные вне render thread.
 pub fn prepare_scene_cpu_assets(
     root: &str,
     model: &str,
     preferred_txd: Option<&str>,
-) -> Result<()> {
+) -> Result<PreparedSceneCpuAssets> {
     let dff = dff_parser::load_dff_model(std::path::Path::new(root), model)
         .map_err(|error| anyhow::anyhow!("{error}"))?;
     let wanted_textures: HashSet<String> = dff
@@ -590,10 +596,15 @@ pub fn prepare_scene_cpu_assets(
         .flat_map(|geometry| geometry.material_texture_names.iter().flatten())
         .map(|name| name.to_lowercase())
         .collect();
+    let txd_rasters = load_preview_txd_rasters(root, model, preferred_txd, &wanted_textures);
+    let source_fingerprint =
+        crate::asset_cache::model_sources_fingerprint(std::path::Path::new(root));
 
-    // TXD декодируется в RGBA на CPU; результат попадает в общий ограниченный кеш.
-    let _rasters = load_preview_txd_rasters(root, model, preferred_txd, &wanted_textures);
-    Ok(())
+    Ok(PreparedSceneCpuAssets {
+        dff,
+        txd_rasters,
+        source_fingerprint,
+    })
 }
 
 pub fn load_dff_to_scene<'gpu>(
@@ -636,21 +647,30 @@ pub fn load_dff_to_scene_with_txd<'gpu>(
     mesh_cache: &mut MeshCache<'gpu>,
     write_tex_set: &dyn Fn(&Gpu, vk::DescriptorSet, &Texture<'gpu>),
 ) -> Result<SceneObject<'gpu>> {
-    let dff = dff_parser::load_dff_model(std::path::Path::new(root), model)
-        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let prepared = prepare_scene_cpu_assets(root, model, txd_name)?;
+    load_prepared_dff_to_scene(
+        gpu, root, model, pos, prepared, fallback_set, descriptor_pool,
+        descriptor_set_layout, texture_cache, mesh_cache, write_tex_set,
+    )
+}
 
+/// Создаёт Vulkan-ресурсы из уже подготовленных CPU-данных.
+pub fn load_prepared_dff_to_scene<'gpu>(
+    gpu: &'gpu Gpu,
+    root: &str,
+    model: &str,
+    pos: [f32; 3],
+    prepared: PreparedSceneCpuAssets,
+    fallback_set: vk::DescriptorSet,
+    descriptor_pool: vk::DescriptorPool,
+    descriptor_set_layout: vk::DescriptorSetLayout,
+    texture_cache: &mut TextureCache<'gpu>,
+    mesh_cache: &mut MeshCache<'gpu>,
+    write_tex_set: &dyn Fn(&Gpu, vk::DescriptorSet, &Texture<'gpu>),
+) -> Result<SceneObject<'gpu>> {
+    let PreparedSceneCpuAssets { dff, txd_rasters, source_fingerprint } = prepared;
     let (model_min, model_max) = model_bounds(&dff.meshes)
         .ok_or_else(|| anyhow::anyhow!("Пустая или некорректная геометрия"))?;
-
-    let wanted_textures: HashSet<String> = dff
-        .meshes
-        .iter()
-        .flat_map(|geometry| geometry.material_texture_names.iter().flatten())
-        .map(|name| name.to_lowercase())
-        .collect();
-
-    let txd_rasters = load_preview_txd_rasters(root, model, txd_name, &wanted_textures);
-    let source_fingerprint = crate::asset_cache::model_sources_fingerprint(std::path::Path::new(root));
 
     // Ресурсы объявлены до DescriptorSetCollection.
     // При ошибке DescriptorSet будут освобождены раньше текстур.
