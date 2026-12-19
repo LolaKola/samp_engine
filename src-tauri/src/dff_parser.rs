@@ -1323,7 +1323,7 @@ mod tests {
         length_prefixed.extend_from_slice(b"body");
         assert_eq!(decode_texture_string(&length_prefixed).as_deref(), Some("body"));
         assert_eq!(decode_texture_string(b"vehiclelights128\0").as_deref(), Some("vehiclelights128"));
-        assert_eq!(decode_texture_string(b"\\0"), None);
+        assert_eq!(decode_texture_string(b"\0"), None);
         assert_eq!(decode_texture_string(&[0xFF, 0xFE]), None);
     }
 
