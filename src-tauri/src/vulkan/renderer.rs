@@ -1223,7 +1223,18 @@ fn advance_pending_scene_replacement<'gpu>(
                     }
                 };
 
-                match scene::PendingSceneObject::new(gpu, spec.id.clone(), assets) {
+                let cached_geometries = scene::cached_geometry_mask(
+                    &spec.gta_root,
+                    &spec.model,
+                    &assets,
+                    mesh_cache,
+                );
+                match scene::PendingSceneObject::new(
+                    gpu,
+                    spec.id.clone(),
+                    assets,
+                    cached_geometries,
+                ) {
                     Ok(upload) => pending.pending_upload = Some((spec_index, upload)),
                     Err(error) => {
                         eprintln!("[vulkan] ReplaceScene отменена: создание PendingSceneObject {}: {error:#}", spec.model);
@@ -1323,12 +1334,25 @@ fn advance_pending_spawn_models<'gpu>(
             pending_spawns.in_flight = pending_spawns.in_flight.saturating_sub(1);
             let PendingSpawnModel { gta_root, model, position, .. } = prepared.request;
             match prepared.result {
-                Ok(assets) => match scene::PendingSceneObject::new(gpu, model.clone(), assets) {
+                Ok(assets) => {
+                    let cached_geometries = scene::cached_geometry_mask(
+                        &gta_root,
+                        &model,
+                        &assets,
+                        mesh_cache,
+                    );
+                    match scene::PendingSceneObject::new(
+                        gpu,
+                        model.clone(),
+                        assets,
+                        cached_geometries,
+                    ) {
                     Ok(object) => pending_spawns.pending_upload = Some(PendingSpawnGpu {
                         gta_root, model, position, object,
                     }),
                     Err(error) => eprintln!("[vulkan] SpawnModel {model} could not create pending upload: {error:#}"),
-                },
+                    }
+                }
                 Err(error) => eprintln!("[vulkan] SpawnModel {model} CPU preparation failed: {error}"),
             }
             return Ok(true);
