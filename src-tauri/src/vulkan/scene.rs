@@ -678,15 +678,26 @@ pub fn load_dff_to_scene_with_txd<'gpu>(
         let mesh_key = format!("{}:{}:{}:{}", root.to_ascii_lowercase(),
             model.to_ascii_lowercase(), source_fingerprint, geometry_index);
         let cached_buffers = mesh_cache.get(&mesh_key);
-        let (vertex_buffer, cached_index_buffers) = if let Some((vertex, indices)) = cached_buffers {
-            (vertex, Some(indices))
+        let was_cached = cached_buffers.is_some();
+        let (vertex_buffer, index_buffers) = if let Some((vertex, indices)) = cached_buffers {
+            (vertex, indices)
         } else {
-            (Rc::new(mesh::create_vertex_buffer(gpu, &vertices)?), None)
+            // VBO и все EBO этой геометрии отправляются одной GPU batch-операцией.
+            let index_groups = groups.iter()
+                .map(|group| group.indices.as_slice())
+                .collect::<Vec<_>>();
+            let (vertex, indices) =
+                mesh::create_geometry_buffers(gpu, &vertices, &index_groups)?;
+            (Rc::new(vertex), indices.into_iter().map(Rc::new).collect())
         };
 
         let mut submeshes = Vec::with_capacity(groups.len());
-        let mut new_index_buffers = Vec::with_capacity(groups.len());
         let mut geometry_cache_bytes = std::mem::size_of_val(vertices.as_slice());
+        for group in &groups {
+            geometry_cache_bytes = geometry_cache_bytes.saturating_add(
+                group.indices.len().saturating_mul(std::mem::size_of::<u32>())
+            );
+        }
 
         for group in groups {
             let descriptor_set = if let Some(texture_name) = group.texture_name {
@@ -750,16 +761,9 @@ pub fn load_dff_to_scene_with_txd<'gpu>(
             let index_count = u32::try_from(group.indices.len())
                 .map_err(|_| anyhow::anyhow!("Слишком много индексов в Submesh"))?;
 
-            let index_buffer = if let Some(cached) = cached_index_buffers.as_ref().and_then(|buffers| buffers.get(submeshes.len())) {
-                Rc::clone(cached)
-            } else {
-                let created = Rc::new(mesh::create_index_buffer(gpu, &group.indices)?);
-                geometry_cache_bytes = geometry_cache_bytes.saturating_add(
-                    group.indices.len().saturating_mul(std::mem::size_of::<u32>())
-                );
-                new_index_buffers.push(Rc::clone(&created));
-                created
-            };
+            let index_buffer = index_buffers.get(submeshes.len())
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("Для Submesh отсутствует Index Buffer"))?;
 
             submeshes.push(SceneSubmesh {
                 index_buffer,
@@ -774,8 +778,13 @@ pub fn load_dff_to_scene_with_txd<'gpu>(
 
         let cpu_vertices = vertices.iter().map(|vertex| vertex.position).collect();
 
-        if cached_index_buffers.is_none() {
-            mesh_cache.insert(mesh_key, Rc::clone(&vertex_buffer), new_index_buffers, geometry_cache_bytes);
+        if !was_cached {
+            mesh_cache.insert(
+                mesh_key,
+                Rc::clone(&vertex_buffer),
+                index_buffers,
+                geometry_cache_bytes,
+            );
         }
 
         gpu_geometries.push(SceneGeometry {
