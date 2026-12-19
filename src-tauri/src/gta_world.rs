@@ -622,7 +622,7 @@ fn parse_binary_ipl(
     if bytes.len() < BINARY_IPL_HEADER_SIZE {
         return Err(format!("{context}: binary IPL header короче {BINARY_IPL_HEADER_SIZE} байт"));
     }
-    if bytes.get(0..4) != Some(b"bnry") {
+    if bytes.get(0..4) != Some(&b"bnry"[..]) {
         return Err(format!("{context}: отсутствует сигнатура bnry"));
     }
 
@@ -664,6 +664,9 @@ fn parse_binary_ipl(
         ));
     }
 
+    // Декодируем во временный буфер: при ошибке файл не оставит частично добавленные объекты.
+    let mut decoded = Vec::with_capacity(instance_count);
+
     for record_index in 0..instance_count {
         let record_offset = instances_offset
             .checked_add(record_index * BINARY_IPL_INSTANCE_SIZE)
@@ -691,7 +694,7 @@ fn parse_binary_ipl(
         }
 
         // Имя в binary IPL отсутствует: после чтения IDE оно будет восстановлено по model ID.
-        output.push(WorldInstance {
+        decoded.push(WorldInstance {
             instance_id: format!(
                 "{}:binary:{}",
                 path.file_name().and_then(|value| value.to_str()).unwrap_or("map"),
@@ -708,6 +711,7 @@ fn parse_binary_ipl(
         });
     }
 
+    output.extend(decoded);
     Ok(())
 }
 
