@@ -87,7 +87,7 @@ impl Gpu {
         if size > MAX_STAGING_ALLOCATION_BYTES {
             self.staging_oversized_rejections.fetch_add(1, Ordering::Relaxed);
             anyhow::bail!(
-                "Staging upload слишком велик: {} байт, лимит одной allocation — {} байт;                  ресурс необходимо загружать порциями",
+                "Staging upload слишком велик: {} байт (лимит одной allocation: {} байт); требуется chunked upload",
                 size,
                 MAX_STAGING_ALLOCATION_BYTES
             );
