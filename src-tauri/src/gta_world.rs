@@ -568,7 +568,7 @@ fn parse_ipl_instance(
 
 // Заголовок binary IPL: сигнатура, шесть счётчиков и смещение INST.
 // Запись INST занимает 40 байт: 7 x f32 + 3 x i32 (little-endian).
-const BINARY_IPL_HEADER_SIZE: usize = 32;
+const BINARY_IPL_HEADER_SIZE: usize = 0x4C;
 const BINARY_IPL_INSTANCE_SIZE: usize = 40;
 const MAX_BINARY_IPL_INSTANCES: usize = 2_000_000;
 
@@ -1007,20 +1007,20 @@ mod tests {
         let directory = TestDirectory::new().expect("Тестовая директория создаётся");
         let ipl_path = directory.0.join("data").join("binary.ipl");
 
-        // Формируем заголовок bnry и одну запись INST размером 40 байт.
-        let mut bytes = vec![0u8; 32 + 40];
+        // Формируем полный заголовок bnry (0x4C байт) и одну запись INST.
+        let mut bytes = vec![0u8; 0x4C + 40];
         bytes[0..4].copy_from_slice(b"bnry");
         bytes[4..8].copy_from_slice(&1i32.to_le_bytes());
-        bytes[28..32].copy_from_slice(&32i32.to_le_bytes());
+        bytes[28..32].copy_from_slice(&(0x4Ci32).to_le_bytes());
 
         let values = [10.0f32, 20.0, 30.0, 0.0, 0.0, 0.0, 2.0];
         for (index, value) in values.iter().enumerate() {
-            let offset = 32 + index * 4;
+            let offset = 0x4C + index * 4;
             bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
         }
-        bytes[60..64].copy_from_slice(&1000i32.to_le_bytes());
-        bytes[64..68].copy_from_slice(&0i32.to_le_bytes());
-        bytes[68..72].copy_from_slice(&(-1i32).to_le_bytes());
+        bytes[0x4C + 28..0x4C + 32].copy_from_slice(&1000i32.to_le_bytes());
+        bytes[0x4C + 32..0x4C + 36].copy_from_slice(&0i32.to_le_bytes());
+        bytes[0x4C + 36..0x4C + 40].copy_from_slice(&(-1i32).to_le_bytes());
 
         let mut instances = Vec::new();
         parse_binary_ipl(&ipl_path, &bytes, &mut instances).expect("Binary IPL разбирается");
@@ -1037,10 +1037,10 @@ mod tests {
     fn rejects_binary_ipl_with_out_of_bounds_instance_table() {
         let directory = TestDirectory::new().expect("Тестовая директория создаётся");
         let ipl_path = directory.0.join("data").join("broken.ipl");
-        let mut bytes = vec![0u8; 32];
+        let mut bytes = vec![0u8; 0x4C];
         bytes[0..4].copy_from_slice(b"bnry");
         bytes[4..8].copy_from_slice(&1i32.to_le_bytes());
-        bytes[28..32].copy_from_slice(&32i32.to_le_bytes());
+        bytes[28..32].copy_from_slice(&(0x4Ci32).to_le_bytes());
 
         let mut instances = Vec::new();
         assert!(parse_binary_ipl(&ipl_path, &bytes, &mut instances).is_err());
