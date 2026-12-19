@@ -1,5 +1,5 @@
 //! Текстуры: RGBA8 → VkImage (device-local) + view + sampler.
-use super::init::Gpu;
+use super::init::{Gpu, StagingBufferLease};
 use super::mesh::{create_buffer, find_memory_type};
 use anyhow::Result;
 use std::cell::RefCell;
@@ -102,7 +102,7 @@ struct PendingTextureUpload<'gpu> {
     gpu: &'gpu Gpu,
     fence: vk::Fence,
     command_buffer: vk::CommandBuffer,
-    _staging: super::mesh::GpuBuffer<'gpu>,
+    _staging: StagingBufferLease<'gpu>,
 }
 
 impl Drop for PendingTextureUpload<'_> {
@@ -185,10 +185,8 @@ pub fn create_texture_rgba_async<'gpu>(
     unsafe { gpu.device.bind_image_memory(image, memory, 0)?; }
 
     // Staging удерживается PendingTextureUpload до сигнала fence.
-    let staging = create_buffer(
-        gpu, rgba.len() as u64, vk::BufferUsageFlags::TRANSFER_SRC,
-        vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-    )?;
+    // TXD использует общий пул staging allocations, как и геометрия мешей.
+    let staging = gpu.acquire_staging_buffer(rgba.len() as u64)?;
     unsafe {
         let ptr = gpu.device.map_memory(staging.memory, 0, rgba.len() as u64, vk::MemoryMapFlags::empty())?;
         std::ptr::copy_nonoverlapping(rgba.as_ptr(), ptr as *mut u8, rgba.len());
@@ -213,7 +211,7 @@ pub fn create_texture_rgba_async<'gpu>(
             .image_subresource(vk::ImageSubresourceLayers::default()
                 .aspect_mask(vk::ImageAspectFlags::COLOR).mip_level(0).base_array_layer(0).layer_count(1))
             .image_offset(vk::Offset3D::default()).image_extent(vk::Extent3D { width: w, height: h, depth: 1 });
-        gpu.device.cmd_copy_buffer_to_image(cmd, staging.buffer, image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[region]);
+        gpu.device.cmd_copy_buffer_to_image(cmd, staging.buffer(), image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[region]);
         image_barrier(gpu, cmd, image, vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
             vk::AccessFlags::TRANSFER_WRITE, vk::AccessFlags::SHADER_READ,
             vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::FRAGMENT_SHADER);
