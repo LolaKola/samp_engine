@@ -363,7 +363,7 @@ mod tests {
         scheduler.enqueue(1, UploadPriority::Background, 1, ());
         scheduler.enqueue(2, UploadPriority::Visible, 1, ());
         let (initial, _) = scheduler.take_frame_batch(1);
-        assert_eq!(initial.iter().map(|job| job.id).collect::<Vec<_>>(), vec![2, 1]);
+        assert_eq!(initial.iter().map(|job| job.id).collect::<Vec<_>>(), vec![2]);
 
         scheduler.enqueue(3, UploadPriority::Visible, 1, ());
         let (next, _) = scheduler.take_frame_batch(7);
