@@ -575,6 +575,27 @@ fn load_preview_txd_rasters(
     result
 }
 
+/// Прогревает CPU-кеши DFF/TXD в фоновом потоке до создания Vulkan-ресурсов.
+/// Повторный вызов загрузчика на render thread получит готовые данные из кеша.
+pub fn prepare_scene_cpu_assets(
+    root: &str,
+    model: &str,
+    preferred_txd: Option<&str>,
+) -> Result<()> {
+    let dff = dff_parser::load_dff_model(std::path::Path::new(root), model)
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let wanted_textures: HashSet<String> = dff
+        .meshes
+        .iter()
+        .flat_map(|geometry| geometry.material_texture_names.iter().flatten())
+        .map(|name| name.to_lowercase())
+        .collect();
+
+    // TXD декодируется в RGBA на CPU; результат попадает в общий ограниченный кеш.
+    let _rasters = load_preview_txd_rasters(root, model, preferred_txd, &wanted_textures);
+    Ok(())
+}
+
 pub fn load_dff_to_scene<'gpu>(
     gpu: &'gpu Gpu,
     root: &str,
