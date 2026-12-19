@@ -824,7 +824,8 @@ pub fn load_prepared_dff_to_scene<'gpu>(
         }
     }
 
-    let mut gpu_geometries = Vec::with_capacity(dff.meshes.len());
+    // CPU payload уже подготовлен: размер берём из переданного пакета геометрии.
+    let mut gpu_geometries = Vec::with_capacity(geometries.len());
 
     let mut texture_sets = HashMap::<String, vk::DescriptorSet>::new();
 
