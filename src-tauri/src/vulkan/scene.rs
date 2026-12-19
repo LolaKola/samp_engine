@@ -623,7 +623,8 @@ pub fn prepare_scene_cpu_assets(
     // Оцениваем размер будущих device-local VBO/EBO без создания Vulkan ресурсов.
     // Конвертированная вершина занимает ровно 20 байт: position + UV.
     let estimated_geometry_bytes = dff.meshes.iter().fold(0u64, |total, geometry| {
-        let vertices = u64::try_from(geometry.positions.len() / 3).unwrap_or(u64::MAX);
+        let vertices = u64::try_from(geometry.positions.len() / 3)
+            .map_or(u64::MAX, |value| value);
         let vertex_bytes = vertices.saturating_mul(std::mem::size_of::<Vertex>() as u64);
         let index_bytes = u64::try_from(geometry.indices.len())
             .unwrap_or(u64::MAX)
