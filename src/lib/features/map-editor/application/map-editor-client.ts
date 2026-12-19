@@ -72,7 +72,7 @@ export const mapEditorClient = {
 
   /** Фокусирует камеру на границах загруженной карты. */
   focusCamera(target: [number, number, number], distance: number): Promise<void> {
-    return invoke('vk_focus_camera', { target, distance });
+    return invoke<void>('vk_focus_camera', { target, distance });
   },
 
   /** Сбрасывает камеру сцены. */
