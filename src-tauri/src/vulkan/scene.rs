@@ -265,6 +265,8 @@ pub struct SceneObject<'gpu> {
     pub rot: [f32; 3],
     pub scale: f32,
     pub visible: bool,
+    /// GTA World DFF использует нулевой origin offset; Preview сохраняет legacy offset.
+    pub world_geometry: bool,
     pub parent_id: Option<String>,
     pub world_transform: Matrix4<f32>,
 
@@ -293,7 +295,12 @@ impl SceneObject<'_> {
 impl SceneObject<'_> {
     /// Локальная матрица объекта; порядок операций совместим с прежним Renderer.
     pub fn local_matrix(&self) -> Matrix4<f32> {
-        Matrix4::from_translation(Vector3::new(self.pos[0], self.pos[1], self.pos[2] + 1.0))
+        let origin_offset = if self.world_geometry { 0.0 } else { 1.0 };
+        Matrix4::from_translation(Vector3::new(
+            self.pos[0],
+            self.pos[1],
+            self.pos[2] + origin_offset,
+        ))
             * Matrix4::from_angle_z(cgmath::Rad(self.rot[2]))
             * Matrix4::from_angle_y(cgmath::Rad(self.rot[1]))
             * Matrix4::from_angle_x(cgmath::Rad(self.rot[0]))
@@ -1228,6 +1235,7 @@ pub(crate) fn load_prepared_dff_to_scene_with_uploads<'gpu>(
         rot: [0.0, 0.0, 0.0],
         scale: 1.0,
         visible: true,
+        world_geometry: false,
         parent_id: None,
         // SpawnModel и AssetPreview тоже должны сразу иметь корректную root-матрицу.
         world_transform: Matrix4::from_translation(Vector3::new(pos[0], pos[1], pos[2] + 1.0)),
