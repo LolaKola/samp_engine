@@ -78,6 +78,11 @@ export const mapEditorClient = {
     return rendererClient.appendEditorScene(objects, clearExisting);
   },
 
+  /** Возвращает реальные метрики CPU/GPU публикации объектов мира. */
+  getRendererRuntimeSnapshot() {
+    return rendererClient.getRuntimeSnapshot();
+  },
+
   /** Фокусирует камеру на границах загруженной карты. */
   focusCamera(target: [number, number, number], distance: number): Promise<void> {
     return invoke<void>('vk_focus_camera', { target, distance });

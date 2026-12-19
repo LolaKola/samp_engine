@@ -547,12 +547,54 @@
         cameraDistance
       });
 
-      status =
-        'Пакеты карты приняты. Ожидание GPU: ' + queuedObjects + '/' + worldObjects.length + ' объектов' +
-        ' · IMG ' + snapshot.stats.imgArchives +
-        ' · IDE ' + snapshot.stats.modelDefinitions +
-        ' · IPL ' + snapshot.stats.iplFiles +
-        ' · LOD ' + snapshot.stats.resolvedLodLinks;
+      status = 'Пакеты приняты. Загрузка геометрии в GPU…';
+
+      // Ожидаем публикации объектов в Editor Scene, а не только принятия IPC-команд.
+      // Queue.pending учитывает пакеты, которые render thread ещё не начал обрабатывать.
+      let lastPublished = -1;
+      let lastSkipped = -1;
+      while (true) {
+        const runtime = await mapEditorClient.getRendererRuntimeSnapshot();
+        if (!runtime) {
+          status = 'Пакеты переданы, но Vulkan Renderer недоступен для проверки';
+          break;
+        }
+        const stream = runtime.sceneStreaming;
+        const processed = stream.published + stream.skipped;
+        if (stream.published !== lastPublished || stream.skipped !== lastSkipped) {
+          lastPublished = stream.published;
+          lastSkipped = stream.skipped;
+          status = 'Загрузка карты в GPU: ' + stream.published + '/' + worldObjects.length +
+            ' · CPU ' + stream.cpuPrepared +
+            ' · GPU ' + stream.gpuUploaded +
+            ' · пропущено ' + stream.skipped;
+        }
+        if (processed >= worldObjects.length) break;
+        if (runtime.status === 'failed') {
+          status = 'Vulkan Renderer завершился с ошибкой: ' + (runtime.lastError ?? 'неизвестная ошибка');
+          break;
+        }
+        if (!stream.active && runtime.commandQueue.pending === 0 && processed < worldObjects.length) {
+          status = 'Загрузка остановилась: опубликовано ' + stream.published +
+            ', пропущено ' + stream.skipped + ' из ' + worldObjects.length +
+            '. Проверьте логи [vulkan].';
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+
+      console.info('[gta-world] renderer streaming completed', {
+        total: worldObjects.length,
+        lastPublished,
+        lastSkipped
+      });
+
+      if (lastPublished >= 0) {
+        status += ' · IMG ' + snapshot.stats.imgArchives +
+          ' · IDE ' + snapshot.stats.modelDefinitions +
+          ' · IPL ' + snapshot.stats.iplFiles +
+          ' · LOD ' + snapshot.stats.resolvedLodLinks;
+      }
     } catch (error) {
       status = 'Ошибка загрузки карты: ' + error;
       console.error('[map-editor] GTA World load failed', error);
