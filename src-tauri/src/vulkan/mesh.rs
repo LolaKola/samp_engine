@@ -219,7 +219,7 @@ pub fn create_buffer_with_data<'gpu>(
 
         std::ptr::copy_nonoverlapping(data.as_ptr(), ptr as *mut u8, data.len());
 
-        gpu.device.unmap_memory(staging.memory);
+        gpu.device.unmap_memory(staging.memory());
     }
 
     let device_buffer = create_buffer(
