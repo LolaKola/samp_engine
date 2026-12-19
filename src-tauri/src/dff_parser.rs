@@ -9,11 +9,10 @@ const MAX_DFF_MATERIALS: usize = 4096;
 const MAX_DFF_GEOMETRIES: usize = 4096;
 const MAX_DFF_MORPH_TARGETS: usize = 8;
 // Версия формата кеша меняется при изменении извлечения материалов/текстур.
-const DFF_CACHE_SCHEMA_VERSION: u32 = 2;
+const DFF_CACHE_SCHEMA_VERSION: u32 = 3;
 const IMG_SECTOR_SIZE: u64 = 2048;
 
 const ID_STRUCT: u32 = 0x01;
-#[allow(dead_code)]
 const ID_STRING: u32 = 0x02;
 const ID_EXTENSION: u32 = 0x03;
 #[allow(dead_code)]
@@ -439,13 +438,49 @@ fn texture_name_from_struct(data: &[u8]) -> Option<String> {
     None
 }
 
-/// Разбирает отдельный Texture chunk, включая вложенные Extension.
+/// Читает строку RenderWare ID_STRING.
+/// GTA SA хранит имя текстуры непосредственно в payload, без DWORD длины;
+/// для совместимости также принимаем length-prefixed вариант других экспортёров.
+fn decode_texture_string(payload: &[u8]) -> Option<String> {
+    let candidate = if payload.len() >= 5 {
+        let declared = u32::from_le_bytes(payload.get(..4)?.try_into().ok()?) as usize;
+        if declared > 0 && declared <= 63 && declared <= payload.len().saturating_sub(4) {
+            &payload[4..4 + declared]
+        } else {
+            payload
+        }
+    } else {
+        payload
+    };
+
+    let end = candidate.iter().position(|byte| *byte == 0).unwrap_or(candidate.len());
+    let bytes = &candidate[..end];
+    if bytes.is_empty()
+        || bytes.len() > 63
+        || !bytes.iter().all(|byte| byte.is_ascii_graphic())
+    {
+        return None;
+    }
+
+    let value = std::str::from_utf8(bytes).ok()?.trim();
+    if value.is_empty() {
+        return None;
+    }
+    Some(value.to_string())
+}
+
+/// Разбирает отдельный Texture chunk.
+/// В GTA SA diffuse и mask — два отдельных ID_STRING; для материала
+/// используем только первый, чтобы mask не подменял основную текстуру.
 fn collect_texture_chunk(data: &[u8], out: &mut Vec<String>, depth: usize) {
     if depth > 24 {
         return;
     }
 
     let mut texture = Reader::new(data);
+    let mut diffuse_name = None;
+    let mut extension_names = Vec::new();
+
     while texture.remaining() >= 12 {
         let Some((child_id, child_size, _)) = texture.chunk_header() else {
             break;
@@ -458,17 +493,27 @@ fn collect_texture_chunk(data: &[u8], out: &mut Vec<String>, depth: usize) {
         };
 
         match child_id {
+            ID_STRING => {
+                if diffuse_name.is_none() {
+                    diffuse_name = decode_texture_string(child_payload);
+                }
+            }
             ID_STRUCT => {
-                if let Some(name) = texture_name_from_struct(child_payload) {
-                    out.push(name);
+                // Старый fallback для экспортёров, записывающих имя в STRUCT.
+                if diffuse_name.is_none() {
+                    diffuse_name = texture_name_from_struct(child_payload);
                 }
             }
             ID_EXTENSION => {
                 let mut extension = Reader::new(child_payload);
-                collect_names_from_extension(&mut extension, out, depth + 1);
+                collect_names_from_extension(&mut extension, &mut extension_names, depth + 1);
             }
             _ => {}
         }
+    }
+
+    if let Some(name) = diffuse_name.or_else(|| extension_names.into_iter().next()) {
+        out.push(name);
     }
 }
 
@@ -512,98 +557,36 @@ fn collect_texture_names(data: &[u8], out: &mut Vec<String>, depth: usize) {
     }
 }
 
-/// В Extension ищем чанки 0x02 (String) — это имена текстур/материалов
+/// Обходит Extension и сохраняет поддержку вложенных Texture chunks.
 fn collect_names_from_extension(r: &mut Reader, out: &mut Vec<String>, depth: usize) {
     if depth > 16 {
         return;
     }
     while r.remaining() >= 12 {
         let start = r.pos;
-        let Some((id, size, _ver)) = r.chunk_header() else {
-            break;
-        };
-        let plen = size as usize;
-        if r.remaining() < plen {
-            break;
-        }
-        let payload = &r.data[r.pos..r.pos + plen];
-        r.pos += plen;
-        if id == ID_STRING {
-            // RW string: u32 len + bytes.
-            if payload.len() >= 4 {
-                let len = u32::from_le_bytes(payload[0..4].try_into().unwrap()) as usize;
-                if len > 0 && len < 64 && payload.len() >= 4 + len {
-                    let s = String::from_utf8_lossy(&payload[4..4 + len])
-                        .trim()
-                        .to_string();
-                    if !s.is_empty() {
-                        out.push(s);
-                    }
-                }
-            }
-        } else if id == ID_TEXTURE {
-            // Некоторые инструменты помещают Texture chunk внутрь Extension.
-            collect_texture_chunk(payload, out, depth + 1);
-        } else if id == ID_EXTENSION || id == ID_MATERIAL || id == ID_MATLIST {
-            let mut sub = Reader::new(payload);
-            collect_names_from_extension(&mut sub, out, depth + 1);
-        }
-        if start == r.pos {
-            break;
-        }
-    }
-}
-
-/// Собирает ограниченное дерево RenderWare chunks для диагностики реальных DFF.
-/// Вложенные данные STRUCT не интерпретируются как chunks: это бинарные массивы.
-fn collect_dff_chunk_diagnostics(
-    data: &[u8],
-    depth: usize,
-    lines: &mut Vec<String>,
-    remaining: &mut usize,
-) {
-    if depth > 12 || *remaining == 0 {
-        return;
-    }
-
-    let mut reader = Reader::new(data);
-    while reader.remaining() >= 12 && *remaining > 0 {
-        let Some((id, size, version)) = reader.chunk_header() else {
+        let Some((id, size, _version)) = r.chunk_header() else {
             break;
         };
         let Ok(payload_size) = usize::try_from(size) else {
             break;
         };
-        let Some(payload) = reader.slice(payload_size) else {
-            lines.push(format!("{}invalid-size id=0x{id:08X} size={size}", "  ".repeat(depth)));
+        let Some(payload) = r.slice(payload_size) else {
             break;
         };
 
-        let preview = payload
-            .iter()
-            .take(16)
-            .map(|byte| format!("{byte:02X}"))
-            .collect::<Vec<_>>()
-            .join(" ");
-        lines.push(format!(
-            "{}id=0x{id:08X} size={size} version=0x{version:08X} preview=[{preview}]",
-            "  ".repeat(depth)
-        ));
-        *remaining = remaining.saturating_sub(1);
+        if id == ID_STRING {
+            if let Some(name) = decode_texture_string(payload) {
+                out.push(name);
+            }
+        } else if id == ID_TEXTURE {
+            collect_texture_chunk(payload, out, depth + 1);
+        } else if id == ID_EXTENSION || id == ID_MATERIAL || id == ID_MATLIST {
+            let mut nested = Reader::new(payload);
+            collect_names_from_extension(&mut nested, out, depth + 1);
+        }
 
-        if matches!(
-            id,
-            ID_CLUMP
-                | ID_GEOMETRYLIST
-                | ID_ATOMIC
-                | ID_GEOMETRY
-                | ID_MATLIST
-                | ID_MATERIAL
-                | ID_TEXTURE
-                | ID_EXTENSION
-                | ID_FRAMELIST
-        ) {
-            collect_dff_chunk_diagnostics(payload, depth + 1, lines, remaining);
+        if start == r.pos {
+            break;
         }
     }
 }
@@ -617,17 +600,6 @@ pub fn parse_dff_model(data: &[u8], name: &str) -> Result<DffModel, String> {
 
     if meshes.is_empty() {
         return Err(format!("No geometry in DFF: {name}"));
-    }
-
-    if name.eq_ignore_ascii_case("admiral") {
-        let mut diagnostic_lines = Vec::new();
-        let mut diagnostic_budget = 180usize;
-        collect_dff_chunk_diagnostics(data, 0, &mut diagnostic_lines, &mut diagnostic_budget);
-        eprintln!(
-            "[dff-debug] {name} RenderWare chunk tree ({} entries):\\n{}",
-            diagnostic_lines.len(),
-            diagnostic_lines.join("\\n")
-        );
     }
 
     let mut texture_names = Vec::new();
@@ -1162,6 +1134,23 @@ mod tests {
         make_rw_chunk(ID_MATERIAL, &material_payload)
     }
 
+    fn make_test_material_with_rw_strings(diffuse_name: &str, mask_name: &str) -> Vec<u8> {
+        // Формат GTA SA: STRUCT с filter flags, затем raw ID_STRING для diffuse и mask.
+        let texture_structure = make_rw_chunk(ID_STRUCT, &[0, 0, 0, 0]);
+        let diffuse = make_rw_chunk(ID_STRING, diffuse_name.as_bytes());
+        let mask = make_rw_chunk(ID_STRING, mask_name.as_bytes());
+        let texture_extension = make_rw_chunk(ID_EXTENSION, &[]);
+        let mut texture_payload = texture_structure;
+        texture_payload.extend(diffuse);
+        texture_payload.extend(mask);
+        texture_payload.extend(texture_extension);
+        let texture = make_rw_chunk(ID_TEXTURE, &texture_payload);
+
+        let mut material_payload = make_rw_chunk(ID_STRUCT, &[0; 4]);
+        material_payload.extend(texture);
+        make_rw_chunk(ID_MATERIAL, &material_payload)
+    }
+
     fn make_test_material_list(texture_name: &str) -> Vec<u8> {
         let mut structure = Vec::new();
 
@@ -1309,6 +1298,29 @@ mod tests {
             parse_material_list(&material_list[12..]),
             vec![Some("admiral".to_string())]
         );
+    }
+
+    #[test]
+    fn parses_gta_sa_texture_name_from_raw_id_string_and_ignores_mask() {
+        let mut payload = make_rw_chunk(ID_STRUCT, &1u32.to_le_bytes());
+        payload.extend(make_test_material_with_rw_strings("admiral92wheel64", "admiral92wheel64a"));
+        let material_list = make_rw_chunk(ID_MATLIST, &payload);
+
+        assert_eq!(
+            parse_material_list(&material_list[12..]),
+            vec![Some("admiral92wheel64".to_string())]
+        );
+    }
+
+    #[test]
+    fn parses_length_prefixed_and_raw_texture_strings() {
+        let mut length_prefixed = Vec::new();
+        length_prefixed.extend_from_slice(&4u32.to_le_bytes());
+        length_prefixed.extend_from_slice(b"body");
+        assert_eq!(decode_texture_string(&length_prefixed).as_deref(), Some("body"));
+        assert_eq!(decode_texture_string(b"vehiclelights128\\0").as_deref(), Some("vehiclelights128"));
+        assert_eq!(decode_texture_string(b"\\0"), None);
+        assert_eq!(decode_texture_string(&[0xFF, 0xFE]), None);
     }
 
     #[test]
