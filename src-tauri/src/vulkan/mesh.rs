@@ -289,6 +289,50 @@ pub fn create_buffer_with_data<'gpu>(
     buffers.pop().ok_or_else(|| anyhow::anyhow!("Upload batch не вернул GPU buffer"))
 }
 
+/// Загружает VBO и все EBO одной операцией для одной геометрии DFF.
+/// Один fence и один queue_submit обслуживают весь набор Submesh.
+pub fn create_geometry_buffers<'gpu>(
+    gpu: &'gpu Gpu,
+    vertices: &[Vertex],
+    index_groups: &[&[u32]],
+) -> Result<(GpuBuffer<'gpu>, Vec<GpuBuffer<'gpu>>)> {
+    if vertices.is_empty() || index_groups.is_empty() {
+        anyhow::bail!("Геометрия должна содержать вершины и хотя бы один Submesh");
+    }
+
+    let vertex_bytes = unsafe {
+        std::slice::from_raw_parts(
+            vertices.as_ptr() as *const u8,
+            std::mem::size_of_val(vertices),
+        )
+    };
+    let mut entries = Vec::with_capacity(index_groups.len() + 1);
+    entries.push((vertex_bytes, vk::BufferUsageFlags::VERTEX_BUFFER));
+
+    for indices in index_groups {
+        if indices.is_empty() {
+            anyhow::bail!("Индексная группа геометрии не может быть пустой");
+        }
+        let bytes = unsafe {
+            std::slice::from_raw_parts(
+                indices.as_ptr() as *const u8,
+                std::mem::size_of_val(*indices),
+            )
+        };
+        entries.push((bytes, vk::BufferUsageFlags::INDEX_BUFFER));
+    }
+
+    let buffers = create_buffers_with_data(gpu, &entries)?;
+    if buffers.len() != entries.len() {
+        anyhow::bail!("Geometry upload batch вернул некорректное число буферов");
+    }
+
+    let mut iter = buffers.into_iter();
+    let vertex = iter.next()
+        .ok_or_else(|| anyhow::anyhow!("Не создан Vertex Buffer геометрии"))?;
+    Ok((vertex, iter.collect()))
+}
+
 pub fn create_vertex_buffer<'gpu>(gpu: &'gpu Gpu, vertices: &[Vertex]) -> Result<GpuBuffer<'gpu>> {
     if vertices.is_empty() {
         anyhow::bail!("VertexBuffer не может быть пустым");
