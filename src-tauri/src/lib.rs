@@ -181,6 +181,7 @@ pub fn run() {
             commands::vulkan::vk_load_texture,
             commands::vulkan::vk_spawn_object,
             commands::vulkan::vk_replace_scene,
+            commands::vulkan::vk_append_scene,
             commands::vulkan::vk_set_selection,
             commands::vulkan::vk_set_locked_objects,
             commands::vulkan::vk_set_gizmo_mode,

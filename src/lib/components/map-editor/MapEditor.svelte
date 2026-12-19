@@ -33,6 +33,7 @@
     setSceneObjectsParent,
     detachSceneObjects,
     setSceneRendererReady,
+    setSceneObjectsLocally,
     flushSceneSync,
     canUndoScene,
     canRedoScene,
@@ -40,8 +41,8 @@
     redoScene
   } from '$lib/features/map-editor/state/scene';
 
-  // Маленький стартовый пакет сокращает время до первого кадра карты.
-  const INITIAL_WORLD_OBJECT_LIMIT = 128;
+  // Размер append-пакета ограничен native command validation.
+  const WORLD_APPEND_BATCH_SIZE = 128;
 
   let showTexturePicker = $state(false);
   let pickerTxdName = $state('');
@@ -468,10 +469,7 @@
             (candidate.instance.position[0] - startupCenter[0]) ** 2 +
             (candidate.instance.position[1] - startupCenter[1]) ** 2
         }))
-        .sort((left, right) => left.distanceSquared - right.distanceSquared)
-        // ReplaceScene фиксирует snapshot атомарно: уменьшаем первый пакет,
-        // чтобы Renderer быстрее завершил подготовку и показал первые объекты.
-        .slice(0, INITIAL_WORLD_OBJECT_LIMIT);
+        .sort((left, right) => left.distanceSquared - right.distanceSquared);
 
       const worldObjects: SceneObject[] = startupCandidates.map(
         ({ instance, definition }, index) => ({
@@ -495,12 +493,23 @@
         })
       );
 
-      sceneObjects.set(worldObjects);
+      // Outliner получает полный список сразу, GPU — отдельные потоковые пакеты.
+      // Это исключает ReplaceScene всего мира и позволяет показывать готовые модели по мере загрузки.
+      setSceneObjectsLocally(worldObjects);
       setSceneObjectSelection([], null);
-      await flushSceneSync();
+
+      let queuedObjects = 0;
+      for (let offset = 0; offset < worldObjects.length; offset += WORLD_APPEND_BATCH_SIZE) {
+        const batch = worldObjects.slice(offset, offset + WORLD_APPEND_BATCH_SIZE);
+        await mapEditorClient.appendEditorScene(batch, offset === 0);
+        queuedObjects += batch.length;
+        status = 'Передача карты в Vulkan: ' + queuedObjects + '/' + worldObjects.length +
+          ' объектов · пакет ' + Math.floor(offset / WORLD_APPEND_BATCH_SIZE + 1);
+      }
 
       // Рассчитываем границы выбранной области для корректной дистанции камеры.
-      const bounds = worldObjects.reduce(
+      const cameraObjects = worldObjects.slice(0, Math.min(worldObjects.length, WORLD_APPEND_BATCH_SIZE));
+      const bounds = cameraObjects.reduce(
         (result, object) => ({
           min: result.min.map((value, axis) =>
             Math.min(value, object.position[axis])
@@ -510,8 +519,8 @@
           ) as [number, number, number]
         }),
         {
-          min: [...worldObjects[0].position] as [number, number, number],
-          max: [...worldObjects[0].position] as [number, number, number]
+          min: [...cameraObjects[0].position] as [number, number, number],
+          max: [...cameraObjects[0].position] as [number, number, number]
         }
       );
 
@@ -532,13 +541,14 @@
         center: startupCenter,
         sectorObjects: densestSector[1].count,
         candidates: candidates.length,
-        queuedObjects: worldObjects.length,
+        queuedObjects,
+        totalCandidates: candidates.length,
         bounds,
         cameraDistance
       });
 
       status =
-        'Карта поставлена в очередь: ' + worldObjects.length + '/' + snapshot.stats.instances +
+        'Карта передана в Vulkan: ' + queuedObjects + '/' + worldObjects.length + ' объектов · ' +
         ' объектов · IMG ' + snapshot.stats.imgArchives +
         ' · IDE ' + snapshot.stats.modelDefinitions +
         ' · IPL ' + snapshot.stats.iplFiles +

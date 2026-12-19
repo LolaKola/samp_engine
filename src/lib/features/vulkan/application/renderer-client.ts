@@ -50,6 +50,11 @@ export const rendererClient = {
     return invoke<void>('vk_replace_scene', { objects });
   },
 
+  /** Добавляет world batch в Vulkan Scene; первый пакет очищает предыдущую карту. */
+  appendEditorScene(objects: RendererSceneObjectSpec[], clearExisting = false): Promise<void> {
+    return invoke<void>('vk_append_scene', { objects, clearExisting });
+  },
+
   /** Передаёт ID выделенных объектов для Vulkan-подсветки. */
   setEditorSelection(ids: string[], activeId: string | null): Promise<void> {
     return invoke<void>('vk_set_selection', { ids, activeId });

@@ -85,6 +85,53 @@ pub fn vk_replace_scene(window: Window, mut objects: Vec<SceneObjectSpec>) -> Re
 }
 
 #[tauri::command]
+/// Добавляет пакет world geometry в потоковую Vulkan Scene.
+pub fn vk_append_scene(
+    window: Window,
+    mut objects: Vec<SceneObjectSpec>,
+    clear_existing: bool,
+) -> Result<(), String> {
+    const MAX_SCENE_OBJECTS: usize = 256;
+    if objects.len() > MAX_SCENE_OBJECTS {
+        return Err(format!("Превышен лимит объектов append-пакета: {MAX_SCENE_OBJECTS}"));
+    }
+
+    let mut ids = HashSet::with_capacity(objects.len());
+    for object in &mut objects {
+        if object.id.trim().is_empty()
+            || object.id.len() > 128
+            || object.id.chars().any(char::is_control)
+        {
+            return Err("Недопустимый ID объекта сцены".into());
+        }
+        if !ids.insert(object.id.clone()) {
+            return Err(format!("Повторяющийся ID объекта: {}", object.id));
+        }
+        dff_parser::validate_dff_name(&object.model)?;
+        if object.gta_root.trim().is_empty() {
+            return Err("Не указан путь GTA SA для объекта".into());
+        }
+        object.gta_root = resolve_gta_root(&object.gta_root)?;
+        if !object.position.iter().all(|value| value.is_finite())
+            || !object.rotation_deg.iter().all(|value| value.is_finite())
+        {
+            return Err(format!("Некорректная трансформация объекта {}", object.id));
+        }
+        if !object.scale.is_finite() || !(0.001..=1000.0).contains(&object.scale) {
+            return Err(format!("Недопустимый масштаб объекта {}", object.id));
+        }
+        if !object.world_geometry {
+            return Err("AppendScene предназначена только для world geometry".into());
+        }
+    }
+
+    let state = window.state::<AppState>();
+    let guard = state.renderer.lock().map_err(|error| error.to_string())?;
+    let vk = guard.as_ref().ok_or_else(|| "Vulkan Editor не запущен".to_string())?;
+    renderer::append_scene(vk, objects, clear_existing)
+}
+
+#[tauri::command]
 /// Обновляет выделение Vulkan Renderer без пересоздания сцены.
 pub fn vk_set_selection(window: Window, ids: Vec<String>, active_id: Option<String>) -> Result<(), String> {
     let state = window.state::<AppState>();

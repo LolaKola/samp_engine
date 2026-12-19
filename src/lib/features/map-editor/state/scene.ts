@@ -182,6 +182,7 @@ let applyingHistory = false;
 let nextObjectId = 0;
 
 let rendererReady = false;
+let suppressNextRendererSync = false;
 let syncVersion = 0;
 let syncQueue: Promise<void> = Promise.resolve();
 
@@ -265,12 +266,20 @@ sceneObjects.subscribe((next) => {
 
   publishHistory();
 
-  // Lock — редакторское ограничение: его переключение не должно
-  // пересоздавать GPU-ресурсы и перезагружать DFF-модели.
-  if (rendererReady && rendererChanged) {
+  // Массовая загрузка мира синхронизируется отдельными append-пакетами.
+  // Не запускаем поверх неё полный ReplaceScene через обычный store subscriber.
+  if (suppressNextRendererSync) {
+    suppressNextRendererSync = false;
+  } else if (rendererReady && rendererChanged) {
     scheduleSceneSync(next);
   }
 });
+
+/** Обновляет editor state без ReplaceScene; GPU получает данные отдельными append-пакетами. */
+export function setSceneObjectsLocally(objects: SceneObject[]) {
+  suppressNextRendererSync = true;
+  sceneObjects.set(objects);
+}
 
 /** Ожидает отправки snapshot и пробрасывает ошибки IPC синхронизации сцены. */
 export async function flushSceneSync(): Promise<void> {
