@@ -423,7 +423,7 @@
         txdName: definition.txdName,
         gtaRoot: root,
         // GTA X/Y/Z -> Vulkan X/-Z/Y. -1 компенсирует legacy origin offset Renderer.
-        position: [instance.position[0], -instance.position[2], instance.position[1] - 1],
+        position: [instance.position[0], -instance.position[2], instance.position[1] - 1] as [number, number, number],
         rotationDeg: gtaQuaternionToVulkanEuler(instance.rotation),
         scale: 1,
         parentId: null,
@@ -433,6 +433,29 @@
 
       sceneObjects.set(worldObjects);
       setSceneObjectSelection([], null);
+
+      // Камера наводится на bounding box выбранной стартовой области.
+      const bounds = worldObjects.reduce(
+        (result, object) => ({
+          min: result.min.map((value, axis) => Math.min(value, object.position[axis])) as [number, number, number],
+          max: result.max.map((value, axis) => Math.max(value, object.position[axis])) as [number, number, number]
+        }),
+        {
+          min: [...worldObjects[0].position] as [number, number, number],
+          max: [...worldObjects[0].position] as [number, number, number]
+        }
+      );
+      const target = bounds.min.map((value, axis) => (value + bounds.max[axis]) * 0.5) as [number, number, number];
+      const span = Math.max(
+        bounds.max[0] - bounds.min[0],
+        bounds.max[1] - bounds.min[1],
+        bounds.max[2] - bounds.min[2]
+      );
+      const cameraDistance = Math.max(40, Math.min(3000, span * 0.9));
+      mapEditorClient.focusCamera(target, cameraDistance).catch((error) => {
+        console.error('[map-editor] camera focus failed', error);
+      });
+
       status =
         'Карта поставлена в очередь: ' + worldObjects.length + '/' + snapshot.stats.instances +
         ' объектов · IMG ' + snapshot.stats.imgArchives +
