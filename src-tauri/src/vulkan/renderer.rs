@@ -1803,8 +1803,8 @@ fn run_render(
                 }
             }
 
-            // Не исполняем команды после ReplaceScene в том же кадре:
-            // сначала даём новой сцене завершить поэтапную загрузку.
+            // После ReplaceScene или SpawnModel останавливаем обработку FIFO:
+            // сначала выделяем отдельные кадры для соответствующей GPU-загрузки.
             if starts_scene_replacement || starts_spawn_model {
                 break;
             }
