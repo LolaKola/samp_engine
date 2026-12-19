@@ -227,40 +227,47 @@ impl<T> UploadScheduler<T> {
         removed
     }
 
+    /// Выбирает следующий upload за O(числа приоритетов), не сканируя всю очередь.
+    ///
+    /// Каждая очередь хранит задания в FIFO-порядке. Поэтому её первый элемент
+    /// всегда не хуже последующих: он старше либо равен им по времени постановки,
+    /// а значит получает не меньший aging-promotion и выигрывает при равном приоритете.
+    /// Достаточно сравнить не более трёх голов очередей.
     fn next_job_position(&self) -> Option<(usize, usize, bool)> {
-        let mut best: Option<(usize, usize, UploadPriority, u64, u64, bool)> = None;
+        let mut best: Option<(usize, UploadPriority, u64, u64, bool)> = None;
 
         for (queue_index, queue) in self.queues.iter().enumerate() {
-            for (position, job) in queue.iter().enumerate() {
-                let age = job.age_frames(self.current_frame);
-                let promotions = if self.budget.promotion_after_frames == 0 {
-                    0
-                } else {
-                    (age / self.budget.promotion_after_frames).min(2) as usize
-                };
-                let effective_index = job.priority.index().saturating_sub(promotions);
-                let effective_priority = UploadPriority::from_index(effective_index);
-                let promoted = effective_priority != job.priority;
-                let candidate = (
+            let Some(job) = queue.front() else {
+                continue;
+            };
+
+            let age = job.age_frames(self.current_frame);
+            let promotions = if self.budget.promotion_after_frames == 0 {
+                0
+            } else {
+                (age / self.budget.promotion_after_frames).min(2) as usize
+            };
+            let effective_index = job.priority.index().saturating_sub(promotions);
+            let effective_priority = UploadPriority::from_index(effective_index);
+            let promoted = effective_priority != job.priority;
+
+            let replace = best.as_ref().map_or(true, |current| {
+                (effective_index, job.enqueued_frame, job.sequence)
+                    < (current.1.index(), current.2, current.3)
+            });
+
+            if replace {
+                best = Some((
                     queue_index,
-                    position,
                     effective_priority,
                     job.enqueued_frame,
                     job.sequence,
                     promoted,
-                );
-
-                let replace = best.as_ref().map_or(true, |current| {
-                    (effective_index, job.enqueued_frame, job.sequence)
-                        < (current.2.index(), current.3, current.4)
-                });
-                if replace {
-                    best = Some(candidate);
-                }
+                ));
             }
         }
 
-        best.map(|(queue, position, _, _, _, promoted)| (queue, position, promoted))
+        best.map(|(queue_index, _, _, _, promoted)| (queue_index, 0, promoted))
     }
 
     fn refresh_queue_metrics(&mut self) {
