@@ -145,6 +145,17 @@ pub fn vk_set_locked_objects(window: Window, ids: Vec<String>) -> Result<(), Str
 }
 
 #[tauri::command]
+/// Наводит камеру Vulkan на центр загруженной карты.
+pub fn vk_focus_camera(window: Window, target: [f32; 3], distance: f32) -> Result<(), String> {
+    let state = window.state::<AppState>();
+    let guard = state.renderer.lock().map_err(|error| error.to_string())?;
+    let vk = guard
+        .as_ref()
+        .ok_or_else(|| "Vulkan Renderer не запущен".to_string())?;
+    renderer::focus_camera(vk, target, distance)
+}
+
+#[tauri::command]
 pub fn vk_reset_camera(window: Window) -> Result<(), String> {
     let state = window.state::<AppState>();
     let guard = state.renderer.lock().map_err(|error| error.to_string())?;
