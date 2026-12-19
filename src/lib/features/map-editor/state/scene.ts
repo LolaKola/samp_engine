@@ -237,6 +237,8 @@ function hasRendererChanges(previous: SceneObject[], next: SceneObject[]): boole
       old.id !== object.id ||
       old.gtaRoot !== object.gtaRoot ||
       old.name !== object.name ||
+      // TXD определяет набор diffuse-материалов и требует пересоздания GPU SceneObject.
+      old.txdName !== object.txdName ||
       old.parentId !== object.parentId ||
       old.position.some((value, axis) => value !== object.position[axis]) ||
       old.rotationDeg.some((value, axis) => value !== object.rotationDeg[axis]) ||
