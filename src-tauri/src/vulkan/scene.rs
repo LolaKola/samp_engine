@@ -457,6 +457,18 @@ fn preview_txd_candidates(
         }
     }
 
+    // В GTA SA часть автомобильных материалов находится в общих словарях.
+    // TXDP в некоторых сборках неполон или лежит в IDE, которую мод не индексирует,
+    // поэтому добавляем штатные fallback-каталоги после всех явных связей модели.
+    for fallback in ["vehicle", "generic"] {
+        if !candidates
+            .iter()
+            .any(|value| value.eq_ignore_ascii_case(fallback))
+        {
+            candidates.push(fallback.to_string());
+        }
+    }
+
     candidates
 }
 
@@ -1374,6 +1386,33 @@ fn preview_falls_back_when_ide_txd_is_empty() {
         preview_txd_candidates("vehicle", Some("  "), &HashMap::new()),
         vec!["vehicle".to_string()]
     );
+}
+
+#[cfg(test)]
+mod texture_lookup_tests {
+    use super::preview_txd_candidates;
+    use std::collections::HashMap;
+
+    #[test]
+    fn model_txd_is_followed_by_txdp_and_global_vehicle_fallbacks() {
+        let mut parents = HashMap::new();
+        parents.insert("admiral".to_string(), vec!["cars".to_string()]);
+        parents.insert("cars".to_string(), vec!["vehicle".to_string()]);
+
+        let candidates = preview_txd_candidates("admiral", None, &parents);
+
+        assert_eq!(candidates, vec!["admiral", "cars", "vehicle", "generic"]);
+    }
+
+    #[test]
+    fn explicit_txd_stays_first_and_fallbacks_are_deduplicated() {
+        let mut parents = HashMap::new();
+        parents.insert("custom".to_string(), vec!["vehicle".to_string()]);
+
+        let candidates = preview_txd_candidates("admiral", Some("custom"), &parents);
+
+        assert_eq!(candidates, vec!["custom", "admiral", "vehicle", "generic"]);
+    }
 }
 
 #[cfg(test)]
