@@ -901,13 +901,36 @@ fn retire_asset_preview_scene<'gpu>(
 /// активной до полного успеха, поэтому пользователь не видит частичную карту.
 struct PendingSceneReplacement<'gpu> {
     specs: Vec<SceneObjectSpec>,
-    order: Vec<usize>,
-    next: usize,
+    scheduler: UploadScheduler<usize>,
     objects: Vec<SceneObject<'gpu>>,
     world_matrices: HashMap<String, Matrix4<f32>>,
 }
 
-/// Загружает один объект pending-сцены и фиксирует замену только после последнего.
+/// Оценивает стоимость подготовки модели по loose DFF, если он доступен.
+/// Для моделей из IMG используется консервативная оценка, чтобы очередь
+/// сохраняла ограничение даже до распаковки архива.
+fn estimate_scene_model_bytes(spec: &SceneObjectSpec) -> u64 {
+    const IMG_MODEL_ESTIMATE: u64 = 4 * 1024 * 1024;
+
+    if dff_parser::validate_dff_name(&spec.model).is_err() {
+        return IMG_MODEL_ESTIMATE;
+    }
+
+    let stem = spec.model
+        .strip_suffix(".dff")
+        .or_else(|| spec.model.strip_suffix(".DFF"))
+        .unwrap_or(&spec.model);
+    let path = std::path::Path::new(&spec.gta_root)
+        .join("models")
+        .join(format!("{stem}.dff"));
+
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() => metadata.len().max(1),
+        _ => IMG_MODEL_ESTIMATE,
+    }
+}
+
+/// Загружает пакет задач pending-сцены в пределах бюджета кадра.
 ///
 /// Возвращает true, если на этом кадре выполнялась работа над новой сценой.
 fn advance_pending_scene_replacement<'gpu>(
@@ -917,6 +940,7 @@ fn advance_pending_scene_replacement<'gpu>(
     mesh_cache: &mut scene::MeshCache<'gpu>,
     deferred_scene_objects: &mut DeferredDropQueue<Vec<SceneObject<'gpu>>>,
     frame_fences: &FrameFenceTracker,
+    frame_serial: u64,
     scenes: &mut SceneStore<SceneObject<'gpu>>,
     fallback_set: vk::DescriptorSet,
     descriptor_pool: vk::DescriptorPool,
@@ -926,8 +950,8 @@ fn advance_pending_scene_replacement<'gpu>(
         return Ok(false);
     };
 
-    // Пустая карта также проходит через транзакционный commit.
-    let Some(spec_index) = pending.order.get(pending.next).copied() else {
+    // Когда очередь пуста, новая сцена полностью готова к атомарной замене.
+    if pending.scheduler.queued_jobs() == 0 {
         let replacement = std::mem::take(&mut pending.objects);
         *pending_scene = None;
 
@@ -950,6 +974,15 @@ fn advance_pending_scene_replacement<'gpu>(
         return Ok(true);
     };
 
+    // Планировщик ограничивает число моделей и оценочный объём работы на кадр.
+    // FIFO внутри Normal гарантирует parent-before-child порядок из hierarchy_order.
+    let (jobs, frame_stats) = pending.scheduler.take_frame_batch(frame_serial);
+    if jobs.is_empty() {
+        return Ok(false);
+    }
+
+    for job in jobs {
+    let spec_index = job.payload;
     let spec = &pending.specs[spec_index];
     let model = spec.model.clone();
     let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1011,10 +1044,16 @@ fn advance_pending_scene_replacement<'gpu>(
         .world_matrices
         .insert(object.id.clone(), object.world_transform);
     pending.objects.push(object);
-    pending.next = pending.next.saturating_add(1);
+    }
 
-    // Последний объект фиксируется на следующем вызове: это даёт один
-    // единый путь commit и для пустой, и для непустой сцены.
+    eprintln!(
+        "[vulkan] Scene load frame: jobs={}, estimated_bytes={}, deferred={}",
+        frame_stats.submitted_jobs,
+        frame_stats.submitted_bytes,
+        frame_stats.deferred_jobs
+    );
+
+    // Commit выполняется в следующем кадре после проверки пустой очереди.
     Ok(true)
 }
 
@@ -1098,19 +1137,49 @@ fn process_renderer_command<'gpu>(
             // Сначала проверяем всю иерархию: ошибки Parent/Child не должны
             // запускать длительную загрузку и не должны затрагивать активную сцену.
             let order = scene::scene_hierarchy_order(&specs)?;
+            let mut scheduler = UploadScheduler::with_limits(
+                UploadBudget {
+                    max_bytes: 32 * 1024 * 1024,
+                    max_jobs: 2,
+                    promotion_after_frames: 120,
+                },
+                UploadQueueLimits {
+                    max_jobs: 4096,
+                    max_bytes: 512 * 1024 * 1024,
+                },
+            );
+
+            // Задания добавляются в топологическом порядке и с одинаковым
+            // приоритетом: планировщик не может поставить Child раньше Parent.
+            for spec_index in order {
+                let spec = &specs[spec_index];
+                let estimated_bytes = estimate_scene_model_bytes(spec);
+                scheduler
+                    .enqueue(
+                        spec_index as u64,
+                        UploadPriority::Normal,
+                        estimated_bytes,
+                        spec_index,
+                    )
+                    .map_err(|job| anyhow::anyhow!(
+                        "Очередь загрузки сцены переполнена на модели {} ({} байт)",
+                        specs[job.payload].model,
+                        job.estimated_bytes
+                    ))?;
+            }
+
             *pending_scene_replacement = Some(PendingSceneReplacement {
                 objects: Vec::with_capacity(specs.len()),
                 world_matrices: HashMap::with_capacity(specs.len()),
                 specs,
-                order,
-                next: 0,
+                scheduler,
             });
 
             eprintln!(
                 "[vulkan] Начата поэтапная загрузка Editor Scene: {} объектов",
                 pending_scene_replacement
                     .as_ref()
-                    .map_or(0, |pending| pending.order.len())
+                    .map_or(0, |pending| pending.scheduler.queued_jobs())
             );
         }
 
@@ -1464,6 +1533,7 @@ fn run_render(
                 &mut mesh_cache,
                 &mut deferred_scene_objects,
                 &frame_fences,
+                frame_fences.latest_submitted_serial().saturating_add(1),
                 &mut scenes,
                 all_sets[0],
                 desc_pool.handle,
