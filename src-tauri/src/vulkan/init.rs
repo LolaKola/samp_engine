@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use ash::{vk, Device, Entry, Instance};
 use std::ffi::{CStr, CString};
 use std::marker::PhantomData;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 pub struct Gpu {
@@ -14,9 +15,135 @@ pub struct Gpu {
     // Общий command pool для всех Mesh/Texture uploads.
     upload_command_pool: vk::CommandPool,
     upload_pool_lock: Mutex<()>,
+    // Переиспользуем host-visible staging allocations между VBO/EBO и TXD.
+    staging_pool: Mutex<Vec<StagingAllocation>>,
+    staging_pool_bytes: AtomicU64,
+}
+
+
+/// Одна host-visible allocation, возвращаемая в пул после завершения fence.
+struct StagingAllocation {
+    buffer: vk::Buffer,
+    memory: vk::DeviceMemory,
+    capacity: u64,
+}
+
+/// Временная аренда staging buffer. Drop возвращает allocation в пул.
+pub struct StagingBufferLease<'gpu> {
+    gpu: &'gpu Gpu,
+    allocation: Option<StagingAllocation>,
+}
+
+impl StagingBufferLease<'_> {
+    pub fn buffer(&self) -> vk::Buffer {
+        self.allocation.as_ref().map(|value| value.buffer).unwrap_or(vk::Buffer::null())
+    }
+
+    pub fn memory(&self) -> vk::DeviceMemory {
+        self.allocation.as_ref().map(|value| value.memory).unwrap_or(vk::DeviceMemory::null())
+    }
+}
+
+impl Drop for StagingBufferLease<'_> {
+    fn drop(&mut self) {
+        let Some(allocation) = self.allocation.take() else { return; };
+        self.gpu.release_staging_allocation(allocation);
+    }
 }
 
 impl Gpu {
+    /// Выдаёт staging allocation подходящего размера или создаёт новую.
+    pub fn acquire_staging_buffer(&self, size: u64) -> Result<StagingBufferLease<'_>> {
+        if size == 0 { anyhow::bail!("Размер staging buffer не может быть нулевым"); }
+        let reused = {
+            let mut pool = self.staging_pool.lock()
+                .map_err(|_| anyhow::anyhow!("Vulkan staging pool mutex poisoned"))?;
+            let candidate = pool.iter().enumerate()
+                .filter(|(_, allocation)| allocation.capacity >= size)
+                .min_by_key(|(_, allocation)| allocation.capacity)
+                .map(|(index, _)| index);
+            candidate.map(|index| pool.swap_remove(index))
+        };
+
+        let allocation = if let Some(allocation) = reused {
+            self.staging_pool_bytes.fetch_sub(allocation.capacity, Ordering::Relaxed);
+            allocation
+        } else {
+            let buffer = unsafe {
+                self.device.create_buffer(
+                    &vk::BufferCreateInfo::default()
+                        .size(size)
+                        .usage(vk::BufferUsageFlags::TRANSFER_SRC)
+                        .sharing_mode(vk::SharingMode::EXCLUSIVE),
+                    None,
+                )?
+            };
+            let requirements = unsafe { self.device.get_buffer_memory_requirements(buffer) };
+            let properties = unsafe {
+                self.instance.get_physical_device_memory_properties(self.physical_device)
+            };
+            let memory_type = (0..properties.memory_type_count)
+                .find(|index| {
+                    (requirements.memory_type_bits & (1 << index)) != 0
+                        && properties.memory_types[*index as usize].property_flags.contains(
+                            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT
+                        )
+                })
+                .ok_or_else(|| anyhow::anyhow!("Не найден HOST_VISIBLE|HOST_COHERENT тип staging memory"))?;
+            let memory = match unsafe {
+                self.device.allocate_memory(
+                    &vk::MemoryAllocateInfo::default()
+                        .allocation_size(requirements.size)
+                        .memory_type_index(memory_type),
+                    None,
+                )
+            } {
+                Ok(memory) => memory,
+                Err(error) => {
+                    unsafe { self.device.destroy_buffer(buffer, None); }
+                    return Err(error.into());
+                }
+            };
+            if let Err(error) = unsafe { self.device.bind_buffer_memory(buffer, memory, 0) } {
+                unsafe {
+                    self.device.free_memory(memory, None);
+                    self.device.destroy_buffer(buffer, None);
+                }
+                return Err(error.into());
+            }
+            StagingAllocation { buffer, memory, capacity: requirements.size }
+        };
+
+        Ok(StagingBufferLease { gpu: self, allocation: Some(allocation) })
+    }
+
+    fn release_staging_allocation(&self, allocation: StagingAllocation) {
+        const MAX_STAGING_POOL_BYTES: u64 = 64 * 1024 * 1024;
+        const MAX_CACHED_ALLOCATION: u64 = 16 * 1024 * 1024;
+        let cached = self.staging_pool_bytes.load(Ordering::Relaxed);
+        if allocation.capacity <= MAX_CACHED_ALLOCATION
+            && cached.saturating_add(allocation.capacity) <= MAX_STAGING_POOL_BYTES
+        {
+            if let Ok(mut pool) = self.staging_pool.lock() {
+                pool.push(allocation);
+                self.staging_pool_bytes.fetch_add(
+                    pool.last().map(|value| value.capacity).unwrap_or(0),
+                    Ordering::Relaxed,
+                );
+                return;
+            }
+        }
+        unsafe {
+            self.device.destroy_buffer(allocation.buffer, None);
+            self.device.free_memory(allocation.memory, None);
+        }
+    }
+
+    /// Возвращает число байт, удерживаемых staging pool.
+    pub fn staging_pool_bytes(&self) -> u64 {
+        self.staging_pool_bytes.load(Ordering::Relaxed)
+    }
+
     /// Выделяет command buffer из общего upload pool.
     pub fn allocate_upload_command_buffer(&self) -> Result<vk::CommandBuffer> {
         let _guard = self.upload_pool_lock.lock()
@@ -53,6 +180,13 @@ impl Drop for Gpu {
                 eprintln!("[vulkan] device_wait_idle during Gpu drop: {error:?}");
             }
 
+            if let Ok(pool) = self.staging_pool.get_mut() {
+                for allocation in pool.drain(..) {
+                    self.device.destroy_buffer(allocation.buffer, None);
+                    self.device.free_memory(allocation.memory, None);
+                }
+            }
+            self.staging_pool_bytes.store(0, Ordering::Relaxed);
             self.device.destroy_command_pool(self.upload_command_pool, None);
             self.device.destroy_device(None);
             self.instance.destroy_instance(None);
@@ -189,6 +323,8 @@ pub fn init_gpu() -> Result<Gpu> {
         queue_family,
         upload_command_pool,
         upload_pool_lock: Mutex::new(()),
+        staging_pool: Mutex::new(Vec::new()),
+        staging_pool_bytes: AtomicU64::new(0),
     })
 }
 
