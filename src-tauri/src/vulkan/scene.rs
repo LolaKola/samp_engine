@@ -849,6 +849,30 @@ pub fn load_prepared_dff_to_scene<'gpu>(
     mesh_cache: &mut MeshCache<'gpu>,
     write_tex_set: &dyn Fn(&Gpu, vk::DescriptorSet, &Texture<'gpu>),
 ) -> Result<SceneObject<'gpu>> {
+    load_prepared_dff_to_scene_with_uploads(
+        gpu, root, model, pos, prepared, None, fallback_set, descriptor_pool,
+        descriptor_set_layout, texture_cache, mesh_cache, write_tex_set,
+    )
+}
+
+/// Финализирует PendingSceneObject, используя только полностью завершённые VBO/EBO.
+/// Частично загруженные буферы не могут попасть в SceneObject или MeshCache.
+pub(crate) fn load_prepared_dff_to_scene_with_uploads<'gpu>(
+    gpu: &'gpu Gpu,
+    root: &str,
+    model: &str,
+    pos: [f32; 3],
+    prepared: PreparedSceneCpuAssets,
+    uploaded_geometries: Option<Vec<mesh::CompletedGeometryUpload<'gpu>>>,
+    fallback_set: vk::DescriptorSet,
+    descriptor_pool: vk::DescriptorPool,
+    descriptor_set_layout: vk::DescriptorSetLayout,
+    texture_cache: &mut TextureCache<'gpu>,
+    mesh_cache: &mut MeshCache<'gpu>,
+    write_tex_set: &dyn Fn(&Gpu, vk::DescriptorSet, &Texture<'gpu>),
+) -> Result<SceneObject<'gpu>> {
+    let mut uploaded_geometries = uploaded_geometries.unwrap_or_default().into_iter();
+
     let PreparedSceneCpuAssets {
         geometries,
         mut txd_rasters,
@@ -948,10 +972,26 @@ pub fn load_prepared_dff_to_scene<'gpu>(
             model.to_ascii_lowercase(), source_fingerprint, geometry_index);
         let cached_buffers = mesh_cache.get(&mesh_key);
         let was_cached = cached_buffers.is_some();
+        let completed_upload = uploaded_geometries.next();
         let (vertex_buffer, index_buffers) = if let Some((vertex, indices)) = cached_buffers {
+            // При cache hit ранее созданные incremental buffers освобождаются через RAII.
+            drop(completed_upload);
             (vertex, indices)
+        } else if let Some(completed) = completed_upload {
+            // Проверяем соответствие завершённого upload исходному CPU payload.
+            let expected_indices = groups.iter().map(|group| group.indices.len()).collect::<Vec<_>>();
+            if completed.vertex_count != vertex_count
+                || completed.index_counts != expected_indices
+                || !completed.id.ends_with(&format!(":{geometry_index}"))
+            {
+                anyhow::bail!("Incremental upload не соответствует геометрии #{geometry_index} модели {model}");
+            }
+            (
+                Rc::new(completed.vertex_buffer),
+                completed.index_buffers.into_iter().map(Rc::new).collect(),
+            )
         } else {
-            // VBO и все EBO этой геометрии отправляются одной GPU batch-операцией.
+            // Обычный синхронный путь остаётся для preview и старых вызовов API.
             let index_groups = groups.iter()
                 .map(|group| group.indices.as_slice())
                 .collect::<Vec<_>>();
@@ -1036,6 +1076,10 @@ pub fn load_prepared_dff_to_scene<'gpu>(
             cpu_vertices,
             submeshes,
         });
+    }
+
+    if uploaded_geometries.next().is_some() {
+        anyhow::bail!("PendingSceneObject содержит лишние завершённые геометрии для модели {model}");
     }
 
     if gpu_geometries.is_empty() || total_submeshes == 0 {
