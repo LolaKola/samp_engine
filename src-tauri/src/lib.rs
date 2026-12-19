@@ -7,6 +7,7 @@ mod codegen_rs;
 mod compile;
 mod filesystem;
 mod gta_assets;
+mod gta_world;
 mod jobs;
 mod project;
 mod server_proc;
@@ -158,6 +159,7 @@ pub fn run() {
             commands::assets::load_gta_dff_mesh,
             commands::assets::list_gta_img,
             commands::assets::scan_gta_sa,
+            commands::world::load_gta_world,
             commands::project::create_new_project,
             commands::project::open_existing_project,
             commands::project::create_new_project_with_session,

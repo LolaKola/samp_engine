@@ -6,4 +6,5 @@ pub(crate) mod pawn;
 pub(crate) mod project;
 pub(crate) mod server;
 pub(crate) mod visual;
+pub(crate) mod world;
 pub(crate) mod vulkan;

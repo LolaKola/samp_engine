@@ -181,7 +181,7 @@
         <div class="sidebar-footer">
             <span class="footer-dot"></span>
             <span>Samp Engine</span>
-            <span class="footer-version">0.1.3</span>
+            <span class="footer-version">0.1.4</span>
         </div>
     </div>
 </nav>

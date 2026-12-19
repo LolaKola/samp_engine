@@ -4,7 +4,7 @@
   <p>Pawn IDE · Blueprint Visual Scripting · Rust Compiler · GTA San Andreas Asset Browser · Vulkan Map Editor · SA-MP Server Manager</p>
   <p>
     <a href="https://github.com/LolaKola/samp_engine/actions/workflows/ci.yml"><img src="https://github.com/LolaKola/samp_engine/actions/workflows/ci.yml/badge.svg?branch=main" alt="Samp Engine CI"></a>
-    <img src="https://img.shields.io/badge/version-0.1.3-blue?style=flat-square" alt="Version 0.1.3">
+    <img src="https://img.shields.io/badge/version-0.1.4-blue?style=flat-square" alt="Version 0.1.4">
     <img src="https://img.shields.io/badge/status-alpha-orange?style=flat-square" alt="Alpha">
     <img src="https://img.shields.io/badge/Rust-2021-orange?style=flat-square&logo=rust&logoColor=white" alt="Rust 2021">
     <img src="https://img.shields.io/badge/Tauri-2-24C8DB?style=flat-square&logo=tauri&logoColor=white" alt="Tauri 2">
@@ -26,7 +26,7 @@
 
 Проект построен на **Rust + Tauri 2 + Svelte 5**. Языковые сервисы и production Visual Compiler реализованы на Rust. 3D viewport использует нативный Vulkan renderer на `ash`.
 
-> 🚧 **Текущий статус: Alpha.** Версия исходников — `0.1.3`. Функциональность развивается; некоторые подсистемы уже имеют полноценные рабочие сценарии, а часть 3D asset pipeline и инструментов остаётся в активной разработке. Наличие интерфейса или парсера не означает завершённость всей связанной runtime-функции.
+> 🚧 **Текущий статус: Alpha.** Версия исходников — `0.1.4`. Функциональность развивается; некоторые подсистемы уже имеют полноценные рабочие сценарии, а часть 3D asset pipeline и инструментов остаётся в активной разработке. Наличие интерфейса или парсера не означает завершённость всей связанной runtime-функции.
 
 
 <div align="center">
