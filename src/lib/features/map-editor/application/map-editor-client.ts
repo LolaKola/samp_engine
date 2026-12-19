@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { rendererClient } from '$lib/features/vulkan';
 import type { NativeViewportBounds } from '$lib/features/vulkan';
 import type { AssetLists, TxdRaster } from '../domain/contracts';
+import type { GtaWorldSnapshot } from '$lib/features/vulkan/domain/contracts';
 
 /**
  * Единый application-клиент Map Editor.
@@ -12,6 +13,11 @@ export const mapEditorClient = {
   /** Загружает списки моделей GTA SA для Asset Browser. */
   getAssetLists(gtaRoot: string): Promise<AssetLists> {
     return invoke<AssetLists>('gta_asset_lists', { gtaRoot, imgPath: null });
+  },
+
+  /** Загружает IDE/IPL и размещения из стандартных IMG архивов GTA SA. */
+  loadWorld(gtaRoot: string): Promise<GtaWorldSnapshot> {
+    return invoke<GtaWorldSnapshot>('load_gta_world', { gtaRoot });
   },
 
   /** Получает список растров указанной TXD-текстуры. */
