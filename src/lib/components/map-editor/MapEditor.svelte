@@ -392,11 +392,21 @@
     try {
       const snapshot = await mapEditorClient.loadWorld(root);
       const definitions = new Map(snapshot.models.map((model) => [model.modelId, model]));
+      const lodTargetIds = new Set(
+        snapshot.instances
+          .map((instance) => instance.lodTargetInstanceId)
+          .filter((id): id is string => Boolean(id))
+      );
 
-      // На первом запуске ограничиваем стартовую сцену 3000 ближайшими к центру карты объектами.
-      // Остальные размещения останутся в snapshot и будут подключены секторным streaming этапом.
+      // LOD-цели скрываем в стартовом high-detail наборе, чтобы не рисовать пары дважды.
+      // На следующем этапе эти цели будут включаться секторным streaming по дистанции.
+      // Стартовую сцену ограничиваем 3000 ближайшими к центру карты объектами.
       const candidates = snapshot.instances
-        .filter((instance) => instance.interior === 0 && definitions.has(instance.modelId))
+        .filter((instance) =>
+          instance.interior === 0 &&
+          !lodTargetIds.has(instance.instanceId) &&
+          definitions.has(instance.modelId)
+        )
         .map((instance) => ({
           instance,
           definition: definitions.get(instance.modelId)!
@@ -463,7 +473,8 @@
         'Карта поставлена в очередь: ' + worldObjects.length + '/' + snapshot.stats.instances +
         ' объектов · IMG ' + snapshot.stats.imgArchives +
         ' · IDE ' + snapshot.stats.modelDefinitions +
-        ' · IPL ' + snapshot.stats.iplFiles;
+        ' · IPL ' + snapshot.stats.iplFiles +
+        ' · LOD ' + snapshot.stats.resolvedLodLinks;
     } catch (error) {
       status = 'Ошибка загрузки карты: ' + error;
       console.error('[map-editor] GTA World load failed', error);
