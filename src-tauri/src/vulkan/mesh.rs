@@ -469,7 +469,7 @@ impl<'gpu> IncrementalBufferUpload<'gpu> {
             match unsafe { self.gpu.device.get_fence_status(pending.fence) } {
                 Ok(true) => {
                     drop(self.pending.take());
-                    let chunk = self.cursor.peek_chunk(frame_budget.max(4))?
+                    let chunk = self.cursor.peek_chunk(frame_budget.max(4)).map_err(anyhow::Error::msg)?
                         .ok_or_else(|| anyhow::anyhow!("Mesh upload cursor потерял подтверждаемую порцию"))?;
                     // После завершения fence подтверждаем ровно тот chunk,
                     // который был отправлен в предыдущем advance.
@@ -477,7 +477,7 @@ impl<'gpu> IncrementalBufferUpload<'gpu> {
                     if chunk.offset != submitted_offset {
                         anyhow::bail!("Mesh upload cursor сместился до завершения fence");
                     }
-                    self.cursor.commit_chunk(chunk)?;
+                    self.cursor.commit_chunk(chunk).map_err(anyhow::Error::msg)?;
                 }
                 Ok(false) => return Ok(false),
                 Err(error) => anyhow::bail!("Не удалось проверить mesh chunk fence: {error:?}"),
@@ -491,7 +491,7 @@ impl<'gpu> IncrementalBufferUpload<'gpu> {
             return Ok(true);
         }
 
-        let chunk = self.cursor.peek_chunk(frame_budget)?
+        let chunk = self.cursor.peek_chunk(frame_budget).map_err(anyhow::Error::msg)?
             .ok_or_else(|| anyhow::anyhow!("Mesh upload cursor не выдал ожидаемую порцию"))?;
         let start = usize::try_from(chunk.offset)?;
         let end = usize::try_from(chunk.offset.checked_add(chunk.size)
