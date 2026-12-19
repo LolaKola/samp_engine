@@ -391,6 +391,191 @@ pub fn create_index_buffer<'gpu>(gpu: &'gpu Gpu, indices: &[u32]) -> Result<GpuB
     create_buffer_with_data(gpu, bytes, vk::BufferUsageFlags::INDEX_BUFFER)
 }
 
+/// Одна отправленная порция mesh upload с собственным fence и staging lease.
+/// Drop дожидается завершения копирования до освобождения временных ресурсов.
+struct PendingMeshChunk<'gpu> {
+    gpu: &'gpu Gpu,
+    fence: vk::Fence,
+    command_buffer: vk::CommandBuffer,
+    _staging: StagingBufferLease<'gpu>,
+}
+
+impl Drop for PendingMeshChunk<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            if let Err(error) = self.gpu.device.wait_for_fences(&[self.fence], true, u64::MAX) {
+                eprintln!("[vulkan] Не удалось дождаться mesh chunk перед освобождением staging: {error:?}");
+            }
+            self.gpu.device.destroy_fence(self.fence, None);
+        }
+        self.gpu.free_upload_command_buffer(self.command_buffer);
+    }
+}
+
+/// Реальная покадровая загрузка одного VBO/EBO в device-local buffer.
+/// Destination создаётся один раз; каждый advance отправляет не более одной
+/// staging-порции и возвращает управление render loop без device_wait_idle.
+pub struct IncrementalBufferUpload<'gpu> {
+    gpu: &'gpu Gpu,
+    destination: Option<GpuBuffer<'gpu>>,
+    source: Vec<u8>,
+    cursor: crate::vulkan::renderer::UploadChunkCursor,
+    pending: Option<PendingMeshChunk<'gpu>>,
+    completed: bool,
+}
+
+impl<'gpu> IncrementalBufferUpload<'gpu> {
+    /// Создаёт destination и CPU-side cursor. Сам GPU upload начнётся в advance.
+    pub fn new(
+        gpu: &'gpu Gpu,
+        data: Vec<u8>,
+        usage: vk::BufferUsageFlags,
+    ) -> Result<Self> {
+        if data.is_empty() {
+            anyhow::bail!("Incremental mesh upload не принимает пустые данные");
+        }
+        if data.len() % 4 != 0 {
+            anyhow::bail!("Incremental mesh upload должен иметь размер, кратный четырём байтам");
+        }
+        let total_bytes = u64::try_from(data.len())?;
+        let destination = create_buffer(
+            gpu,
+            total_bytes,
+            usage | vk::BufferUsageFlags::TRANSFER_DST,
+            vk::MemoryPropertyFlags::DEVICE_LOCAL,
+        )?;
+        let cursor = crate::vulkan::renderer::UploadChunkCursor::new(total_bytes, 4)
+            .map_err(|error| anyhow::anyhow!(error))?;
+
+        Ok(Self {
+            gpu,
+            destination: Some(destination),
+            source: data,
+            cursor,
+            pending: None,
+            completed: false,
+        })
+    }
+
+    /// Продвигает upload не более чем на один chunk и не более frame_budget байт.
+    /// Возвращает true только после fence последней порции.
+    pub fn advance(&mut self, frame_budget: u64) -> Result<bool> {
+        if self.completed {
+            return Ok(true);
+        }
+
+        // Предыдущая порция обязана завершиться до переиспользования staging.
+        if let Some(pending) = self.pending.as_ref() {
+            match unsafe { self.gpu.device.get_fence_status(pending.fence) } {
+                Ok(true) => {
+                    drop(self.pending.take());
+                    let chunk = self.cursor.peek_chunk(frame_budget.max(4))?
+                        .ok_or_else(|| anyhow::anyhow!("Mesh upload cursor потерял подтверждаемую порцию"))?;
+                    // После завершения fence подтверждаем ровно тот chunk,
+                    // который был отправлен в предыдущем advance.
+                    let submitted_offset = self.cursor.committed_bytes();
+                    if chunk.offset != submitted_offset {
+                        anyhow::bail!("Mesh upload cursor сместился до завершения fence");
+                    }
+                    self.cursor.commit_chunk(chunk)?;
+                }
+                Ok(false) => return Ok(false),
+                Err(error) => anyhow::bail!("Не удалось проверить mesh chunk fence: {error:?}"),
+            }
+        }
+
+        if self.cursor.is_complete() {
+            self.completed = true;
+            self.source.clear();
+            self.source.shrink_to_fit();
+            return Ok(true);
+        }
+
+        let chunk = self.cursor.peek_chunk(frame_budget)?
+            .ok_or_else(|| anyhow::anyhow!("Mesh upload cursor не выдал ожидаемую порцию"))?;
+        let start = usize::try_from(chunk.offset)?;
+        let end = usize::try_from(chunk.offset.checked_add(chunk.size)
+            .ok_or_else(|| anyhow::anyhow!("Переполнение mesh chunk range"))?)?;
+        let source = self.source.get(start..end)
+            .ok_or_else(|| anyhow::anyhow!("Mesh chunk выходит за границы CPU payload"))?;
+
+        // Staging выделяется только под текущую порцию, а не под весь mesh.
+        let staging = self.gpu.acquire_staging_buffer(chunk.size)?;
+        if staging.capacity() < chunk.size {
+            self.cursor.retry_chunk();
+            anyhow::bail!("Staging allocation меньше запрошенного mesh chunk");
+        }
+        unsafe {
+            let mapped = self.gpu.device.map_memory(
+                staging.memory(), 0, chunk.size, vk::MemoryMapFlags::empty(),
+            )?;
+            std::ptr::copy_nonoverlapping(source.as_ptr(), mapped as *mut u8, source.len());
+            self.gpu.device.unmap_memory(staging.memory());
+        }
+
+        let command_buffer = self.gpu.allocate_upload_command_buffer()?;
+        let mut command_guard = UploadCommandBufferGuard {
+            gpu: self.gpu,
+            command_buffer,
+            armed: true,
+        };
+        let destination = self.destination.as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Mesh destination buffer уже передан"))?;
+        unsafe {
+            self.gpu.device.begin_command_buffer(
+                command_buffer,
+                &vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+            )?;
+            let region = [vk::BufferCopy::default()
+                .src_offset(0)
+                .dst_offset(chunk.offset)
+                .size(chunk.size)];
+            self.gpu.device.cmd_copy_buffer(
+                command_buffer, staging.buffer(), destination.buffer, &region,
+            );
+            self.gpu.device.end_command_buffer(command_buffer)?;
+        }
+
+        let fence = match unsafe { self.gpu.device.create_fence(&vk::FenceCreateInfo::default(), None) } {
+            Ok(fence) => fence,
+            Err(error) => {
+                self.cursor.retry_chunk();
+                return Err(error.into());
+            }
+        };
+        let commands = [command_buffer];
+        let submits = [vk::SubmitInfo::default().command_buffers(&commands)];
+        if let Err(error) = self.gpu.queue_submit(&submits, fence) {
+            unsafe { self.gpu.device.destroy_fence(fence, None); }
+            self.cursor.retry_chunk();
+            return Err(error);
+        }
+
+        command_guard.armed = false;
+        self.pending = Some(PendingMeshChunk {
+            gpu: self.gpu,
+            fence,
+            command_buffer,
+            _staging: staging,
+        });
+        Ok(false)
+    }
+
+    /// Передаёт destination вызывающему коду только после завершения всех chunks.
+    pub fn take_buffer(&mut self) -> Result<GpuBuffer<'gpu>> {
+        if !self.completed || self.pending.is_some() || !self.cursor.is_complete() {
+            anyhow::bail!("Нельзя публиковать mesh buffer до завершения всех GPU chunks");
+        }
+        self.destination.take()
+            .ok_or_else(|| anyhow::anyhow!("Mesh destination buffer уже был извлечён"))
+    }
+
+    pub fn committed_bytes(&self) -> u64 { self.cursor.committed_bytes() }
+    pub fn total_bytes(&self) -> u64 { self.cursor.total_bytes() }
+    pub fn is_complete(&self) -> bool { self.completed }
+}
+
 pub struct Mesh<'gpu> {
     pub vbo: GpuBuffer<'gpu>,
     pub ebo: GpuBuffer<'gpu>,
