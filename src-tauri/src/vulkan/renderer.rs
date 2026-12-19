@@ -1346,14 +1346,16 @@ fn process_renderer_command<'gpu>(
                 .map(|metadata| metadata.len().max(1))
                 .unwrap_or(4 * 1024 * 1024);
 
+            let spawn_job_id = pending_spawns
+                .scheduler
+                .metrics()
+                .submitted_jobs
+                .saturating_add(pending_spawns.scheduler.queued_jobs() as u64);
+
             pending_spawns
                 .scheduler
                 .enqueue(
-                    pending_spawns
-                        .scheduler
-                        .metrics()
-                        .submitted_jobs
-                        .saturating_add(pending_spawns.scheduler.queued_jobs() as u64),
+                    spawn_job_id,
                     UploadPriority::Visible,
                     estimated_bytes,
                     PendingSpawnModel {
