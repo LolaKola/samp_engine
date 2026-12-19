@@ -1207,6 +1207,46 @@ mod tests {
     }
 
     #[test]
+    fn reads_texture_name_from_extended_texture_struct_layout() {
+        let mut structure = Vec::new();
+        structure.extend_from_slice(&0u32.to_le_bytes());
+        structure.extend_from_slice(&0x1234_5678u32.to_le_bytes());
+        let mut name = [0u8; 32];
+        name[..4].copy_from_slice(b"body");
+        structure.extend_from_slice(&name);
+        structure.extend_from_slice(&[0u8; 32]);
+
+        assert_eq!(texture_name_from_struct(&structure), Some("body".to_string()));
+    }
+
+    #[test]
+    fn resolves_texture_nested_inside_material_extension() {
+        let texture_structure = {
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            let mut name = [0u8; 32];
+            name[..6].copy_from_slice(b"admiral");
+            bytes.extend_from_slice(&name);
+            bytes.extend_from_slice(&[0u8; 32]);
+            make_rw_chunk(ID_STRUCT, &bytes)
+        };
+        let texture = make_rw_chunk(ID_TEXTURE, &texture_structure);
+        let extension = make_rw_chunk(ID_EXTENSION, &texture);
+        let mut material_payload = make_rw_chunk(ID_STRUCT, &[0; 4]);
+        material_payload.extend(extension);
+        let material = make_rw_chunk(ID_MATERIAL, &material_payload);
+
+        let mut list_payload = make_rw_chunk(ID_STRUCT, &[1, 0, 0, 0, 255, 255, 255, 255]);
+        list_payload.extend(material);
+        let material_list = make_rw_chunk(ID_MATLIST, &list_payload);
+
+        assert_eq!(
+            parse_material_list(&material_list[12..]),
+            vec![Some("admiral".to_string())]
+        );
+    }
+
+    #[test]
     fn resolves_referenced_materials_in_material_list() {
         let mut structure_data = Vec::new();
 
