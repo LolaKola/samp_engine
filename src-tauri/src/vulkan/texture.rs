@@ -325,7 +325,7 @@ pub fn create_texture_rgba_async<'gpu>(
     let fence = unsafe { gpu.device.create_fence(&vk::FenceCreateInfo::default(), None)? };
     let commands = [cmd];
     let submits = [vk::SubmitInfo::default().command_buffers(&commands)];
-    if let Err(error) = unsafe { gpu.device.queue_submit(gpu.queue, &submits, fence) } {
+    if let Err(error) = gpu.queue_submit(&submits, fence) {
         unsafe { gpu.device.destroy_fence(fence, None); }
         return Err(error.into());
     }
