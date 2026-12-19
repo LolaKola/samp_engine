@@ -5,7 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::fs;
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
 const MAX_CONFIG_BYTES: u64 = 8 * 1024 * 1024;
@@ -349,40 +350,35 @@ fn parse_config_file(
     Ok(())
 }
 
-fn parse_ide_file(
+fn parse_ide_text(
     path: &Path,
+    text: &str,
     definitions: &mut HashMap<i32, WorldModelDefinition>,
 ) -> Result<(), String> {
-    let text = read_limited_text(path, MAX_IDE_BYTES)?;
     let mut section = IdeSection::None;
 
     for (line_index, raw_line) in text.lines().enumerate() {
         let line = clean_config_line(raw_line);
-
         if line.is_empty() {
             continue;
         }
 
         let lower = line.to_ascii_lowercase();
-
         if lower == "end" {
             section = IdeSection::None;
             continue;
         }
 
         let detected = IdeSection::from_name(&lower);
-
         if detected != IdeSection::None {
             section = detected;
             continue;
         }
-
         if section == IdeSection::None || section == IdeSection::Other {
             continue;
         }
 
         let fields = line.split(',').map(str::trim).collect::<Vec<_>>();
-
         if fields.len() < 3 {
             continue;
         }
@@ -390,14 +386,12 @@ fn parse_ide_file(
         let Ok(model_id) = fields[0].parse::<i32>() else {
             continue;
         };
-
         if model_id < 0 {
             continue;
         }
 
         let model_name = fields[1].trim_matches('"').to_string();
         let txd_name = fields[2].trim_matches('"').to_string();
-
         if model_name.is_empty() || txd_name.is_empty() {
             continue;
         }
@@ -407,24 +401,23 @@ fn parse_ide_file(
             .and_then(|value| value.parse::<f32>().ok())
             .filter(|value| value.is_finite() && *value > 0.0)
             .unwrap_or(200.0);
-
         let flags = fields
             .get(4)
             .and_then(|value| value.parse::<u32>().ok())
             .unwrap_or(0);
 
-        let definition = WorldModelDefinition {
+        definitions.insert(
             model_id,
-            model_name,
-            txd_name,
-            category: section.category().to_string(),
-            draw_distance,
-            flags,
-            source_ide: path_to_string(path),
-        };
-
-        // Последнее объявление модели побеждает, как при загрузке дополнительных IDE.
-        definitions.insert(model_id, definition);
+            WorldModelDefinition {
+                model_id,
+                model_name,
+                txd_name,
+                category: section.category().to_string(),
+                draw_distance,
+                flags,
+                source_ide: path_to_string(path),
+            },
+        );
 
         if definitions.len() > MAX_IDE_MODELS {
             return Err(format!(
@@ -436,6 +429,14 @@ fn parse_ide_file(
     }
 
     Ok(())
+}
+
+fn parse_ide_file(
+    path: &Path,
+    definitions: &mut HashMap<i32, WorldModelDefinition>,
+) -> Result<(), String> {
+    let text = read_limited_text(path, MAX_IDE_BYTES)?;
+    parse_ide_text(path, &text, definitions)
 }
 
 fn parse_float(value: &str, path: &Path, line: usize, field: &str) -> Result<f32, String> {
@@ -715,17 +716,74 @@ fn parse_binary_ipl(
     Ok(())
 }
 
+fn parse_text_ipl_bytes(
+    path: &Path,
+    bytes: &[u8],
+    output: &mut Vec<WorldInstance>,
+) -> Result<(), String> {
+    if bytes.len() as u64 > MAX_IPL_BYTES {
+        return Err(format!(
+            "IPL {} превышает лимит {} байт",
+            path.display(),
+            MAX_IPL_BYTES
+        ));
+    }
+
+    // Binary IPL распознаётся по сигнатуре и разбирается без UTF-8 конвертации.
+    if bytes.starts_with(b"bnry") {
+        return parse_binary_ipl(path, bytes, output);
+    }
+
+    let text = std::str::from_utf8(bytes)
+        .map_err(|error| format!("Некорректный UTF-8 IPL {}: {error}", path.display()))?;
+    let mut in_instances = false;
+
+    for (line_index, raw_line) in text.lines().enumerate() {
+        let line_number = line_index + 1;
+        let line = clean_config_line(raw_line);
+        if line.is_empty() {
+            continue;
+        }
+
+        let lower = line.to_ascii_lowercase();
+        if lower == "inst" {
+            in_instances = true;
+            continue;
+        }
+        if lower == "end" {
+            in_instances = false;
+            continue;
+        }
+        if !in_instances {
+            continue;
+        }
+        if output.len() >= MAX_WORLD_INSTANCES {
+            return Err(format!(
+                "Превышен лимит мировых объектов ({MAX_WORLD_INSTANCES})"
+            ));
+        }
+
+        let fields = line.split(',').map(str::trim).collect::<Vec<_>>();
+        match parse_ipl_instance(&fields, path, line_number, output.len()) {
+            Ok(instance) => output.push(instance),
+            Err(error) => {
+                eprintln!("[gta-world] пропущена запись: {error}");
+            }
+        }
+    }
+
+    Ok(())
+}
+
 fn parse_text_ipl(
     path: &Path,
     output: &mut Vec<WorldInstance>,
 ) -> Result<(), String> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|error| format!("Не удалось проверить IPL {}: {error}", path.display()))?;
-
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err(format!("IPL не является обычным файлом: {}", path.display()));
     }
-
     if metadata.len() > MAX_IPL_BYTES {
         return Err(format!(
             "IPL {} превышает лимит {} байт",
@@ -736,60 +794,234 @@ fn parse_text_ipl(
 
     let bytes = fs::read(path)
         .map_err(|error| format!("Не удалось прочитать IPL {}: {error}", path.display()))?;
+    parse_text_ipl_bytes(path, &bytes, output)
+}
 
-    // Binary IPL из IMG читаем отдельным декодером; текстовый путь не меняет формат.
-    if bytes.starts_with(b"bnry") {
-        return parse_binary_ipl(path, &bytes, output);
+
+// IMG V2 использует 2048-байтовые сектора и 32-байтовые directory entries.
+// Читаем только IDE/IPL, не распаковывая DFF/TXD и не копируя архив целиком.
+const IMG_SECTOR_SIZE: u64 = 2048;
+const IMG_HEADER_SIZE: u64 = 8;
+const IMG_ENTRY_SIZE: u64 = 32;
+const MAX_IMG_DIRECTORY_ENTRIES: usize = 100_000;
+const MAX_ARCHIVE_ENTRY_BYTES: u64 = 128 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+struct ImgWorldEntry {
+    name: String,
+    offset_bytes: u64,
+    size_bytes: u64,
+}
+
+fn read_img_world_directory(path: &Path) -> Result<Vec<ImgWorldEntry>, String> {
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("Не удалось проверить IMG {}: {error}", path.display()))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(format!("IMG должен быть обычным файлом: {}", path.display()));
     }
 
-    let text = String::from_utf8(bytes)
-        .map_err(|error| format!("Некорректный UTF-8 IPL {}: {error}", path.display()))?;
+    let mut file = File::open(path)
+        .map_err(|error| format!("Не удалось открыть IMG {}: {error}", path.display()))?;
+    let opened = file.metadata().map_err(|error| error.to_string())?;
+    if opened.len() != metadata.len() {
+        return Err(format!("IMG изменился во время открытия: {}", path.display()));
+    }
 
-    let mut in_instances = false;
+    let mut header = [0u8; 8];
+    file.read_exact(&mut header)
+        .map_err(|error| format!("Не удалось прочитать IMG header {}: {error}", path.display()))?;
+    if &header[0..4] != b"VER2" {
+        return Err(format!(
+            "Неподдерживаемый IMG {}: ожидается VER2",
+            path.display()
+        ));
+    }
 
-    for (line_index, raw_line) in text.lines().enumerate() {
-        let line_number = line_index + 1;
-        let line = clean_config_line(raw_line);
+    let count = u32::from_le_bytes(
+        header[4..8]
+            .try_into()
+            .map_err(|_| "Некорректный IMG entry count".to_string())?,
+    ) as usize;
+    if count > MAX_IMG_DIRECTORY_ENTRIES {
+        return Err(format!("IMG {} содержит слишком много записей: {count}", path.display()));
+    }
 
-        if line.is_empty() {
+    let directory_bytes = (count as u64)
+        .checked_mul(IMG_ENTRY_SIZE)
+        .ok_or_else(|| "Переполнение размера IMG directory".to_string())?;
+    let data_start = IMG_HEADER_SIZE
+        .checked_add(directory_bytes)
+        .ok_or_else(|| "Переполнение IMG directory end".to_string())?;
+    if data_start > metadata.len() {
+        return Err(format!("IMG directory выходит за границы: {}", path.display()));
+    }
+
+    let mut entries = Vec::with_capacity(count);
+    for _ in 0..count {
+        let mut record = [0u8; 32];
+        file.read_exact(&mut record)
+            .map_err(|error| format!("Повреждённая IMG directory {}: {error}", path.display()))?;
+
+        let sector_offset = u32::from_le_bytes(record[0..4].try_into().map_err(|_| "IMG offset".to_string())?);
+        // В GTA SA поле +4 — streaming size, +6 — archive size; оба выражены в секторах.
+        let streaming_sectors = u16::from_le_bytes(record[4..6].try_into().map_err(|_| "IMG size".to_string())?);
+        let archive_sectors = u16::from_le_bytes(record[6..8].try_into().map_err(|_| "IMG archive size".to_string())?);
+        let sectors = if streaming_sectors != 0 {
+            streaming_sectors
+        } else {
+            archive_sectors
+        };
+        if sectors == 0 {
             continue;
         }
 
-        let lower = line.to_ascii_lowercase();
-
-        if lower == "inst" {
-            in_instances = true;
+        let name_bytes = &record[8..32];
+        let name_end = name_bytes.iter().position(|byte| *byte == 0).unwrap_or(24);
+        let name = String::from_utf8_lossy(&name_bytes[..name_end]).trim().to_string();
+        if name.is_empty() {
             continue;
         }
 
-        if lower == "end" {
-            in_instances = false;
-            continue;
-        }
+        let offset_bytes = u64::from(sector_offset)
+            .checked_mul(IMG_SECTOR_SIZE)
+            .ok_or_else(|| format!("Переполнение IMG offset для {name}"))?;
+        let size_bytes = u64::from(sectors)
+            .checked_mul(IMG_SECTOR_SIZE)
+            .ok_or_else(|| format!("Переполнение IMG size для {name}"))?;
+        let end = offset_bytes
+            .checked_add(size_bytes)
+            .ok_or_else(|| format!("Переполнение IMG range для {name}"))?;
 
-        if !in_instances {
-            continue;
-        }
-
-        if output.len() >= MAX_WORLD_INSTANCES {
+        if offset_bytes < data_start || end > metadata.len() || size_bytes > MAX_ARCHIVE_ENTRY_BYTES {
             return Err(format!(
-                "Превышен лимит мировых объектов ({MAX_WORLD_INSTANCES})"
+                "Запись {} выходит за границы IMG {} (offset={}, size={})",
+                name, path.display(), offset_bytes, size_bytes
             ));
         }
 
-        let fields = line.split(',').map(str::trim).collect::<Vec<_>>();
+        entries.push(ImgWorldEntry {
+            name,
+            offset_bytes,
+            size_bytes,
+        });
+    }
 
-        match parse_ipl_instance(&fields, path, line_number, output.len()) {
-            Ok(instance) => output.push(instance),
+    Ok(entries)
+}
+
+fn read_img_world_entry(path: &Path, entry: &ImgWorldEntry) -> Result<Vec<u8>, String> {
+    if entry.size_bytes == 0 || entry.size_bytes > MAX_ARCHIVE_ENTRY_BYTES {
+        return Err(format!("Недопустимый размер IMG entry {}", entry.name));
+    }
+
+    let mut file = File::open(path)
+        .map_err(|error| format!("Не удалось открыть IMG {}: {error}", path.display()))?;
+    file.seek(SeekFrom::Start(entry.offset_bytes))
+        .map_err(|error| format!("Не удалось перейти к {} в IMG: {error}", entry.name))?;
+
+    let size = usize::try_from(entry.size_bytes)
+        .map_err(|_| format!("Размер {} не помещается в память", entry.name))?;
+    let mut bytes = vec![0u8; size];
+    file.read_exact(&mut bytes)
+        .map_err(|error| format!("Не удалось прочитать {} из IMG: {error}", entry.name))?;
+    Ok(bytes)
+}
+
+fn discover_world_img_archives(root: &Path, references: &mut ConfigReferences) {
+    // GTA SA загружает эти три архива даже без явных IMG строк в gta.dat.
+    for relative in [
+        "models/gta3.img",
+        "models/gta_int.img",
+        "models/player.img",
+    ] {
+        if let Ok(path) = resolve_config_reference(root, root, relative) {
+            push_unique_path(&mut references.img_archives, path);
+        }
+    }
+}
+
+fn load_archived_world_definitions(
+    archives: &[PathBuf],
+    definitions: &mut HashMap<i32, WorldModelDefinition>,
+) -> usize {
+    let mut loaded = 0usize;
+    for archive in archives {
+        let entries = match read_img_world_directory(archive) {
+            Ok(entries) => entries,
             Err(error) => {
-                // Повреждённая запись не должна ломать загрузку всей карты.
-                // Сохраняем диагностику, а валидные записи продолжаем читать.
-                eprintln!("[gta-world] пропущена запись: {error}");
+                eprintln!("[gta-world] IMG IDE index skipped: {error}");
+                continue;
+            }
+        };
+
+        for entry in entries.iter().filter(|entry| entry.name.to_ascii_lowercase().ends_with(".ide")) {
+            let bytes = match read_img_world_entry(archive, entry) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    eprintln!("[gta-world] IDE entry skipped: {error}");
+                    continue;
+                }
+            };
+            let text = match std::str::from_utf8(&bytes) {
+                Ok(text) => text.trim_end_matches('\0'),
+                Err(error) => {
+                    eprintln!("[gta-world] IDE {} is not UTF-8: {error}", entry.name);
+                    continue;
+                }
+            };
+            let source = PathBuf::from(format!("{}::{}", path_to_string(archive), entry.name));
+            if let Err(error) = parse_ide_text(&source, text, definitions) {
+                eprintln!("[gta-world] archived IDE skipped: {error}");
+            } else {
+                loaded = loaded.saturating_add(1);
+            }
+        }
+    }
+    loaded
+}
+
+fn load_archived_world_instances(
+    archives: &[PathBuf],
+    output: &mut Vec<WorldInstance>,
+) -> (usize, usize) {
+    let mut loaded = 0usize;
+    let mut skipped = 0usize;
+
+    for archive in archives {
+        let entries = match read_img_world_directory(archive) {
+            Ok(entries) => entries,
+            Err(error) => {
+                eprintln!("[gta-world] IMG IPL index skipped: {error}");
+                skipped = skipped.saturating_add(1);
+                continue;
+            }
+        };
+
+        for entry in entries.iter().filter(|entry| entry.name.to_ascii_lowercase().ends_with(".ipl")) {
+            if output.len() >= MAX_WORLD_INSTANCES {
+                eprintln!("[gta-world] reached global instance limit");
+                return (loaded, skipped.saturating_add(1));
+            }
+            let bytes = match read_img_world_entry(archive, entry) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    eprintln!("[gta-world] IPL entry skipped: {error}");
+                    skipped = skipped.saturating_add(1);
+                    continue;
+                }
+            };
+            let source = PathBuf::from(format!("{}::{}", path_to_string(archive), entry.name));
+            match parse_text_ipl_bytes(&source, &bytes, output) {
+                Ok(()) => loaded = loaded.saturating_add(1),
+                Err(error) => {
+                    eprintln!("[gta-world] archived IPL skipped: {error}");
+                    skipped = skipped.saturating_add(1);
+                }
             }
         }
     }
 
-    Ok(())
+    (loaded, skipped)
 }
 
 fn canonical_root(root: &Path) -> Result<PathBuf, String> {
@@ -807,7 +1039,6 @@ fn canonical_root(root: &Path) -> Result<PathBuf, String> {
 pub fn load_world(root_path: &Path) -> Result<GtaWorldSnapshot, String> {
     let root = canonical_root(root_path)?;
     let config_paths = config_candidates(&root);
-
     if config_paths.is_empty() {
         return Err(
             "Не найдены data/default.dat или data/gta.dat. Проверьте путь к GTA San Andreas."
@@ -816,13 +1047,12 @@ pub fn load_world(root_path: &Path) -> Result<GtaWorldSnapshot, String> {
     }
 
     let mut references = ConfigReferences::new();
-
     for config_path in &config_paths {
         parse_config_file(&root, config_path, &mut references)?;
     }
 
-    // Конфигурационные файлы могут ссылаться друг на друга.
-    // Удаляем дубликаты перед загрузкой содержимого.
+    // Добавляем стандартные игровые IMG и сохраняем порядок архивов из конфигурации.
+    discover_world_img_archives(&root, &mut references);
     references.ide_files.sort();
     references.ide_files.dedup();
     references.ipl_files.sort();
@@ -831,14 +1061,16 @@ pub fn load_world(root_path: &Path) -> Result<GtaWorldSnapshot, String> {
     references.img_archives.dedup();
 
     let mut model_definitions = HashMap::<i32, WorldModelDefinition>::new();
-
     for ide_path in &references.ide_files {
         parse_ide_file(ide_path, &mut model_definitions)?;
     }
+    let archived_ide_files =
+        load_archived_world_definitions(&references.img_archives, &mut model_definitions);
 
     let mut instances = Vec::<WorldInstance>::new();
     let mut skipped_ipl_files = 0usize;
 
+    // Текстовые IPL из data/maps имеют приоритет перед архивными размещениями.
     for ipl_path in &references.ipl_files {
         match parse_text_ipl(ipl_path, &mut instances) {
             Ok(()) => {}
@@ -849,11 +1081,12 @@ pub fn load_world(root_path: &Path) -> Result<GtaWorldSnapshot, String> {
         }
     }
 
-    // Сопоставляем model ID с IDE-описаниями.
-    // Если IPL содержит имя модели, но IDE не найден, оставляем instance
-    // в snapshot с именем из IPL: это позволяет диагностировать модификации.
-    let mut unresolved_ids = HashSet::<i32>::new();
+    let (archived_ipl_files, archived_skipped) =
+        load_archived_world_instances(&references.img_archives, &mut instances);
+    skipped_ipl_files = skipped_ipl_files.saturating_add(archived_skipped);
 
+    // Сопоставляем model ID с IDE-описаниями, включая IDE из IMG.
+    let mut unresolved_ids = HashSet::<i32>::new();
     for instance in &mut instances {
         if let Some(definition) = model_definitions.get(&instance.model_id) {
             instance.model_name = definition.model_name.clone();
@@ -864,7 +1097,6 @@ pub fn load_world(root_path: &Path) -> Result<GtaWorldSnapshot, String> {
 
     let mut models = model_definitions.into_values().collect::<Vec<_>>();
     models.sort_by_key(|model| model.model_id);
-
     instances.sort_by(|left, right| {
         left.source_ipl
             .cmp(&right.source_ipl)
@@ -873,38 +1105,32 @@ pub fn load_world(root_path: &Path) -> Result<GtaWorldSnapshot, String> {
 
     let config = WorldConfig {
         root: path_to_string(&root),
-        config_files: references
-            .config_files
-            .iter()
-            .map(|path| path_to_string(path))
-            .collect(),
-        img_archives: references
-            .img_archives
-            .iter()
-            .map(|path| path_to_string(path))
-            .collect(),
-        ide_files: references
-            .ide_files
-            .iter()
-            .map(|path| path_to_string(path))
-            .collect(),
-        ipl_files: references
-            .ipl_files
-            .iter()
-            .map(|path| path_to_string(path))
-            .collect(),
+        config_files: references.config_files.iter().map(|path| path_to_string(path)).collect(),
+        img_archives: references.img_archives.iter().map(|path| path_to_string(path)).collect(),
+        ide_files: references.ide_files.iter().map(|path| path_to_string(path)).collect(),
+        ipl_files: references.ipl_files.iter().map(|path| path_to_string(path)).collect(),
     };
 
     let stats = WorldLoadStats {
         config_files: config.config_files.len(),
         img_archives: config.img_archives.len(),
-        ide_files: config.ide_files.len(),
+        ide_files: config.ide_files.len().saturating_add(archived_ide_files),
         model_definitions: models.len(),
-        ipl_files: config.ipl_files.len(),
+        ipl_files: config.ipl_files.len().saturating_add(archived_ipl_files),
         instances: instances.len(),
         unresolved_model_ids: unresolved_ids.len(),
         skipped_ipl_files,
     };
+
+    eprintln!(
+        "[gta-world] loaded: archives={}, archived_ide={}, archived_ipl={}, models={}, instances={}, unresolved={}",
+        stats.img_archives,
+        archived_ide_files,
+        archived_ipl_files,
+        stats.model_definitions,
+        stats.instances,
+        stats.unresolved_model_ids
+    );
 
     Ok(GtaWorldSnapshot {
         root: path_to_string(&root),
