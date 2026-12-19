@@ -423,8 +423,8 @@
         modelId: definition.modelId,
         txdName: definition.txdName,
         gtaRoot: root,
-        // GTA X/Y/Z -> Vulkan X/-Z/Y. -1 компенсирует legacy origin offset Renderer.
-        position: [instance.position[0], -instance.position[2], instance.position[1] - 1] as [number, number, number],
+        // GTA X/Y/Z -> Vulkan X/-Z/Y. Мировой режим сохраняет абсолютный origin.
+        position: [instance.position[0], -instance.position[2], instance.position[1]] as [number, number, number],
         rotationDeg: gtaQuaternionToVulkanEuler(instance.rotation),
         scale: 1,
         parentId: null,
