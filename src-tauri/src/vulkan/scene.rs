@@ -594,6 +594,107 @@ pub struct PreparedSceneCpuAssets {
     pub(crate) estimated_geometry_bytes: u64,
 }
 
+
+/// Ожидающий GPU-объект: CPU payload и материал-метаданные живут до полной
+/// готовности всех VBO/EBO. Частично загруженные буферы наружу не выдаются.
+pub(crate) struct PendingSceneObject<'gpu> {
+    object_id: String,
+    assets: Option<PreparedSceneCpuAssets>,
+    geometry_queue: mesh::IncrementalGeometryQueue<'gpu>,
+    completed_geometries: Vec<mesh::CompletedGeometryUpload<'gpu>>,
+}
+
+impl<'gpu> PendingSceneObject<'gpu> {
+    /// Создаёт назначения VBO/EBO и ставит каждую геометрию в bounded очередь.
+    /// На этом этапе queue_submit не выполняется: загрузка начинается в advance.
+    pub(crate) fn new(
+        gpu: &'gpu Gpu,
+        object_id: String,
+        assets: PreparedSceneCpuAssets,
+    ) -> Result<Self> {
+        if object_id.trim().is_empty() {
+            anyhow::bail!("PendingSceneObject требует непустой ID");
+        }
+        if assets.geometries.is_empty() {
+            anyhow::bail!("PendingSceneObject не может содержать пустую геометрию");
+        }
+
+        let geometry_count = assets.geometries.len();
+        let max_bytes = assets.estimated_geometry_bytes.max(4);
+        let mut geometry_queue =
+            mesh::IncrementalGeometryQueue::new(geometry_count, max_bytes)?;
+
+        // Incremental upload владеет staging payload, а assets сохраняет CPU
+        // вершины и группы материалов для picking и финальной сборки SceneObject.
+        for (index, geometry) in assets.geometries.iter().enumerate() {
+            let index_groups = geometry
+                .groups
+                .iter()
+                .map(|group| group.indices.as_slice())
+                .collect::<Vec<_>>();
+            let upload =
+                mesh::IncrementalGeometryUpload::new(gpu, &geometry.vertices, &index_groups)?;
+            geometry_queue.enqueue(format!("{object_id}:{index}"), upload)?;
+        }
+
+        Ok(Self {
+            object_id,
+            assets: Some(assets),
+            geometry_queue,
+            completed_geometries: Vec::with_capacity(geometry_count),
+        })
+    }
+
+    /// Отправляет не более разрешённого общим бюджетом числа GPU chunks.
+    /// Fence проверяется неблокирующе; готовые буферы остаются приватными.
+    pub(crate) fn advance(
+        &mut self,
+        budget: &mut crate::vulkan::renderer::UploadFrameBudget,
+    ) -> Result<bool> {
+        self.geometry_queue.advance_with_budget(budget)?;
+
+        while let Some(completed) = self.geometry_queue.take_completed() {
+            self.completed_geometries.push(completed);
+        }
+
+        Ok(self.is_complete())
+    }
+
+    /// Объект готов только после завершения всех VBO/EBO и сбора результатов.
+    pub(crate) fn is_complete(&self) -> bool {
+        self.assets.as_ref().is_some_and(|assets| {
+            self.completed_geometries.len() == assets.geometries.len()
+                && self.geometry_queue.is_empty()
+        })
+    }
+
+    pub(crate) fn object_id(&self) -> &str {
+        &self.object_id
+    }
+
+    pub(crate) fn completed_geometry_count(&self) -> usize {
+        self.completed_geometries.len()
+    }
+
+    /// Передаёт CPU материалы и полностью завершённые GPU буферы финализатору.
+    /// Вызов до завершения всех fence запрещён.
+    pub(crate) fn into_completed(
+        mut self,
+    ) -> Result<(PreparedSceneCpuAssets, Vec<mesh::CompletedGeometryUpload<'gpu>>)> {
+        if !self.is_complete() {
+            anyhow::bail!(
+                "PendingSceneObject {} ещё не завершил все GPU uploads",
+                self.object_id
+            );
+        }
+        let assets = self
+            .assets
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("CPU payload PendingSceneObject уже извлечён"))?;
+        Ok((assets, self.completed_geometries))
+    }
+}
+
 impl PreparedSceneCpuAssets {
     /// Оценка полного объёма VBO/EBO для admission control очереди GPU upload.
     pub fn estimated_geometry_bytes(&self) -> u64 {
