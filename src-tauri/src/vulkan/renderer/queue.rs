@@ -57,6 +57,7 @@ pub enum RendererCommand {
     },
     AssetPreview(AssetPreviewRequest),
     ResetCamera,
+    FocusCamera { target: [f32; 3], distance: f32 },
 }
 
 pub struct RendererCommandEnvelope {
