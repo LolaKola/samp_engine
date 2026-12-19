@@ -1094,7 +1094,10 @@ fn list_img_entries(img: &std::path::Path) -> Result<Vec<ImgEntry>> {
             .map_err(|e| anyhow!("Повреждённая таблица IMG: {e}"))?;
 
         let offset = u32::from_le_bytes(record[0..4].try_into()?) as u64;
-        let size = u32::from_le_bytes(record[4..8].try_into()?) as u64;
+        // В IMG V2 поля +4/+6 — два WORD в секторах, а не один DWORD.
+        let streaming_size = u16::from_le_bytes(record[4..6].try_into()?);
+        let archive_size = u16::from_le_bytes(record[6..8].try_into()?);
+        let size = u64::from(if streaming_size != 0 { streaming_size } else { archive_size });
 
         let byte_offset = offset
             .checked_mul(IMG_SECTOR_SIZE)
