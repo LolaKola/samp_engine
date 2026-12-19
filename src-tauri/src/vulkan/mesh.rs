@@ -780,20 +780,24 @@ impl<'gpu> IncrementalGeometryQueue<'gpu> {
             return Ok(None);
         }
 
+        // Сохраняем метаданные до pop_front, чтобы не удерживать borrow очереди.
+        let completed_id = id.clone();
+        let vertex_count = upload.vertex_count();
+        let index_counts = upload.index_counts().to_vec();
+        let total_bytes = upload.total_bytes();
         let (vertex_buffer, index_buffers) = upload.take_buffers()?;
-        let completed_upload = self.pending.pop_front()
+
+        self.pending.pop_front()
             .ok_or_else(|| anyhow::anyhow!("Головная геометрия исчезла из очереди"))?;
-        let (completed_id, completed_plan) = completed_upload;
-        let result = CompletedGeometryUpload {
+        self.completed.push_back(CompletedGeometryUpload {
             id: completed_id.clone(),
             vertex_buffer,
             index_buffers,
-            vertex_count: completed_plan.vertex_count(),
-            index_counts: completed_plan.index_counts().to_vec(),
-            total_bytes: completed_plan.total_bytes(),
-        };
-        self.completed.push_back(result);
-        Ok(Some(id.clone()))
+            vertex_count,
+            index_counts,
+            total_bytes,
+        });
+        Ok(Some(completed_id))
     }
 
     /// Забирает следующую полностью загруженную геометрию для сборки SceneObject.
