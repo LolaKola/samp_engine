@@ -45,7 +45,7 @@ use super::texture::{self, Texture};
 use crate::{dff_parser, txd_parser};
 
 const FRAMES: usize = 2;
-const MAX_DESCRIPTOR_SETS: u32 = 16_384;
+const MAX_DESCRIPTOR_SETS: u32 = 65_536;
 const MAX_COMMANDS_PER_FRAME: usize = 8;
 
 struct DescriptorPoolGuard<'device> {
