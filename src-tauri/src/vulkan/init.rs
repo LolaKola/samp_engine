@@ -84,7 +84,7 @@ impl Gpu {
             };
             let memory_type = (0..properties.memory_type_count)
                 .find(|index| {
-                    (requirements.memory_type_bits & (1 << index)) != 0
+                    (requirements.memory_type_bits & (1 << *index)) != 0
                         && properties.memory_types[*index as usize].property_flags.contains(
                             vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT
                         )
