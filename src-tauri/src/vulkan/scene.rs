@@ -457,18 +457,6 @@ fn preview_txd_candidates(
         }
     }
 
-    // В GTA SA часть автомобильных материалов находится в общих словарях.
-    // TXDP в некоторых сборках неполон или лежит в IDE, которую мод не индексирует,
-    // поэтому добавляем штатные fallback-каталоги после всех явных связей модели.
-    for fallback in ["vehicle", "generic"] {
-        if !candidates
-            .iter()
-            .any(|value| value.eq_ignore_ascii_case(fallback))
-        {
-            candidates.push(fallback.to_string());
-        }
-    }
-
     candidates
 }
 
@@ -600,6 +588,30 @@ fn load_preview_txd_rasters(
                 eprintln!(
                     "[scene] Не удалось загрузить TXD {} для {}: {}",
                     candidate, model, error
+                );
+            }
+        }
+    }
+
+    // TXDP задаёт наследование словарей, но не гарантирует, что имя общего
+    // словаря известно или что он вообще существует отдельным файлом.
+    // Поэтому оставшиеся имена ищем напрямую внутри всех TXD в IMG.
+    let unresolved = wanted_textures
+        .iter()
+        .filter(|name| !result.contains_key(*name))
+        .cloned()
+        .collect::<HashSet<_>>();
+    if !unresolved.is_empty() {
+        match txd_parser::load_txd_rasters_for_textures(root, &unresolved) {
+            Ok(found) => {
+                for (name, (dictionary, raster)) in found {
+                    result.entry(name).or_insert((dictionary, raster));
+                }
+            }
+            Err(error) => {
+                eprintln!(
+                    "[scene] DFF {}: глобальный поиск текстур завершился ошибкой: {error:#}",
+                    model
                 );
             }
         }

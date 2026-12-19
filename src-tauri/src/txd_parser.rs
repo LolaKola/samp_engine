@@ -6,6 +6,7 @@ use bincode::Options;
 use serde::{Deserialize, Serialize};
 
 use crate::filesystem::{canonical_directory, resolve_directory_path, resolve_file_path};
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 const IMG_SECTOR_SIZE: u64 = 2048;
@@ -78,6 +79,14 @@ impl<'a> R<'a> {
 /// Разбор TXD. Дерево: 0x16 → [0x01 info] → (0x15 → 0x01 данные) × N.
 /// Данные текстуры лежат ВНУТРИ чанка 0x15 во вложенном STRUCT-чанке 0x01!
 pub fn parse_txd(data: &[u8]) -> Result<Vec<TxdRaster>> {
+    parse_txd_filtered(data, None)
+}
+
+/// Разбирает только запрошенные растры, не тратя CPU на декодирование остальных.
+fn parse_txd_filtered(
+    data: &[u8],
+    wanted: Option<&HashSet<String>>,
+) -> Result<Vec<TxdRaster>> {
     let mut file = R::new(data);
     let (id, root_data) = file.chunk()?;
     if id != 0x16 {
@@ -114,6 +123,14 @@ pub fn parse_txd(data: &[u8]) -> Result<Vec<TxdRaster>> {
             }
             has_struct = true;
 
+            // Имя находится в фиксированном 32-байтном поле NativeTexture.
+            // Ненужные растры пропускаем до DXT-декомпрессии и выделения RGBA.
+            if wanted.is_some_and(|names| {
+                !names.contains(&str32_at(inner_data, 8).unwrap_or_default().to_ascii_lowercase())
+            }) {
+                continue;
+            }
+
             if let Some(raster) = parse_texture_data(inner_data) {
                 out.push(raster);
             } else if inner_data.len() < 92 {
@@ -146,6 +163,11 @@ pub fn parse_txd(data: &[u8]) -> Result<Vec<TxdRaster>> {
         if !has_struct {
             return Err(anyhow!("NativeTexture не содержит обязательный STRUCT-чанк"));
         }
+    }
+
+    if out.is_empty() && wanted.is_some() {
+        // Пустой результат означает, что этот TXD не содержит нужных имён.
+        return Ok(out);
     }
 
     if out.is_empty() {
@@ -830,6 +852,147 @@ pub fn load_txd_rasters(gta_root: &str, txd: &str) -> Result<Vec<TxdRaster>> {
     }
 
     Ok(rasters)
+}
+
+
+/// Ищет конкретные имена растров во всех TXD внутри IMG-архивов GTA.
+///
+/// В отличие от load_txd_rasters(), поиск не требует заранее знать имя словаря.
+/// Парсер проверяет имена NativeTexture и декодирует только совпавшие растры.
+pub fn load_txd_rasters_for_textures(
+    gta_root: &str,
+    wanted: &HashSet<String>,
+) -> Result<HashMap<String, (String, TxdRaster)>> {
+    use std::sync::{Mutex, OnceLock};
+
+    if wanted.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    static CACHE: OnceLock<
+        Mutex<crate::asset_cache::WeightedLruCache<
+            String,
+            HashMap<String, (String, TxdRaster)>,
+        >>,
+    > = OnceLock::new();
+    const CACHE_BUDGET: usize = 192 * 1024 * 1024;
+
+    let root = canonical_directory(Path::new(gta_root)).map_err(anyhow::Error::msg)?;
+    let fingerprint = crate::asset_cache::model_sources_fingerprint(&root);
+    let mut sorted_names = wanted.iter().cloned().collect::<Vec<_>>();
+    sorted_names.sort_unstable();
+    let key = format!(
+        "txd-texture-index:{}:{}:{}",
+        root.to_string_lossy().to_ascii_lowercase(),
+        fingerprint,
+        sorted_names.join(",")
+    );
+    let cache = CACHE.get_or_init(|| {
+        Mutex::new(crate::asset_cache::WeightedLruCache::new(CACHE_BUDGET))
+    });
+
+    if let Ok(mut guard) = cache.lock() {
+        if let Some(found) = guard.get(&key) {
+            return Ok(found);
+        }
+    }
+
+    let models = resolve_directory_path(&root, "models", false)
+        .map_err(anyhow::Error::msg)?;
+    let imgs = collect_model_img_files(&root, &models);
+    let mut found = HashMap::<String, (String, TxdRaster)>::new();
+    let mut scanned_dictionaries = 0usize;
+
+    for img in imgs {
+        let entries = match list_img_entries(&img) {
+            Ok(entries) => entries,
+            Err(error) => {
+                eprintln!("[txd-index] пропущен IMG {}: {error:#}", img.display());
+                continue;
+            }
+        };
+
+        for entry in entries {
+            if !Path::new(&entry.name)
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("txd"))
+            {
+                continue;
+            }
+
+            // Не читаем словари после того, как все требуемые растры найдены.
+            if wanted.iter().all(|name| found.contains_key(name)) {
+                break;
+            }
+
+            scanned_dictionaries = scanned_dictionaries.saturating_add(1);
+            let data = match extract_by_entry(&img, &entry) {
+                Ok(data) => data,
+                Err(error) => {
+                    eprintln!(
+                        "[txd-index] не удалось извлечь {} из {}: {error:#}",
+                        entry.name,
+                        img.display()
+                    );
+                    continue;
+                }
+            };
+
+            let rasters = match parse_txd_filtered(&data, Some(wanted)) {
+                Ok(rasters) => rasters,
+                Err(error) => {
+                    eprintln!(
+                        "[txd-index] пропущен TXD {} из {}: {error:#}",
+                        entry.name,
+                        img.display()
+                    );
+                    continue;
+                }
+            };
+
+            let dictionary = Path::new(&entry.name)
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or(&entry.name)
+                .to_string();
+
+            for raster in rasters {
+                let name = raster.name.to_ascii_lowercase();
+                if wanted.contains(&name) {
+                    found.entry(name).or_insert_with(|| (dictionary.clone(), raster));
+                }
+            }
+        }
+
+        if wanted.iter().all(|name| found.contains_key(name)) {
+            break;
+        }
+    }
+
+    let missing = wanted
+        .iter()
+        .filter(|name| !found.contains_key(*name))
+        .cloned()
+        .collect::<Vec<_>>();
+    eprintln!(
+        "[txd-index] просмотрено TXD={}, найдено растров={}, отсутствуют={:?}",
+        scanned_dictionaries,
+        found.len(),
+        missing
+    );
+
+    let weight = found.values().fold(0usize, |total, (_, raster)| {
+        total
+            .saturating_add(raster.rgba.len())
+            .saturating_add(raster.name.len())
+            .saturating_add(64)
+    });
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, found.clone(), weight);
+    }
+
+    Ok(found)
 }
 
 #[derive(Debug, Clone)]
