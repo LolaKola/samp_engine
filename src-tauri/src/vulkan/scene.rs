@@ -550,6 +550,11 @@ fn load_preview_txd_rasters(
     let parent_links = crate::gta_assets::parse_txd_parent_links(std::path::Path::new(root));
     let candidates = preview_txd_candidates(model, preferred_txd, &parent_links);
 
+    eprintln!(
+        "[scene] DFF {} texture lookup: wanted={:?}, TXDP candidates={:?}",
+        model, wanted_textures, candidates
+    );
+
     for candidate in candidates {
         match txd_parser::load_txd_rasters(root, &candidate) {
             Ok(rasters) if !rasters.is_empty() => {
@@ -586,6 +591,17 @@ fn load_preview_txd_rasters(
                 );
             }
         }
+    }
+
+    let missing = wanted_textures.iter()
+        .filter(|name| !result.contains_key(*name))
+        .cloned()
+        .collect::<Vec<_>>();
+    if !missing.is_empty() {
+        eprintln!(
+            "[scene] DFF {} missing textures after TXD lookup: {:?}; loaded_rasters={}",
+            model, missing, result.len()
+        );
     }
 
     result
@@ -743,8 +759,32 @@ pub fn prepare_scene_cpu_assets(
         .meshes
         .iter()
         .flat_map(|geometry| geometry.material_texture_names.iter().flatten())
-        .map(|name| name.to_lowercase())
+        .map(|name| name.trim().to_ascii_lowercase())
+        .filter(|name| !name.is_empty())
         .collect();
+
+    // Диагностика отделяет ошибку разбора Material List от отсутствующего TXD.
+    let material_slots = dff.meshes.iter()
+        .map(|geometry| geometry.material_texture_names.len())
+        .sum::<usize>();
+    let named_material_slots = dff.meshes.iter()
+        .flat_map(|geometry| geometry.material_texture_names.iter())
+        .filter(|name| name.as_ref().is_some_and(|value| !value.trim().is_empty()))
+        .count();
+    let mut global_texture_names = dff.texture_names.clone();
+    global_texture_names.sort_unstable();
+    global_texture_names.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
+
+    eprintln!(
+        "[scene] DFF {} materials: geometries={}, slots={}, named={}, wanted={:?}, global_names={:?}",
+        model,
+        dff.meshes.len(),
+        material_slots,
+        named_material_slots,
+        wanted_textures,
+        global_texture_names
+    );
+
     // Конвертацию вершин и группировку индексов выполняем здесь, на CPU worker.
     // Render thread получит готовые payload и будет заниматься только Vulkan/cache.
     let mut geometries = Vec::with_capacity(dff.meshes.len());
