@@ -33,6 +33,7 @@
     setSceneObjectsParent,
     detachSceneObjects,
     setSceneRendererReady,
+    flushSceneSync,
     canUndoScene,
     canRedoScene,
     undoScene,
@@ -433,6 +434,7 @@
 
       sceneObjects.set(worldObjects);
       setSceneObjectSelection([], null);
+      await flushSceneSync();
 
       // Камера наводится на bounding box выбранной стартовой области.
       const bounds = worldObjects.reduce(
