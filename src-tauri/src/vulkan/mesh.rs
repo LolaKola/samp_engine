@@ -1,5 +1,5 @@
 //! Меши: вершины/индексы + staging-загрузка в device-local память.
-use crate::vulkan::init::Gpu;
+use crate::vulkan::init::{Gpu, StagingBufferLease};
 use anyhow::Result;
 use ash::vk;
 use std::cell::RefCell;
@@ -78,7 +78,7 @@ struct PendingBufferUpload<'gpu> {
     gpu: &'gpu Gpu,
     fence: vk::Fence,
     command_buffer: vk::CommandBuffer,
-    _staging: GpuBuffer<'gpu>,
+    _staging: StagingBufferLease<'gpu>,
 }
 
 impl Drop for PendingBufferUpload<'_> {
@@ -180,7 +180,7 @@ fn submit_buffer_copy<'gpu>(gpu: &'gpu Gpu, staging: GpuBuffer<'gpu>, destinatio
     let mut command_guard = UploadCommandBufferGuard { gpu, command_buffer, armed: true };
     unsafe {
         gpu.device.begin_command_buffer(command_buffer, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))?;
-        gpu.device.cmd_copy_buffer(command_buffer, staging.buffer, destination.buffer, &[vk::BufferCopy::default().size(size)]);
+        gpu.device.cmd_copy_buffer(command_buffer, staging.buffer(), destination.buffer, &[vk::BufferCopy::default().size(size)]);
         gpu.device.end_command_buffer(command_buffer)?;
     }
     let fence = unsafe { gpu.device.create_fence(&vk::FenceCreateInfo::default(), None)? };
@@ -206,16 +206,12 @@ pub fn create_buffer_with_data<'gpu>(
         anyhow::bail!("Нельзя загрузить пустой GPU Buffer");
     }
 
-    let staging = create_buffer(
-        gpu,
-        data.len() as u64,
-        vk::BufferUsageFlags::TRANSFER_SRC,
-        vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT,
-    )?;
+    // Переиспользуем host-visible allocation вместо создания отдельного VkBuffer на каждый меш.
+    let staging = gpu.acquire_staging_buffer(data.len() as u64)?;
 
     unsafe {
         let ptr = gpu.device.map_memory(
-            staging.memory,
+            staging.memory(),
             0,
             data.len() as u64,
             vk::MemoryMapFlags::empty(),
