@@ -136,6 +136,14 @@ impl UploadFrameBudget {
         if submitted_bytes == 0 {
             anyhow::bail!("Нельзя учитывать пустую GPU upload submission");
         }
+        // Все поддерживаемые mesh upload chunks выровнены минимум по 4 байта.
+        // Проверяем контракт на границе общего бюджета, чтобы ошибка планировщика
+        // не привела к некорректному offset/size в последующем Vulkan copy.
+        if submitted_bytes % 4 != 0 {
+            anyhow::bail!(
+                "Размер GPU upload submission должен быть кратен 4 байтам: {submitted_bytes}"
+            );
+        }
         if self.remaining_jobs == 0 || submitted_bytes > self.remaining_bytes {
             anyhow::bail!(
                 "GPU upload превысил общий бюджет кадра: {} байт, доступно {}",
@@ -607,6 +615,14 @@ mod tests {
         assert_eq!(budget.remaining_bytes(), 0);
         assert_eq!(budget.remaining_jobs(), 0);
         assert!(budget.record_submission(4).is_err());
+    }
+
+    #[test]
+    fn shared_frame_budget_rejects_unaligned_submission() {
+        let mut budget = UploadFrameBudget::new(64, 2);
+        assert!(budget.record_submission(6).is_err());
+        assert_eq!(budget.remaining_bytes(), 64);
+        assert_eq!(budget.remaining_jobs(), 2);
     }
 
     #[test]
