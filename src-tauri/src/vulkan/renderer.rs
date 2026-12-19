@@ -2141,7 +2141,9 @@ fn run_render(
 
             // --- Проход 3: Transform Gizmo ---
             // Геометрия gizmo рисуется поверх мешей; размер зависит от дистанции камеры.
-            if scene_id == SceneId::Editor {
+            if scene_id == SceneId::Editor
+                && cube.as_ref().is_some_and(|mesh| mesh.is_ready())
+            {
                 if let Some(selected) = find_gizmo_object(
                     scenes.objects(scene_id),
                     &selected_object_ids,
