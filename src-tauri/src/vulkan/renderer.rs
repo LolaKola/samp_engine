@@ -1050,6 +1050,7 @@ struct PendingSceneReplacement<'gpu> {
     pending_upload: Option<(usize, scene::PendingSceneObject<'gpu>)>,
     objects: Vec<SceneObject<'gpu>>,
     world_matrices: HashMap<String, Matrix4<f32>>,
+    skipped_objects: usize,
 }
 
 /// Оценивает стоимость подготовки модели по loose DFF, если он доступен.
@@ -1169,11 +1170,19 @@ fn advance_pending_scene_replacement<'gpu>(
             Ok(Ok(object)) => object,
             Ok(Err(error)) => {
                 eprintln!("[vulkan] ReplaceScene: финализация {} завершилась ошибкой: {error:#}", spec.model);
+                if spec.world_geometry {
+                    pending.skipped_objects = pending.skipped_objects.saturating_add(1);
+                    return Ok(true);
+                }
                 *pending_scene = None;
                 return Ok(true);
             }
             Err(_) => {
                 eprintln!("[vulkan] ReplaceScene: финализатор {} завершился panic", spec.model);
+                if spec.world_geometry {
+                    pending.skipped_objects = pending.skipped_objects.saturating_add(1);
+                    return Ok(true);
+                }
                 *pending_scene = None;
                 return Ok(true);
             }
@@ -1217,7 +1226,11 @@ fn advance_pending_scene_replacement<'gpu>(
                 let assets = match prepared.result {
                     Ok(assets) => assets,
                     Err(error) => {
-                        eprintln!("[vulkan] ReplaceScene отменена: CPU-подготовка {}: {error}", spec.model);
+                        eprintln!("[vulkan] GTA World: модель {} пропущена при CPU-подготовке: {error}", spec.model);
+                        if spec.world_geometry {
+                            pending.skipped_objects = pending.skipped_objects.saturating_add(1);
+                            return Ok(true);
+                        }
                         *pending_scene = None;
                         return Ok(true);
                     }
@@ -1237,8 +1250,12 @@ fn advance_pending_scene_replacement<'gpu>(
                 ) {
                     Ok(upload) => pending.pending_upload = Some((spec_index, upload)),
                     Err(error) => {
-                        eprintln!("[vulkan] ReplaceScene отменена: создание PendingSceneObject {}: {error:#}", spec.model);
-                        *pending_scene = None;
+                        eprintln!("[vulkan] GTA World: модель {} пропущена при создании upload: {error:#}", spec.model);
+                        if spec.world_geometry {
+                            pending.skipped_objects = pending.skipped_objects.saturating_add(1);
+                        } else {
+                            *pending_scene = None;
+                        }
                     }
                 }
                 return Ok(true);
@@ -1252,9 +1269,16 @@ fn advance_pending_scene_replacement<'gpu>(
 
     // Атомарно публикуем сцену только после завершения всех объектов.
     if pending.scheduler.queued_jobs() == 0 && pending.in_flight == 0 && pending.pending_upload.is_none() {
-        if pending.objects.len() != pending.specs.len() {
-            anyhow::bail!("Editor Scene завершилась неполной: готово {} из {} объектов", pending.objects.len(), pending.specs.len());
+        let completed_count = pending.objects.len().saturating_add(pending.skipped_objects);
+        if completed_count != pending.specs.len() {
+            anyhow::bail!(
+                "Editor Scene завершилась неполной: готово {}, пропущено {} из {} объектов",
+                pending.objects.len(),
+                pending.skipped_objects,
+                pending.specs.len()
+            );
         }
+        let skipped_objects = pending.skipped_objects;
         let replacement = std::mem::take(&mut pending.objects);
         *pending_scene = None;
         let previous = std::mem::replace(scenes.objects_mut(SceneId::Editor), replacement);
@@ -1262,7 +1286,11 @@ fn advance_pending_scene_replacement<'gpu>(
             let resource_count = previous.len();
             deferred_scene_objects.retire(frame_fences.latest_submitted_serial(), previous, resource_count);
         }
-        eprintln!("[vulkan] Editor Scene восстановлена: {} объектов", scenes.objects(SceneId::Editor).len());
+        eprintln!(
+            "[vulkan] Editor Scene восстановлена: {} объектов, пропущено {}",
+            scenes.objects(SceneId::Editor).len(),
+            skipped_objects
+        );
         return Ok(true);
     }
 
@@ -1504,6 +1532,7 @@ fn process_renderer_command<'gpu>(
                 pending_upload: None,
                 specs,
                 scheduler,
+                skipped_objects: 0,
             });
 
             eprintln!(
