@@ -193,6 +193,38 @@ impl<T> UploadScheduler<T> {
         Ok(())
     }
 
+    /// Возвращает незавершённые задания в очередь без потери исходного FIFO-порядка.
+    ///
+    /// Используется, если пакетная GPU-операция не смогла быть отправлена:
+    /// payload, приоритет, возраст и sequence остаются прежними.
+    /// Задания, которые больше не помещаются в лимиты очереди, возвращаются
+    /// вызывающему коду в rejected, чтобы он мог освободить или обработать payload.
+    pub fn requeue_batch(&mut self, jobs: Vec<UploadJob<T>>) -> Vec<UploadJob<T>> {
+        let mut rejected = Vec::new();
+
+        // Обратный обход + push_front сохраняет порядок внутри каждой FIFO-очереди.
+        for job in jobs.into_iter().rev() {
+            let exceeds_jobs = self.queued_jobs() >= self.limits.max_jobs;
+            let exceeds_bytes = job.estimated_bytes > self.limits.max_bytes
+                || self.queued_bytes.saturating_add(job.estimated_bytes) > self.limits.max_bytes;
+
+            if exceeds_jobs || exceeds_bytes {
+                self.metrics.rejected_jobs = self.metrics.rejected_jobs.saturating_add(1);
+                self.metrics.rejected_bytes = self.metrics.rejected_bytes
+                    .saturating_add(job.estimated_bytes);
+                rejected.push(job);
+                continue;
+            }
+
+            self.queued_bytes = self.queued_bytes.saturating_add(job.estimated_bytes);
+            self.queues[job.priority.index()].push_front(job);
+        }
+
+        rejected.reverse();
+        self.refresh_queue_metrics();
+        rejected
+    }
+
     /// Начинает новый кадр и забирает задания в пределах бюджета.
     ///
     /// Если первое задание больше бюджета, оно всё равно допускается целиком:
@@ -376,6 +408,54 @@ mod tests {
 
     fn budget(max_bytes: u64, max_jobs: usize, promotion_after_frames: u64) -> UploadBudget {
         UploadBudget { max_bytes, max_jobs, promotion_after_frames }
+    }
+
+    #[test]
+    fn requeue_restores_original_fifo_order_and_payloads() {
+        let mut scheduler = UploadScheduler::new(budget(1024, 8, 100));
+        assert!(scheduler.enqueue(1, UploadPriority::Normal, 10, "first").is_ok());
+        assert!(scheduler.enqueue(2, UploadPriority::Visible, 20, "visible").is_ok());
+        assert!(scheduler.enqueue(3, UploadPriority::Normal, 30, "second").is_ok());
+
+        let (batch, _) = scheduler.take_frame_batch(7);
+        assert_eq!(batch.iter().map(|job| job.id).collect::<Vec<_>>(), vec![2, 1, 3]);
+        assert!(scheduler.requeue_batch(batch).is_empty());
+
+        let (restored, _) = scheduler.take_frame_batch(8);
+        assert_eq!(restored.iter().map(|job| job.id).collect::<Vec<_>>(), vec![2, 1, 3]);
+        assert_eq!(
+            restored.into_iter().map(|job| job.payload).collect::<Vec<_>>(),
+            vec!["visible", "first", "second"]
+        );
+    }
+
+    #[test]
+    fn requeue_respects_queue_limits_and_returns_rejected_payloads() {
+        let mut scheduler = UploadScheduler::with_limits(
+            budget(1024, 8, 100),
+            UploadQueueLimits { max_jobs: 1, max_bytes: 64 },
+        );
+        let mut jobs = Vec::new();
+        for id in 0..2 {
+            jobs.push(UploadJob {
+                id,
+                priority: UploadPriority::Background,
+                estimated_bytes: 32,
+                payload: id,
+                enqueued_frame: 3,
+                sequence: id,
+            });
+        }
+
+        let rejected = scheduler.requeue_batch(jobs);
+        assert_eq!(scheduler.queued_jobs(), 1);
+        assert_eq!(scheduler.queued_bytes(), 32);
+        assert_eq!(rejected.len(), 1);
+        assert_eq!(rejected[0].payload, 1);
+
+        let metrics = scheduler.metrics();
+        assert_eq!(metrics.rejected_jobs, 1);
+        assert_eq!(metrics.rejected_bytes, 32);
     }
 
     #[test]
