@@ -7,7 +7,11 @@ mod lifecycle;
 mod queue;
 mod upload;
 
-pub use upload::{UploadBatchTimer, UploadBudget, UploadChunk, UploadChunkCursor, UploadFrameStats, UploadJob, UploadPriority, UploadQueueLimits, UploadScheduler, UploadSchedulerMetrics};
+pub use upload::{
+    UploadBatchTimer, UploadBudget, UploadChunk, UploadChunkCursor, UploadChunkReservation,
+    UploadFrameStats, UploadJob, UploadPriority, UploadQueueLimits, UploadScheduler,
+    UploadSchedulerMetrics,
+};
 
 pub use lifecycle::{RendererRuntimeSnapshot, RendererStatus};
 pub use queue::{AssetPreviewRequest, GizmoMode};
