@@ -2,6 +2,7 @@ use anyhow::{Context, Result};
 use ash::{vk, Device, Entry, Instance};
 use std::ffi::{CStr, CString};
 use std::marker::PhantomData;
+use std::sync::Mutex;
 
 pub struct Gpu {
     pub entry: Entry,
@@ -10,6 +11,39 @@ pub struct Gpu {
     pub device: Device,
     pub queue: vk::Queue,
     pub queue_family: u32,
+    // Общий command pool для всех Mesh/Texture uploads.
+    upload_command_pool: vk::CommandPool,
+    upload_pool_lock: Mutex<()>,
+}
+
+impl Gpu {
+    /// Выделяет command buffer из общего upload pool.
+    pub fn allocate_upload_command_buffer(&self) -> Result<vk::CommandBuffer> {
+        let _guard = self.upload_pool_lock.lock()
+            .map_err(|_| anyhow::anyhow!("Vulkan upload command pool mutex poisoned"))?;
+        let buffers = unsafe {
+            self.device.allocate_command_buffers(
+                &vk::CommandBufferAllocateInfo::default()
+                    .command_pool(self.upload_command_pool)
+                    .level(vk::CommandBufferLevel::PRIMARY)
+                    .command_buffer_count(1),
+            )?
+        };
+        buffers.first().copied()
+            .ok_or_else(|| anyhow::anyhow!("Не удалось выделить upload command buffer"))
+    }
+
+    /// Освобождает command buffer после сигнала соответствующего fence.
+    pub fn free_upload_command_buffer(&self, command_buffer: vk::CommandBuffer) {
+        if command_buffer == vk::CommandBuffer::null() { return; }
+        let Ok(_guard) = self.upload_pool_lock.lock() else {
+            eprintln!("[vulkan] upload command pool mutex poisoned; command buffer не освобождён");
+            return;
+        };
+        unsafe {
+            self.device.free_command_buffers(self.upload_command_pool, &[command_buffer]);
+        }
+    }
 }
 
 impl Drop for Gpu {
@@ -19,6 +53,7 @@ impl Drop for Gpu {
                 eprintln!("[vulkan] device_wait_idle during Gpu drop: {error:?}");
             }
 
+            self.device.destroy_command_pool(self.upload_command_pool, None);
             self.device.destroy_device(None);
             self.instance.destroy_instance(None);
         }
@@ -121,7 +156,30 @@ pub fn init_gpu() -> Result<Gpu> {
         }
     };
 
-    eprintln!("[vulkan] GPU initialized");
+    // Pool создаётся один раз на жизненный цикл GPU.
+    let upload_command_pool = match unsafe {
+        device.create_command_pool(
+            &vk::CommandPoolCreateInfo::default()
+                .queue_family_index(queue_family)
+                .flags(
+                    vk::CommandPoolCreateFlags::TRANSIENT
+                        | vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER
+                        | vk::CommandPoolCreateFlags::FREE_COMMAND_BUFFER,
+                ),
+            None,
+        )
+    } {
+        Ok(pool) => pool,
+        Err(error) => {
+            unsafe {
+                device.destroy_device(None);
+                instance.destroy_instance(None);
+            }
+            return Err(error).context("Не удалось создать общий Vulkan upload command pool");
+        }
+    };
+
+    eprintln!("[vulkan] GPU initialized; shared upload command pool ready");
 
     Ok(Gpu {
         entry,
@@ -130,6 +188,8 @@ pub fn init_gpu() -> Result<Gpu> {
         device,
         queue,
         queue_family,
+        upload_command_pool,
+        upload_pool_lock: Mutex::new(()),
     })
 }
 
