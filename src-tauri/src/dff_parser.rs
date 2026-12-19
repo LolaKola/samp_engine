@@ -765,7 +765,10 @@ pub fn extract_from_img(img_path: &Path, entry_name: &str) -> Result<Vec<u8>, St
             .map_err(|e| format!("Не удалось прочитать запись IMG: {e}"))?;
 
         let offset = u32::from_le_bytes(record[0..4].try_into().unwrap()) as u64;
-        let size = u32::from_le_bytes(record[4..8].try_into().unwrap()) as u64;
+        // GTA SA VER2: streaming size и archive size — два отдельных WORD в секторах.
+        let streaming_size = u16::from_le_bytes(record[4..6].try_into().unwrap());
+        let archive_size = u16::from_le_bytes(record[6..8].try_into().unwrap());
+        let size = u64::from(if streaming_size != 0 { streaming_size } else { archive_size });
 
         let name_bytes = &record[8..32];
         let name_end = name_bytes.iter().position(|&b| b == 0).unwrap_or(24);
