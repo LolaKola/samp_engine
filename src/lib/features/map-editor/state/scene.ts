@@ -16,6 +16,7 @@ export type SceneObject = {
   parentId: string | null;
   visible: boolean;
   locked: boolean;
+  worldGeometry?: boolean;
 };
 
 type NewSceneObject = Omit<SceneObject, 'id' | 'visible' | 'locked' | 'parentId'>;
@@ -145,7 +146,8 @@ function createRendererSceneSpecs(objects: SceneObject[]): RendererSceneObjectSp
       rotationDeg: transform.rotationDeg,
       scale: transform.scale,
       parentId: object.parentId,
-      visible: object.visible
+      visible: object.visible,
+      worldGeometry: object.worldGeometry ?? false
     };
   });
 }
@@ -243,7 +245,8 @@ function hasRendererChanges(previous: SceneObject[], next: SceneObject[]): boole
       old.position.some((value, axis) => value !== object.position[axis]) ||
       old.rotationDeg.some((value, axis) => value !== object.rotationDeg[axis]) ||
       old.scale !== object.scale ||
-      old.visible !== object.visible
+      old.visible !== object.visible ||
+      (old.worldGeometry ?? false) !== (object.worldGeometry ?? false)
     );
   });
 }
