@@ -464,6 +464,32 @@ impl UploadChunkCursor {
     pub fn has_pending_chunk(&self) -> bool { self.pending.is_some() }
 }
 
+/// RAII-резервация chunk: любая ошибка до успешного queue_submit
+/// автоматически возвращает диапазон курсору для безопасного повтора.
+pub struct UploadChunkReservation<'a> {
+    cursor: &'a mut UploadChunkCursor,
+    chunk: UploadChunk,
+    armed: bool,
+}
+
+impl<'a> UploadChunkReservation<'a> {
+    /// Резервирует диапазон под текущий бюджет кадра.
+    pub fn new(cursor: &'a mut UploadChunkCursor, frame_budget: u64) -> std::result::Result<Self, &'static str> {
+        let chunk = cursor.peek_chunk(frame_budget)?
+            .ok_or("Upload cursor не содержит незавершённых chunks")?;
+        Ok(Self { cursor, chunk, armed: true })
+    }
+    pub fn chunk(&self) -> UploadChunk { self.chunk }
+    /// Передаёт chunk GPU только после успешного queue_submit.
+    pub fn commit_submission(mut self) { self.armed = false; }
+}
+
+impl Drop for UploadChunkReservation<'_> {
+    fn drop(&mut self) {
+        if self.armed { self.cursor.retry_chunk(); }
+    }
+}
+
 /// Неблокирующий измеритель CPU-времени подготовки одного upload batch.
 pub struct UploadBatchTimer {
     started_at: Instant,
@@ -481,6 +507,31 @@ impl UploadBatchTimer {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn upload_chunk_reservation_retries_automatically_when_dropped() {
+        let mut cursor = UploadChunkCursor::new(64, 4).expect("valid cursor");
+        {
+            let reservation = UploadChunkReservation::new(&mut cursor, 32).expect("reserve");
+            assert_eq!(reservation.chunk().size, 32);
+        }
+        assert!(!cursor.has_pending_chunk());
+        assert_eq!(cursor.committed_bytes(), 0);
+        assert_eq!(cursor.peek_chunk(16).expect("retry").expect("chunk").size, 16);
+    }
+
+    #[test]
+    fn upload_chunk_reservation_keeps_chunk_after_successful_submission() {
+        let mut cursor = UploadChunkCursor::new(64, 4).expect("valid cursor");
+        let reservation = UploadChunkReservation::new(&mut cursor, 32).expect("reserve");
+        let submitted = reservation.chunk();
+        reservation.commit_submission();
+        assert_eq!(cursor.peek_chunk(8).expect("pending").expect("chunk"), submitted);
+        cursor.commit_chunk(submitted).expect("commit");
+        assert_eq!(cursor.committed_bytes(), 32);
+    }
+
     use super::*;
 
     fn budget(max_bytes: u64, max_jobs: usize, promotion_after_frames: u64) -> UploadBudget {

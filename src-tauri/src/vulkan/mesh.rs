@@ -491,8 +491,12 @@ impl<'gpu> IncrementalBufferUpload<'gpu> {
             return Ok(true);
         }
 
-        let chunk = self.cursor.peek_chunk(frame_budget).map_err(anyhow::Error::msg)?
-            .ok_or_else(|| anyhow::anyhow!("Mesh upload cursor не выдал ожидаемую порцию"))?;
+        // Резервация автоматически откатывается при любой ошибке подготовки
+        // staging/command buffer/fence до успешной отправки команды в очередь.
+        let reservation = crate::vulkan::renderer::UploadChunkReservation::new(
+            &mut self.cursor, frame_budget,
+        ).map_err(anyhow::Error::msg)?;
+        let chunk = reservation.chunk();
         let start = usize::try_from(chunk.offset)?;
         let end = usize::try_from(chunk.offset.checked_add(chunk.size)
             .ok_or_else(|| anyhow::anyhow!("Переполнение mesh chunk range"))?)?;
@@ -502,7 +506,6 @@ impl<'gpu> IncrementalBufferUpload<'gpu> {
         // Staging выделяется только под текущую порцию, а не под весь mesh.
         let staging = self.gpu.acquire_staging_buffer(chunk.size)?;
         if staging.capacity() < chunk.size {
-            self.cursor.retry_chunk();
             anyhow::bail!("Staging allocation меньше запрошенного mesh chunk");
         }
         unsafe {
@@ -539,20 +542,18 @@ impl<'gpu> IncrementalBufferUpload<'gpu> {
 
         let fence = match unsafe { self.gpu.device.create_fence(&vk::FenceCreateInfo::default(), None) } {
             Ok(fence) => fence,
-            Err(error) => {
-                self.cursor.retry_chunk();
-                return Err(error.into());
-            }
+            Err(error) => return Err(error.into()),
         };
         let commands = [command_buffer];
         let submits = [vk::SubmitInfo::default().command_buffers(&commands)];
         if let Err(error) = self.gpu.queue_submit(&submits, fence) {
             unsafe { self.gpu.device.destroy_fence(fence, None); }
-            self.cursor.retry_chunk();
             return Err(error);
         }
 
         command_guard.armed = false;
+        // Только успешный submit передаёт chunk из CPU reservation во владение GPU.
+        reservation.commit_submission();
         self.pending = Some(PendingMeshChunk {
             gpu: self.gpu,
             fence,
