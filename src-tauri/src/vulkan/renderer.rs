@@ -1121,16 +1121,19 @@ fn advance_pending_scene_replacement<'gpu>(
     };
 
     // Продвигаем уже созданный PendingSceneObject до завершения fence.
-    if let Some((spec_index, upload)) = pending.pending_upload.as_mut() {
+    // Сначала заканчиваем mutable borrow upload, затем извлекаем его из Option.
+    let upload_ready = if let Some((_, upload)) = pending.pending_upload.as_mut() {
         upload.advance(upload_budget)?;
-        if !upload.is_complete() {
-            return Ok(true);
-        }
+        upload.is_complete()
+    } else {
+        false
+    };
 
-        let (assets, completed) = pending.pending_upload.take()
-            .ok_or_else(|| anyhow::anyhow!("PendingSceneObject исчез до финализации"))?
-            .1.into_completed()?;
-        let spec = pending.specs.get(*spec_index)
+    if upload_ready {
+        let (spec_index, upload) = pending.pending_upload.take()
+            .ok_or_else(|| anyhow::anyhow!("PendingSceneObject исчез до финализации"))?;
+        let (assets, completed) = upload.into_completed()?;
+        let spec = pending.specs.get(spec_index)
             .ok_or_else(|| anyhow::anyhow!("Не найден SceneObjectSpec #{spec_index}"))?;
 
         let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
