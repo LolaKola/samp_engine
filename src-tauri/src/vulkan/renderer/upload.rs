@@ -115,15 +115,22 @@ impl UploadFrameBudget {
         }
     }
 
-    /// Резервирует часть общего бюджета; oversized chunk никогда не проталкивается.
+    /// Резервирует выровненную по 4 байтам часть общего бюджета.
+    ///
+    /// Mesh VBO/EBO копируются через vkCmdCopyBuffer, поэтому offset и размер
+    /// каждого chunk должны сохранять четырёхбайтовое выравнивание.
     pub fn reserve(&mut self, requested_bytes: u64) -> Option<u64> {
-        if requested_bytes == 0 || self.remaining_jobs == 0 || self.remaining_bytes == 0 {
+        if requested_bytes < 4 || self.remaining_jobs == 0 || self.remaining_bytes < 4 {
             return None;
         }
-        let granted = requested_bytes.min(self.remaining_bytes);
+
+        // Не отдаём upload-у хвост бюджета, который нельзя использовать для chunk.
+        let available = requested_bytes.min(self.remaining_bytes);
+        let granted = available - (available % 4);
         if granted == 0 {
             return None;
         }
+
         self.remaining_bytes = self.remaining_bytes.saturating_sub(granted);
         self.remaining_jobs = self.remaining_jobs.saturating_sub(1);
         Some(granted)
@@ -631,6 +638,18 @@ mod tests {
         assert!(budget.record_submission(36).is_err());
         assert_eq!(budget.remaining_bytes(), 32);
         assert_eq!(budget.remaining_jobs(), 1);
+    }
+
+    #[test]
+    fn shared_frame_budget_reservations_preserve_four_byte_alignment() {
+        let mut budget = UploadFrameBudget::new(101, 2);
+
+        assert_eq!(budget.reserve(99), Some(96));
+        assert_eq!(budget.remaining_bytes(), 5);
+        assert_eq!(budget.reserve(5), Some(4));
+        assert_eq!(budget.remaining_bytes(), 1);
+        assert_eq!(budget.reserve(1), None);
+        assert_eq!(budget.consumed_jobs(), 2);
     }
 
     #[test]
