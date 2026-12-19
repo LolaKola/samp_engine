@@ -80,8 +80,10 @@ export type GtaWorldSnapshot = {
     position: [number, number, number];
     rotation: [number, number, number, number];
     lodIndex: number;
+    lodTargetInstanceId: string | null;
     sourceIpl: string;
     sourceLine: number;
+    sourceIndex: number;
   }>;
   stats: {
     configFiles: number;
@@ -92,6 +94,8 @@ export type GtaWorldSnapshot = {
     instances: number;
     unresolvedModelIds: number;
     skippedIplFiles: number;
+    resolvedLodLinks: number;
+    unresolvedLodLinks: number;
   };
 };
 
