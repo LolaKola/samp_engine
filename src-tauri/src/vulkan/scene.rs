@@ -576,12 +576,18 @@ fn load_preview_txd_rasters(
 }
 
 /// Полностью владеющие CPU-данные модели. Структура безопасно передаётся worker → render thread.
+/// Полностью проверенная CPU-геометрия, готовая к передаче в GPU upload queue.
+struct PreparedGeometryCpu {
+    vertices: Vec<Vertex>,
+    groups: Vec<MaterialGroup>,
+}
+
+/// CPU-пакет модели. В нём больше нет необходимости повторно разбирать DFF
+/// или конвертировать вершины на render thread.
 pub struct PreparedSceneCpuAssets {
-    dff: dff_parser::DffModel,
+    geometries: Vec<PreparedGeometryCpu>,
     txd_rasters: HashMap<String, (String, txd_parser::TxdRaster)>,
     source_fingerprint: String,
-    // Границы, имена текстур и оценка VBO/EBO вычисляются CPU worker-ом заранее.
-    model_bounds: ([f32; 3], [f32; 3]),
     wanted_textures: HashSet<String>,
     estimated_geometry_bytes: u64,
 }
@@ -594,7 +600,7 @@ impl PreparedSceneCpuAssets {
 
     /// Количество геометрий, которые предстоит передать в GPU upload pipeline.
     pub fn geometry_count(&self) -> usize {
-        self.dff.meshes.len()
+        self.geometries.len()
     }
 
     /// Количество уникальных текстур, найденных в материалах DFF.
@@ -620,26 +626,60 @@ pub fn prepare_scene_cpu_assets(
         .flat_map(|geometry| geometry.material_texture_names.iter().flatten())
         .map(|name| name.to_lowercase())
         .collect();
-    // Оцениваем размер будущих device-local VBO/EBO без создания Vulkan ресурсов.
-    // Конвертированная вершина занимает ровно 20 байт: position + UV.
-    let estimated_geometry_bytes = dff.meshes.iter().fold(0u64, |total, geometry| {
-        let vertices = u64::try_from(geometry.positions.len() / 3)
-            .map_or(u64::MAX, |value| value);
-        let vertex_bytes = vertices.saturating_mul(std::mem::size_of::<Vertex>() as u64);
-        let index_bytes = u64::try_from(geometry.indices.len())
-            .unwrap_or(u64::MAX)
-            .saturating_mul(std::mem::size_of::<u32>() as u64);
-        total.saturating_add(vertex_bytes).saturating_add(index_bytes)
-    });
+    // Конвертацию вершин и группировку индексов выполняем здесь, на CPU worker.
+    // Render thread получит готовые payload и будет заниматься только Vulkan/cache.
+    let mut geometries = Vec::with_capacity(dff.meshes.len());
+    let mut estimated_geometry_bytes = 0u64;
+    for (geometry_index, geometry) in dff.meshes.iter().enumerate() {
+        let vertex_count = geometry.positions.len() / 3;
+        if vertex_count == 0 || geometry.indices.is_empty() {
+            anyhow::bail!("Пустая геометрия #{geometry_index}");
+        }
+
+        let vertices = convert_dff_vertices_with_bounds(
+            &geometry.positions,
+            &geometry.uvs,
+            vertex_count,
+            model_bounds.0,
+            model_bounds.1,
+        );
+        if vertices.len() != vertex_count {
+            anyhow::bail!("Некорректные позиции геометрии #{geometry_index}");
+        }
+
+        let groups = group_material_indices(
+            &geometry.indices,
+            &geometry.triangle_materials,
+            &geometry.material_texture_names,
+            vertex_count,
+        )?;
+        if groups.is_empty() {
+            anyhow::bail!("Геометрия #{geometry_index} не содержит Submesh");
+        }
+
+        // Считаем реальный объём всех VBO/EBO, включая разбиение по материалам.
+        let vertex_bytes = u64::try_from(std::mem::size_of_val(vertices.as_slice()))?;
+        let index_bytes = groups.iter().try_fold(0u64, |total, group| {
+            let bytes = u64::try_from(
+                group.indices.len().saturating_mul(std::mem::size_of::<u32>())
+            )?;
+            Ok::<u64, anyhow::Error>(total.saturating_add(bytes))
+        })?;
+        estimated_geometry_bytes = estimated_geometry_bytes
+            .saturating_add(vertex_bytes)
+            .saturating_add(index_bytes);
+
+        geometries.push(PreparedGeometryCpu { vertices, groups });
+    }
+
     let txd_rasters = load_preview_txd_rasters(root, model, preferred_txd, &wanted_textures);
     let source_fingerprint =
         crate::asset_cache::model_sources_fingerprint(std::path::Path::new(root));
 
     Ok(PreparedSceneCpuAssets {
-        dff,
+        geometries,
         txd_rasters,
         source_fingerprint,
-        model_bounds,
         wanted_textures,
         estimated_geometry_bytes,
     })
@@ -707,10 +747,9 @@ pub fn load_prepared_dff_to_scene<'gpu>(
     write_tex_set: &dyn Fn(&Gpu, vk::DescriptorSet, &Texture<'gpu>),
 ) -> Result<SceneObject<'gpu>> {
     let PreparedSceneCpuAssets {
-        dff,
+        geometries,
         mut txd_rasters,
         source_fingerprint,
-        model_bounds: (model_min, model_max),
         wanted_textures,
         estimated_geometry_bytes: _,
     } = prepared;
@@ -794,35 +833,11 @@ pub fn load_prepared_dff_to_scene<'gpu>(
     let mut total_vertices = 0usize;
     let mut total_submeshes = 0usize;
 
-    for (geometry_index, geometry) in dff.meshes.iter().enumerate() {
-        let vertex_count = geometry.positions.len() / 3;
-
-        if vertex_count == 0 || geometry.indices.is_empty() {
-            anyhow::bail!("Пустая геометрия #{geometry_index}");
-        }
-
-        let vertices = convert_dff_vertices_with_bounds(
-            &geometry.positions,
-            &geometry.uvs,
-            vertex_count,
-            model_min,
-            model_max,
-        );
-
-        if vertices.len() != vertex_count {
-            anyhow::bail!("Некорректные позиции геометрии #{geometry_index}");
-        }
-
-        let groups = group_material_indices(
-            &geometry.indices,
-            &geometry.triangle_materials,
-            &geometry.material_texture_names,
-            vertex_count,
-        )?;
-
-        if groups.is_empty() {
-            anyhow::bail!("Геометрия #{geometry_index} не содержит Submesh");
-        }
+    for (geometry_index, prepared_geometry) in geometries.into_iter().enumerate() {
+        // Все CPU-операции уже выполнены worker-ом; здесь только потребление payload.
+        let vertices = prepared_geometry.vertices;
+        let groups = prepared_geometry.groups;
+        let vertex_count = vertices.len();
 
         // Ключ учитывает GTA root, версию исходников, модель и геометрию.
         let mesh_key = format!("{}:{}:{}:{}", root.to_ascii_lowercase(),
