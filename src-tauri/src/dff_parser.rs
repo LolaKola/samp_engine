@@ -8,6 +8,8 @@ const MAX_DFF_SIZE: u64 = 32 * 1024 * 1024;
 const MAX_DFF_MATERIALS: usize = 4096;
 const MAX_DFF_GEOMETRIES: usize = 4096;
 const MAX_DFF_MORPH_TARGETS: usize = 8;
+// Версия формата кеша меняется при изменении извлечения материалов/текстур.
+const DFF_CACHE_SCHEMA_VERSION: u32 = 2;
 const IMG_SECTOR_SIZE: u64 = 2048;
 
 const ID_STRUCT: u32 = 0x01;
@@ -880,7 +882,7 @@ pub fn load_dff_model(gta_root: &Path, model_name: &str) -> Result<DffModel, Str
     let root = canonical_directory(gta_root)?;
     let stem = normalize_dff_stem(model_name)?;
     let fingerprint = crate::asset_cache::model_sources_fingerprint(&root);
-    let key = format!("{}:{}:{}", root.to_string_lossy().to_ascii_lowercase(), stem, fingerprint);
+    let key = format!("dff-v{}:{}:{}:{}", DFF_CACHE_SCHEMA_VERSION, root.to_string_lossy().to_ascii_lowercase(), stem, fingerprint);
     // Сначала проверяем память, затем постоянный кеш проекта.
     let cache = CACHE.get_or_init(|| Mutex::new(crate::asset_cache::WeightedLruCache::new(CACHE_BUDGET)));
 
