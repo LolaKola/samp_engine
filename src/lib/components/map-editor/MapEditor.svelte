@@ -40,6 +40,9 @@
     redoScene
   } from '$lib/features/map-editor/state/scene';
 
+  // Маленький стартовый пакет сокращает время до первого кадра карты.
+  const INITIAL_WORLD_OBJECT_LIMIT = 128;
+
   let showTexturePicker = $state(false);
   let pickerTxdName = $state('');
 
@@ -466,7 +469,9 @@
             (candidate.instance.position[1] - startupCenter[1]) ** 2
         }))
         .sort((left, right) => left.distanceSquared - right.distanceSquared)
-        .slice(0, 3000);
+        // ReplaceScene фиксирует snapshot атомарно: уменьшаем первый пакет,
+        // чтобы Renderer быстрее завершил подготовку и показал первые объекты.
+        .slice(0, INITIAL_WORLD_OBJECT_LIMIT);
 
       const worldObjects: SceneObject[] = startupCandidates.map(
         ({ instance, definition }, index) => ({
