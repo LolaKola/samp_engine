@@ -1174,6 +1174,34 @@ mod tests {
     }
 
     #[test]
+    fn reads_img_v2_directory_and_extracts_entry_without_unpacking_archive() {
+        let directory = TestDirectory::new().expect("Тестовая директория создаётся");
+        let archive_path = directory.0.join("models.img");
+
+        // Один сектор directory занимает 2048 байт; полезные данные лежат в секторе 1.
+        let mut archive = vec![0u8; 4096];
+        archive[0..4].copy_from_slice(b"VER2");
+        archive[4..8].copy_from_slice(&1u32.to_le_bytes());
+        archive[8..12].copy_from_slice(&1u32.to_le_bytes());
+        archive[12..14].copy_from_slice(&1u16.to_le_bytes());
+        archive[14..16].copy_from_slice(&0u16.to_le_bytes());
+        archive[16..24].copy_from_slice(b"test.ipl");
+        archive[2048..2059].copy_from_slice(b"inst\nend\n\0\0");
+
+        fs::write(&archive_path, archive).expect("IMG fixture создаётся");
+
+        let entries = read_img_world_directory(&archive_path).expect("IMG directory разбирается");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "test.ipl");
+        assert_eq!(entries[0].offset_bytes, 2048);
+        assert_eq!(entries[0].size_bytes, 2048);
+
+        let payload = read_img_world_entry(&archive_path, &entries[0])
+            .expect("Запись извлекается потоковым чтением");
+        assert!(payload.starts_with(b"inst\nend\n"));
+    }
+
+    #[test]
     fn rejects_parent_directory_traversal() {
         assert!(safe_relative_path("../outside.img").is_err());
         assert!(safe_relative_path("data/../../outside.img").is_err());
