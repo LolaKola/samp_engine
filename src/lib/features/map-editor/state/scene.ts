@@ -269,6 +269,11 @@ sceneObjects.subscribe((next) => {
   }
 });
 
+/** Ожидает отправки последнего snapshot в Vulkan command queue. */
+export async function flushSceneSync(): Promise<void> {
+  await syncQueue;
+}
+
 export function setSceneRendererReady(ready: boolean) {
   if (rendererReady === ready) return;
 
