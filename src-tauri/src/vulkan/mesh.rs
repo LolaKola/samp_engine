@@ -3,6 +3,7 @@ use crate::vulkan::init::{Gpu, StagingBufferLease};
 use anyhow::Result;
 use ash::vk;
 use std::cell::RefCell;
+use std::rc::Rc;
 
 /// Вершина: позиция + UV (20 байт)
 #[repr(C)]
@@ -39,7 +40,7 @@ pub struct GpuBuffer<'gpu> {
     device: &'gpu ash::Device,
     pub buffer: vk::Buffer,
     pub memory: vk::DeviceMemory,
-    upload: RefCell<Option<Box<PendingBufferUpload<'gpu>>>>,
+    upload: RefCell<Option<Rc<PendingBufferUpload<'gpu>>>>,
 }
 
 impl Drop for GpuBuffer<'_> {
@@ -78,7 +79,7 @@ struct PendingBufferUpload<'gpu> {
     gpu: &'gpu Gpu,
     fence: vk::Fence,
     command_buffer: vk::CommandBuffer,
-    _staging: StagingBufferLease<'gpu>,
+    _staging: Vec<StagingBufferLease<'gpu>>,
 }
 
 impl Drop for PendingBufferUpload<'_> {
@@ -173,63 +174,121 @@ pub fn create_buffer<'gpu>(
     Ok(resource)
 }
 
-/// Копирует данные асинхронно; fence удерживает staging и command buffer.
-fn submit_buffer_copy<'gpu>(gpu: &'gpu Gpu, staging: GpuBuffer<'gpu>, destination: GpuBuffer<'gpu>, size: u64) -> Result<GpuBuffer<'gpu>> {
-    // Общий upload pool устраняет создание command pool для каждого VBO/EBO.
+/// Готовит одну или несколько staging allocations и записывает их копирование
+/// в единый command buffer. Один fence управляет временем жизни всей batch.
+///
+/// Это уменьшает число queue_submit для каждого Mesh: VBO и EBO загружаются
+/// одним submit, а staging allocations освобождаются только после общего fence.
+fn create_buffers_with_data<'gpu>(
+    gpu: &'gpu Gpu,
+    entries: &[(&[u8], vk::BufferUsageFlags)],
+) -> Result<Vec<GpuBuffer<'gpu>>> {
+    if entries.is_empty() {
+        anyhow::bail!("Upload batch не может быть пустым");
+    }
+
+    let mut staging_buffers = Vec::with_capacity(entries.len());
+    let mut destinations = Vec::with_capacity(entries.len());
+
+    // Сначала полностью подготавливаем staging и destination resources.
+    // Если любая операция завершится ошибкой, RAII освободит уже созданные ресурсы.
+    for (data, usage) in entries {
+        if data.is_empty() {
+            anyhow::bail!("Upload batch не принимает пустые буферы");
+        }
+
+        let staging = gpu.acquire_staging_buffer(data.len() as u64)?;
+        unsafe {
+            let ptr = gpu.device.map_memory(
+                staging.memory(),
+                0,
+                data.len() as u64,
+                vk::MemoryMapFlags::empty(),
+            )?;
+            std::ptr::copy_nonoverlapping(data.as_ptr(), ptr as *mut u8, data.len());
+            gpu.device.unmap_memory(staging.memory());
+        }
+
+        let destination = create_buffer(
+            gpu,
+            data.len() as u64,
+            *usage | vk::BufferUsageFlags::TRANSFER_DST,
+            vk::MemoryPropertyFlags::DEVICE_LOCAL,
+        )?;
+
+        staging_buffers.push(staging);
+        destinations.push(destination);
+    }
+
+    // Все копирования VBO/EBO попадают в один command buffer.
     let command_buffer = gpu.allocate_upload_command_buffer()?;
-    let mut command_guard = UploadCommandBufferGuard { gpu, command_buffer, armed: true };
+    let mut command_guard = UploadCommandBufferGuard {
+        gpu,
+        command_buffer,
+        armed: true,
+    };
+
     unsafe {
-        gpu.device.begin_command_buffer(command_buffer, &vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))?;
-        gpu.device.cmd_copy_buffer(command_buffer, staging.buffer(), destination.buffer, &[vk::BufferCopy::default().size(size)]);
+        gpu.device.begin_command_buffer(
+            command_buffer,
+            &vk::CommandBufferBeginInfo::default()
+                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+        )?;
+
+        for ((data, _), (staging, destination)) in
+            entries.iter().zip(staging_buffers.iter().zip(destinations.iter()))
+        {
+            let region = [vk::BufferCopy::default().size(data.len() as u64)];
+            gpu.device.cmd_copy_buffer(
+                command_buffer,
+                staging.buffer(),
+                destination.buffer,
+                &region,
+            );
+        }
+
         gpu.device.end_command_buffer(command_buffer)?;
     }
-    let fence = unsafe { gpu.device.create_fence(&vk::FenceCreateInfo::default(), None)? };
+
+    let fence = unsafe {
+        gpu.device.create_fence(&vk::FenceCreateInfo::default(), None)?
+    };
     let commands = [command_buffer];
     let submits = [vk::SubmitInfo::default().command_buffers(&commands)];
-    if let Err(error) = unsafe { gpu.device.queue_submit(gpu.queue, &submits, fence) } {
+
+    if let Err(error) = unsafe {
+        gpu.device.queue_submit(gpu.queue, &submits, fence)
+    } {
         unsafe { gpu.device.destroy_fence(fence, None); }
         return Err(error.into());
     }
-    // Staging и command buffer удерживаются до завершения GPU copy.
+
+    // Shared Rc удерживает batch до готовности всех VBO/EBO-получателей.
+    // При проверке первого буфера ресурсы не освобождаются, пока второй
+    // буфер всё ещё ссылается на тот же upload.
     command_guard.armed = false;
-    destination.upload.replace(Some(Box::new(PendingBufferUpload { gpu, fence, command_buffer, _staging: staging })));
-    Ok(destination)
+    let pending = Rc::new(PendingBufferUpload {
+        gpu,
+        fence,
+        command_buffer,
+        _staging: staging_buffers,
+    });
+
+    for destination in &destinations {
+        destination.upload.replace(Some(Rc::clone(&pending)));
+    }
+
+    Ok(destinations)
 }
 
-/// Буфер в device-local памяти с загруженными данными (staging → copy)
+/// Буфер в device-local памяти с асинхронной загрузкой через staging.
 pub fn create_buffer_with_data<'gpu>(
     gpu: &'gpu Gpu,
     data: &[u8],
     usage: vk::BufferUsageFlags,
 ) -> Result<GpuBuffer<'gpu>> {
-    if data.is_empty() {
-        anyhow::bail!("Нельзя загрузить пустой GPU Buffer");
-    }
-
-    // Переиспользуем host-visible allocation вместо создания отдельного VkBuffer на каждый меш.
-    let staging = gpu.acquire_staging_buffer(data.len() as u64)?;
-
-    unsafe {
-        let ptr = gpu.device.map_memory(
-            staging.memory(),
-            0,
-            data.len() as u64,
-            vk::MemoryMapFlags::empty(),
-        )?;
-
-        std::ptr::copy_nonoverlapping(data.as_ptr(), ptr as *mut u8, data.len());
-
-        gpu.device.unmap_memory(staging.memory());
-    }
-
-    let device_buffer = create_buffer(
-        gpu,
-        data.len() as u64,
-        usage | vk::BufferUsageFlags::TRANSFER_DST,
-        vk::MemoryPropertyFlags::DEVICE_LOCAL,
-    )?;
-
-    submit_buffer_copy(gpu, staging, device_buffer, data.len() as u64)
+    let mut buffers = create_buffers_with_data(gpu, &[(data, usage)])?;
+    buffers.pop().ok_or_else(|| anyhow::anyhow!("Upload batch не вернул GPU buffer"))
 }
 
 pub fn create_vertex_buffer<'gpu>(gpu: &'gpu Gpu, vertices: &[Vertex]) -> Result<GpuBuffer<'gpu>> {
@@ -282,14 +341,34 @@ impl<'gpu> Mesh<'gpu> {
         let index_count = u32::try_from(indices.len())
             .map_err(|_| anyhow::anyhow!("Слишком много индексов в Mesh"))?;
 
-        let vbo = create_vertex_buffer(gpu, vertices)?;
-        let ebo = create_index_buffer(gpu, indices)?;
+        // Вершины и индексы загружаются одной GPU batch-операцией.
+        // Один submit и один fence вместо двух независимых queue_submit.
+        let vertex_bytes = unsafe {
+            std::slice::from_raw_parts(
+                vertices.as_ptr() as *const u8,
+                std::mem::size_of_val(vertices),
+            )
+        };
+        let index_bytes = unsafe {
+            std::slice::from_raw_parts(
+                indices.as_ptr() as *const u8,
+                std::mem::size_of_val(indices),
+            )
+        };
+        let mut buffers = create_buffers_with_data(
+            gpu,
+            &[
+                (vertex_bytes, vk::BufferUsageFlags::VERTEX_BUFFER),
+                (index_bytes, vk::BufferUsageFlags::INDEX_BUFFER),
+            ],
+        )?;
+        if buffers.len() != 2 {
+            anyhow::bail!("Mesh upload batch вернул некорректное число буферов");
+        }
+        let ebo = buffers.pop().ok_or_else(|| anyhow::anyhow!("Не создан Index Buffer"))?;
+        let vbo = buffers.pop().ok_or_else(|| anyhow::anyhow!("Не создан Vertex Buffer"))?;
 
-        Ok(Self {
-            vbo,
-            ebo,
-            index_count,
-        })
+        Ok(Self { vbo, ebo, index_count })
     }
 }
 
