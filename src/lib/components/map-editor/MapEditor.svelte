@@ -492,20 +492,6 @@
         })
       );
 
-      // Outliner получает полный список сразу, GPU — отдельные потоковые пакеты.
-      // Это исключает ReplaceScene всего мира и позволяет показывать готовые модели по мере загрузки.
-      setSceneObjectsLocally(worldObjects);
-      setSceneObjectSelection([], null);
-
-      let queuedObjects = 0;
-      for (let offset = 0; offset < worldObjects.length; offset += WORLD_APPEND_BATCH_SIZE) {
-        const batch = worldObjects.slice(offset, offset + WORLD_APPEND_BATCH_SIZE);
-        await mapEditorClient.appendEditorScene(batch, offset === 0);
-        queuedObjects += batch.length;
-        status = 'Передача карты в Vulkan: ' + queuedObjects + '/' + worldObjects.length +
-          ' объектов · пакет ' + Math.floor(offset / WORLD_APPEND_BATCH_SIZE + 1);
-      }
-
       // Рассчитываем границы выбранной области для корректной дистанции камеры.
       const cameraObjects = worldObjects.slice(0, Math.min(worldObjects.length, WORLD_APPEND_BATCH_SIZE));
       const bounds = cameraObjects.reduce(
@@ -535,6 +521,20 @@
 
       // Ожидаем подтверждения постановки FocusCamera в очередь Renderer.
       await mapEditorClient.focusCamera(target, cameraDistance);
+
+      // Outliner получает полный список сразу, GPU — отдельные потоковые пакеты.
+      // Это исключает ReplaceScene всего мира и позволяет показывать готовые модели по мере загрузки.
+      setSceneObjectsLocally(worldObjects);
+      setSceneObjectSelection([], null);
+
+      let queuedObjects = 0;
+      for (let offset = 0; offset < worldObjects.length; offset += WORLD_APPEND_BATCH_SIZE) {
+        const batch = worldObjects.slice(offset, offset + WORLD_APPEND_BATCH_SIZE);
+        await mapEditorClient.appendEditorScene(batch, offset === 0);
+        queuedObjects += batch.length;
+        status = 'Передача карты в Vulkan: ' + queuedObjects + '/' + worldObjects.length +
+          ' объектов · пакет ' + Math.floor(offset / WORLD_APPEND_BATCH_SIZE + 1);
+      }
 
       console.info('[gta-world] startup area selected', {
         center: startupCenter,
