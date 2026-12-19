@@ -402,6 +402,68 @@ impl<T> Default for UploadScheduler<T> {
     }
 }
 
+/// Одна выровненная порция GPU upload.
+/// Смещение и размер измеряются в байтах; cursor не меняется до commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UploadChunk {
+    pub offset: u64,
+    pub size: u64,
+    pub is_last: bool,
+}
+
+/// Транзакционный курсор разбиения большого ресурса на порции между кадрами.
+/// Не вызывает Vulkan: render thread подтверждает chunk только после успешного submit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UploadChunkCursor {
+    total_bytes: u64,
+    committed_bytes: u64,
+    alignment: u64,
+    pending: Option<UploadChunk>,
+}
+
+impl UploadChunkCursor {
+    /// Создаёт курсор для непустого ресурса с обязательным выравниванием.
+    pub fn new(total_bytes: u64, alignment: u64) -> std::result::Result<Self, &'static str> {
+        if total_bytes == 0 { return Err("Размер upload resource не может быть нулевым"); }
+        if alignment == 0 { return Err("Upload alignment не может быть нулевым"); }
+        if total_bytes % alignment != 0 { return Err("Размер upload resource не соответствует alignment"); }
+        Ok(Self { total_bytes, committed_bytes: 0, alignment, pending: None })
+    }
+
+    /// Планирует следующую порцию. До commit повторные вызовы возвращают тот же chunk.
+    pub fn peek_chunk(&mut self, max_bytes: u64) -> std::result::Result<Option<UploadChunk>, &'static str> {
+        if let Some(chunk) = self.pending { return Ok(Some(chunk)); }
+        if self.is_complete() { return Ok(None); }
+        if max_bytes < self.alignment { return Err("Frame upload budget меньше минимального alignment"); }
+        let aligned_budget = max_bytes - (max_bytes % self.alignment);
+        if aligned_budget == 0 { return Err("Frame upload budget не содержит выровненной порции"); }
+        let remaining = self.total_bytes.saturating_sub(self.committed_bytes);
+        let size = remaining.min(aligned_budget);
+        let chunk = UploadChunk { offset: self.committed_bytes, size, is_last: size == remaining };
+        self.pending = Some(chunk);
+        Ok(Some(chunk))
+    }
+
+    /// Подтверждает только ранее выданную порцию после успешной GPU submission.
+    pub fn commit_chunk(&mut self, chunk: UploadChunk) -> std::result::Result<(), &'static str> {
+        if self.pending != Some(chunk) { return Err("Нельзя подтвердить неизвестный или устаревший upload chunk"); }
+        if chunk.size == 0 || chunk.size % self.alignment != 0 { return Err("Upload chunk имеет некорректный размер или alignment"); }
+        let next_offset = self.committed_bytes.checked_add(chunk.size).ok_or("Переполнение upload cursor")?;
+        if next_offset > self.total_bytes || chunk.offset != self.committed_bytes { return Err("Upload chunk выходит за границы ресурса"); }
+        self.committed_bytes = next_offset;
+        self.pending = None;
+        Ok(())
+    }
+
+    /// Отменяет план порции после ошибки staging/command buffer/submit.
+    pub fn retry_chunk(&mut self) { self.pending = None; }
+    pub fn total_bytes(&self) -> u64 { self.total_bytes }
+    pub fn committed_bytes(&self) -> u64 { self.committed_bytes }
+    pub fn remaining_bytes(&self) -> u64 { self.total_bytes.saturating_sub(self.committed_bytes) }
+    pub fn is_complete(&self) -> bool { self.committed_bytes == self.total_bytes }
+    pub fn has_pending_chunk(&self) -> bool { self.pending.is_some() }
+}
+
 /// Неблокирующий измеритель CPU-времени подготовки одного upload batch.
 pub struct UploadBatchTimer {
     started_at: Instant,
@@ -423,6 +485,63 @@ mod tests {
 
     fn budget(max_bytes: u64, max_jobs: usize, promotion_after_frames: u64) -> UploadBudget {
         UploadBudget { max_bytes, max_jobs, promotion_after_frames }
+    }
+
+    #[test]
+    fn upload_chunk_cursor_splits_resource_by_aligned_frame_budget() {
+        let mut cursor = UploadChunkCursor::new(100, 4).expect("valid cursor");
+        let first = cursor.peek_chunk(34).expect("plan").expect("first");
+        assert_eq!(first, UploadChunk { offset: 0, size: 32, is_last: false });
+        cursor.commit_chunk(first).expect("commit first");
+        let second = cursor.peek_chunk(34).expect("plan").expect("second");
+        assert_eq!(second, UploadChunk { offset: 32, size: 32, is_last: false });
+        cursor.commit_chunk(second).expect("commit second");
+        let last = cursor.peek_chunk(64).expect("plan").expect("last");
+        assert_eq!(last, UploadChunk { offset: 64, size: 36, is_last: true });
+        cursor.commit_chunk(last).expect("commit last");
+        assert!(cursor.is_complete());
+        assert_eq!(cursor.remaining_bytes(), 0);
+    }
+
+    #[test]
+    fn upload_chunk_cursor_does_not_advance_before_commit() {
+        let mut cursor = UploadChunkCursor::new(64, 4).expect("valid cursor");
+        let first = cursor.peek_chunk(16).expect("plan").expect("chunk");
+        assert_eq!(cursor.peek_chunk(32).expect("repeat").expect("same chunk"), first);
+        assert_eq!(cursor.committed_bytes(), 0);
+        assert_eq!(cursor.remaining_bytes(), 64);
+    }
+
+    #[test]
+    fn upload_chunk_cursor_retries_failed_submission_without_losing_progress() {
+        let mut cursor = UploadChunkCursor::new(48, 4).expect("valid cursor");
+        let failed = cursor.peek_chunk(16).expect("plan").expect("chunk");
+        cursor.retry_chunk();
+        let retried = cursor.peek_chunk(8).expect("retry plan").expect("chunk");
+        assert_eq!(retried, UploadChunk { offset: 0, size: 8, is_last: false });
+        assert_ne!(failed, retried);
+        cursor.commit_chunk(retried).expect("retry commit");
+        assert_eq!(cursor.committed_bytes(), 8);
+    }
+
+    #[test]
+    fn upload_chunk_cursor_rejects_forged_or_out_of_order_commit() {
+        let mut cursor = UploadChunkCursor::new(32, 4).expect("valid cursor");
+        let planned = cursor.peek_chunk(16).expect("plan").expect("chunk");
+        let forged = UploadChunk { offset: 4, ..planned };
+        assert!(cursor.commit_chunk(forged).is_err());
+        assert_eq!(cursor.committed_bytes(), 0);
+        cursor.commit_chunk(planned).expect("valid commit");
+    }
+
+    #[test]
+    fn upload_chunk_cursor_rejects_invalid_size_and_alignment() {
+        assert!(UploadChunkCursor::new(0, 4).is_err());
+        assert!(UploadChunkCursor::new(10, 4).is_err());
+        assert!(UploadChunkCursor::new(16, 0).is_err());
+        let mut cursor = UploadChunkCursor::new(16, 4).expect("valid cursor");
+        assert!(cursor.peek_chunk(3).is_err());
+        assert!(!cursor.has_pending_chunk());
     }
 
     #[test]
