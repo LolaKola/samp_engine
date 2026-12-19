@@ -2258,8 +2258,7 @@ fn run_render(
             .command_buffers(&cmd_bufs)
             .signal_semaphores(&signal_sems);
         unsafe {
-            gpu.device
-                .queue_submit(gpu.queue, &[submit], frame_sync.fences[frame])?
+            gpu.queue_submit(&[submit], frame_sync.fences[frame])?
         };
         // Serial назначается только после успешного queue_submit.
         frame_fences
