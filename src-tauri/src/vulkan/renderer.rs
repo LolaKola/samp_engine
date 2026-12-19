@@ -783,6 +783,23 @@ pub fn reset_camera(handle: &VkHandle) -> Result<(), String> {
         .map(|_| ())
 }
 
+/// Наводит камеру на центр загруженной карты после завершения ReplaceScene.
+pub fn focus_camera(handle: &VkHandle, target: [f32; 3], distance: f32) -> Result<(), String> {
+    if handle.scene != SceneId::Editor {
+        return Err("Фокус камеры карты доступен только в Editor Scene".into());
+    }
+    if !target.iter().all(|value| value.is_finite())
+        || !distance.is_finite()
+        || !(8.0..=3000.0).contains(&distance)
+    {
+        return Err("Некорректная цель или дистанция фокусировки камеры".into());
+    }
+    handle
+        .commands
+        .submit(RendererCommand::FocusCamera { target, distance })
+        .map(|_| ())
+}
+
 pub fn spawn_object(
     handle: &VkHandle,
     gta_root: String,
@@ -1635,6 +1652,27 @@ fn process_renderer_command<'gpu>(
                     eprintln!("[vulkan] AssetPreview loaded: {model}");
                 }
             }
+        }
+
+        RendererCommand::FocusCamera { target, distance } => {
+            if scene_id != SceneId::Editor {
+                anyhow::bail!("FocusCamera получена не для Editor Scene");
+            }
+            if !target.iter().all(|value| value.is_finite())
+                || !distance.is_finite()
+                || !(8.0..=3000.0).contains(&distance)
+            {
+                anyhow::bail!("Некорректные параметры FocusCamera");
+            }
+            let mut camera = cam
+                .lock()
+                .map_err(|error| anyhow::anyhow!("Camera mutex poisoned: {error}"))?;
+            camera.yaw = -45.0;
+            camera.pitch = 25.0;
+            camera.tx = target[0];
+            camera.ty = target[1];
+            camera.tz = target[2];
+            camera.dist = distance;
         }
 
         RendererCommand::ResetCamera => {
