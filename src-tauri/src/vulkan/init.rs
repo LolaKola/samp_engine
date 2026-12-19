@@ -219,11 +219,11 @@ impl Gpu {
         &self,
         loader: &ash::khr::swapchain::Device,
         present: &vk::PresentInfoKHR<'_>,
-    ) -> Result<bool> {
-        let _guard = self.queue_lock.lock()
-            .map_err(|_| anyhow::anyhow!("Vulkan queue mutex poisoned"))?;
-        let suboptimal = unsafe { loader.queue_present(self.queue, present)? };
-        Ok(suboptimal)
+    ) -> std::result::Result<bool, vk::Result> {
+        // Сохраняем исходный VkResult: renderer отдельно обрабатывает
+        // ERROR_OUT_OF_DATE_KHR для пересоздания swapchain.
+        let _guard = self.queue_lock.lock().map_err(|_| vk::Result::ERROR_UNKNOWN)?;
+        unsafe { loader.queue_present(self.queue, present) }
     }
 
     /// Выделяет command buffer из общего upload pool.
