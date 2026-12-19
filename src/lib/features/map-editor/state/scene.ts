@@ -272,9 +272,16 @@ sceneObjects.subscribe((next) => {
   }
 });
 
-/** Ожидает отправки последнего snapshot в Vulkan command queue. */
+/** Ожидает отправки snapshot и пробрасывает ошибки IPC синхронизации сцены. */
 export async function flushSceneSync(): Promise<void> {
   await syncQueue;
+
+  // scheduleSceneSync сохраняет ошибку в store, поэтому проверяем её после завершения очереди.
+  // Иначе загрузчик мира мог сообщить об успехе, хотя ReplaceScene не дошёл до Renderer.
+  const syncError = get(sceneSyncError);
+  if (syncError) {
+    throw new Error(`Не удалось передать сцену в Vulkan Renderer: ${syncError}`);
+  }
 }
 
 export function setSceneRendererReady(ready: boolean) {
