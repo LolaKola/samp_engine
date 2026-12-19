@@ -398,9 +398,8 @@
           .filter((id): id is string => Boolean(id))
       );
 
-      // LOD-цели скрываем в стартовом high-detail наборе, чтобы не рисовать пары дважды.
-      // На следующем этапе эти цели будут включаться секторным streaming по дистанции.
-      // Стартовую сцену ограничиваем 3000 ближайшими к центру карты объектами.
+      // Оставляем только внешние размещения с IDE-описанием и не загружаем
+      // LOD-цели одновременно с их high-detail экземплярами.
       const candidates = snapshot.instances
         .filter((instance) =>
           instance.interior === 0 &&
@@ -410,13 +409,7 @@
         .map((instance) => ({
           instance,
           definition: definitions.get(instance.modelId)!
-        }))
-        .sort((left, right) => {
-          const leftDistance = left.instance.position[0] ** 2 + left.instance.position[1] ** 2;
-          const rightDistance = right.instance.position[0] ** 2 + right.instance.position[1] ** 2;
-          return leftDistance - rightDistance;
-        })
-        .slice(0, 3000);
+        }));
 
       if (candidates.length === 0) {
         throw new Error(
@@ -427,46 +420,116 @@
         );
       }
 
-      const worldObjects: SceneObject[] = candidates.map(({ instance, definition }, index) => ({
-        id: 'gta-world-' + index + '-' + instance.instanceId,
-        name: definition.modelName,
-        modelId: definition.modelId,
-        txdName: definition.txdName,
-        gtaRoot: root,
-        // GTA X/Y/Z -> Vulkan X/-Z/Y. Мировой режим сохраняет абсолютный origin.
-        position: [instance.position[0], -instance.position[2], instance.position[1]] as [number, number, number],
-        rotationDeg: gtaQuaternionToVulkanEuler(instance.rotation),
-        scale: 1,
-        parentId: null,
-        visible: true,
-        locked: false,
-        worldGeometry: true
-      }));
+      // Центр (0, 0) не является надёжной стартовой точкой GTA SA.
+      // Находим самый плотный квадрат 512x512 по горизонтальным координатам X/Y.
+      const sectorSize = 512;
+      const sectors = new Map<string, {
+        count: number;
+        sumX: number;
+        sumY: number;
+      }>();
+
+      for (const candidate of candidates) {
+        const x = candidate.instance.position[0];
+        const y = candidate.instance.position[1];
+        const sectorX = Math.floor(x / sectorSize);
+        const sectorY = Math.floor(y / sectorSize);
+        const key = sectorX + ':' + sectorY;
+        const sector = sectors.get(key) ?? { count: 0, sumX: 0, sumY: 0 };
+        sector.count += 1;
+        sector.sumX += x;
+        sector.sumY += y;
+        sectors.set(key, sector);
+      }
+
+      const densestSector = [...sectors.entries()].sort((left, right) =>
+        right[1].count - left[1].count ||
+        left[0].localeCompare(right[0])
+      )[0];
+
+      if (!densestSector) {
+        throw new Error('Не удалось определить стартовый сектор GTA World');
+      }
+
+      // Центрируем загрузку по среднему положению объектов плотнейшего сектора.
+      const startupCenter: [number, number] = [
+        densestSector[1].sumX / densestSector[1].count,
+        densestSector[1].sumY / densestSector[1].count
+      ];
+
+      // Берём ближайшие объекты к найденной застройке, а не к мировому нулю.
+      const startupCandidates = candidates
+        .map((candidate) => ({
+          ...candidate,
+          distanceSquared:
+            (candidate.instance.position[0] - startupCenter[0]) ** 2 +
+            (candidate.instance.position[1] - startupCenter[1]) ** 2
+        }))
+        .sort((left, right) => left.distanceSquared - right.distanceSquared)
+        .slice(0, 3000);
+
+      const worldObjects: SceneObject[] = startupCandidates.map(
+        ({ instance, definition }, index) => ({
+          id: 'gta-world-' + index + '-' + instance.instanceId,
+          name: definition.modelName,
+          modelId: definition.modelId,
+          txdName: definition.txdName,
+          gtaRoot: root,
+          // GTA X/Y/Z -> Vulkan X/-Z/Y. Мировой режим сохраняет абсолютный origin.
+          position: [
+            instance.position[0],
+            -instance.position[2],
+            instance.position[1]
+          ] as [number, number, number],
+          rotationDeg: gtaQuaternionToVulkanEuler(instance.rotation),
+          scale: 1,
+          parentId: null,
+          visible: true,
+          locked: false,
+          worldGeometry: true
+        })
+      );
 
       sceneObjects.set(worldObjects);
       setSceneObjectSelection([], null);
       await flushSceneSync();
 
-      // Камера наводится на bounding box выбранной стартовой области.
+      // Рассчитываем границы выбранной области для корректной дистанции камеры.
       const bounds = worldObjects.reduce(
         (result, object) => ({
-          min: result.min.map((value, axis) => Math.min(value, object.position[axis])) as [number, number, number],
-          max: result.max.map((value, axis) => Math.max(value, object.position[axis])) as [number, number, number]
+          min: result.min.map((value, axis) =>
+            Math.min(value, object.position[axis])
+          ) as [number, number, number],
+          max: result.max.map((value, axis) =>
+            Math.max(value, object.position[axis])
+          ) as [number, number, number]
         }),
         {
           min: [...worldObjects[0].position] as [number, number, number],
           max: [...worldObjects[0].position] as [number, number, number]
         }
       );
-      const target = bounds.min.map((value, axis) => (value + bounds.max[axis]) * 0.5) as [number, number, number];
+
+      const target = bounds.min.map(
+        (value, axis) => (value + bounds.max[axis]) * 0.5
+      ) as [number, number, number];
       const span = Math.max(
         bounds.max[0] - bounds.min[0],
         bounds.max[1] - bounds.min[1],
         bounds.max[2] - bounds.min[2]
       );
-      const cameraDistance = Math.max(40, Math.min(3000, span * 0.9));
-      mapEditorClient.focusCamera(target, cameraDistance).catch((error) => {
-        console.error('[map-editor] camera focus failed', error);
+      const cameraDistance = Math.max(80, Math.min(3000, span * 0.9));
+
+      // Ожидаем подтверждения постановки FocusCamera в очередь Renderer.
+      await mapEditorClient.focusCamera(target, cameraDistance);
+
+      console.info('[gta-world] startup area selected', {
+        center: startupCenter,
+        sectorObjects: densestSector[1].count,
+        candidates: candidates.length,
+        queuedObjects: worldObjects.length,
+        bounds,
+        cameraDistance
       });
 
       status =
