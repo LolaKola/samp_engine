@@ -242,6 +242,9 @@ pub struct SceneObjectSpec {
     pub parent_id: Option<String>,
     #[serde(default = "default_scene_object_visibility")]
     pub visible: bool,
+    /// Мировая геометрия сохраняет исходный масштаб и локальный origin DFF.
+    #[serde(default)]
+    pub world_geometry: bool,
 }
 
 fn default_scene_object_visibility() -> bool {
@@ -386,6 +389,34 @@ fn model_bounds(meshes: &[dff_parser::DffMesh]) -> Option<([f32; 3], [f32; 3])> 
 
 //     convert_dff_vertices_with_bounds(positions, uvs, nverts, min, max)
 // }
+
+/// Конвертирует DFF в мировом режиме без preview-нормализации и центрирования.
+fn convert_dff_vertices_world(
+    positions: &[f32],
+    uvs: &[f32],
+    nverts: usize,
+) -> Vec<Vertex> {
+    let mut vertices = Vec::with_capacity(nverts);
+    for index in 0..nverts {
+        let uv = if uvs.len() >= (index + 1) * 2 {
+            [uvs[index * 2], uvs[index * 2 + 1]]
+        } else {
+            [0.0, 0.0]
+        };
+
+        // GTA SA DFF: X=right, Y=up, Z=forward.
+        // Vulkan world: X=right, Y=forward, Z=up. Размеры и origin сохраняются.
+        vertices.push(Vertex {
+            position: [
+                positions[index * 3],
+                -positions[index * 3 + 2],
+                positions[index * 3 + 1],
+            ],
+            uv,
+        });
+    }
+    vertices
+}
 
 fn convert_dff_vertices_with_bounds(
     positions: &[f32],
@@ -648,6 +679,7 @@ pub struct PreparedSceneCpuAssets {
     pub(crate) source_fingerprint: String,
     pub(crate) wanted_textures: HashSet<String>,
     pub(crate) estimated_geometry_bytes: u64,
+    pub(crate) world_geometry: bool,
 }
 
 
@@ -773,6 +805,7 @@ pub fn prepare_scene_cpu_assets(
     root: &str,
     model: &str,
     preferred_txd: Option<&str>,
+    world_geometry: bool,
 ) -> Result<PreparedSceneCpuAssets> {
     let dff = dff_parser::load_dff_model(std::path::Path::new(root), model)
         .map_err(|error| anyhow::anyhow!("{error}"))?;
@@ -819,13 +852,17 @@ pub fn prepare_scene_cpu_assets(
             anyhow::bail!("Пустая геометрия #{geometry_index}");
         }
 
-        let vertices = convert_dff_vertices_with_bounds(
-            &geometry.positions,
-            &geometry.uvs,
-            vertex_count,
-            model_bounds.0,
-            model_bounds.1,
-        );
+        let vertices = if world_geometry {
+            convert_dff_vertices_world(&geometry.positions, &geometry.uvs, vertex_count)
+        } else {
+            convert_dff_vertices_with_bounds(
+                &geometry.positions,
+                &geometry.uvs,
+                vertex_count,
+                model_bounds.0,
+                model_bounds.1,
+            )
+        };
         if vertices.len() != vertex_count {
             anyhow::bail!("Некорректные позиции геометрии #{geometry_index}");
         }
@@ -865,6 +902,7 @@ pub fn prepare_scene_cpu_assets(
         source_fingerprint,
         wanted_textures,
         estimated_geometry_bytes,
+        world_geometry,
     })
 }
 
@@ -959,6 +997,7 @@ pub(crate) fn load_prepared_dff_to_scene_with_uploads<'gpu>(
         source_fingerprint,
         wanted_textures,
         estimated_geometry_bytes: _,
+        world_geometry,
     } = prepared;
 
     // Ресурсы объявлены до DescriptorSetCollection.
@@ -1048,8 +1087,9 @@ pub(crate) fn load_prepared_dff_to_scene_with_uploads<'gpu>(
         let vertex_count = vertices.len();
 
         // Ключ учитывает GTA root, версию исходников, модель и геометрию.
-        let mesh_key = format!("{}:{}:{}:{}", root.to_ascii_lowercase(),
-            model.to_ascii_lowercase(), source_fingerprint, geometry_index);
+        let mesh_key = format!("{}:{}:{}:{}:{}", root.to_ascii_lowercase(),
+            model.to_ascii_lowercase(), source_fingerprint,
+            if world_geometry { "world" } else { "preview" }, geometry_index);
         let cached_buffers = mesh_cache.get(&mesh_key);
         let was_cached = cached_buffers.is_some();
         let completed_upload = uploaded_geometries.next();
