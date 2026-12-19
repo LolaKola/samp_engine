@@ -25,6 +25,8 @@ pub struct Gpu {
     // Общий command pool для всех Mesh/Texture uploads.
     upload_command_pool: vk::CommandPool,
     upload_pool_lock: Mutex<()>,
+    // Vulkan требует внешнюю синхронизацию всех host-вызовов одной VkQueue.
+    queue_lock: Mutex<()>,
     // Переиспользуем host-visible staging allocations между VBO/EBO и TXD.
     staging_pool: Mutex<Vec<StagingAllocation>>,
     staging_pool_bytes: AtomicU64,
@@ -197,6 +199,31 @@ impl Gpu {
     /// Возвращает число байт, удерживаемых staging pool.
     pub fn staging_pool_bytes(&self) -> u64 {
         self.staging_pool_bytes.load(Ordering::Relaxed)
+    }
+
+    /// Выполняет queue_submit под общей блокировкой VkQueue.
+    /// Защищает upload submissions и основной render submission от гонок.
+    pub fn queue_submit(
+        &self,
+        submits: &[vk::SubmitInfo<'_>],
+        fence: vk::Fence,
+    ) -> Result<()> {
+        let _guard = self.queue_lock.lock()
+            .map_err(|_| anyhow::anyhow!("Vulkan queue mutex poisoned"))?;
+        unsafe { self.device.queue_submit(self.queue, submits, fence)?; }
+        Ok(())
+    }
+
+    /// Выполняет presentation под той же блокировкой, что и queue_submit.
+    pub fn queue_present(
+        &self,
+        loader: &ash::khr::swapchain::Device,
+        present: &vk::PresentInfoKHR<'_>,
+    ) -> Result<bool> {
+        let _guard = self.queue_lock.lock()
+            .map_err(|_| anyhow::anyhow!("Vulkan queue mutex poisoned"))?;
+        let suboptimal = unsafe { loader.queue_present(self.queue, present)? };
+        Ok(suboptimal)
     }
 
     /// Выделяет command buffer из общего upload pool.
@@ -378,6 +405,7 @@ pub fn init_gpu() -> Result<Gpu> {
         queue_family,
         upload_command_pool,
         upload_pool_lock: Mutex::new(()),
+        queue_lock: Mutex::new(()),
         staging_pool: Mutex::new(Vec::new()),
         staging_pool_bytes: AtomicU64::new(0),
         staging_active_bytes: AtomicU64::new(0),
