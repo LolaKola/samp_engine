@@ -29,7 +29,15 @@ impl Drop for Texture<'_> {
         if let Some(upload) = self.upload.get_mut().take() {
             unsafe {
                 if let Err(error) = upload.gpu.device.wait_for_fences(&[upload.fence], true, u64::MAX) {
-                    eprintln!("[vulkan] Не удалось дождаться texture upload при Drop: {error:?}");
+                    // Если fence нельзя опросить/дождаться, не освобождаем staging и
+                    // command buffer вслепую: сначала выполняем аварийную синхронизацию
+                    // устройства. Это редкий fallback только для ошибочного пути Drop.
+                    eprintln!("[vulkan] Не удалось дождаться texture upload fence: {error:?}; выполняем device_wait_idle");
+                    if let Err(idle_error) = upload.gpu.device.device_wait_idle() {
+                        // При потере устройства Vulkan уже не исполняет очередь.
+                        // Логируем обе ошибки и продолжаем teardown ресурсов.
+                        eprintln!("[vulkan] device_wait_idle при texture Drop завершился ошибкой: {idle_error:?}");
+                    }
                 }
             }
             drop(upload);
