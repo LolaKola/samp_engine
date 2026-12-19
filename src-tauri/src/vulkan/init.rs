@@ -163,8 +163,7 @@ pub fn init_gpu() -> Result<Gpu> {
                 .queue_family_index(queue_family)
                 .flags(
                     vk::CommandPoolCreateFlags::TRANSIENT
-                        | vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER
-                        | vk::CommandPoolCreateFlags::FREE_COMMAND_BUFFER,
+                        | vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER,
                 ),
             None,
         )
