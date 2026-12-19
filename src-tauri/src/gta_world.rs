@@ -1262,6 +1262,47 @@ mod tests {
         assert!(payload.starts_with(b"inst\nend\n"));
     }
 
+    fn test_instance(
+        id: &str,
+        source_ipl: &str,
+        source_index: usize,
+        lod_index: i32,
+    ) -> WorldInstance {
+        WorldInstance {
+            instance_id: id.to_string(),
+            model_id: 1000,
+            model_name: "test_model".to_string(),
+            interior: 0,
+            position: [0.0, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            lod_index,
+            lod_target_instance_id: None,
+            source_ipl: source_ipl.to_string(),
+            source_line: source_index + 1,
+            source_index,
+        }
+    }
+
+    #[test]
+    fn resolves_lod_links_only_inside_the_same_ipl_file() {
+        let mut instances = vec![
+            test_instance("building", "city.ipl", 0, 1),
+            test_instance("building_lod", "city.ipl", 1, -1),
+            test_instance("other_ipl", "country.ipl", 1, -1),
+            test_instance("broken_link", "country.ipl", 0, 9),
+        ];
+
+        let (resolved, unresolved) = resolve_lod_links(&mut instances);
+
+        assert_eq!(resolved, 1);
+        assert_eq!(unresolved, 1);
+        assert_eq!(
+            instances[0].lod_target_instance_id.as_deref(),
+            Some("building_lod")
+        );
+        assert_eq!(instances[3].lod_target_instance_id, None);
+    }
+
     #[test]
     fn rejects_parent_directory_traversal() {
         assert!(safe_relative_path("../outside.img").is_err());
