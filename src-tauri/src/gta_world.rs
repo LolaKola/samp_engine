@@ -566,6 +566,151 @@ fn parse_ipl_instance(
     })
 }
 
+// Заголовок binary IPL: сигнатура, шесть счётчиков и смещение INST.
+// Запись INST занимает 40 байт: 7 x f32 + 3 x i32 (little-endian).
+const BINARY_IPL_HEADER_SIZE: usize = 32;
+const BINARY_IPL_INSTANCE_SIZE: usize = 40;
+const MAX_BINARY_IPL_INSTANCES: usize = 2_000_000;
+
+fn read_i32_le(bytes: &[u8], offset: usize, context: &str) -> Result<i32, String> {
+    let end = offset.checked_add(4).ok_or_else(|| format!("{context}: переполнение offset"))?;
+    let raw: [u8; 4] = bytes
+        .get(offset..end)
+        .ok_or_else(|| format!("{context}: заголовок/запись обрезаны на offset {offset}"))?
+        .try_into()
+        .map_err(|_| format!("{context}: невозможно прочитать i32"))?;
+    Ok(i32::from_le_bytes(raw))
+}
+
+fn read_f32_le(bytes: &[u8], offset: usize, context: &str) -> Result<f32, String> {
+    let end = offset.checked_add(4).ok_or_else(|| format!("{context}: переполнение offset"))?;
+    let raw: [u8; 4] = bytes
+        .get(offset..end)
+        .ok_or_else(|| format!("{context}: запись INST обрезана на offset {offset}"))?
+        .try_into()
+        .map_err(|_| format!("{context}: невозможно прочитать f32"))?;
+    let value = f32::from_le_bytes(raw);
+    if !value.is_finite() {
+        return Err(format!("{context}: обнаружено NaN или Infinity"));
+    }
+    Ok(value)
+}
+
+fn normalize_ipl_quaternion(
+    rotation: [f32; 4],
+    context: &str,
+) -> Result<[f32; 4], String> {
+    let length = rotation.iter().map(|value| value * value).sum::<f32>().sqrt();
+    if !length.is_finite() || length < 1.0e-6 {
+        return Err(format!("{context}: нулевой или некорректный quaternion"));
+    }
+    Ok([
+        rotation[0] / length,
+        rotation[1] / length,
+        rotation[2] / length,
+        rotation[3] / length,
+    ])
+}
+
+fn parse_binary_ipl(
+    path: &Path,
+    bytes: &[u8],
+    output: &mut Vec<WorldInstance>,
+) -> Result<(), String> {
+    let context = path.display().to_string();
+
+    if bytes.len() < BINARY_IPL_HEADER_SIZE {
+        return Err(format!("{context}: binary IPL header короче {BINARY_IPL_HEADER_SIZE} байт"));
+    }
+    if bytes.get(0..4) != Some(b"bnry") {
+        return Err(format!("{context}: отсутствует сигнатура bnry"));
+    }
+
+    // В binary IPL счётчик INST находится сразу после сигнатуры,
+    // смещение INST — в седьмом 32-битном поле заголовка.
+    let instance_count = read_i32_le(bytes, 4, &context)?;
+    let instances_offset = read_i32_le(bytes, 28, &context)?;
+
+    if instance_count < 0 {
+        return Err(format!("{context}: отрицательное количество INST"));
+    }
+    let instance_count = usize::try_from(instance_count)
+        .map_err(|_| format!("{context}: некорректное количество INST"))?;
+    if instance_count > MAX_BINARY_IPL_INSTANCES {
+        return Err(format!(
+            "{context}: количество INST {instance_count} превышает лимит {MAX_BINARY_IPL_INSTANCES}"
+        ));
+    }
+    if output.len().saturating_add(instance_count) > MAX_WORLD_INSTANCES {
+        return Err(format!("Превышен общий лимит мировых объектов ({MAX_WORLD_INSTANCES})"));
+    }
+
+    let instances_offset = usize::try_from(instances_offset)
+        .map_err(|_| format!("{context}: отрицательное смещение INST"))?;
+    if instances_offset < BINARY_IPL_HEADER_SIZE {
+        return Err(format!("{context}: смещение INST указывает внутрь заголовка"));
+    }
+
+    let records_bytes = instance_count
+        .checked_mul(BINARY_IPL_INSTANCE_SIZE)
+        .ok_or_else(|| format!("{context}: переполнение размера INST"))?;
+    let records_end = instances_offset
+        .checked_add(records_bytes)
+        .ok_or_else(|| format!("{context}: переполнение конца INST"))?;
+    if records_end > bytes.len() {
+        return Err(format!(
+            "{context}: INST выходит за границы файла (offset={instances_offset}, count={instance_count}, file={})",
+            bytes.len()
+        ));
+    }
+
+    for record_index in 0..instance_count {
+        let record_offset = instances_offset
+            .checked_add(record_index * BINARY_IPL_INSTANCE_SIZE)
+            .ok_or_else(|| format!("{context}: переполнение offset записи"))?;
+        let record_context = format!("{context}:INST[{}]", record_index);
+
+        let position = [
+            read_f32_le(bytes, record_offset, &record_context)?,
+            read_f32_le(bytes, record_offset + 4, &record_context)?,
+            read_f32_le(bytes, record_offset + 8, &record_context)?,
+        ];
+        let raw_rotation = [
+            read_f32_le(bytes, record_offset + 12, &record_context)?,
+            read_f32_le(bytes, record_offset + 16, &record_context)?,
+            read_f32_le(bytes, record_offset + 20, &record_context)?,
+            read_f32_le(bytes, record_offset + 24, &record_context)?,
+        ];
+        let rotation = normalize_ipl_quaternion(raw_rotation, &record_context)?;
+        let model_id = read_i32_le(bytes, record_offset + 28, &record_context)?;
+        let interior = read_i32_le(bytes, record_offset + 32, &record_context)?;
+        let lod_index = read_i32_le(bytes, record_offset + 36, &record_context)?;
+
+        if model_id < 0 {
+            return Err(format!("{record_context}: отрицательный model ID {model_id}"));
+        }
+
+        // Имя в binary IPL отсутствует: после чтения IDE оно будет восстановлено по model ID.
+        output.push(WorldInstance {
+            instance_id: format!(
+                "{}:binary:{}",
+                path.file_name().and_then(|value| value.to_str()).unwrap_or("map"),
+                record_index
+            ),
+            model_id,
+            model_name: "dummy".to_string(),
+            interior,
+            position,
+            rotation,
+            lod_index,
+            source_ipl: path_to_string(path),
+            source_line: record_index + 1,
+        });
+    }
+
+    Ok(())
+}
+
 fn parse_text_ipl(
     path: &Path,
     output: &mut Vec<WorldInstance>,
@@ -588,13 +733,9 @@ fn parse_text_ipl(
     let bytes = fs::read(path)
         .map_err(|error| format!("Не удалось прочитать IPL {}: {error}", path.display()))?;
 
-    // Бинарный IPL не пытаемся декодировать как текст.
-    // Его отдельный decoder подключим следующим этапом.
-    if bytes.starts_with(b"bnry") || std::str::from_utf8(&bytes).is_err() {
-        return Err(format!(
-            "Бинарный или не-UTF8 IPL пока пропущен: {}",
-            path.display()
-        ));
+    // Binary IPL из IMG читаем отдельным декодером; текстовый путь не меняет формат.
+    if bytes.starts_with(b"bnry") {
+        return parse_binary_ipl(path, &bytes, output);
     }
 
     let text = String::from_utf8(bytes)
@@ -855,6 +996,51 @@ mod tests {
         assert_eq!(instances[0].position, [10.0, 20.0, 30.0]);
         assert_eq!(instances[0].rotation, [0.0, 0.0, 0.0, 1.0]);
         assert_eq!(instances[0].lod_index, -1);
+    }
+
+    #[test]
+    fn decodes_binary_ipl_instances_from_little_endian_records() {
+        let directory = TestDirectory::new().expect("Тестовая директория создаётся");
+        let ipl_path = directory.0.join("data").join("binary.ipl");
+
+        // Формируем заголовок bnry и одну запись INST размером 40 байт.
+        let mut bytes = vec![0u8; 32 + 40];
+        bytes[0..4].copy_from_slice(b"bnry");
+        bytes[4..8].copy_from_slice(&1i32.to_le_bytes());
+        bytes[28..32].copy_from_slice(&32i32.to_le_bytes());
+
+        let values = [10.0f32, 20.0, 30.0, 0.0, 0.0, 0.0, 2.0];
+        for (index, value) in values.iter().enumerate() {
+            let offset = 32 + index * 4;
+            bytes[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        bytes[60..64].copy_from_slice(&1000i32.to_le_bytes());
+        bytes[64..68].copy_from_slice(&0i32.to_le_bytes());
+        bytes[68..72].copy_from_slice(&(-1i32).to_le_bytes());
+
+        let mut instances = Vec::new();
+        parse_binary_ipl(&ipl_path, &bytes, &mut instances).expect("Binary IPL разбирается");
+
+        assert_eq!(instances.len(), 1);
+        assert_eq!(instances[0].model_id, 1000);
+        assert_eq!(instances[0].position, [10.0, 20.0, 30.0]);
+        assert_eq!(instances[0].rotation, [0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(instances[0].lod_index, -1);
+        assert_eq!(instances[0].source_line, 1);
+    }
+
+    #[test]
+    fn rejects_binary_ipl_with_out_of_bounds_instance_table() {
+        let directory = TestDirectory::new().expect("Тестовая директория создаётся");
+        let ipl_path = directory.0.join("data").join("broken.ipl");
+        let mut bytes = vec![0u8; 32];
+        bytes[0..4].copy_from_slice(b"bnry");
+        bytes[4..8].copy_from_slice(&1i32.to_le_bytes());
+        bytes[28..32].copy_from_slice(&32i32.to_le_bytes());
+
+        let mut instances = Vec::new();
+        assert!(parse_binary_ipl(&ipl_path, &bytes, &mut instances).is_err());
+        assert!(instances.is_empty());
     }
 
     #[test]
