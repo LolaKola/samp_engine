@@ -201,12 +201,20 @@ impl<T> UploadScheduler<T> {
     /// вызывающему коду в rejected, чтобы он мог освободить или обработать payload.
     pub fn requeue_batch(&mut self, jobs: Vec<UploadJob<T>>) -> Vec<UploadJob<T>> {
         let mut rejected = Vec::new();
+        let mut accepted: [Vec<UploadJob<T>>; 3] = std::array::from_fn(|_| Vec::new());
 
-        // Обратный обход + push_front сохраняет порядок внутри каждой FIFO-очереди.
-        for job in jobs.into_iter().rev() {
-            let exceeds_jobs = self.queued_jobs() >= self.limits.max_jobs;
+        // Сначала проверяем задания в исходном порядке: ранние payload получают
+        // свободные слоты первыми, а не вытесняются более поздними заданиями.
+        for job in jobs {
+            let exceeds_jobs = self.queued_jobs()
+                .saturating_add(accepted.iter().map(Vec::len).sum::<usize>())
+                >= self.limits.max_jobs;
+            let accepted_bytes = accepted.iter().flatten()
+                .fold(0u64, |total, queued| total.saturating_add(queued.estimated_bytes));
             let exceeds_bytes = job.estimated_bytes > self.limits.max_bytes
-                || self.queued_bytes.saturating_add(job.estimated_bytes) > self.limits.max_bytes;
+                || self.queued_bytes
+                    .saturating_add(accepted_bytes)
+                    .saturating_add(job.estimated_bytes) > self.limits.max_bytes;
 
             if exceeds_jobs || exceeds_bytes {
                 self.metrics.rejected_jobs = self.metrics.rejected_jobs.saturating_add(1);
@@ -216,11 +224,18 @@ impl<T> UploadScheduler<T> {
                 continue;
             }
 
-            self.queued_bytes = self.queued_bytes.saturating_add(job.estimated_bytes);
-            self.queues[job.priority.index()].push_front(job);
+            accepted[job.priority.index()].push(job);
         }
 
-        rejected.reverse();
+        // Вставляем принятые задания в начало соответствующих FIFO-очередей,
+        // сохраняя их исходный порядок и ставя их перед уже ожидающими заданиями.
+        for (queue_index, mut jobs) in accepted.into_iter().enumerate() {
+            for job in jobs.drain(..).rev() {
+                self.queued_bytes = self.queued_bytes.saturating_add(job.estimated_bytes);
+                self.queues[queue_index].push_front(job);
+            }
+        }
+
         self.refresh_queue_metrics();
         rejected
     }
