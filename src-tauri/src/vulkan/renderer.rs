@@ -1349,7 +1349,11 @@ fn process_renderer_command<'gpu>(
             pending_spawns
                 .scheduler
                 .enqueue(
-                    pending_spawns.scheduler.metrics().submitted_jobs,
+                    pending_spawns
+                        .scheduler
+                        .metrics()
+                        .submitted_jobs
+                        .saturating_add(pending_spawns.scheduler.queued_jobs() as u64),
                     UploadPriority::Visible,
                     estimated_bytes,
                     PendingSpawnModel {
@@ -1721,6 +1725,7 @@ fn run_render(
 
             let command_id = envelope.id;
             let starts_scene_replacement = matches!(&envelope.command, RendererCommand::ReplaceScene(_));
+            let starts_spawn_model = matches!(&envelope.command, RendererCommand::SpawnModel { .. });
             let previous_gizmo_mode = gizmo_mode;
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 process_renderer_command(
@@ -1798,7 +1803,7 @@ fn run_render(
 
             // Не исполняем команды после ReplaceScene в том же кадре:
             // сначала даём новой сцене завершить поэтапную загрузку.
-            if starts_scene_replacement {
+            if starts_scene_replacement || starts_spawn_model {
                 break;
             }
         }
