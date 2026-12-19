@@ -37,6 +37,11 @@ pub enum GizmoMode {
 #[derive(Debug)]
 pub enum RendererCommand {
     ReplaceScene(Vec<SceneObjectSpec>),
+    /// Добавляет world batch без удаления уже загруженных объектов.
+    AppendScene {
+        specs: Vec<SceneObjectSpec>,
+        clear_existing: bool,
+    },
     SetSelection { ids: Vec<String>, active_id: Option<String> },
     SetLockedObjects(Vec<String>),
     SetGizmoMode(GizmoMode),
