@@ -823,7 +823,7 @@ impl<'gpu> PendingSceneObject<'gpu> {
     }
 
     pub(crate) fn completed_geometry_count(&self) -> usize {
-        self.completed_geometries.len()
+        self.completed_geometries.iter().filter(|upload| upload.is_some()).count()
     }
 
     /// Передаёт CPU материалы и полностью завершённые GPU буферы финализатору.
