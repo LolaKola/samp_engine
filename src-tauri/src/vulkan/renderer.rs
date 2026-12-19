@@ -1287,7 +1287,7 @@ fn advance_pending_scene_replacement<'gpu>(
         if completed_count != pending.specs.len() {
             anyhow::bail!(
                 "Editor Scene завершилась неполной: готово {}, пропущено {} из {} объектов",
-                pending.objects.len(),
+                loaded_objects,
                 pending.skipped_objects,
                 pending.specs.len()
             );
@@ -1624,7 +1624,8 @@ fn process_renderer_command<'gpu>(
             } else {
                 let mut scheduler = UploadScheduler::with_limits(
                     UploadBudget { max_bytes: 32 * 1024 * 1024, max_jobs: 1, promotion_after_frames: 120 },
-                    UploadQueueLimits { max_jobs: 65_536, max_bytes: 16 * 1024 * 1024 * 1024 },
+                    // Оценка 4 MiB на IMG-модель — консервативная; очередь хранит индексы, не payload.
+                    UploadQueueLimits { max_jobs: 65_536, max_bytes: 512 * 1024 * 1024 * 1024 },
                 );
                 let visible = collect_visible_scene_dependencies(&specs);
                 for index in order {

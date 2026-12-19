@@ -548,8 +548,8 @@
       });
 
       status =
-        'Карта передана в Vulkan: ' + queuedObjects + '/' + worldObjects.length + ' объектов · ' +
-        ' объектов · IMG ' + snapshot.stats.imgArchives +
+        'Карта передана в Vulkan: ' + queuedObjects + '/' + worldObjects.length + ' объектов' +
+        ' · IMG ' + snapshot.stats.imgArchives +
         ' · IDE ' + snapshot.stats.modelDefinitions +
         ' · IPL ' + snapshot.stats.iplFiles +
         ' · LOD ' + snapshot.stats.resolvedLodLinks;
