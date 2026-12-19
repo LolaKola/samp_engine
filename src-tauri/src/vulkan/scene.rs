@@ -953,7 +953,7 @@ pub fn load_dff_to_scene_with_txd<'gpu>(
     mesh_cache: &mut MeshCache<'gpu>,
     write_tex_set: &dyn Fn(&Gpu, vk::DescriptorSet, &Texture<'gpu>),
 ) -> Result<SceneObject<'gpu>> {
-    let prepared = prepare_scene_cpu_assets(root, model, txd_name)?;
+    let prepared = prepare_scene_cpu_assets(root, model, txd_name, false)?;
     load_prepared_dff_to_scene(
         gpu, root, model, pos, prepared, fallback_set, descriptor_pool,
         descriptor_set_layout, texture_cache, mesh_cache, write_tex_set,
