@@ -3,6 +3,7 @@ use super::init::{Gpu, StagingBufferLease};
 use super::mesh::find_memory_type;
 use anyhow::Result;
 use std::cell::RefCell;
+use std::rc::Rc;
 use ash::vk;
 
 pub struct Texture<'gpu> {
@@ -20,7 +21,7 @@ pub struct Texture<'gpu> {
     /// Число mip-уровней, созданных для данной текстуры.
     pub mip_levels: u32,
     // Fence удерживает staging и command buffer до завершения копирования.
-    upload: RefCell<Option<PendingTextureUpload<'gpu>>>,
+    upload: RefCell<Option<Rc<PendingTextureUpload<'gpu>>>>,
 }
 
 impl Drop for Texture<'_> {
@@ -114,7 +115,8 @@ struct PendingTextureUpload<'gpu> {
     gpu: &'gpu Gpu,
     fence: vk::Fence,
     command_buffer: vk::CommandBuffer,
-    _staging: StagingBufferLease<'gpu>,
+    // Один submit может владеть staging нескольких текстур.
+    _staging: Vec<StagingBufferLease<'gpu>>,
 }
 
 impl Drop for PendingTextureUpload<'_> {
@@ -152,22 +154,18 @@ impl Texture<'_> {
     }
 }
 
-/// Запускает GPU upload отдельным submit. Функция не ждёт завершения очереди.
-pub fn create_texture_rgba_async<'gpu>(
+/// Загружает несколько RGBA-текстур одной GPU-командой и одним fence.
+///
+/// Все staging allocations и command buffer удерживаются общим Rc до завершения
+/// копирования. Это сокращает число queue_submit при загрузке TXD с множеством raster.
+pub fn create_textures_rgba_batch_async<'gpu>(
     gpu: &'gpu Gpu,
-    w: u32,
-    h: u32,
-    rgba: &[u8],
-) -> Result<Texture<'gpu>> {
-    if w == 0 || h == 0 { anyhow::bail!("Размер Texture не может быть нулевым"); }
-    let expected_size = (w as usize).checked_mul(h as usize).and_then(|pixels| pixels.checked_mul(4))
-        .ok_or_else(|| anyhow::anyhow!("Переполнение размера Texture"))?;
-    if rgba.len() != expected_size {
-        anyhow::bail!("Некорректный размер RGBA Texture: ожидалось {} байт, получено {}", expected_size, rgba.len());
+    entries: &[(u32, u32, &[u8])],
+) -> Result<Vec<Texture<'gpu>>> {
+    if entries.is_empty() {
+        return Ok(Vec::new());
     }
 
-    // Mipmaps генерируются GPU blit-командами, если формат поддерживает
-    // линейную фильтрацию при blit. Иначе используем корректную single-level текстуру.
     let format_properties = unsafe {
         gpu.instance.get_physical_device_format_properties(
             gpu.physical_device,
@@ -179,196 +177,334 @@ pub fn create_texture_rgba_async<'gpu>(
             | vk::FormatFeatureFlags::BLIT_DST
             | vk::FormatFeatureFlags::SAMPLED_IMAGE_FILTER_LINEAR,
     );
-    let mip_levels = if supports_linear_blit {
-        (32 - w.max(h).leading_zeros()).max(1)
-    } else {
-        1
-    };
-    let mut image_usage = vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED;
-    if mip_levels > 1 {
-        image_usage |= vk::ImageUsageFlags::TRANSFER_SRC;
+
+    let mut textures = Vec::with_capacity(entries.len());
+    let mut staging_buffers = Vec::with_capacity(entries.len());
+
+    // Сначала создаём все изображения и staging. Любая ошибка до submit
+    // безопасно освобождает уже созданные ресурсы через Texture::drop и RAII.
+    for &(w, h, rgba) in entries {
+        if w == 0 || h == 0 {
+            anyhow::bail!("Размер Texture не может быть нулевым");
+        }
+        let expected_size = (w as usize)
+            .checked_mul(h as usize)
+            .and_then(|pixels| pixels.checked_mul(4))
+            .ok_or_else(|| anyhow::anyhow!("Переполнение размера Texture"))?;
+        if rgba.len() != expected_size {
+            anyhow::bail!(
+                "Некорректный размер RGBA Texture: ожидалось {} байт, получено {}",
+                expected_size,
+                rgba.len()
+            );
+        }
+
+        let mip_levels = if supports_linear_blit {
+            (32 - w.max(h).leading_zeros()).max(1)
+        } else {
+            1
+        };
+        let mut image_usage = vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED;
+        if mip_levels > 1 {
+            image_usage |= vk::ImageUsageFlags::TRANSFER_SRC;
+        }
+
+        let image = unsafe {
+            gpu.device.create_image(
+                &vk::ImageCreateInfo::default()
+                    .image_type(vk::ImageType::TYPE_2D)
+                    .format(vk::Format::R8G8B8A8_UNORM)
+                    .extent(vk::Extent3D { width: w, height: h, depth: 1 })
+                    .mip_levels(mip_levels)
+                    .array_layers(1)
+                    .samples(vk::SampleCountFlags::TYPE_1)
+                    .tiling(vk::ImageTiling::OPTIMAL)
+                    .usage(image_usage)
+                    .initial_layout(vk::ImageLayout::UNDEFINED),
+                None,
+            )?
+        };
+
+        textures.push(Texture {
+            device: &gpu.device,
+            image,
+            memory: vk::DeviceMemory::null(),
+            view: vk::ImageView::null(),
+            sampler: vk::Sampler::null(),
+            width: w,
+            height: h,
+            mip_levels,
+            upload: RefCell::new(None),
+        });
+        let texture = textures.last_mut()
+            .ok_or_else(|| anyhow::anyhow!("Не удалось сохранить Texture"))?;
+
+        let requirements = unsafe { gpu.device.get_image_memory_requirements(image) };
+        let memory_type = find_memory_type(
+            gpu,
+            requirements.memory_type_bits,
+            vk::MemoryPropertyFlags::DEVICE_LOCAL,
+        )?;
+        let memory = unsafe {
+            gpu.device.allocate_memory(
+                &vk::MemoryAllocateInfo::default()
+                    .allocation_size(requirements.size)
+                    .memory_type_index(memory_type),
+                None,
+            )?
+        };
+        texture.memory = memory;
+        unsafe { gpu.device.bind_image_memory(image, memory, 0)?; }
+
+        let staging = gpu.acquire_staging_buffer(rgba.len() as u64)?;
+        unsafe {
+            let ptr = gpu.device.map_memory(
+                staging.memory(),
+                0,
+                rgba.len() as u64,
+                vk::MemoryMapFlags::empty(),
+            )?;
+            std::ptr::copy_nonoverlapping(rgba.as_ptr(), ptr as *mut u8, rgba.len());
+            gpu.device.unmap_memory(staging.memory());
+        }
+        staging_buffers.push(staging);
     }
 
-    let image = unsafe {
-        gpu.device.create_image(
-            &vk::ImageCreateInfo::default()
-                .image_type(vk::ImageType::TYPE_2D)
-                .format(vk::Format::R8G8B8A8_UNORM)
-                .extent(vk::Extent3D { width: w, height: h, depth: 1 })
-                .mip_levels(mip_levels).array_layers(1).samples(vk::SampleCountFlags::TYPE_1)
-                .tiling(vk::ImageTiling::OPTIMAL)
-                .usage(image_usage)
-                .initial_layout(vk::ImageLayout::UNDEFINED),
-            None,
-        )?
-    };
-    let mut texture = Texture {
-        device: &gpu.device, image, memory: vk::DeviceMemory::null(),
-        view: vk::ImageView::null(), sampler: vk::Sampler::null(),
-        width: w, height: h, mip_levels, upload: RefCell::new(None),
-    };
-
-    let requirements = unsafe { gpu.device.get_image_memory_requirements(image) };
-    let memory_type = find_memory_type(gpu, requirements.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL)?;
-    let memory = unsafe {
-        gpu.device.allocate_memory(
-            &vk::MemoryAllocateInfo::default().allocation_size(requirements.size).memory_type_index(memory_type),
-            None,
-        )?
-    };
-    texture.memory = memory;
-    unsafe { gpu.device.bind_image_memory(image, memory, 0)?; }
-
-    // Staging удерживается PendingTextureUpload до сигнала fence.
-    // TXD использует общий пул staging allocations, как и геометрия мешей.
-    let staging = gpu.acquire_staging_buffer(rgba.len() as u64)?;
-    unsafe {
-        let ptr = gpu.device.map_memory(staging.memory(), 0, rgba.len() as u64, vk::MemoryMapFlags::empty())?;
-        std::ptr::copy_nonoverlapping(rgba.as_ptr(), ptr as *mut u8, rgba.len());
-        gpu.device.unmap_memory(staging.memory());
-    }
-
-    // Текстуры используют тот же upload pool, что и VBO/EBO.
-    let cmd = gpu.allocate_upload_command_buffer()?;
+    let command_buffer = gpu.allocate_upload_command_buffer()?;
     let mut command_guard = UploadCommandBufferGuard {
         gpu,
-        command_buffer: cmd,
+        command_buffer,
         armed: true,
     };
 
     unsafe {
-        gpu.device.begin_command_buffer(cmd, &vk::CommandBufferBeginInfo::default()
-            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT))?;
-        // Подготавливаем сразу все mip levels к записи: level 0 получает RGBA,
-        // остальные будут заполнены последовательными blit-операциями.
-        image_barrier(
-            gpu, cmd, image,
-            vk::ImageLayout::UNDEFINED, vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-            vk::AccessFlags::empty(), vk::AccessFlags::TRANSFER_WRITE,
-            vk::PipelineStageFlags::TOP_OF_PIPE, vk::PipelineStageFlags::TRANSFER,
-            0, mip_levels,
-        );
-        let region = vk::BufferImageCopy::default().buffer_offset(0).buffer_row_length(0).buffer_image_height(0)
-            .image_subresource(vk::ImageSubresourceLayers::default()
-                .aspect_mask(vk::ImageAspectFlags::COLOR).mip_level(0).base_array_layer(0).layer_count(1))
-            .image_offset(vk::Offset3D::default()).image_extent(vk::Extent3D { width: w, height: h, depth: 1 });
-        gpu.device.cmd_copy_buffer_to_image(
-            cmd, staging.buffer(), image,
-            vk::ImageLayout::TRANSFER_DST_OPTIMAL, &[region],
-        );
+        gpu.device.begin_command_buffer(
+            command_buffer,
+            &vk::CommandBufferBeginInfo::default()
+                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+        )?;
 
-        if mip_levels > 1 {
-            let mut mip_width = w as i32;
-            let mut mip_height = h as i32;
+        // Все texture copies и mipmap blits записываются в один command buffer.
+        for (texture, staging) in textures.iter().zip(staging_buffers.iter()) {
+            let image = texture.image;
+            let w = texture.width;
+            let h = texture.height;
+            let mip_levels = texture.mip_levels;
 
-            // Каждый уровень строится из предыдущего через линейный GPU blit.
-            for level in 1..mip_levels {
-                image_barrier(
-                    gpu, cmd, image,
-                    vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                    vk::AccessFlags::TRANSFER_WRITE, vk::AccessFlags::TRANSFER_READ,
-                    vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::TRANSFER,
-                    level - 1, 1,
-                );
+            image_barrier(
+                gpu,
+                command_buffer,
+                image,
+                vk::ImageLayout::UNDEFINED,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                vk::AccessFlags::empty(),
+                vk::AccessFlags::TRANSFER_WRITE,
+                vk::PipelineStageFlags::TOP_OF_PIPE,
+                vk::PipelineStageFlags::TRANSFER,
+                0,
+                mip_levels,
+            );
 
-                let next_width = (mip_width / 2).max(1);
-                let next_height = (mip_height / 2).max(1);
-                let blit = [vk::ImageBlit::default()
-                    .src_subresource(vk::ImageSubresourceLayers::default()
+            let region = vk::BufferImageCopy::default()
+                .buffer_offset(0)
+                .buffer_row_length(0)
+                .buffer_image_height(0)
+                .image_subresource(
+                    vk::ImageSubresourceLayers::default()
                         .aspect_mask(vk::ImageAspectFlags::COLOR)
-                        .mip_level(level - 1).base_array_layer(0).layer_count(1))
-                    .src_offsets([
-                        vk::Offset3D::default(),
-                        vk::Offset3D { x: mip_width, y: mip_height, z: 1 },
-                    ])
-                    .dst_subresource(vk::ImageSubresourceLayers::default()
-                        .aspect_mask(vk::ImageAspectFlags::COLOR)
-                        .mip_level(level).base_array_layer(0).layer_count(1))
-                    .dst_offsets([
-                        vk::Offset3D::default(),
-                        vk::Offset3D { x: next_width, y: next_height, z: 1 },
-                    ])];
+                        .mip_level(0)
+                        .base_array_layer(0)
+                        .layer_count(1),
+                )
+                .image_offset(vk::Offset3D::default())
+                .image_extent(vk::Extent3D { width: w, height: h, depth: 1 });
+            gpu.device.cmd_copy_buffer_to_image(
+                command_buffer,
+                staging.buffer(),
+                image,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &[region],
+            );
 
-                gpu.device.cmd_blit_image(
-                    cmd,
-                    image, vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                    image, vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                    &blit, vk::Filter::LINEAR,
-                );
+            if mip_levels > 1 {
+                let mut mip_width = w as i32;
+                let mut mip_height = h as i32;
 
-                // Предыдущий уровень больше не меняется — переводим его в shader read.
+                for level in 1..mip_levels {
+                    image_barrier(
+                        gpu,
+                        command_buffer,
+                        image,
+                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                        vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                        vk::AccessFlags::TRANSFER_WRITE,
+                        vk::AccessFlags::TRANSFER_READ,
+                        vk::PipelineStageFlags::TRANSFER,
+                        vk::PipelineStageFlags::TRANSFER,
+                        level - 1,
+                        1,
+                    );
+
+                    let next_width = (mip_width / 2).max(1);
+                    let next_height = (mip_height / 2).max(1);
+                    let blit = [vk::ImageBlit::default()
+                        .src_subresource(
+                            vk::ImageSubresourceLayers::default()
+                                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                                .mip_level(level - 1)
+                                .base_array_layer(0)
+                                .layer_count(1),
+                        )
+                        .src_offsets([
+                            vk::Offset3D::default(),
+                            vk::Offset3D { x: mip_width, y: mip_height, z: 1 },
+                        ])
+                        .dst_subresource(
+                            vk::ImageSubresourceLayers::default()
+                                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                                .mip_level(level)
+                                .base_array_layer(0)
+                                .layer_count(1),
+                        )
+                        .dst_offsets([
+                            vk::Offset3D::default(),
+                            vk::Offset3D { x: next_width, y: next_height, z: 1 },
+                        ])];
+
+                    gpu.device.cmd_blit_image(
+                        command_buffer,
+                        image,
+                        vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                        image,
+                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                        &blit,
+                        vk::Filter::LINEAR,
+                    );
+
+                    image_barrier(
+                        gpu,
+                        command_buffer,
+                        image,
+                        vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                        vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                        vk::AccessFlags::TRANSFER_READ,
+                        vk::AccessFlags::SHADER_READ,
+                        vk::PipelineStageFlags::TRANSFER,
+                        vk::PipelineStageFlags::FRAGMENT_SHADER,
+                        level - 1,
+                        1,
+                    );
+
+                    mip_width = next_width;
+                    mip_height = next_height;
+                }
+
                 image_barrier(
-                    gpu, cmd, image,
-                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                    vk::AccessFlags::TRANSFER_READ, vk::AccessFlags::SHADER_READ,
-                    vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::FRAGMENT_SHADER,
-                    level - 1, 1,
+                    gpu,
+                    command_buffer,
+                    image,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                    vk::AccessFlags::TRANSFER_WRITE,
+                    vk::AccessFlags::SHADER_READ,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::PipelineStageFlags::FRAGMENT_SHADER,
+                    mip_levels - 1,
+                    1,
                 );
-
-                mip_width = next_width;
-                mip_height = next_height;
+            } else {
+                image_barrier(
+                    gpu,
+                    command_buffer,
+                    image,
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                    vk::AccessFlags::TRANSFER_WRITE,
+                    vk::AccessFlags::SHADER_READ,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::PipelineStageFlags::FRAGMENT_SHADER,
+                    0,
+                    1,
+                );
             }
-
-            // Последний mip остаётся transfer destination после blit.
-            image_barrier(
-                gpu, cmd, image,
-                vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                vk::AccessFlags::TRANSFER_WRITE, vk::AccessFlags::SHADER_READ,
-                vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::FRAGMENT_SHADER,
-                mip_levels - 1, 1,
-            );
-        } else {
-            // Fallback для устройств без linear blit: один уровень без потери качества.
-            image_barrier(
-                gpu, cmd, image,
-                vk::ImageLayout::TRANSFER_DST_OPTIMAL, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
-                vk::AccessFlags::TRANSFER_WRITE, vk::AccessFlags::SHADER_READ,
-                vk::PipelineStageFlags::TRANSFER, vk::PipelineStageFlags::FRAGMENT_SHADER,
-                0, 1,
-            );
         }
-        gpu.device.end_command_buffer(cmd)?;
+
+        gpu.device.end_command_buffer(command_buffer)?;
+    }
+
+    // View и sampler создаются до submit: после успешной отправки остаётся
+    // только установка общего владельца fence, то есть нет частичного commit.
+    for texture in &mut textures {
+        texture.view = unsafe {
+            gpu.device.create_image_view(
+                &vk::ImageViewCreateInfo::default()
+                    .image(texture.image)
+                    .view_type(vk::ImageViewType::TYPE_2D)
+                    .format(vk::Format::R8G8B8A8_UNORM)
+                    .subresource_range(
+                        vk::ImageSubresourceRange::default()
+                            .aspect_mask(vk::ImageAspectFlags::COLOR)
+                            .base_mip_level(0)
+                            .level_count(texture.mip_levels)
+                            .base_array_layer(0)
+                            .layer_count(1),
+                    ),
+                None,
+            )?
+        };
+        texture.sampler = unsafe {
+            gpu.device.create_sampler(
+                &vk::SamplerCreateInfo::default()
+                    .mag_filter(vk::Filter::LINEAR)
+                    .min_filter(vk::Filter::LINEAR)
+                    .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
+                    .address_mode_u(vk::SamplerAddressMode::REPEAT)
+                    .address_mode_v(vk::SamplerAddressMode::REPEAT)
+                    .address_mode_w(vk::SamplerAddressMode::REPEAT)
+                    .anisotropy_enable(false)
+                    .max_anisotropy(1.0)
+                    .compare_enable(false)
+                    .compare_op(vk::CompareOp::ALWAYS)
+                    .min_lod(0.0)
+                    .max_lod((texture.mip_levels - 1) as f32)
+                    .border_color(vk::BorderColor::INT_OPAQUE_BLACK)
+                    .unnormalized_coordinates(false),
+                None,
+            )?
+        };
     }
 
     let fence = unsafe { gpu.device.create_fence(&vk::FenceCreateInfo::default(), None)? };
-    let commands = [cmd];
+    let commands = [command_buffer];
     let submits = [vk::SubmitInfo::default().command_buffers(&commands)];
     if let Err(error) = gpu.queue_submit(&submits, fence) {
         unsafe { gpu.device.destroy_fence(fence, None); }
         return Err(error.into());
     }
 
-    // Fence удерживает staging и command buffer до завершения image copy.
     command_guard.armed = false;
-    texture.upload.replace(Some(PendingTextureUpload {
-        gpu, fence, command_buffer: cmd, _staging: staging,
-    }));
+    let pending = Rc::new(PendingTextureUpload {
+        gpu,
+        fence,
+        command_buffer,
+        _staging: staging_buffers,
+    });
+    for texture in &textures {
+        texture.upload.replace(Some(Rc::clone(&pending)));
+    }
 
-    texture.view = unsafe {
-        gpu.device.create_image_view(
-            &vk::ImageViewCreateInfo::default().image(image).view_type(vk::ImageViewType::TYPE_2D)
-                .format(vk::Format::R8G8B8A8_UNORM)
-                .subresource_range(vk::ImageSubresourceRange::default()
-                    .aspect_mask(vk::ImageAspectFlags::COLOR).base_mip_level(0).level_count(mip_levels).base_array_layer(0).layer_count(1)),
-            None,
-        )?
-    };
-    texture.sampler = unsafe {
-        gpu.device.create_sampler(
-            &vk::SamplerCreateInfo::default()
-                .mag_filter(vk::Filter::LINEAR).min_filter(vk::Filter::LINEAR)
-                .mipmap_mode(vk::SamplerMipmapMode::LINEAR)
-                .address_mode_u(vk::SamplerAddressMode::REPEAT)
-                .address_mode_v(vk::SamplerAddressMode::REPEAT)
-                .address_mode_w(vk::SamplerAddressMode::REPEAT)
-                .anisotropy_enable(false).max_anisotropy(1.0)
-                .compare_enable(false).compare_op(vk::CompareOp::ALWAYS)
-                .min_lod(0.0).max_lod((mip_levels - 1) as f32)
-                .border_color(vk::BorderColor::INT_OPAQUE_BLACK).unnormalized_coordinates(false),
-            None,
-        )?
-    };
-    Ok(texture)
+    Ok(textures)
+}
+
+/// Совместимый single-texture API: использует тот же batch-путь с одним элементом.
+pub fn create_texture_rgba_async<'gpu>(
+    gpu: &'gpu Gpu,
+    w: u32,
+    h: u32,
+    rgba: &[u8],
+) -> Result<Texture<'gpu>> {
+    let mut textures = create_textures_rgba_batch_async(gpu, &[(w, h, rgba)])?;
+    textures.pop().ok_or_else(|| anyhow::anyhow!("Batch загрузки не вернул Texture"))
 }
 
 /// Синхронный путь для fallback и служебных текстур, которым нужно быть готовы сразу.
