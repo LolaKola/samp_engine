@@ -662,9 +662,13 @@ impl<'gpu> IncrementalGeometryUpload<'gpu> {
         for buffer in &mut self.buffers {
             if !buffer.is_complete() {
                 // Не запускаем следующий EBO, пока текущий буфер не завершён.
-                let complete = buffer.advance(frame_budget)?;
+                // Завершение текущего VBO/EBO ещё не означает готовность всей геометрии.
+                let _buffer_complete = buffer.advance(frame_budget)?;
                 self.last_submitted_bytes = buffer.take_last_submitted_bytes();
-                return Ok(complete);
+
+                // Геометрия готова только после fence каждого VBO и EBO.
+                // Иначе очередь попытается извлечь частично загруженные буферы.
+                return Ok(self.buffers.iter().all(IncrementalBufferUpload::is_complete));
             }
         }
         Ok(true)
