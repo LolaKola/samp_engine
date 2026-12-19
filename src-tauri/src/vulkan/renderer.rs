@@ -5,6 +5,9 @@ mod deferred;
 mod gizmo;
 mod lifecycle;
 mod queue;
+mod upload;
+
+pub use upload::{UploadBatchTimer, UploadBudget, UploadFrameStats, UploadJob, UploadPriority, UploadScheduler, UploadSchedulerMetrics};
 
 pub use lifecycle::{RendererRuntimeSnapshot, RendererStatus};
 pub use queue::{AssetPreviewRequest, GizmoMode};

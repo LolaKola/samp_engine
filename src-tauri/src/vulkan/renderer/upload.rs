@@ -1,0 +1,402 @@
+//! Планировщик GPU upload jobs с приоритетами, бюджетом кадра и starvation protection.
+//!
+//! Планировщик не вызывает Vulkan API: он определяет, какие задания render thread
+//! может безопасно забрать в текущем кадре. Само исполнение остаётся на render thread.
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+/// Приоритет загрузки GPU-ресурса.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum UploadPriority {
+    /// Ресурс непосредственно нужен видимому объекту или текущему viewport.
+    Visible,
+    /// Обычная загрузка активной сцены.
+    Normal,
+    /// Предзагрузка, thumbnails и ресурсы фоновых панелей.
+    Background,
+}
+
+impl UploadPriority {
+    fn index(self) -> usize {
+        match self {
+            Self::Visible => 0,
+            Self::Normal => 1,
+            Self::Background => 2,
+        }
+    }
+
+    fn from_index(index: usize) -> Self {
+        match index {
+            0 => Self::Visible,
+            1 => Self::Normal,
+            _ => Self::Background,
+        }
+    }
+}
+
+/// Описание одной операции загрузки. Payload остаётся владельцем вызывающего кода.
+#[derive(Debug)]
+pub struct UploadJob<T> {
+    pub id: u64,
+    pub priority: UploadPriority,
+    pub estimated_bytes: u64,
+    pub payload: T,
+    enqueued_frame: u64,
+    sequence: u64,
+}
+
+impl<T> UploadJob<T> {
+    pub fn age_frames(&self, current_frame: u64) -> u64 {
+        current_frame.saturating_sub(self.enqueued_frame)
+    }
+}
+
+/// Настройки ограничения GPU upload работы на один кадр.
+#[derive(Debug, Clone, Copy)]
+pub struct UploadBudget {
+    /// Максимальный объём данных на кадр.
+    pub max_bytes: u64,
+    /// Максимальное число операций на кадр.
+    pub max_jobs: usize,
+    /// После этого возраста Background повышается до Normal,
+    /// а Normal — до Visible.
+    pub promotion_after_frames: u64,
+}
+
+impl Default for UploadBudget {
+    fn default() -> Self {
+        Self {
+            max_bytes: 16 * 1024 * 1024,
+            max_jobs: 4,
+            promotion_after_frames: 120,
+        }
+    }
+}
+
+/// Снимок метрик планировщика, пригодный для UI и логирования.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UploadSchedulerMetrics {
+    pub queued_jobs: usize,
+    pub queued_bytes: u64,
+    pub submitted_jobs: u64,
+    pub submitted_bytes: u64,
+    pub deferred_jobs: u64,
+    pub oversized_jobs: u64,
+    pub peak_queued_jobs: usize,
+    pub peak_queued_bytes: u64,
+    pub promoted_jobs: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UploadFrameStats {
+    pub submitted_jobs: usize,
+    pub submitted_bytes: u64,
+    pub deferred_jobs: usize,
+    pub budget_exhausted: bool,
+}
+
+/// Очередь приоритетов. FIFO сохраняется внутри каждого эффективного приоритета.
+pub struct UploadScheduler<T> {
+    queues: [VecDeque<UploadJob<T>>; 3],
+    budget: UploadBudget,
+    metrics: UploadSchedulerMetrics,
+    queued_bytes: u64,
+    next_sequence: u64,
+    current_frame: u64,
+}
+
+impl<T> UploadScheduler<T> {
+    pub fn new(budget: UploadBudget) -> Self {
+        Self {
+            queues: std::array::from_fn(|_| VecDeque::new()),
+            budget,
+            metrics: UploadSchedulerMetrics::default(),
+            queued_bytes: 0,
+            next_sequence: 0,
+            current_frame: 0,
+        }
+    }
+
+    pub fn with_default_budget() -> Self {
+        Self::new(UploadBudget::default())
+    }
+
+    pub fn enqueue(
+        &mut self,
+        id: u64,
+        priority: UploadPriority,
+        estimated_bytes: u64,
+        payload: T,
+    ) {
+        let job = UploadJob {
+            id,
+            priority,
+            estimated_bytes,
+            payload,
+            enqueued_frame: self.current_frame,
+            sequence: self.next_sequence,
+        };
+        self.next_sequence = self.next_sequence.wrapping_add(1);
+        self.queued_bytes = self.queued_bytes.saturating_add(estimated_bytes);
+        self.queues[priority.index()].push_back(job);
+        self.refresh_queue_metrics();
+    }
+
+    /// Начинает новый кадр и забирает задания в пределах бюджета.
+    ///
+    /// Если первое задание больше бюджета, оно всё равно допускается целиком:
+    /// иначе крупный mesh/texture upload никогда не сможет выполниться.
+    /// После первого задания oversized операции ждут следующего кадра.
+    pub fn take_frame_batch(&mut self, frame: u64) -> (Vec<UploadJob<T>>, UploadFrameStats) {
+        self.current_frame = frame.max(self.current_frame);
+        let mut batch = Vec::new();
+        let mut stats = UploadFrameStats::default();
+        let mut remaining = self.budget.max_bytes;
+
+        while batch.len() < self.budget.max_jobs {
+            let Some((queue_index, position, promoted)) = self.next_job_position() else {
+                break;
+            };
+
+            let job_bytes = self.queues[queue_index]
+                .get(position)
+                .map(|job| job.estimated_bytes)
+                .unwrap_or(0);
+
+            let fits = job_bytes <= remaining;
+            let allow_oversized_first = batch.is_empty() && job_bytes > self.budget.max_bytes;
+            if !fits && !allow_oversized_first {
+                stats.budget_exhausted = true;
+                break;
+            }
+
+            let Some(job) = self.queues[queue_index].remove(position) else {
+                break;
+            };
+            self.queued_bytes = self.queued_bytes.saturating_sub(job.estimated_bytes);
+            if promoted {
+                self.metrics.promoted_jobs = self.metrics.promoted_jobs.saturating_add(1);
+            }
+            if allow_oversized_first {
+                self.metrics.oversized_jobs = self.metrics.oversized_jobs.saturating_add(1);
+            }
+            remaining = remaining.saturating_sub(job.estimated_bytes);
+            stats.submitted_jobs += 1;
+            stats.submitted_bytes = stats.submitted_bytes.saturating_add(job.estimated_bytes);
+            batch.push(job);
+        }
+
+        stats.deferred_jobs = self.queued_jobs();
+        self.metrics.submitted_jobs = self.metrics.submitted_jobs
+            .saturating_add(stats.submitted_jobs as u64);
+        self.metrics.submitted_bytes = self.metrics.submitted_bytes
+            .saturating_add(stats.submitted_bytes);
+        self.metrics.deferred_jobs = self.metrics.deferred_jobs
+            .saturating_add(stats.deferred_jobs as u64);
+        self.refresh_queue_metrics();
+        (batch, stats)
+    }
+
+    pub fn queued_jobs(&self) -> usize {
+        self.queues.iter().map(VecDeque::len).sum()
+    }
+
+    pub fn queued_bytes(&self) -> u64 {
+        self.queued_bytes
+    }
+
+    pub fn metrics(&self) -> UploadSchedulerMetrics {
+        let mut snapshot = self.metrics;
+        snapshot.queued_jobs = self.queued_jobs();
+        snapshot.queued_bytes = self.queued_bytes;
+        snapshot
+    }
+
+    pub fn set_budget(&mut self, budget: UploadBudget) {
+        self.budget = budget;
+    }
+
+    pub fn clear(&mut self) -> Vec<UploadJob<T>> {
+        let mut removed = Vec::with_capacity(self.queued_jobs());
+        for queue in &mut self.queues {
+            removed.extend(queue.drain(..));
+        }
+        self.queued_bytes = 0;
+        self.refresh_queue_metrics();
+        removed
+    }
+
+    fn next_job_position(&self) -> Option<(usize, usize, bool)> {
+        let mut best: Option<(usize, usize, UploadPriority, u64, u64, bool)> = None;
+
+        for (queue_index, queue) in self.queues.iter().enumerate() {
+            for (position, job) in queue.iter().enumerate() {
+                let age = job.age_frames(self.current_frame);
+                let promotions = if self.budget.promotion_after_frames == 0 {
+                    0
+                } else {
+                    (age / self.budget.promotion_after_frames).min(2) as usize
+                };
+                let effective_index = job.priority.index().saturating_sub(promotions);
+                let effective_priority = UploadPriority::from_index(effective_index);
+                let promoted = effective_priority != job.priority;
+                let candidate = (
+                    queue_index,
+                    position,
+                    effective_priority,
+                    job.enqueued_frame,
+                    job.sequence,
+                    promoted,
+                );
+
+                let replace = best.as_ref().map_or(true, |current| {
+                    (effective_index, job.enqueued_frame, job.sequence)
+                        < (current.2.index(), current.3, current.4)
+                });
+                if replace {
+                    best = Some(candidate);
+                }
+            }
+        }
+
+        best.map(|(queue, position, _, _, _, promoted)| (queue, position, promoted))
+    }
+
+    fn refresh_queue_metrics(&mut self) {
+        let queued_jobs = self.queued_jobs();
+        self.metrics.peak_queued_jobs = self.metrics.peak_queued_jobs.max(queued_jobs);
+        self.metrics.peak_queued_bytes = self.metrics.peak_queued_bytes.max(self.queued_bytes);
+        self.metrics.queued_jobs = queued_jobs;
+        self.metrics.queued_bytes = self.queued_bytes;
+    }
+}
+
+impl<T> Default for UploadScheduler<T> {
+    fn default() -> Self {
+        Self::with_default_budget()
+    }
+}
+
+/// Неблокирующий измеритель CPU-времени подготовки одного upload batch.
+pub struct UploadBatchTimer {
+    started_at: Instant,
+}
+
+impl UploadBatchTimer {
+    pub fn start() -> Self {
+        Self { started_at: Instant::now() }
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        self.started_at.elapsed()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn budget(max_bytes: u64, max_jobs: usize, promotion_after_frames: u64) -> UploadBudget {
+        UploadBudget { max_bytes, max_jobs, promotion_after_frames }
+    }
+
+    #[test]
+    fn visible_jobs_are_selected_before_normal_and_background() {
+        let mut scheduler = UploadScheduler::new(budget(1024, 8, 100));
+        scheduler.enqueue(1, UploadPriority::Background, 10, "background");
+        scheduler.enqueue(2, UploadPriority::Normal, 10, "normal");
+        scheduler.enqueue(3, UploadPriority::Visible, 10, "visible");
+        let (batch, _) = scheduler.take_frame_batch(1);
+        assert_eq!(batch.iter().map(|job| job.id).collect::<Vec<_>>(), vec![3, 2, 1]);
+    }
+
+    #[test]
+    fn fifo_is_preserved_inside_same_priority() {
+        let mut scheduler = UploadScheduler::new(budget(1024, 8, 100));
+        for id in 0..5 {
+            scheduler.enqueue(id, UploadPriority::Normal, 1, id);
+        }
+        let (batch, _) = scheduler.take_frame_batch(1);
+        assert_eq!(batch.iter().map(|job| job.id).collect::<Vec<_>>(), vec![0, 1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn byte_budget_defers_jobs_until_next_frame() {
+        let mut scheduler = UploadScheduler::new(budget(100, 8, 100));
+        scheduler.enqueue(1, UploadPriority::Visible, 70, ());
+        scheduler.enqueue(2, UploadPriority::Visible, 60, ());
+        let (first, stats) = scheduler.take_frame_batch(1);
+        assert_eq!(first.len(), 1);
+        assert_eq!(stats.submitted_bytes, 70);
+        assert!(stats.budget_exhausted);
+        assert_eq!(scheduler.queued_jobs(), 1);
+        let (second, _) = scheduler.take_frame_batch(2);
+        assert_eq!(second[0].id, 2);
+    }
+
+    #[test]
+    fn job_limit_is_enforced() {
+        let mut scheduler = UploadScheduler::new(budget(1024, 2, 100));
+        for id in 0..4 {
+            scheduler.enqueue(id, UploadPriority::Visible, 1, ());
+        }
+        let (batch, stats) = scheduler.take_frame_batch(1);
+        assert_eq!(batch.len(), 2);
+        assert_eq!(stats.deferred_jobs, 2);
+    }
+
+    #[test]
+    fn oversized_job_is_allowed_alone_to_avoid_deadlock() {
+        let mut scheduler = UploadScheduler::new(budget(64, 4, 100));
+        scheduler.enqueue(1, UploadPriority::Visible, 256, ());
+        scheduler.enqueue(2, UploadPriority::Visible, 1, ());
+        let (batch, _) = scheduler.take_frame_batch(1);
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].id, 1);
+        assert_eq!(scheduler.metrics().oversized_jobs, 1);
+    }
+
+    #[test]
+    fn old_background_job_is_promoted_and_cannot_starve() {
+        let mut scheduler = UploadScheduler::new(budget(1024, 1, 3));
+        scheduler.enqueue(1, UploadPriority::Background, 1, ());
+        scheduler.enqueue(2, UploadPriority::Visible, 1, ());
+        let (initial, _) = scheduler.take_frame_batch(1);
+        assert_eq!(initial.iter().map(|job| job.id).collect::<Vec<_>>(), vec![2, 1]);
+
+        scheduler.enqueue(3, UploadPriority::Visible, 1, ());
+        let (next, _) = scheduler.take_frame_batch(4);
+        assert_eq!(next[0].id, 1);
+        assert_eq!(scheduler.metrics().promoted_jobs, 1);
+    }
+
+    #[test]
+    fn metrics_track_queue_and_submission_peaks() {
+        let mut scheduler = UploadScheduler::new(budget(10, 1, 100));
+        scheduler.enqueue(1, UploadPriority::Normal, 7, ());
+        scheduler.enqueue(2, UploadPriority::Normal, 8, ());
+        let before = scheduler.metrics();
+        assert_eq!(before.queued_jobs, 2);
+        assert_eq!(before.queued_bytes, 15);
+        assert_eq!(before.peak_queued_jobs, 2);
+        assert_eq!(before.peak_queued_bytes, 15);
+        let (batch, _) = scheduler.take_frame_batch(1);
+        assert_eq!(batch.len(), 1);
+        let after = scheduler.metrics();
+        assert_eq!(after.submitted_jobs, 1);
+        assert_eq!(after.submitted_bytes, 7);
+        assert_eq!(after.queued_bytes, 8);
+    }
+
+    #[test]
+    fn clear_returns_payloads_and_resets_pending_counters() {
+        let mut scheduler = UploadScheduler::new(budget(1024, 8, 100));
+        scheduler.enqueue(1, UploadPriority::Normal, 10, "a");
+        scheduler.enqueue(2, UploadPriority::Background, 20, "b");
+        let removed = scheduler.clear();
+        assert_eq!(removed.len(), 2);
+        assert_eq!(scheduler.queued_jobs(), 0);
+        assert_eq!(scheduler.queued_bytes(), 0);
+    }
+}
