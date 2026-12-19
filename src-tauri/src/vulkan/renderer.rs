@@ -9,7 +9,7 @@ mod upload;
 
 pub use upload::{
     UploadBatchTimer, UploadBudget, UploadChunk, UploadChunkCursor, UploadChunkReservation,
-    UploadFrameStats, UploadJob, UploadPriority, UploadQueueLimits, UploadScheduler,
+    UploadFrameBudget, UploadFrameStats, UploadJob, UploadPriority, UploadQueueLimits, UploadScheduler,
     UploadSchedulerMetrics,
 };
 

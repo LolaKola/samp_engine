@@ -92,6 +92,59 @@ pub struct UploadSchedulerMetrics {
     pub rejected_bytes: u64,
 }
 
+/// Общий бюджет GPU-upload одного кадра, разделяемый всеми активными очередями.
+///
+/// Резервирование выполняется до вызова Vulkan submit, поэтому несколько
+/// независимых подсистем не могут каждая потратить полный лимит кадра.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UploadFrameBudget {
+    max_bytes: u64,
+    remaining_bytes: u64,
+    max_jobs: usize,
+    remaining_jobs: usize,
+}
+
+impl UploadFrameBudget {
+    /// Создаёт бюджет кадра с независимыми лимитами байтов и submit-операций.
+    pub fn new(max_bytes: u64, max_jobs: usize) -> Self {
+        Self {
+            max_bytes,
+            remaining_bytes: max_bytes,
+            max_jobs,
+            remaining_jobs: max_jobs,
+        }
+    }
+
+    /// Резервирует часть общего бюджета; oversized chunk никогда не проталкивается.
+    pub fn reserve(&mut self, requested_bytes: u64) -> Option<u64> {
+        if requested_bytes == 0 || self.remaining_jobs == 0 || self.remaining_bytes == 0 {
+            return None;
+        }
+        let granted = requested_bytes.min(self.remaining_bytes);
+        if granted == 0 {
+            return None;
+        }
+        self.remaining_bytes = self.remaining_bytes.saturating_sub(granted);
+        self.remaining_jobs = self.remaining_jobs.saturating_sub(1);
+        Some(granted)
+    }
+
+    /// Возвращает байты, если подготовка upload завершилась до queue_submit.
+    pub fn refund_bytes(&mut self, bytes: u64) {
+        self.remaining_bytes = self.remaining_bytes.saturating_add(bytes).min(self.max_bytes);
+    }
+
+    /// Возвращает слот submit, если Vulkan-команда не была отправлена.
+    pub fn refund_job(&mut self) {
+        self.remaining_jobs = self.remaining_jobs.saturating_add(1).min(self.max_jobs);
+    }
+
+    pub fn remaining_bytes(&self) -> u64 { self.remaining_bytes }
+    pub fn remaining_jobs(&self) -> usize { self.remaining_jobs }
+    pub fn consumed_bytes(&self) -> u64 { self.max_bytes.saturating_sub(self.remaining_bytes) }
+    pub fn consumed_jobs(&self) -> usize { self.max_jobs.saturating_sub(self.remaining_jobs) }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct UploadFrameStats {
     pub submitted_jobs: usize,
@@ -508,6 +561,36 @@ impl UploadBatchTimer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_frame_budget_prevents_independent_uploads_from_overspending() {
+        let mut budget = UploadFrameBudget::new(100, 2);
+        assert_eq!(budget.reserve(80), Some(80));
+        assert_eq!(budget.reserve(80), Some(20));
+        assert_eq!(budget.reserve(1), None);
+        assert_eq!(budget.consumed_bytes(), 100);
+        assert_eq!(budget.consumed_jobs(), 2);
+    }
+
+    #[test]
+    fn shared_frame_budget_refunds_failed_upload_reservations() {
+        let mut budget = UploadFrameBudget::new(64, 1);
+        assert_eq!(budget.reserve(48), Some(48));
+        budget.refund_bytes(48);
+        budget.refund_job();
+        assert_eq!(budget.remaining_bytes(), 64);
+        assert_eq!(budget.remaining_jobs(), 1);
+        assert_eq!(budget.reserve(64), Some(64));
+    }
+
+    #[test]
+    fn shared_frame_budget_rejects_empty_and_exhausted_reservations() {
+        let mut budget = UploadFrameBudget::new(16, 1);
+        assert_eq!(budget.reserve(0), None);
+        assert_eq!(budget.reserve(16), Some(16));
+        assert_eq!(budget.reserve(4), None);
+        assert_eq!(budget.reserve(1), None);
+    }
 
     #[test]
     fn upload_chunk_reservation_retries_automatically_when_dropped() {
