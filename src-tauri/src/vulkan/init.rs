@@ -5,6 +5,10 @@ use std::marker::PhantomData;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
+/// Максимальный размер одной staging allocation.
+/// Крупные загрузки должны быть разбиты на части до обращения к Vulkan allocator.
+const MAX_STAGING_ALLOCATION_BYTES: u64 = 512 * 1024 * 1024;
+
 /// Счётчики временной GPU staging-памяти.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StagingStatistics {
@@ -13,6 +17,8 @@ pub struct StagingStatistics {
     pub allocations_created: u64,
     pub allocations_reused: u64,
     pub pooled_allocations: usize,
+    /// Запросы, отклонённые до выделения Vulkan памяти из-за чрезмерного размера.
+    pub oversized_rejections: u64,
 }
 
 pub struct Gpu {
@@ -33,6 +39,7 @@ pub struct Gpu {
     staging_active_bytes: AtomicU64,
     staging_allocations_created: AtomicU64,
     staging_reuses: AtomicU64,
+    staging_oversized_rejections: AtomicU64,
 }
 
 
@@ -77,6 +84,14 @@ impl Gpu {
         if size == 0 {
             anyhow::bail!("Размер staging buffer не может быть нулевым");
         }
+        if size > MAX_STAGING_ALLOCATION_BYTES {
+            self.staging_oversized_rejections.fetch_add(1, Ordering::Relaxed);
+            anyhow::bail!(
+                "Staging upload слишком велик: {} байт, лимит одной allocation — {} байт;                  ресурс необходимо загружать порциями",
+                size,
+                MAX_STAGING_ALLOCATION_BYTES
+            );
+        }
 
         // Lock удерживается только на время поиска/изъятия allocation.
         // GPU copy и map_memory выполняются без блокировки общего пула.
@@ -105,6 +120,15 @@ impl Gpu {
                 )?
             };
             let requirements = unsafe { self.device.get_buffer_memory_requirements(buffer) };
+            if requirements.size > MAX_STAGING_ALLOCATION_BYTES {
+                unsafe { self.device.destroy_buffer(buffer, None); }
+                self.staging_oversized_rejections.fetch_add(1, Ordering::Relaxed);
+                anyhow::bail!(
+                    "Требуемый Vulkan staging memory размер {} байт превышает лимит {} байт",
+                    requirements.size,
+                    MAX_STAGING_ALLOCATION_BYTES
+                );
+            }
             let properties = unsafe {
                 self.instance.get_physical_device_memory_properties(self.physical_device)
             };
@@ -193,6 +217,7 @@ impl Gpu {
             allocations_created: self.staging_allocations_created.load(Ordering::Relaxed),
             allocations_reused: self.staging_reuses.load(Ordering::Relaxed),
             pooled_allocations: self.staging_pool.lock().map(|pool| pool.len()).unwrap_or(0),
+            oversized_rejections: self.staging_oversized_rejections.load(Ordering::Relaxed),
         }
     }
 
@@ -411,6 +436,7 @@ pub fn init_gpu() -> Result<Gpu> {
         staging_active_bytes: AtomicU64::new(0),
         staging_allocations_created: AtomicU64::new(0),
         staging_reuses: AtomicU64::new(0),
+        staging_oversized_rejections: AtomicU64::new(0),
     })
 }
 
