@@ -256,9 +256,7 @@ fn create_buffers_with_data<'gpu>(
     let commands = [command_buffer];
     let submits = [vk::SubmitInfo::default().command_buffers(&commands)];
 
-    if let Err(error) = unsafe {
-        gpu.device.queue_submit(gpu.queue, &submits, fence)
-    } {
+    if let Err(error) = gpu.queue_submit(&submits, fence) {
         unsafe { gpu.device.destroy_fence(fence, None); }
         return Err(error.into());
     }
