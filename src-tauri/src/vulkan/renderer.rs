@@ -895,6 +895,37 @@ fn retire_asset_preview_scene<'gpu>(
     }
 }
 
+/// Данные одной отложенной команды SpawnModel.
+struct PendingSpawnModel {
+    gta_root: String,
+    model: String,
+    position: [f32; 3],
+}
+
+/// Очередь одиночного добавления объектов. GPU-ресурсы создаются только
+/// на render thread и не более одной модели за кадр.
+struct PendingSpawnModels {
+    scheduler: UploadScheduler<PendingSpawnModel>,
+}
+
+impl PendingSpawnModels {
+    fn new() -> Self {
+        Self {
+            scheduler: UploadScheduler::with_limits(
+                UploadBudget {
+                    max_bytes: 32 * 1024 * 1024,
+                    max_jobs: 1,
+                    promotion_after_frames: 120,
+                },
+                UploadQueueLimits {
+                    max_jobs: 256,
+                    max_bytes: 256 * 1024 * 1024,
+                },
+            ),
+        }
+    }
+}
+
 /// Незавершённая транзакция восстановления Editor Scene.
 ///
 /// Новые GPU-объекты создаются по одному за кадр. Текущая сцена остаётся
@@ -1100,6 +1131,58 @@ fn advance_pending_scene_replacement<'gpu>(
     Ok(true)
 }
 
+/// Выполняет не более одной отложенной команды SpawnModel за кадр.
+fn advance_pending_spawn_models<'gpu>(
+    pending_spawns: &mut PendingSpawnModels,
+    gpu: &'gpu Gpu,
+    texture_cache: &mut scene::TextureCache<'gpu>,
+    mesh_cache: &mut scene::MeshCache<'gpu>,
+    scenes: &mut SceneStore<SceneObject<'gpu>>,
+    frame_serial: u64,
+    fallback_set: vk::DescriptorSet,
+    descriptor_pool: vk::DescriptorPool,
+    descriptor_set_layout: vk::DescriptorSetLayout,
+) -> Result<bool> {
+    let (jobs, stats) = pending_spawns.scheduler.take_frame_batch(frame_serial);
+    let Some(job) = jobs.into_iter().next() else {
+        return Ok(false);
+    };
+
+    let PendingSpawnModel { gta_root, model, position } = job.payload;
+    let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        scene::load_dff_to_scene(
+            gpu,
+            &gta_root,
+            &model,
+            position,
+            fallback_set,
+            descriptor_pool,
+            descriptor_set_layout,
+            texture_cache,
+            mesh_cache,
+            &|g, set, texture| write_tex_set(g, set, texture),
+        )
+    }));
+
+    match loaded {
+        Ok(Ok(object)) => {
+            scenes.objects_mut(SceneId::Editor).push(object);
+            eprintln!(
+                "[vulkan] SpawnModel загружен поэтапно: {}, estimated_bytes={}",
+                model, stats.submitted_bytes
+            );
+        }
+        Ok(Err(error)) => {
+            eprintln!("[vulkan] SpawnModel {model} failed: {error:#}");
+        }
+        Err(_) => {
+            eprintln!("[vulkan] SpawnModel {model} loader panicked");
+        }
+    }
+
+    Ok(true)
+}
+
 /// Исполняет одну команду строго на render thread.
 /// Вызовов Vulkan из Tauri/UI producer threads здесь нет.
 fn process_renderer_command<'gpu>(
@@ -1119,6 +1202,7 @@ fn process_renderer_command<'gpu>(
     deferred_scene_objects: &mut DeferredDropQueue<Vec<SceneObject<'gpu>>>,
     frame_fences: &mut FrameFenceTracker,
     pending_scene_replacement: &mut Option<PendingSceneReplacement<'gpu>>,
+    pending_spawns: &mut PendingSpawnModels,
     fallback_set: vk::DescriptorSet,
     descriptor_pool: vk::DescriptorPool,
     descriptor_set_layout: vk::DescriptorSetLayout,
@@ -1243,38 +1327,48 @@ fn process_renderer_command<'gpu>(
             }
 
             dff_parser::validate_dff_name(&model).map_err(anyhow::Error::msg)?;
-
             if !position.iter().all(|value| value.is_finite()) {
                 anyhow::bail!("Некорректные координаты DFF: {model}");
             }
 
-            let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                scene::load_dff_to_scene(
-                    gpu,
-                    &gta_root,
-                    &model,
-                    position,
-                    fallback_set,
-                    descriptor_pool,
-                    descriptor_set_layout,
-                    texture_cache,
-                    mesh_cache,
-                    &|g, set, texture| write_tex_set(g, set, texture),
-                )
-            }));
+            // Loose DFF оцениваем по размеру файла; IMG получает безопасную
+            // оценку по умолчанию, поскольку архив не читаем на render thread.
+            let stem = model
+                .strip_suffix(".dff")
+                .or_else(|| model.strip_suffix(".DFF"))
+                .unwrap_or(&model);
+            let dff_path = std::path::Path::new(&gta_root)
+                .join("models")
+                .join(format!("{stem}.dff"));
+            let estimated_bytes = std::fs::symlink_metadata(dff_path)
+                .ok()
+                .filter(|metadata| metadata.file_type().is_file())
+                .map(|metadata| metadata.len().max(1))
+                .unwrap_or(4 * 1024 * 1024);
 
-            match loaded {
-                Ok(Ok(object)) => {
-                    scenes.objects_mut(SceneId::Editor).push(object);
-                    eprintln!("[vulkan] DFF {model} spawned");
-                }
-                Ok(Err(error)) => {
-                    anyhow::bail!("load DFF {model} failed: {error:#}");
-                }
-                Err(_) => {
-                    anyhow::bail!("DFF loader panicked: {model}");
-                }
-            }
+            pending_spawns
+                .scheduler
+                .enqueue(
+                    pending_spawns.scheduler.metrics().submitted_jobs,
+                    UploadPriority::Visible,
+                    estimated_bytes,
+                    PendingSpawnModel {
+                        gta_root,
+                        model: model.clone(),
+                        position,
+                    },
+                )
+                .map_err(|job| anyhow::anyhow!(
+                    "Очередь SpawnModel переполнена: {} ({} байт)",
+                    job.payload.model,
+                    job.estimated_bytes
+                ))?;
+
+            eprintln!(
+                "[vulkan] SpawnModel поставлен в очередь: {}, queued={}",
+                model,
+                pending_spawns.scheduler.queued_jobs()
+            );
         }
 
         RendererCommand::LoadTexture { gta_root, txd } => {
@@ -1553,6 +1647,7 @@ fn run_render(
     // Pending replacement живёт только на render thread и владеет частично
     // созданными GPU-ресурсами до успешного commit либо безопасной отмены.
     let mut pending_scene_replacement: Option<PendingSceneReplacement<'_>> = None;
+    let mut pending_spawns = PendingSpawnModels::new();
     let mut msg = MSG::default();
     eprintln!("[vulkan] loop start");
 
@@ -1575,6 +1670,7 @@ fn run_render(
         // Пока строится replacement, каждый кадр загружаем ровно одну модель.
         // Команды остаются в bounded queue, чтобы сохранять FIFO после commit.
         let scene_load_was_pending = pending_scene_replacement.is_some();
+        let spawn_load_was_pending = pending_spawns.scheduler.queued_jobs() > 0;
         if scene_load_was_pending {
             if let Err(error) = advance_pending_scene_replacement(
                 &mut pending_scene_replacement,
@@ -1592,12 +1688,26 @@ fn run_render(
                 eprintln!("[vulkan] Ошибка поэтапной загрузки Editor Scene: {error:#}");
                 pending_scene_replacement = None;
             }
+        } else if spawn_load_was_pending {
+            if let Err(error) = advance_pending_spawn_models(
+                &mut pending_spawns,
+                &gpu,
+                &mut texture_cache,
+                &mut mesh_cache,
+                &mut scenes,
+                frame_fences.latest_submitted_serial().saturating_add(1),
+                all_sets[0],
+                desc_pool.handle,
+                tex_set_layout,
+            ) {
+                eprintln!("[vulkan] Ошибка отложенного SpawnModel: {error:#}");
+            }
         }
 
         // Команды исполняются до чтения сцены и записи GPU command buffer.
         // Tauri producer threads не получают доступ к Vulkan handles.
         // Длинная загрузка сцены не блокирует обработку кадров и ввод камеры.
-        if !scene_load_was_pending {
+        if !scene_load_was_pending && !spawn_load_was_pending {
         for _ in 0..MAX_COMMANDS_PER_FRAME {
             // После stop request новые GPU-операции не начинаем:
             // очередь ниже будет учтена как discarded при shutdown.
@@ -1630,6 +1740,7 @@ fn run_render(
                     &mut deferred_scene_objects,
                     &mut frame_fences,
                     &mut pending_scene_replacement,
+                    &mut pending_spawns,
                     all_sets[0],
                     desc_pool.handle,
                     tex_set_layout,
