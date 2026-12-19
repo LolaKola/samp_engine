@@ -244,7 +244,10 @@ fn list_img_entries_uncached(path: &Path) -> Result<Vec<ImgEntry>, String> {
 
         let offset = u32::from_le_bytes(rec[0..4].try_into().unwrap());
 
-        let size = u32::from_le_bytes(rec[4..8].try_into().unwrap());
+        // IMG V2 хранит streaming/archive sizes в двух WORD, оба значения — сектора.
+        let streaming_size = u16::from_le_bytes(rec[4..6].try_into().unwrap());
+        let archive_size = u16::from_le_bytes(rec[6..8].try_into().unwrap());
+        let size = u32::from(if streaming_size != 0 { streaming_size } else { archive_size });
 
         let name_bytes = &rec[8..32];
         let end = name_bytes.iter().position(|&b| b == 0).unwrap_or(24);
