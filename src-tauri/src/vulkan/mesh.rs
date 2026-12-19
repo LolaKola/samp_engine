@@ -699,6 +699,123 @@ impl<'gpu> IncrementalGeometryUpload<'gpu> {
     }
 }
 
+/// Полностью загруженная геометрия, готовая к публикации в SceneObject.
+pub struct CompletedGeometryUpload<'gpu> {
+    pub id: String,
+    pub vertex_buffer: GpuBuffer<'gpu>,
+    pub index_buffers: Vec<GpuBuffer<'gpu>>,
+    pub vertex_count: usize,
+    pub index_counts: Vec<usize>,
+    pub total_bytes: u64,
+}
+
+/// Ограниченная FIFO-очередь инкрементальных геометрий.
+/// За один кадр продвигается только головная геометрия: это сохраняет порядок
+/// публикации и не позволяет множеству моделей одновременно занимать staging.
+pub struct IncrementalGeometryQueue<'gpu> {
+    pending: std::collections::VecDeque<(String, IncrementalGeometryUpload<'gpu>)>,
+    completed: std::collections::VecDeque<CompletedGeometryUpload<'gpu>>,
+    queued_bytes: u64,
+    max_jobs: usize,
+    max_bytes: u64,
+}
+
+impl<'gpu> IncrementalGeometryQueue<'gpu> {
+    /// Создаёт очередь с жёсткими лимитами количества геометрий и CPU payload.
+    pub fn new(max_jobs: usize, max_bytes: u64) -> Result<Self> {
+        if max_jobs == 0 || max_bytes < 4 {
+            anyhow::bail!("Лимиты IncrementalGeometryQueue должны быть ненулевыми");
+        }
+        Ok(Self {
+            pending: std::collections::VecDeque::new(),
+            completed: std::collections::VecDeque::new(),
+            queued_bytes: 0,
+            max_jobs,
+            max_bytes,
+        })
+    }
+
+    /// Ставит геометрию в очередь после подготовки CPU vertices и index groups.
+    pub fn enqueue(
+        &mut self,
+        id: String,
+        upload: IncrementalGeometryUpload<'gpu>,
+    ) -> Result<()> {
+        if id.trim().is_empty() {
+            anyhow::bail!("ID incremental geometry не может быть пустым");
+        }
+        if self.pending.iter().any(|(queued_id, _)| queued_id == &id)
+            || self.completed.iter().any(|completed| completed.id == id)
+        {
+            anyhow::bail!("Повторяющийся ID incremental geometry: {id}");
+        }
+        let bytes = upload.total_bytes();
+        let jobs = self.pending.len().saturating_add(self.completed.len());
+        if jobs >= self.max_jobs {
+            anyhow::bail!("IncrementalGeometryQueue достигла лимита {} задач", self.max_jobs);
+        }
+        if bytes > self.max_bytes
+            || self.queued_bytes.saturating_add(bytes) > self.max_bytes
+        {
+            anyhow::bail!(
+                "IncrementalGeometryQueue переполнена: требуется {} байт, доступно {}",
+                bytes,
+                self.max_bytes.saturating_sub(self.queued_bytes)
+            );
+        }
+
+        self.queued_bytes = self.queued_bytes.saturating_add(bytes);
+        self.pending.push_back((id, upload));
+        Ok(())
+    }
+
+    /// Продвигает одну геометрию на один chunk в пределах бюджета кадра.
+    /// Возвращает ID, если геометрия полностью завершена и перемещена в completed.
+    pub fn advance(&mut self, frame_budget: u64) -> Result<Option<String>> {
+        let Some((id, upload)) = self.pending.front_mut() else {
+            return Ok(None);
+        };
+
+        if !upload.advance(frame_budget)? {
+            return Ok(None);
+        }
+
+        let (vertex_buffer, index_buffers) = upload.take_buffers()?;
+        let completed_upload = self.pending.pop_front()
+            .ok_or_else(|| anyhow::anyhow!("Головная геометрия исчезла из очереди"))?;
+        let (completed_id, completed_plan) = completed_upload;
+        let result = CompletedGeometryUpload {
+            id: completed_id.clone(),
+            vertex_buffer,
+            index_buffers,
+            vertex_count: completed_plan.vertex_count(),
+            index_counts: completed_plan.index_counts().to_vec(),
+            total_bytes: completed_plan.total_bytes(),
+        };
+        self.completed.push_back(result);
+        Ok(Some(id.clone()))
+    }
+
+    /// Забирает следующую полностью загруженную геометрию для сборки SceneObject.
+    pub fn take_completed(&mut self) -> Option<CompletedGeometryUpload<'gpu>> {
+        let completed = self.completed.pop_front()?;
+        self.queued_bytes = self.queued_bytes.saturating_sub(completed.total_bytes);
+        Some(completed)
+    }
+
+    pub fn queued_jobs(&self) -> usize {
+        self.pending.len().saturating_add(self.completed.len())
+    }
+
+    pub fn queued_bytes(&self) -> u64 {
+        self.queued_bytes
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.pending.is_empty() && self.completed.is_empty()
+    }
+}
+
 pub struct Mesh<'gpu> {
     pub vbo: GpuBuffer<'gpu>,
     pub ebo: GpuBuffer<'gpu>,
