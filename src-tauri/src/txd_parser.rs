@@ -421,14 +421,24 @@ fn bgrx4444(d: &[u8], w: u32, h: u32) -> Vec<u8> {
     rgba
 }
 
+/// Безопасно переводит канал с исходной разрядностью в диапазон 0..=255.
+fn scale_channel(value: u8, maximum: u8) -> u8 {
+    if maximum == 0 {
+        return 0;
+    }
+
+    ((u16::from(value) * 255) / u16::from(maximum)).min(255) as u8
+}
+
 /// R3G3B2: упакованный непрозрачный RGB.
 fn rgb332(d: &[u8], w: u32, h: u32) -> Vec<u8> {
     let count = (w * h) as usize;
     let mut rgba = vec![255u8; count * 4];
     for (index, value) in d.iter().take(count).enumerate() {
-        rgba[index * 4] = ((value >> 5) & 7) * 255 / 7;
-        rgba[index * 4 + 1] = ((value >> 2) & 7) * 255 / 7;
-        rgba[index * 4 + 2] = (value & 3) * 255 / 3;
+        // Расширяем каналы в u16: умножение u8 на 255 переполняется в debug-сборках.
+        rgba[index * 4] = scale_channel((value >> 5) & 7, 7);
+        rgba[index * 4 + 1] = scale_channel((value >> 2) & 7, 7);
+        rgba[index * 4 + 2] = scale_channel(value & 3, 3);
     }
     rgba
 }
@@ -450,9 +460,10 @@ fn argb332(d: &[u8], w: u32, h: u32) -> Vec<u8> {
     for index in 0..count {
         let offset = index * 2;
         let (Some(&packed), Some(&alpha)) = (d.get(offset), d.get(offset + 1)) else { break; };
-        rgba[index * 4] = ((packed >> 5) & 7) * 255 / 7;
-        rgba[index * 4 + 1] = ((packed >> 2) & 7) * 255 / 7;
-        rgba[index * 4 + 2] = (packed & 3) * 255 / 3;
+        // Каналы RGB332 масштабируются без арифметического переполнения.
+        rgba[index * 4] = scale_channel((packed >> 5) & 7, 7);
+        rgba[index * 4 + 1] = scale_channel((packed >> 2) & 7, 7);
+        rgba[index * 4 + 2] = scale_channel(packed & 3, 3);
         rgba[index * 4 + 3] = alpha;
     }
     rgba
@@ -1603,6 +1614,26 @@ mod strict_rw_chunk_tests {
         assert_eq!(decode_texture(29, 16, &[], &[0b111_111_00, 128], 1, 1), Some(vec![255, 255, 0, 128]));
         assert_eq!(decode_texture(32, 32, &[], &[10, 20, 30, 40], 1, 1), Some(vec![10, 20, 30, 40]));
         assert_eq!(decode_texture(33, 32, &[], &[10, 20, 30, 0], 1, 1), Some(vec![10, 20, 30, 255]));
+    }
+
+    #[test]
+    fn decodes_rgb332_channels_without_u8_overflow() {
+        assert_eq!(
+            decode_texture(27, 8, &[], &[0b111_111_11], 1, 1),
+            Some(vec![255, 255, 255, 255])
+        );
+        assert_eq!(
+            decode_texture(27, 8, &[], &[0], 1, 1),
+            Some(vec![0, 0, 0, 255])
+        );
+    }
+
+    #[test]
+    fn decodes_argb332_maximum_channels_without_u8_overflow() {
+        assert_eq!(
+            decode_texture(29, 16, &[], &[0b111_111_11, 128], 1, 1),
+            Some(vec![255, 255, 255, 128])
+        );
     }
 
     #[test]
