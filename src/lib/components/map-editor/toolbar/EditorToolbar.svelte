@@ -6,6 +6,7 @@
   import Box from '@lucide/svelte/icons/box';
   import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
   import Focus from '@lucide/svelte/icons/focus';
+  import MapIcon from '@lucide/svelte/icons/map';
   import Trash2 from '@lucide/svelte/icons/trash-2';
   import Undo2 from '@lucide/svelte/icons/undo-2';
   import Redo2 from '@lucide/svelte/icons/redo-2';
@@ -26,6 +27,7 @@
     onToolChange,
     onReconnect,
     onResetCamera,
+    onLoadWorld,
     onDeleteSelected,
     canDelete,
     canUndo,
@@ -44,6 +46,7 @@
     onToolChange: (tool: EditorTool) => void;
     onReconnect: () => void;
     onResetCamera: () => void;
+    onLoadWorld: () => void;
     onDeleteSelected: () => void;
     canDelete: boolean;
     canUndo: boolean;
@@ -87,6 +90,9 @@
     </button>
     <button class="tool-button" onclick={onResetCamera} title="Сбросить камеру" aria-label="Сбросить камеру">
       <Focus size={15} />
+    </button>
+    <button class="tool-button" onclick={onLoadWorld} title="Загрузить карту GTA San Andreas" aria-label="Загрузить карту GTA San Andreas">
+      <MapIcon size={15} />
     </button>
     <button class="tool-button" onclick={onUndo} disabled={!canUndo} title="Отменить (Ctrl+Z)" aria-label="Отменить">
       <Undo2 size={15} />
