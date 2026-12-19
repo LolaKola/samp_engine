@@ -551,7 +551,7 @@ fn load_preview_txd_rasters(
     let candidates = preview_txd_candidates(model, preferred_txd, &parent_links);
 
     for candidate in candidates {
-        match txd_parser::load_txd_rasters(root, candidate) {
+        match txd_parser::load_txd_rasters(root, &candidate) {
             Ok(rasters) if !rasters.is_empty() => {
                 let before = result.len();
 
@@ -1315,24 +1315,24 @@ fn model_bounds_include_all_geometry_chunks() {
 #[test]
 fn preview_prefers_ide_txd_before_model_name() {
     assert_eq!(
-        preview_txd_candidates("vehicle", Some("vehicles")),
-        vec!["vehicles", "vehicle"]
+        preview_txd_candidates("vehicle", Some("vehicles"), &HashMap::new()),
+        vec!["vehicles".to_string(), "vehicle".to_string()]
     );
 }
 
 #[test]
 fn preview_does_not_duplicate_same_txd() {
     assert_eq!(
-        preview_txd_candidates("vehicle", Some("Vehicle")),
-        vec!["Vehicle"]
+        preview_txd_candidates("vehicle", Some("Vehicle"), &HashMap::new()),
+        vec!["Vehicle".to_string()]
     );
 }
 
 #[test]
 fn preview_falls_back_when_ide_txd_is_empty() {
     assert_eq!(
-        preview_txd_candidates("vehicle", Some("  ")),
-        vec!["vehicle"]
+        preview_txd_candidates("vehicle", Some("  "), &HashMap::new()),
+        vec!["vehicle".to_string()]
     );
 }
 
