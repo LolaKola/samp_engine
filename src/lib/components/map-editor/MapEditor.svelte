@@ -429,7 +429,8 @@
         scale: 1,
         parentId: null,
         visible: true,
-        locked: false
+        locked: false,
+        worldGeometry: true
       }));
 
       sceneObjects.set(worldObjects);
