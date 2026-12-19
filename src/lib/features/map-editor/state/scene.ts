@@ -38,7 +38,7 @@ function composeWorldMatrix(object: SceneObject): number[][] {
   return [
     [cz * cy * scale, (cz * sy * sx - sz * cx) * scale, (cz * sy * cx + sz * sx) * scale, object.position[0]],
     [sz * cy * scale, (sz * sy * sx + cz * cx) * scale, (sz * sy * cx - cz * sx) * scale, object.position[1]],
-    [-sy * scale, cy * sx * scale, cy * cx * scale, object.position[2] + 1],
+    [-sy * scale, cy * sx * scale, cy * cx * scale, object.position[2] + (object.worldGeometry ? 0 : 1)],
     [0, 0, 0, 1]
   ];
 }
@@ -82,7 +82,7 @@ function invertMatrix4(matrix: number[][]): number[][] {
 }
 
 /** Разбирает uniform-scale TRS обратно в локальные координаты и Euler XYZ. */
-function decomposeLocalMatrix(matrix: number[][]): Pick<RendererSceneObjectSpec, 'position' | 'rotationDeg' | 'scale'> {
+function decomposeLocalMatrix(matrix: number[][], originOffset = 1): Pick<RendererSceneObjectSpec, 'position' | 'rotationDeg' | 'scale'> {
   const columns = [0, 1, 2].map((column) =>
     Math.hypot(matrix[0][column], matrix[1][column], matrix[2][column])
   );
@@ -109,7 +109,7 @@ function decomposeLocalMatrix(matrix: number[][]): Pick<RendererSceneObjectSpec,
   const z = Math.abs(cosineY) > 1e-6 ? Math.atan2(r10, r00) : Math.atan2(-r01, r11);
 
   return {
-    position: [matrix[0][3], matrix[1][3], matrix[2][3] - 1],
+    position: [matrix[0][3], matrix[1][3], matrix[2][3] - originOffset],
     rotationDeg: [x, y, z].map((value) => value * 180 / Math.PI) as Vec3,
     scale
   };
@@ -133,7 +133,7 @@ function createRendererSceneSpecs(objects: SceneObject[]): RendererSceneObjectSp
         invertMatrix4(composeWorldMatrix(parent)),
         composeWorldMatrix(object)
       );
-      transform = decomposeLocalMatrix(localMatrix);
+      transform = decomposeLocalMatrix(localMatrix, object.worldGeometry ? 0 : 1);
     }
 
     return {
@@ -530,7 +530,7 @@ export function rotateSceneObjectsWorld(
     ];
 
     // Renderer использует origin модели со смещением +1 по Z; учитываем его при world pivot.
-    const pivot: Vec3 = [active.position[0], active.position[1], active.position[2] + 1];
+    const pivot: Vec3 = [active.position[0], active.position[1], active.position[2] + (active.worldGeometry ? 0 : 1)];
     const translationToPivot = [
       [1, 0, 0, pivot[0]],
       [0, 1, 0, pivot[1]],
@@ -578,7 +578,7 @@ export function rotateSceneObjectsWorld(
     const nextObjects = objects.map((object) => {
       if (!affectedIds.has(object.id) || object.locked) return object;
       const rotatedWorld = multiplyMatrix4(aroundPivot, composeWorldMatrix(object));
-      const transform = decomposeLocalMatrix(rotatedWorld);
+      const transform = decomposeLocalMatrix(rotatedWorld, object.worldGeometry ? 0 : 1);
       const next = {
         ...object,
         position: transform.position,
@@ -677,7 +677,8 @@ export function scaleSceneObjectsWorld(
       if (!affectedIds.has(object.id) || object.locked) return object;
 
       const transform = decomposeLocalMatrix(
-        multiplyMatrix4(aroundPivot, composeWorldMatrix(object))
+        multiplyMatrix4(aroundPivot, composeWorldMatrix(object)),
+        object.worldGeometry ? 0 : 1
       );
       const next = {
         ...object,
