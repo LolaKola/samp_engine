@@ -639,7 +639,7 @@ export function scaleSceneObjectsWorld(
     }
 
     // Pivot совпадает с world origin модели в Vulkan (позиция + смещение Z=1).
-    const pivot: Vec3 = [active.position[0], active.position[1], active.position[2] + 1];
+    const pivot: Vec3 = [active.position[0], active.position[1], active.position[2] + (active.worldGeometry ? 0 : 1)];
     const toPivot = [
       [1, 0, 0, pivot[0]],
       [0, 1, 0, pivot[1]],
