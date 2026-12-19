@@ -1184,6 +1184,7 @@ fn advance_pending_scene_replacement<'gpu>(
         object.rot = spec.rotation_deg.map(f32::to_radians);
         object.scale = spec.scale;
         object.visible = spec.visible;
+        object.world_geometry = spec.world_geometry;
         object.parent_id = spec.parent_id.clone();
 
         let local = object.local_matrix();
