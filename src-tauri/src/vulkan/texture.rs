@@ -505,7 +505,7 @@ pub fn create_texture_rgba_async<'gpu>(
     h: u32,
     rgba: &[u8],
 ) -> Result<Texture<'gpu>> {
-    let mut textures = create_textures_rgba_batch_async(gpu, &[(w, h, rgba)])?;
+    let mut textures = create_textures_rgba_batch_async(gpu, &[(w, h, rgba.to_vec())])?;
     textures.pop().ok_or_else(|| anyhow::anyhow!("Batch загрузки не вернул Texture"))
 }
 
