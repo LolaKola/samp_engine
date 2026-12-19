@@ -554,6 +554,60 @@ fn collect_names_from_extension(r: &mut Reader, out: &mut Vec<String>, depth: us
     }
 }
 
+/// Собирает ограниченное дерево RenderWare chunks для диагностики реальных DFF.
+/// Вложенные данные STRUCT не интерпретируются как chunks: это бинарные массивы.
+fn collect_dff_chunk_diagnostics(
+    data: &[u8],
+    depth: usize,
+    lines: &mut Vec<String>,
+    remaining: &mut usize,
+) {
+    if depth > 12 || *remaining == 0 {
+        return;
+    }
+
+    let mut reader = Reader::new(data);
+    while reader.remaining() >= 12 && *remaining > 0 {
+        let Some((id, size, version)) = reader.chunk_header() else {
+            break;
+        };
+        let Ok(payload_size) = usize::try_from(size) else {
+            break;
+        };
+        let Some(payload) = reader.slice(payload_size) else {
+            lines.push(format!("{}invalid-size id=0x{id:08X} size={size}", "  ".repeat(depth)));
+            break;
+        };
+
+        let preview = payload
+            .iter()
+            .take(16)
+            .map(|byte| format!("{byte:02X}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        lines.push(format!(
+            "{}id=0x{id:08X} size={size} version=0x{version:08X} preview=[{preview}]",
+            "  ".repeat(depth)
+        ));
+        *remaining = remaining.saturating_sub(1);
+
+        if matches!(
+            id,
+            ID_CLUMP
+                | ID_GEOMETRYLIST
+                | ID_ATOMIC
+                | ID_GEOMETRY
+                | ID_MATLIST
+                | ID_MATERIAL
+                | ID_TEXTURE
+                | ID_EXTENSION
+                | ID_FRAMELIST
+        ) {
+            collect_dff_chunk_diagnostics(payload, depth + 1, lines, remaining);
+        }
+    }
+}
+
 pub fn parse_dff_model(data: &[u8], name: &str) -> Result<DffModel, String> {
     let mut meshes = Vec::new();
 
@@ -563,6 +617,17 @@ pub fn parse_dff_model(data: &[u8], name: &str) -> Result<DffModel, String> {
 
     if meshes.is_empty() {
         return Err(format!("No geometry in DFF: {name}"));
+    }
+
+    if name.eq_ignore_ascii_case("admiral") {
+        let mut diagnostic_lines = Vec::new();
+        let mut diagnostic_budget = 180usize;
+        collect_dff_chunk_diagnostics(data, 0, &mut diagnostic_lines, &mut diagnostic_budget);
+        eprintln!(
+            "[dff-debug] {name} RenderWare chunk tree ({} entries):\\n{}",
+            diagnostic_lines.len(),
+            diagnostic_lines.join("\\n")
+        );
     }
 
     let mut texture_names = Vec::new();
