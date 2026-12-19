@@ -56,8 +56,10 @@ pub struct WorldInstance {
     pub position: [f32; 3],
     pub rotation: [f32; 4],
     pub lod_index: i32,
+    pub lod_target_instance_id: Option<String>,
     pub source_ipl: String,
     pub source_line: usize,
+    pub source_index: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,6 +73,8 @@ pub struct WorldLoadStats {
     pub instances: usize,
     pub unresolved_model_ids: usize,
     pub skipped_ipl_files: usize,
+    pub resolved_lod_links: usize,
+    pub unresolved_lod_links: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -562,8 +566,10 @@ fn parse_ipl_instance(
         position,
         rotation: normalized_rotation,
         lod_index,
+        lod_target_instance_id: None,
         source_ipl: path_to_string(path),
         source_line: line_number,
+        source_index,
     })
 }
 
@@ -707,8 +713,10 @@ fn parse_binary_ipl(
             position,
             rotation,
             lod_index,
+            lod_target_instance_id: None,
             source_ipl: path_to_string(path),
             source_line: record_index + 1,
+            source_index: record_index,
         });
     }
 
@@ -737,6 +745,7 @@ fn parse_text_ipl_bytes(
     let text = std::str::from_utf8(bytes)
         .map_err(|error| format!("Некорректный UTF-8 IPL {}: {error}", path.display()))?;
     let mut in_instances = false;
+    let mut source_instance_index = 0usize;
 
     for (line_index, raw_line) in text.lines().enumerate() {
         let line_number = line_index + 1;
@@ -764,7 +773,9 @@ fn parse_text_ipl_bytes(
         }
 
         let fields = line.split(',').map(str::trim).collect::<Vec<_>>();
-        match parse_ipl_instance(&fields, path, line_number, output.len()) {
+        let source_index = source_instance_index;
+        source_instance_index = source_instance_index.saturating_add(1);
+        match parse_ipl_instance(&fields, path, line_number, output.len(), source_index) {
             Ok(instance) => output.push(instance),
             Err(error) => {
                 eprintln!("[gta-world] пропущена запись: {error}");
@@ -1024,6 +1035,49 @@ fn load_archived_world_instances(
     (loaded, skipped)
 }
 
+/// Связывает LOD index с индексом экземпляра внутри того же IPL-файла.
+fn resolve_lod_links(instances: &mut [WorldInstance]) -> (usize, usize) {
+    let lookup = instances
+        .iter()
+        .map(|instance| {
+            (
+                (instance.source_ipl.clone(), instance.source_index),
+                instance.instance_id.clone(),
+            )
+        })
+        .collect::<HashMap<_, _>>();
+
+    let mut resolved = 0usize;
+    let mut unresolved = 0usize;
+
+    for instance in instances.iter_mut() {
+        if instance.lod_index < 0 {
+            continue;
+        }
+
+        let target_index = match usize::try_from(instance.lod_index) {
+            Ok(index) => index,
+            Err(_) => {
+                unresolved = unresolved.saturating_add(1);
+                continue;
+            }
+        };
+
+        let key = (instance.source_ipl.clone(), target_index);
+        match lookup.get(&key) {
+            Some(target_id) if target_id != &instance.instance_id => {
+                instance.lod_target_instance_id = Some(target_id.clone());
+                resolved = resolved.saturating_add(1);
+            }
+            _ => {
+                unresolved = unresolved.saturating_add(1);
+            }
+        }
+    }
+
+    (resolved, unresolved)
+}
+
 fn canonical_root(root: &Path) -> Result<PathBuf, String> {
     let metadata = fs::symlink_metadata(root)
         .map_err(|error| format!("Не удалось проверить GTA Root: {error}"))?;
@@ -1085,6 +1139,9 @@ pub fn load_world(root_path: &Path) -> Result<GtaWorldSnapshot, String> {
         load_archived_world_instances(&references.img_archives, &mut instances);
     skipped_ipl_files = skipped_ipl_files.saturating_add(archived_skipped);
 
+    // LOD-ссылки разрешаются после чтения всех размещений каждого IPL.
+    let (resolved_lod_links, unresolved_lod_links) = resolve_lod_links(&mut instances);
+
     // Сопоставляем model ID с IDE-описаниями, включая IDE из IMG.
     let mut unresolved_ids = HashSet::<i32>::new();
     for instance in &mut instances {
@@ -1100,6 +1157,7 @@ pub fn load_world(root_path: &Path) -> Result<GtaWorldSnapshot, String> {
     instances.sort_by(|left, right| {
         left.source_ipl
             .cmp(&right.source_ipl)
+            .then(left.source_index.cmp(&right.source_index))
             .then(left.source_line.cmp(&right.source_line))
     });
 
@@ -1120,6 +1178,8 @@ pub fn load_world(root_path: &Path) -> Result<GtaWorldSnapshot, String> {
         instances: instances.len(),
         unresolved_model_ids: unresolved_ids.len(),
         skipped_ipl_files,
+        resolved_lod_links,
+        unresolved_lod_links,
     };
 
     eprintln!(
