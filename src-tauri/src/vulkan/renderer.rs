@@ -716,11 +716,15 @@ pub fn replace_scene(handle: &VkHandle, objects: Vec<SceneObjectSpec>) -> Result
     if handle.scene != SceneId::Editor {
         return Err("Замена объектов доступна только в Editor Scene".into());
     }
+    handle.commands.submit(RendererCommand::ReplaceScene(objects)).map(|_| ())
+}
 
-    handle
-        .commands
-        .submit(RendererCommand::ReplaceScene(objects))
-        .map(|_| ())
+/// Ставит world batch в append-поток, не удаляя уже загруженную геометрию.
+pub fn append_scene(handle: &VkHandle, specs: Vec<SceneObjectSpec>, clear_existing: bool) -> Result<(), String> {
+    if handle.scene != SceneId::Editor {
+        return Err("Добавление объектов доступно только в Editor Scene".into());
+    }
+    handle.commands.submit(RendererCommand::AppendScene { specs, clear_existing }).map(|_| ())
 }
 
 /// Переключает режим отображения Transform Gizmo без пересоздания сцены.
@@ -1051,6 +1055,9 @@ struct PendingSceneReplacement<'gpu> {
     objects: Vec<SceneObject<'gpu>>,
     world_matrices: HashMap<String, Matrix4<f32>>,
     skipped_objects: usize,
+    /// Append-поток публикует каждый готовый объект сразу после GPU fence.
+    append_mode: bool,
+    completed_objects: usize,
 }
 
 /// Оценивает стоимость подготовки модели по loose DFF, если он доступен.
@@ -1209,7 +1216,13 @@ fn advance_pending_scene_replacement<'gpu>(
         };
 
         pending.world_matrices.insert(object.id.clone(), object.world_transform);
-        pending.objects.push(object);
+        if pending.append_mode {
+            // Публикуем готовый объект сразу; существующая геометрия не пересоздаётся.
+            scenes.objects_mut(SceneId::Editor).push(object);
+            pending.completed_objects = pending.completed_objects.saturating_add(1);
+        } else {
+            pending.objects.push(object);
+        }
         return Ok(true);
     }
 
@@ -1269,7 +1282,8 @@ fn advance_pending_scene_replacement<'gpu>(
 
     // Атомарно публикуем сцену только после завершения всех объектов.
     if pending.scheduler.queued_jobs() == 0 && pending.in_flight == 0 && pending.pending_upload.is_none() {
-        let completed_count = pending.objects.len().saturating_add(pending.skipped_objects);
+        let loaded_objects = if pending.append_mode { pending.completed_objects } else { pending.objects.len() };
+        let completed_count = loaded_objects.saturating_add(pending.skipped_objects);
         if completed_count != pending.specs.len() {
             anyhow::bail!(
                 "Editor Scene завершилась неполной: готово {}, пропущено {} из {} объектов",
@@ -1279,18 +1293,26 @@ fn advance_pending_scene_replacement<'gpu>(
             );
         }
         let skipped_objects = pending.skipped_objects;
-        let replacement = std::mem::take(&mut pending.objects);
-        *pending_scene = None;
-        let previous = std::mem::replace(scenes.objects_mut(SceneId::Editor), replacement);
-        if !previous.is_empty() {
-            let resource_count = previous.len();
-            deferred_scene_objects.retire(frame_fences.latest_submitted_serial(), previous, resource_count);
+        let append_mode = pending.append_mode;
+        if append_mode {
+            *pending_scene = None;
+            eprintln!(
+                "[vulkan] Editor Scene append завершён: добавлено {}, пропущено {}, всего {}",
+                loaded_objects, skipped_objects, scenes.objects(SceneId::Editor).len()
+            );
+        } else {
+            let replacement = std::mem::take(&mut pending.objects);
+            *pending_scene = None;
+            let previous = std::mem::replace(scenes.objects_mut(SceneId::Editor), replacement);
+            if !previous.is_empty() {
+                let resource_count = previous.len();
+                deferred_scene_objects.retire(frame_fences.latest_submitted_serial(), previous, resource_count);
+            }
+            eprintln!(
+                "[vulkan] Editor Scene восстановлена: {} объектов, пропущено {}",
+                scenes.objects(SceneId::Editor).len(), skipped_objects
+            );
         }
-        eprintln!(
-            "[vulkan] Editor Scene восстановлена: {} объектов, пропущено {}",
-            scenes.objects(SceneId::Editor).len(),
-            skipped_objects
-        );
         return Ok(true);
     }
 
@@ -1533,6 +1555,8 @@ fn process_renderer_command<'gpu>(
                 specs,
                 scheduler,
                 skipped_objects: 0,
+                append_mode: false,
+                completed_objects: 0,
             });
 
             eprintln!(
@@ -1541,6 +1565,87 @@ fn process_renderer_command<'gpu>(
                     .as_ref()
                     .map_or(0, |pending| pending.scheduler.queued_jobs())
             );
+        }
+
+        RendererCommand::AppendScene { specs, clear_existing } => {
+            if scene_id != SceneId::Editor {
+                anyhow::bail!("AppendScene получена не для Editor Scene");
+            }
+            if specs.len() > 256 {
+                anyhow::bail!("AppendScene принимает не более 256 объектов за пакет");
+            }
+            let order = scene::scene_hierarchy_order(&specs)?;
+            let mut ids = HashSet::with_capacity(specs.len());
+            for spec in &specs {
+                if spec.id.trim().is_empty() || !ids.insert(spec.id.clone()) {
+                    anyhow::bail!("AppendScene содержит пустой или повторяющийся ID: {}", spec.id);
+                }
+            }
+
+            if clear_existing {
+                // Удаляем старую сцену на render thread; GPU-ресурсы освобождаются после fence.
+                let previous = std::mem::take(scenes.objects_mut(SceneId::Editor));
+                if !previous.is_empty() {
+                    let count = previous.len();
+                    deferred_scene_objects.retire(frame_fences.latest_submitted_serial(), previous, count);
+                }
+                selected_object_ids.clear();
+                *active_object_id = None;
+                *pending_scene_replacement = None;
+            }
+
+            if let Some(pending) = pending_scene_replacement.as_mut() {
+                if !pending.append_mode {
+                    anyhow::bail!("Нельзя добавлять world batch во время ReplaceScene");
+                }
+                let base = pending.specs.len();
+                let existing: HashSet<&str> = pending.specs.iter().map(|item| item.id.as_str()).collect();
+                for spec in &specs {
+                    if existing.contains(spec.id.as_str())
+                        || scenes.objects(SceneId::Editor).iter().any(|item| item.id == spec.id)
+                    {
+                        anyhow::bail!("AppendScene: ID объекта уже существует: {}", spec.id);
+                    }
+                }
+                let visible = collect_visible_scene_dependencies(&specs);
+                for index in order {
+                    let spec = &specs[index];
+                    pending.scheduler.enqueue(
+                        (base + index) as u64,
+                        if visible.contains(&spec.id) { UploadPriority::Visible } else { UploadPriority::Background },
+                        estimate_scene_model_bytes(spec),
+                        base + index,
+                    ).map_err(|job| anyhow::anyhow!(
+                        "Очередь AppendScene переполнена на модели {} ({} байт)",
+                        specs[job.payload.saturating_sub(base)].model, job.estimated_bytes
+                    ))?;
+                }
+                pending.specs.extend(specs);
+            } else {
+                let mut scheduler = UploadScheduler::with_limits(
+                    UploadBudget { max_bytes: 32 * 1024 * 1024, max_jobs: 1, promotion_after_frames: 120 },
+                    UploadQueueLimits { max_jobs: 65_536, max_bytes: 16 * 1024 * 1024 * 1024 },
+                );
+                let visible = collect_visible_scene_dependencies(&specs);
+                for index in order {
+                    let spec = &specs[index];
+                    scheduler.enqueue(
+                        index as u64,
+                        if visible.contains(&spec.id) { UploadPriority::Visible } else { UploadPriority::Background },
+                        estimate_scene_model_bytes(spec), index,
+                    ).map_err(|job| anyhow::anyhow!(
+                        "Очередь AppendScene переполнена на модели {} ({} байт)",
+                        specs[job.payload].model, job.estimated_bytes
+                    ))?;
+                }
+                *pending_scene_replacement = Some(PendingSceneReplacement {
+                    specs, scheduler, workers: SpawnAssetWorkers::new(2)?,
+                    in_flight: 0, pending_upload: None, objects: Vec::new(),
+                    world_matrices: HashMap::new(), skipped_objects: 0,
+                    append_mode: true, completed_objects: 0,
+                });
+            }
+            eprintln!("[vulkan] AppendScene принят: пакет {}, в сцене {}", ids.len(), scenes.objects(SceneId::Editor).len());
         }
 
         RendererCommand::SpawnModel {
@@ -1981,6 +2086,7 @@ fn run_render(
 
             let command_id = envelope.id;
             let starts_scene_replacement = matches!(&envelope.command, RendererCommand::ReplaceScene(_));
+            let starts_scene_append = matches!(&envelope.command, RendererCommand::AppendScene { .. });
             let starts_spawn_model = matches!(&envelope.command, RendererCommand::SpawnModel { .. });
             let previous_gizmo_mode = gizmo_mode;
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -2059,7 +2165,7 @@ fn run_render(
 
             // После ReplaceScene или SpawnModel останавливаем обработку FIFO:
             // сначала выделяем отдельные кадры для соответствующей GPU-загрузки.
-            if starts_scene_replacement || starts_spawn_model {
+            if starts_scene_replacement || starts_scene_append || starts_spawn_model {
                 break;
             }
         }
