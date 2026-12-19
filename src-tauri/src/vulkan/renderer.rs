@@ -923,6 +923,8 @@ struct PendingSpawnModel {
     model: String,
     position: [f32; 3],
     preferred_txd: Option<String>,
+    /// Включает сохранение исходного масштаба DFF для GTA World.
+    world_geometry: bool,
     /// Индекс объекта присутствует только у заданий транзакции ReplaceScene.
     scene_index: Option<usize>,
 }
@@ -970,6 +972,7 @@ impl SpawnAssetWorkers {
                             &request.gta_root,
                             &request.model,
                             request.preferred_txd.as_deref(),
+                            request.world_geometry,
                         )
                     }))
                     .map_err(|_| format!("CPU asset worker panicked: {}", request.model))
@@ -1263,6 +1266,7 @@ fn advance_pending_scene_replacement<'gpu>(
         model: spec.model.clone(),
         position: spec.position,
         preferred_txd: spec.txd_name.clone(),
+        world_geometry: spec.world_geometry,
         scene_index: Some(spec_index),
     }).map_err(|_| anyhow::anyhow!("CPU asset worker request channel disconnected для Editor Scene"))?;
     pending.in_flight = pending.in_flight.saturating_add(1);
@@ -1531,6 +1535,7 @@ fn process_renderer_command<'gpu>(
                         model: model.clone(),
                         position,
                         preferred_txd: None,
+                        world_geometry: false,
                         scene_index: None,
                     },
                 )
