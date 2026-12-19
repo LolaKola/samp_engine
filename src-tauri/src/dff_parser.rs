@@ -1225,7 +1225,7 @@ mod tests {
             let mut bytes = Vec::new();
             bytes.extend_from_slice(&0u32.to_le_bytes());
             let mut name = [0u8; 32];
-            name[..6].copy_from_slice(b"admiral");
+            name[..7].copy_from_slice(b"admiral");
             bytes.extend_from_slice(&name);
             bytes.extend_from_slice(&[0u8; 32]);
             make_rw_chunk(ID_STRUCT, &bytes)
