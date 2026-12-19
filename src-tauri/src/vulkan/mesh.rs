@@ -424,6 +424,8 @@ pub struct IncrementalBufferUpload<'gpu> {
     cursor: crate::vulkan::renderer::UploadChunkCursor,
     pending: Option<PendingMeshChunk<'gpu>>,
     completed: bool,
+    /// Байты последнего реально отправленного queue_submit.
+    last_submitted_bytes: u64,
 }
 
 impl<'gpu> IncrementalBufferUpload<'gpu> {
@@ -456,12 +458,15 @@ impl<'gpu> IncrementalBufferUpload<'gpu> {
             cursor,
             pending: None,
             completed: false,
+            last_submitted_bytes: 0,
         })
     }
 
     /// Продвигает upload не более чем на один chunk и не более frame_budget байт.
     /// Возвращает true только после fence последней порции.
     pub fn advance(&mut self, frame_budget: u64) -> Result<bool> {
+        // Сбрасываем счётчик перед попыткой: polling fence не расходует бюджет.
+        self.last_submitted_bytes = 0;
         if self.completed {
             return Ok(true);
         }
@@ -561,7 +566,13 @@ impl<'gpu> IncrementalBufferUpload<'gpu> {
             submitted_chunk: chunk,
             _staging: staging,
         });
+        self.last_submitted_bytes = chunk.size;
         Ok(false)
+    }
+
+    /// Возвращает число байтов, отправленных последним вызовом advance.
+    pub fn take_last_submitted_bytes(&mut self) -> u64 {
+        std::mem::take(&mut self.last_submitted_bytes)
     }
 
     /// Передаёт destination вызывающему коду только после завершения всех chunks.
@@ -586,6 +597,8 @@ pub struct IncrementalGeometryUpload<'gpu> {
     vertex_count: usize,
     index_counts: Vec<usize>,
     total_bytes: u64,
+    /// Байты единственного VBO/EBO submit, выполненного последним advance.
+    last_submitted_bytes: u64,
 }
 
 impl<'gpu> IncrementalGeometryUpload<'gpu> {
@@ -635,6 +648,7 @@ impl<'gpu> IncrementalGeometryUpload<'gpu> {
             vertex_count: vertices.len(),
             index_counts,
             total_bytes,
+            last_submitted_bytes: 0,
         })
     }
 
@@ -644,13 +658,21 @@ impl<'gpu> IncrementalGeometryUpload<'gpu> {
             anyhow::bail!("Бюджет incremental geometry upload меньше четырёх байт");
         }
 
+        self.last_submitted_bytes = 0;
         for buffer in &mut self.buffers {
             if !buffer.is_complete() {
                 // Не запускаем следующий EBO, пока текущий буфер не завершён.
-                return buffer.advance(frame_budget);
+                let complete = buffer.advance(frame_budget)?;
+                self.last_submitted_bytes = buffer.take_last_submitted_bytes();
+                return Ok(complete);
             }
         }
         Ok(true)
+    }
+
+    /// Забирает объём реально отправленного submit, не считая polling fence.
+    pub fn take_last_submitted_bytes(&mut self) -> u64 {
+        std::mem::take(&mut self.last_submitted_bytes)
     }
 
     /// Извлекает буферы только после fence последнего VBO/EBO.
@@ -798,6 +820,28 @@ impl<'gpu> IncrementalGeometryQueue<'gpu> {
             total_bytes,
         });
         Ok(Some(completed_id))
+    }
+
+    /// Продвигает очередь с общим бюджетом кадра, учитывая только реальные submit.
+    /// Если fence ещё не готов, байты и слот submit остаются доступными другим очередям.
+    pub fn advance_with_budget(
+        &mut self,
+        budget: &mut crate::vulkan::renderer::UploadFrameBudget,
+    ) -> Result<Option<String>> {
+        if budget.remaining_jobs() == 0 || budget.remaining_bytes() < 4 {
+            return Ok(None);
+        }
+
+        let result = self.advance(budget.remaining_bytes())?;
+        let submitted_bytes = self.pending.front_mut()
+            .map(|(_, upload)| upload.take_last_submitted_bytes())
+            .unwrap_or(0);
+
+        if submitted_bytes > 0 {
+            budget.record_submission(submitted_bytes)?;
+        }
+
+        Ok(result)
     }
 
     /// Забирает следующую полностью загруженную геометрию для сборки SceneObject.

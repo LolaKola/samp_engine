@@ -129,6 +129,25 @@ impl UploadFrameBudget {
         Some(granted)
     }
 
+    /// Фиксирует только реально отправленную Vulkan submit операцию.
+    /// Проверка выполняется после advance, который получил текущий remaining_bytes,
+    /// поэтому превышение означает ошибку внутреннего учёта и возвращается наружу.
+    pub fn record_submission(&mut self, submitted_bytes: u64) -> anyhow::Result<()> {
+        if submitted_bytes == 0 {
+            anyhow::bail!("Нельзя учитывать пустую GPU upload submission");
+        }
+        if self.remaining_jobs == 0 || submitted_bytes > self.remaining_bytes {
+            anyhow::bail!(
+                "GPU upload превысил общий бюджет кадра: {} байт, доступно {}",
+                submitted_bytes,
+                self.remaining_bytes
+            );
+        }
+        self.remaining_bytes = self.remaining_bytes.saturating_sub(submitted_bytes);
+        self.remaining_jobs = self.remaining_jobs.saturating_sub(1);
+        Ok(())
+    }
+
     /// Возвращает байты, если подготовка upload завершилась до queue_submit.
     pub fn refund_bytes(&mut self, bytes: u64) {
         self.remaining_bytes = self.remaining_bytes.saturating_add(bytes).min(self.max_bytes);
@@ -570,6 +589,32 @@ mod tests {
         assert_eq!(budget.reserve(1), None);
         assert_eq!(budget.consumed_bytes(), 100);
         assert_eq!(budget.consumed_jobs(), 2);
+    }
+
+    #[test]
+    fn shared_frame_budget_counts_only_real_submissions() {
+        let mut budget = UploadFrameBudget::new(128, 2);
+
+        // Fence polling не вызывает record_submission и не расходует лимиты.
+        assert_eq!(budget.remaining_bytes(), 128);
+        assert_eq!(budget.remaining_jobs(), 2);
+
+        budget.record_submission(48).expect("first submit");
+        assert_eq!(budget.remaining_bytes(), 80);
+        assert_eq!(budget.remaining_jobs(), 1);
+
+        budget.record_submission(80).expect("second submit");
+        assert_eq!(budget.remaining_bytes(), 0);
+        assert_eq!(budget.remaining_jobs(), 0);
+        assert!(budget.record_submission(4).is_err());
+    }
+
+    #[test]
+    fn shared_frame_budget_rejects_submission_larger_than_remaining_bytes() {
+        let mut budget = UploadFrameBudget::new(32, 1);
+        assert!(budget.record_submission(36).is_err());
+        assert_eq!(budget.remaining_bytes(), 32);
+        assert_eq!(budget.remaining_jobs(), 1);
     }
 
     #[test]
