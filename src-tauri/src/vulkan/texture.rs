@@ -188,9 +188,9 @@ pub fn create_texture_rgba_async<'gpu>(
     // TXD использует общий пул staging allocations, как и геометрия мешей.
     let staging = gpu.acquire_staging_buffer(rgba.len() as u64)?;
     unsafe {
-        let ptr = gpu.device.map_memory(staging.memory, 0, rgba.len() as u64, vk::MemoryMapFlags::empty())?;
+        let ptr = gpu.device.map_memory(staging.memory(), 0, rgba.len() as u64, vk::MemoryMapFlags::empty())?;
         std::ptr::copy_nonoverlapping(rgba.as_ptr(), ptr as *mut u8, rgba.len());
-        gpu.device.unmap_memory(staging.memory);
+        gpu.device.unmap_memory(staging.memory());
     }
 
     // Текстуры используют тот же upload pool, что и VBO/EBO.
