@@ -408,30 +408,63 @@ fn parse_material_list(data: &[u8]) -> Vec<Option<String>> {
     resolved
 }
 
-/// Рекурсивно собираем имена текстур: чанк 0x06 (Texture) → Extension 0x03 → String 0x02
+/// Читает имя из стандартного RenderWare Texture STRUCT:
+/// filterAddressing (4 байта) + name (32 байта) + mask (32 байта).
+fn texture_name_from_struct(data: &[u8]) -> Option<String> {
+    let name_bytes = data.get(4..36)?;
+    let name_end = name_bytes.iter().position(|byte| *byte == 0).unwrap_or(name_bytes.len());
+    let name = String::from_utf8_lossy(&name_bytes[..name_end]).trim().to_string();
+
+    (!name.is_empty()).then_some(name)
+}
+
+/// Собирает diffuse texture names из RenderWare Material → Texture.
+/// Имя находится в Texture STRUCT, а не в Extension; Extension читается
+/// дополнительно для совместимости с нестандартными экспортёрами.
 fn collect_texture_names(data: &[u8], out: &mut Vec<String>, depth: usize) {
     if depth > 24 {
         return;
     }
-    let mut r = Reader::new(data);
-    while r.remaining() >= 12 {
-        let start = r.pos;
-        let Some((id, size, _ver)) = r.chunk_header() else {
+
+    let mut reader = Reader::new(data);
+    while reader.remaining() >= 12 {
+        let start = reader.pos;
+        let Some((id, size, _version)) = reader.chunk_header() else {
             break;
         };
-        let plen = size as usize;
-        if r.remaining() < plen {
+        let Ok(payload_size) = usize::try_from(size) else {
             break;
-        }
-        let payload = &r.data[r.pos..r.pos + plen];
-        r.pos += plen;
+        };
+        let Some(payload) = reader.slice(payload_size) else {
+            break;
+        };
+
         if id == ID_TEXTURE {
-            // Texture STRUCT = 16 байт, затем Extension с именем
-            let mut tr = Reader::new(payload);
-            if tr.remaining() >= 16 {
-                tr.skip(16);
+            let mut texture = Reader::new(payload);
+            while texture.remaining() >= 12 {
+                let Some((child_id, child_size, _child_version)) = texture.chunk_header() else {
+                    break;
+                };
+                let Ok(child_size) = usize::try_from(child_size) else {
+                    break;
+                };
+                let Some(child_payload) = texture.slice(child_size) else {
+                    break;
+                };
+
+                match child_id {
+                    ID_STRUCT => {
+                        if let Some(name) = texture_name_from_struct(child_payload) {
+                            out.push(name);
+                        }
+                    }
+                    ID_EXTENSION => {
+                        let mut extension = Reader::new(child_payload);
+                        collect_names_from_extension(&mut extension, out, depth + 1);
+                    }
+                    _ => {}
+                }
             }
-            collect_names_from_extension(&mut tr, out, depth + 1);
         } else if id == ID_MATLIST
             || id == ID_MATERIAL
             || id == ID_EXTENSION
@@ -442,7 +475,8 @@ fn collect_texture_names(data: &[u8], out: &mut Vec<String>, depth: usize) {
         {
             collect_texture_names(payload, out, depth + 1);
         }
-        if start == r.pos {
+
+        if start == reader.pos {
             break;
         }
     }
@@ -1010,14 +1044,21 @@ mod tests {
     }
 
     fn make_test_material(texture_name: &str) -> Vec<u8> {
-        let structure = make_rw_chunk(ID_STRUCT, &[0; 4]);
+        // Реальный Texture STRUCT: filterAddressing + 32-byte name + 32-byte mask.
+        let mut texture_structure = Vec::with_capacity(68);
+        texture_structure.extend_from_slice(&0u32.to_le_bytes());
+        let mut texture_name_bytes = [0u8; 32];
+        let name_bytes = texture_name.as_bytes();
+        let copy_length = name_bytes.len().min(texture_name_bytes.len());
+        texture_name_bytes[..copy_length].copy_from_slice(&name_bytes[..copy_length]);
+        texture_structure.extend_from_slice(&texture_name_bytes);
+        texture_structure.extend_from_slice(&[0u8; 32]);
 
-        let mut texture_payload = structure.clone();
-        texture_payload.extend(make_rw_string(texture_name));
+        let texture_struct = make_rw_chunk(ID_STRUCT, &texture_structure);
+        let texture = make_rw_chunk(ID_TEXTURE, &texture_struct);
 
-        let texture = make_rw_chunk(ID_TEXTURE, &texture_payload);
-
-        let mut material_payload = structure;
+        let material_structure = make_rw_chunk(ID_STRUCT, &[0; 4]);
+        let mut material_payload = material_structure;
         material_payload.extend(texture);
 
         make_rw_chunk(ID_MATERIAL, &material_payload)
