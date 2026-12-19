@@ -668,7 +668,7 @@ pub fn load_prepared_dff_to_scene<'gpu>(
     mesh_cache: &mut MeshCache<'gpu>,
     write_tex_set: &dyn Fn(&Gpu, vk::DescriptorSet, &Texture<'gpu>),
 ) -> Result<SceneObject<'gpu>> {
-    let PreparedSceneCpuAssets { dff, txd_rasters, source_fingerprint } = prepared;
+    let PreparedSceneCpuAssets { dff, mut txd_rasters, source_fingerprint } = prepared;
     let (model_min, model_max) = model_bounds(&dff.meshes)
         .ok_or_else(|| anyhow::anyhow!("Пустая или некорректная геометрия"))?;
     let wanted_textures: HashSet<String> = dff
@@ -688,7 +688,7 @@ pub fn load_prepared_dff_to_scene<'gpu>(
     let mut pending_textures = Vec::<(String, String, u32, u32, Vec<u8>)>::new();
 
     for texture_name in &wanted_textures {
-        let Some((source_txd, raster)) = txd_rasters.get(texture_name) else {
+        let Some((source_txd, raster)) = txd_rasters.get_mut(texture_name) else {
             continue;
         };
         let cache_key = format!(
@@ -703,20 +703,25 @@ pub fn load_prepared_dff_to_scene<'gpu>(
             loaded_textures.insert(texture_name.clone(), Rc::clone(&cached));
             gpu_textures.push(cached);
         } else {
+            // Передаём RGBA буфер в staging без дополнительного полного clone().
+            // Raster сохраняет метаданные для material lookup, а его пиксели
+            // после этого принадлежат очереди GPU upload.
             pending_textures.push((
                 texture_name.clone(),
                 cache_key,
                 raster.width,
                 raster.height,
-                raster.rgba.clone(),
+                std::mem::take(&mut raster.rgba),
             ));
         }
     }
 
     if !pending_textures.is_empty() {
         let batch_entries = pending_textures
-            .iter()
-            .map(|(_, _, width, height, rgba)| (*width, *height, rgba.as_slice()))
+            .iter_mut()
+            .map(|(_, _, width, height, rgba)| {
+                (*width, *height, std::mem::take(rgba))
+            })
             .collect::<Vec<_>>();
 
         match texture::create_textures_rgba_batch_async(gpu, &batch_entries) {
