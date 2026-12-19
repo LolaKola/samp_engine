@@ -86,6 +86,10 @@ pub struct UploadSchedulerMetrics {
     pub peak_queued_jobs: usize,
     pub peak_queued_bytes: u64,
     pub promoted_jobs: u64,
+    /// Задания, отклонённые из-за ограничения очереди.
+    pub rejected_jobs: u64,
+    /// Байты заданий, отклонённых из-за ограничения очереди.
+    pub rejected_bytes: u64,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -96,10 +100,28 @@ pub struct UploadFrameStats {
     pub budget_exhausted: bool,
 }
 
+/// Ограничения памяти и количества ожидающих GPU upload заданий.
+#[derive(Debug, Clone, Copy)]
+pub struct UploadQueueLimits {
+    pub max_jobs: usize,
+    pub max_bytes: u64,
+}
+
+impl Default for UploadQueueLimits {
+    fn default() -> Self {
+        Self {
+            // Защита от неконтролируемого накопления декодированных ресурсов.
+            max_jobs: 4096,
+            max_bytes: 512 * 1024 * 1024,
+        }
+    }
+}
+
 /// Очередь приоритетов. FIFO сохраняется внутри каждого эффективного приоритета.
 pub struct UploadScheduler<T> {
     queues: [VecDeque<UploadJob<T>>; 3],
     budget: UploadBudget,
+    limits: UploadQueueLimits,
     metrics: UploadSchedulerMetrics,
     queued_bytes: u64,
     next_sequence: u64,
@@ -108,9 +130,15 @@ pub struct UploadScheduler<T> {
 
 impl<T> UploadScheduler<T> {
     pub fn new(budget: UploadBudget) -> Self {
+        Self::with_limits(budget, UploadQueueLimits::default())
+    }
+
+    /// Создаёт планировщик с отдельными лимитами кадра и общей очереди.
+    pub fn with_limits(budget: UploadBudget, limits: UploadQueueLimits) -> Self {
         Self {
             queues: std::array::from_fn(|_| VecDeque::new()),
             budget,
+            limits,
             metrics: UploadSchedulerMetrics::default(),
             queued_bytes: 0,
             next_sequence: 0,
@@ -122,13 +150,34 @@ impl<T> UploadScheduler<T> {
         Self::new(UploadBudget::default())
     }
 
+    /// Ставит задание в очередь либо возвращает его владельцу при переполнении.
+    ///
+    /// Payload не теряется: вызывающий код может освободить CPU-ресурс,
+    /// повторить постановку позднее или записать отказ в диагностику.
     pub fn enqueue(
         &mut self,
         id: u64,
         priority: UploadPriority,
         estimated_bytes: u64,
         payload: T,
-    ) {
+    ) -> std::result::Result<(), UploadJob<T>> {
+        let exceeds_jobs = self.queued_jobs() >= self.limits.max_jobs;
+        let exceeds_bytes = estimated_bytes > self.limits.max_bytes
+            || self.queued_bytes.saturating_add(estimated_bytes) > self.limits.max_bytes;
+
+        if exceeds_jobs || exceeds_bytes {
+            self.metrics.rejected_jobs = self.metrics.rejected_jobs.saturating_add(1);
+            self.metrics.rejected_bytes = self.metrics.rejected_bytes.saturating_add(estimated_bytes);
+            return Err(UploadJob {
+                id,
+                priority,
+                estimated_bytes,
+                payload,
+                enqueued_frame: self.current_frame,
+                sequence: self.next_sequence,
+            });
+        }
+
         let job = UploadJob {
             id,
             priority,
@@ -141,6 +190,7 @@ impl<T> UploadScheduler<T> {
         self.queued_bytes = self.queued_bytes.saturating_add(estimated_bytes);
         self.queues[priority.index()].push_back(job);
         self.refresh_queue_metrics();
+        Ok(())
     }
 
     /// Начинает новый кадр и забирает задания в пределах бюджета.
@@ -215,6 +265,26 @@ impl<T> UploadScheduler<T> {
 
     pub fn set_budget(&mut self, budget: UploadBudget) {
         self.budget = budget;
+    }
+
+    /// Обновляет лимиты очереди. Уже поставленные задания не удаляются,
+    /// но новые задания будут отклоняться до возвращения ниже лимита.
+    pub fn set_queue_limits(&mut self, limits: UploadQueueLimits) {
+        self.limits = limits;
+    }
+
+    pub fn queue_limits(&self) -> UploadQueueLimits {
+        self.limits
+    }
+
+    /// Сколько байт ещё можно поставить в очередь без превышения лимита.
+    pub fn remaining_queue_bytes(&self) -> u64 {
+        self.limits.max_bytes.saturating_sub(self.queued_bytes)
+    }
+
+    /// Сколько свободных слотов осталось в очереди.
+    pub fn remaining_queue_slots(&self) -> usize {
+        self.limits.max_jobs.saturating_sub(self.queued_jobs())
     }
 
     pub fn clear(&mut self) -> Vec<UploadJob<T>> {
@@ -394,6 +464,56 @@ mod tests {
         assert_eq!(after.submitted_jobs, 1);
         assert_eq!(after.submitted_bytes, 7);
         assert_eq!(after.queued_bytes, 8);
+    }
+
+    #[test]
+    fn queue_limits_reject_jobs_without_losing_payload() {
+        let limits = UploadQueueLimits { max_jobs: 2, max_bytes: 100 };
+        let mut scheduler = UploadScheduler::with_limits(budget(64, 1, 100), limits);
+
+        assert!(scheduler.enqueue(1, UploadPriority::Visible, 40, "first").is_ok());
+        assert!(scheduler.enqueue(2, UploadPriority::Normal, 50, "second").is_ok());
+
+        let rejected = scheduler.enqueue(3, UploadPriority::Background, 1, "preserved");
+        let rejected = rejected.expect_err("лимит количества должен отклонить третье задание");
+
+        assert_eq!(rejected.id, 3);
+        assert_eq!(rejected.payload, "preserved");
+        assert_eq!(scheduler.queued_jobs(), 2);
+        assert_eq!(scheduler.queued_bytes(), 90);
+        assert_eq!(scheduler.metrics().rejected_jobs, 1);
+        assert_eq!(scheduler.metrics().rejected_bytes, 1);
+    }
+
+    #[test]
+    fn queue_byte_limit_rejects_oversized_payload_before_allocation() {
+        let limits = UploadQueueLimits { max_jobs: 8, max_bytes: 32 };
+        let mut scheduler = UploadScheduler::with_limits(budget(32, 4, 100), limits);
+
+        let rejected = scheduler.enqueue(7, UploadPriority::Visible, 33, vec![1u8; 4]);
+        let rejected = rejected.expect_err("задание больше всего лимита очереди");
+
+        assert_eq!(rejected.id, 7);
+        assert_eq!(rejected.payload, vec![1, 1, 1, 1]);
+        assert_eq!(scheduler.queued_jobs(), 0);
+        assert_eq!(scheduler.queued_bytes(), 0);
+        assert_eq!(scheduler.remaining_queue_bytes(), 32);
+    }
+
+    #[test]
+    fn queue_capacity_is_released_after_frame_batch_is_taken() {
+        let limits = UploadQueueLimits { max_jobs: 1, max_bytes: 16 };
+        let mut scheduler = UploadScheduler::with_limits(budget(16, 1, 100), limits);
+
+        assert!(scheduler.enqueue(1, UploadPriority::Normal, 16, ()).is_ok());
+        assert_eq!(scheduler.remaining_queue_slots(), 0);
+        assert_eq!(scheduler.remaining_queue_bytes(), 0);
+
+        let (batch, _) = scheduler.take_frame_batch(1);
+        assert_eq!(batch.len(), 1);
+        assert_eq!(scheduler.remaining_queue_slots(), 1);
+        assert_eq!(scheduler.remaining_queue_bytes(), 16);
+        assert!(scheduler.enqueue(2, UploadPriority::Normal, 16, ()).is_ok());
     }
 
     #[test]
