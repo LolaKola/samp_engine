@@ -86,6 +86,36 @@ pub struct MeshCache<'gpu> {
     clock: u64,
 }
 
+/// Строит cache mask для PendingSceneObject до начала staging upload.
+pub(crate) fn cached_geometry_mask<'gpu>(
+    root: &str,
+    model: &str,
+    assets: &PreparedSceneCpuAssets,
+    mesh_cache: &mut MeshCache<'gpu>,
+) -> Vec<bool> {
+    assets.geometries.iter().enumerate().map(|(index, _)| {
+        let key = mesh_cache_key(root, model, &assets.source_fingerprint, assets.world_geometry, index);
+        mesh_cache.get(&key).is_some()
+    }).collect()
+}
+
+fn mesh_cache_key(
+    root: &str,
+    model: &str,
+    source_fingerprint: &str,
+    world_geometry: bool,
+    geometry_index: usize,
+) -> String {
+    format!(
+        "{}:{}:{}:{}:{}",
+        root.to_ascii_lowercase(),
+        model.to_ascii_lowercase(),
+        source_fingerprint,
+        if world_geometry { "world" } else { "preview" },
+        geometry_index
+    )
+}
+
 impl<'gpu> MeshCache<'gpu> {
     pub fn new(max_bytes: usize) -> Self {
         Self { entries: HashMap::new(), max_bytes, current_bytes: 0, clock: 0 }
@@ -696,7 +726,8 @@ pub(crate) struct PendingSceneObject<'gpu> {
     object_id: String,
     assets: Option<PreparedSceneCpuAssets>,
     geometry_queue: mesh::IncrementalGeometryQueue<'gpu>,
-    completed_geometries: Vec<mesh::CompletedGeometryUpload<'gpu>>,
+    completed_geometries: Vec<Option<mesh::CompletedGeometryUpload<'gpu>>>,
+    cached_geometries: Vec<bool>,
 }
 
 impl<'gpu> PendingSceneObject<'gpu> {
@@ -706,6 +737,7 @@ impl<'gpu> PendingSceneObject<'gpu> {
         gpu: &'gpu Gpu,
         object_id: String,
         assets: PreparedSceneCpuAssets,
+        cached_geometries: Vec<bool>,
     ) -> Result<Self> {
         if object_id.trim().is_empty() {
             anyhow::bail!("PendingSceneObject требует непустой ID");
@@ -715,6 +747,9 @@ impl<'gpu> PendingSceneObject<'gpu> {
         }
 
         let geometry_count = assets.geometries.len();
+        if cached_geometries.len() != geometry_count {
+            anyhow::bail!("PendingSceneObject cache mask не совпадает с количеством геометрий");
+        }
         let max_bytes = assets.estimated_geometry_bytes.max(4);
         let mut geometry_queue =
             mesh::IncrementalGeometryQueue::new(geometry_count, max_bytes)?;
@@ -722,6 +757,10 @@ impl<'gpu> PendingSceneObject<'gpu> {
         // Incremental upload владеет staging payload, а assets сохраняет CPU
         // вершины и группы материалов для picking и финальной сборки SceneObject.
         for (index, geometry) in assets.geometries.iter().enumerate() {
+            if cached_geometries[index] {
+                // Геометрия уже находится в MeshCache: повторный VBO/EBO upload не нужен.
+                continue;
+            }
             let index_groups = geometry
                 .groups
                 .iter()
@@ -736,7 +775,8 @@ impl<'gpu> PendingSceneObject<'gpu> {
             object_id,
             assets: Some(assets),
             geometry_queue,
-            completed_geometries: Vec::with_capacity(geometry_count),
+            completed_geometries: (0..geometry_count).map(|_| None).collect(),
+            cached_geometries,
         })
     }
 
@@ -749,7 +789,19 @@ impl<'gpu> PendingSceneObject<'gpu> {
         self.geometry_queue.advance_with_budget(budget)?;
 
         while let Some(completed) = self.geometry_queue.take_completed() {
-            self.completed_geometries.push(completed);
+            // ID upload содержит исходный индекс геометрии, чтобы cache hit не сдвигал результаты.
+            let index = completed
+                .id
+                .rsplit(':')
+                .next()
+                .and_then(|value| value.parse::<usize>().ok())
+                .ok_or_else(|| anyhow::anyhow!("PendingSceneObject получил upload с некорректным ID"))?;
+            let cached = self.cached_geometries.get(index)
+                .ok_or_else(|| anyhow::anyhow!("PendingSceneObject получил неизвестный geometry index {index}"))?;
+            if *cached || self.completed_geometries[index].is_some() {
+                anyhow::bail!("PendingSceneObject получил повторный upload geometry #{index}");
+            }
+            self.completed_geometries[index] = Some(completed);
         }
 
         Ok(self.is_complete())
@@ -758,7 +810,10 @@ impl<'gpu> PendingSceneObject<'gpu> {
     /// Объект готов только после завершения всех VBO/EBO и сбора результатов.
     pub(crate) fn is_complete(&self) -> bool {
         self.assets.as_ref().is_some_and(|assets| {
-            self.completed_geometries.len() == assets.geometries.len()
+            assets.geometries.len() == self.completed_geometries.len()
+                && self.cached_geometries.iter().enumerate().all(|(index, cached)| {
+                    *cached || self.completed_geometries[index].is_some()
+                })
                 && self.geometry_queue.is_empty()
         })
     }
@@ -775,7 +830,7 @@ impl<'gpu> PendingSceneObject<'gpu> {
     /// Вызов до завершения всех fence запрещён.
     pub(crate) fn into_completed(
         mut self,
-    ) -> Result<(PreparedSceneCpuAssets, Vec<mesh::CompletedGeometryUpload<'gpu>>)> {
+    ) -> Result<(PreparedSceneCpuAssets, Vec<Option<mesh::CompletedGeometryUpload<'gpu>>>)> {
         if !self.is_complete() {
             anyhow::bail!(
                 "PendingSceneObject {} ещё не завершил все GPU uploads",
@@ -988,7 +1043,7 @@ pub(crate) fn load_prepared_dff_to_scene_with_uploads<'gpu>(
     model: &str,
     pos: [f32; 3],
     prepared: PreparedSceneCpuAssets,
-    uploaded_geometries: Option<Vec<mesh::CompletedGeometryUpload<'gpu>>>,
+    uploaded_geometries: Option<Vec<Option<mesh::CompletedGeometryUpload<'gpu>>>>,
     fallback_set: vk::DescriptorSet,
     descriptor_pool: vk::DescriptorPool,
     descriptor_set_layout: vk::DescriptorSetLayout,
@@ -1094,12 +1149,16 @@ pub(crate) fn load_prepared_dff_to_scene_with_uploads<'gpu>(
         let vertex_count = vertices.len();
 
         // Ключ учитывает GTA root, версию исходников, модель и геометрию.
-        let mesh_key = format!("{}:{}:{}:{}:{}", root.to_ascii_lowercase(),
-            model.to_ascii_lowercase(), source_fingerprint,
-            if world_geometry { "world" } else { "preview" }, geometry_index);
+        let mesh_key = mesh_cache_key(
+            root,
+            model,
+            &source_fingerprint,
+            world_geometry,
+            geometry_index,
+        );
         let cached_buffers = mesh_cache.get(&mesh_key);
         let was_cached = cached_buffers.is_some();
-        let completed_upload = uploaded_geometries.next();
+        let completed_upload = uploaded_geometries.next().flatten();
         let (vertex_buffer, index_buffers) = if let Some((vertex, indices)) = cached_buffers {
             // При cache hit ранее созданные incremental buffers освобождаются через RAII.
             drop(completed_upload);
