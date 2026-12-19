@@ -34,7 +34,6 @@
     detachSceneObjects,
     setSceneRendererReady,
     setSceneObjectsLocally,
-    flushSceneSync,
     canUndoScene,
     canRedoScene,
     undoScene,
