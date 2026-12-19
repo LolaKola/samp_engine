@@ -533,8 +533,8 @@
         const batch = worldObjects.slice(offset, offset + WORLD_APPEND_BATCH_SIZE);
         await mapEditorClient.appendEditorScene(createRendererSceneSpecs(batch), offset === 0);
         queuedObjects += batch.length;
-        status = 'Передача карты в Vulkan: ' + queuedObjects + '/' + worldObjects.length +
-          ' объектов · пакет ' + Math.floor(offset / WORLD_APPEND_BATCH_SIZE + 1);
+        status = 'Пакеты приняты Vulkan: ' + queuedObjects + '/' + worldObjects.length +
+          ' · пакет ' + Math.floor(offset / WORLD_APPEND_BATCH_SIZE + 1);
       }
 
       console.info('[gta-world] startup area selected', {
@@ -548,7 +548,7 @@
       });
 
       status =
-        'Карта передана в Vulkan: ' + queuedObjects + '/' + worldObjects.length + ' объектов' +
+        'Пакеты карты приняты. Ожидание GPU: ' + queuedObjects + '/' + worldObjects.length + ' объектов' +
         ' · IMG ' + snapshot.stats.imgArchives +
         ' · IDE ' + snapshot.stats.modelDefinitions +
         ' · IPL ' + snapshot.stats.iplFiles +

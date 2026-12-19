@@ -46,6 +46,18 @@ pub struct RendererRuntimeSnapshot {
     pub last_error: Option<String>,
     pub command_queue: RendererCommandQueueSnapshot,
     pub deferred_retirement: DeferredRetirementSnapshot,
+    pub scene_streaming: SceneStreamingSnapshot,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SceneStreamingSnapshot {
+    pub active: bool,
+    pub total: u64,
+    pub cpu_prepared: u64,
+    pub gpu_uploaded: u64,
+    pub published: u64,
+    pub skipped: u64,
 }
 
 pub struct RendererLifecycle {
@@ -53,6 +65,12 @@ pub struct RendererLifecycle {
     started_at_ms: AtomicU64,
     stopped_at_ms: AtomicU64,
     last_error: Mutex<Option<String>>,
+    scene_streaming_active: AtomicU8,
+    scene_streaming_total: AtomicU64,
+    scene_streaming_cpu_prepared: AtomicU64,
+    scene_streaming_gpu_uploaded: AtomicU64,
+    scene_streaming_published: AtomicU64,
+    scene_streaming_skipped: AtomicU64,
 }
 
 impl Default for RendererLifecycle {
@@ -68,6 +86,12 @@ impl RendererLifecycle {
             started_at_ms: AtomicU64::new(0),
             stopped_at_ms: AtomicU64::new(0),
             last_error: Mutex::new(None),
+            scene_streaming_active: AtomicU8::new(0),
+            scene_streaming_total: AtomicU64::new(0),
+            scene_streaming_cpu_prepared: AtomicU64::new(0),
+            scene_streaming_gpu_uploaded: AtomicU64::new(0),
+            scene_streaming_published: AtomicU64::new(0),
+            scene_streaming_skipped: AtomicU64::new(0),
         }
     }
 
@@ -131,6 +155,25 @@ impl RendererLifecycle {
             .store(RendererStatus::Failed as u8, Ordering::Release);
     }
 
+    /// Начинает новую загрузку или добавляет следующий пакет к текущей.
+    pub fn begin_scene_batch(&self, count: usize, clear_existing: bool) {
+        if clear_existing {
+            self.scene_streaming_cpu_prepared.store(0, Ordering::Release);
+            self.scene_streaming_gpu_uploaded.store(0, Ordering::Release);
+            self.scene_streaming_published.store(0, Ordering::Release);
+            self.scene_streaming_skipped.store(0, Ordering::Release);
+            self.scene_streaming_total.store(0, Ordering::Release);
+        }
+        self.scene_streaming_total.fetch_add(count as u64, Ordering::AcqRel);
+        self.scene_streaming_active.store(1, Ordering::Release);
+    }
+
+    pub fn record_scene_cpu_prepared(&self) { self.scene_streaming_cpu_prepared.fetch_add(1, Ordering::AcqRel); }
+    pub fn record_scene_gpu_uploaded(&self) { self.scene_streaming_gpu_uploaded.fetch_add(1, Ordering::AcqRel); }
+    pub fn record_scene_published(&self) { self.scene_streaming_published.fetch_add(1, Ordering::AcqRel); }
+    pub fn record_scene_skipped(&self) { self.scene_streaming_skipped.fetch_add(1, Ordering::AcqRel); }
+    pub fn finish_scene_streaming(&self) { self.scene_streaming_active.store(0, Ordering::Release); }
+
     pub fn snapshot(
         &self,
         commands: &RendererCommandSender,
@@ -161,6 +204,14 @@ impl RendererLifecycle {
             last_error,
             command_queue: commands.snapshot(),
             deferred_retirement: deferred_retirement.snapshot(),
+            scene_streaming: SceneStreamingSnapshot {
+                active: self.scene_streaming_active.load(Ordering::Acquire) != 0,
+                total: self.scene_streaming_total.load(Ordering::Acquire),
+                cpu_prepared: self.scene_streaming_cpu_prepared.load(Ordering::Acquire),
+                gpu_uploaded: self.scene_streaming_gpu_uploaded.load(Ordering::Acquire),
+                published: self.scene_streaming_published.load(Ordering::Acquire),
+                skipped: self.scene_streaming_skipped.load(Ordering::Acquire),
+            },
         }
     }
 }

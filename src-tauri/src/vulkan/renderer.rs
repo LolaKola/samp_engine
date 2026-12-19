@@ -1143,6 +1143,7 @@ fn advance_pending_scene_replacement<'gpu>(
     descriptor_pool: vk::DescriptorPool,
     descriptor_set_layout: vk::DescriptorSetLayout,
     upload_budget: &mut UploadFrameBudget,
+    lifecycle: &RendererLifecycle,
 ) -> Result<bool> {
     let Some(pending) = pending_scene.as_mut() else {
         return Ok(false);
@@ -1161,6 +1162,7 @@ fn advance_pending_scene_replacement<'gpu>(
         let (spec_index, upload) = pending.pending_upload.take()
             .ok_or_else(|| anyhow::anyhow!("PendingSceneObject исчез до финализации"))?;
         let (assets, completed) = upload.into_completed()?;
+        lifecycle.record_scene_gpu_uploaded();
         let spec = pending.specs.get(spec_index)
             .ok_or_else(|| anyhow::anyhow!("Не найден SceneObjectSpec #{spec_index}"))?;
 
@@ -1220,6 +1222,7 @@ fn advance_pending_scene_replacement<'gpu>(
             // Публикуем готовый объект сразу; существующая геометрия не пересоздаётся.
             scenes.objects_mut(SceneId::Editor).push(object);
             pending.completed_objects = pending.completed_objects.saturating_add(1);
+            lifecycle.record_scene_published();
         } else {
             pending.objects.push(object);
         }
@@ -1237,8 +1240,12 @@ fn advance_pending_scene_replacement<'gpu>(
                     .ok_or_else(|| anyhow::anyhow!("CPU worker вернул неизвестный индекс SceneObject"))?;
 
                 let assets = match prepared.result {
-                    Ok(assets) => assets,
+                    Ok(assets) => {
+                        lifecycle.record_scene_cpu_prepared();
+                        assets
+                    }
                     Err(error) => {
+                        lifecycle.record_scene_skipped();
                         eprintln!("[vulkan] GTA World: модель {} пропущена при CPU-подготовке: {error}", spec.model);
                         if spec.world_geometry {
                             pending.skipped_objects = pending.skipped_objects.saturating_add(1);
@@ -1263,6 +1270,7 @@ fn advance_pending_scene_replacement<'gpu>(
                 ) {
                     Ok(upload) => pending.pending_upload = Some((spec_index, upload)),
                     Err(error) => {
+                        lifecycle.record_scene_skipped();
                         eprintln!("[vulkan] GTA World: модель {} пропущена при создании upload: {error:#}", spec.model);
                         if spec.world_geometry {
                             pending.skipped_objects = pending.skipped_objects.saturating_add(1);
@@ -1294,6 +1302,7 @@ fn advance_pending_scene_replacement<'gpu>(
         }
         let skipped_objects = pending.skipped_objects;
         let append_mode = pending.append_mode;
+        if append_mode { lifecycle.finish_scene_streaming(); }
         if append_mode {
             *pending_scene = None;
             eprintln!(
@@ -1446,6 +1455,7 @@ fn process_renderer_command<'gpu>(
     frame_fences: &mut FrameFenceTracker,
     pending_scene_replacement: &mut Option<PendingSceneReplacement<'gpu>>,
     pending_spawns: &mut PendingSpawnModels<'gpu>,
+    lifecycle: &RendererLifecycle,
     fallback_set: vk::DescriptorSet,
     descriptor_pool: vk::DescriptorPool,
     descriptor_set_layout: vk::DescriptorSetLayout,
@@ -1575,6 +1585,7 @@ fn process_renderer_command<'gpu>(
                 anyhow::bail!("AppendScene принимает не более 256 объектов за пакет");
             }
             let order = scene::scene_hierarchy_order(&specs)?;
+            lifecycle.begin_scene_batch(specs.len(), clear_existing);
             let mut ids = HashSet::with_capacity(specs.len());
             for spec in &specs {
                 if spec.id.trim().is_empty() || !ids.insert(spec.id.clone()) {
@@ -2049,6 +2060,7 @@ fn run_render(
                 desc_pool.handle,
                 tex_set_layout,
                 &mut upload_frame_budget,
+                lifecycle,
             ) {
                 eprintln!("[vulkan] Ошибка поэтапной загрузки Editor Scene: {error:#}");
                 pending_scene_replacement = None;
@@ -2109,6 +2121,7 @@ fn run_render(
                     &mut frame_fences,
                     &mut pending_scene_replacement,
                     &mut pending_spawns,
+                    lifecycle,
                     all_sets[0],
                     desc_pool.handle,
                     tex_set_layout,

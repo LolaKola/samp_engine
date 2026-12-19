@@ -37,6 +37,14 @@ export type RendererRuntimeSnapshot = {
   lastError: string | null;
   commandQueue: RendererCommandQueueSnapshot;
   deferredRetirement: DeferredRetirementSnapshot;
+  sceneStreaming: {
+    active: boolean;
+    total: number;
+    cpuPrepared: number;
+    gpuUploaded: number;
+    published: number;
+    skipped: number;
+  };
 };
 
 /** DTO сцены в точности соответствует Rust SceneObjectSpec (snake_case). */
