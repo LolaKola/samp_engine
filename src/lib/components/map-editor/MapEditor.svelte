@@ -340,6 +340,112 @@
     });
   }
 
+  /** Переводит quaternion GTA (Y-up) в Euler для Vulkan (Z-up). */
+  function gtaQuaternionToVulkanEuler(rotation: [number, number, number, number]): [number, number, number] {
+    const multiply = (
+      a: [number, number, number, number],
+      b: [number, number, number, number]
+    ): [number, number, number, number] => [
+      a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+      a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+      a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+      a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]
+    ];
+
+    const halfRoot = Math.SQRT1_2;
+    const basis: [number, number, number, number] = [halfRoot, 0, 0, halfRoot];
+    const inverseBasis: [number, number, number, number] = [-halfRoot, 0, 0, halfRoot];
+    const q = multiply(multiply(basis, rotation), inverseBasis);
+    const [x, y, z, w] = q;
+
+    // Матрица соответствует Rz * Ry * Rx, принятой в SceneObject.local_matrix().
+    const r00 = 1 - 2 * (y * y + z * z);
+    const r10 = 2 * (x * y + z * w);
+    const r20 = 2 * (x * z - y * w);
+    const r21 = 2 * (y * z + x * w);
+    const r22 = 1 - 2 * (x * x + y * y);
+    const angleY = Math.asin(Math.max(-1, Math.min(1, -r20)));
+    const cosineY = Math.cos(angleY);
+    const angleX = Math.abs(cosineY) > 1e-6 ? Math.atan2(r21, r22) : 0;
+    const angleZ = Math.abs(cosineY) > 1e-6
+      ? Math.atan2(r10, r00)
+      : Math.atan2(2 * (x * y - z * w), 1 - 2 * (y * y + z * z));
+
+    return [angleX, angleY, angleZ].map((value) => value * 180 / Math.PI) as [number, number, number];
+  }
+
+  /** Загружает размещения IPL в редактор и запускает штатную incremental GPU queue. */
+  async function loadWorld() {
+    const root = $appSettings.gta_sa_path.trim();
+    if (!root) {
+      status = 'Укажи путь GTA SA в Настройках';
+      return;
+    }
+    if (!vkReady) {
+      status = 'Vulkan viewport ещё не запущен';
+      return;
+    }
+
+    loading = true;
+    status = 'Чтение GTA World: IMG / IDE / IPL…';
+    try {
+      const snapshot = await mapEditorClient.loadWorld(root);
+      const definitions = new Map(snapshot.models.map((model) => [model.modelId, model]));
+
+      // На первом запуске ограничиваем стартовую сцену 3000 ближайшими к центру карты объектами.
+      // Остальные размещения останутся в snapshot и будут подключены секторным streaming этапом.
+      const candidates = snapshot.instances
+        .filter((instance) => instance.interior === 0 && definitions.has(instance.modelId))
+        .map((instance) => ({
+          instance,
+          definition: definitions.get(instance.modelId)!
+        }))
+        .sort((left, right) => {
+          const leftDistance = left.instance.position[0] ** 2 + left.instance.position[1] ** 2;
+          const rightDistance = right.instance.position[0] ** 2 + right.instance.position[1] ** 2;
+          return leftDistance - rightDistance;
+        })
+        .slice(0, 3000);
+
+      if (candidates.length === 0) {
+        throw new Error(
+          'IPL прочитаны, но не найдено размещений с IDE-моделями. ' +
+          'instances=' + snapshot.stats.instances +
+          ', models=' + snapshot.stats.modelDefinitions +
+          ', unresolved=' + snapshot.stats.unresolvedModelIds
+        );
+      }
+
+      const worldObjects: SceneObject[] = candidates.map(({ instance, definition }, index) => ({
+        id: 'gta-world-' + index + '-' + instance.instanceId,
+        name: definition.modelName,
+        modelId: definition.modelId,
+        txdName: definition.txdName,
+        gtaRoot: root,
+        // GTA X/Y/Z -> Vulkan X/-Z/Y. -1 компенсирует legacy origin offset Renderer.
+        position: [instance.position[0], -instance.position[2], instance.position[1] - 1],
+        rotationDeg: gtaQuaternionToVulkanEuler(instance.rotation),
+        scale: 1,
+        parentId: null,
+        visible: true,
+        locked: false
+      }));
+
+      sceneObjects.set(worldObjects);
+      setSceneObjectSelection([], null);
+      status =
+        'Карта поставлена в очередь: ' + worldObjects.length + '/' + snapshot.stats.instances +
+        ' объектов · IMG ' + snapshot.stats.imgArchives +
+        ' · IDE ' + snapshot.stats.modelDefinitions +
+        ' · IPL ' + snapshot.stats.iplFiles;
+    } catch (error) {
+      status = 'Ошибка загрузки карты: ' + error;
+      console.error('[map-editor] GTA World load failed', error);
+    } finally {
+      loading = false;
+    }
+  }
+
   function parseAssetLabel(label: string) {
     const m = label.match(/^(.*?)\s*\((\d+)\)\s*$/);
     if (m) return { name: m[1].trim(), id: Number(m[2]) };
@@ -663,6 +769,7 @@
         mapEditorClient.resetCamera()
           .then(() => (status = 'Камера сброшена'))
           .catch((error) => (status = `Ошибка камеры: ${error}`))}
+      onLoadWorld={loadWorld}
       onDeleteSelected={() => {
         if ($selectedSceneObjectId) removeSceneObject($selectedSceneObjectId);
       }}
