@@ -79,58 +79,94 @@ impl<'a> R<'a> {
 /// Данные текстуры лежат ВНУТРИ чанка 0x15 во вложенном STRUCT-чанке 0x01!
 pub fn parse_txd(data: &[u8]) -> Result<Vec<TxdRaster>> {
     let mut file = R::new(data);
-
     let (id, root_data) = file.chunk()?;
-
     if id != 0x16 {
         return Err(anyhow!("это не TXD (id {:#x})", id));
     }
-
     if file.left() != 0 {
         return Err(anyhow!("Лишние данные после корневого TXD-чанка"));
     }
 
     let mut root = R::new(root_data);
     let mut out = Vec::new();
+    let mut native_texture_count = 0usize;
+    let mut rejected_platforms = std::collections::BTreeMap::<u32, usize>::new();
+    let mut rejected_payloads = 0usize;
+    let mut diagnostics = Vec::<String>::new();
 
     while root.left() > 0 {
         let (cid, child_data) = root.chunk()?;
-
         if cid != 0x15 {
             continue;
         }
+        native_texture_count = native_texture_count.saturating_add(1);
 
         // NativeTexture — контейнер вложенных RenderWare chunks.
         let mut texture = R::new(child_data);
         let mut has_struct = false;
-
         while texture.left() > 0 {
             let (icid, inner_data) = texture.chunk()?;
-
             if icid != 0x01 {
                 continue;
             }
-
             if has_struct {
                 return Err(anyhow!("NativeTexture содержит несколько STRUCT-чанков"));
             }
-
             has_struct = true;
 
-            if let Some(rast) = parse_texture_data(inner_data) {
-                out.push(rast);
+            if let Some(raster) = parse_texture_data(inner_data) {
+                out.push(raster);
+            } else if inner_data.len() < 92 {
+                rejected_payloads = rejected_payloads.saturating_add(1);
+                if diagnostics.len() < 8 {
+                    diagnostics.push(format!("STRUCT слишком короткий: {} байт (минимум 92)", inner_data.len()));
+                }
+            } else {
+                let platform = u32_at(inner_data, 0).unwrap_or(u32::MAX);
+                if platform != 8 && platform != 9 {
+                    *rejected_platforms.entry(platform).or_default() += 1;
+                    if diagnostics.len() < 8 {
+                        diagnostics.push(format!(
+                            "неподдерживаемая платформа {platform} (texture={})",
+                            str32_at(inner_data, 8).unwrap_or_default()
+                        ));
+                    }
+                } else {
+                    rejected_payloads = rejected_payloads.saturating_add(1);
+                    if diagnostics.len() < 8 {
+                        diagnostics.push(format!(
+                            "неверный layout/формат/размер mip-данных (texture={}, platform={platform}, d3d={:#x})",
+                            str32_at(inner_data, 8).unwrap_or_default(),
+                            u32_at(inner_data, 76).unwrap_or(u32::MAX)
+                        ));
+                    }
+                }
             }
         }
-
         if !has_struct {
-            return Err(anyhow!(
-                "NativeTexture не содержит обязательный STRUCT-чанк"
-            ));
+            return Err(anyhow!("NativeTexture не содержит обязательный STRUCT-чанк"));
         }
     }
 
-    eprintln!("[txd] parse_txd: найдено растеров = {}", out.len());
+    if out.is_empty() {
+        let platform_summary = rejected_platforms.iter()
+            .map(|(platform, count)| format!("{platform}x{count}"))
+            .collect::<Vec<_>>().join(", ");
+        let details = if diagnostics.is_empty() {
+            "в TXD отсутствуют NativeTexture STRUCT".to_string()
+        } else {
+            diagnostics.join("; ")
+        };
+        return Err(anyhow!(
+            "TXD не содержит декодируемых растров: NativeTexture={}, отклонено payload={}, платформы=[{}]. Причины: {}",
+            native_texture_count, rejected_payloads, platform_summary, details
+        ));
+    }
 
+    eprintln!(
+        "[txd] parse_txd: растров={}, NativeTexture={}, отклонено payload={}, неподдерживаемые платформы={:?}",
+        out.len(), native_texture_count, rejected_payloads, rejected_platforms
+    );
     Ok(out)
 }
 
@@ -569,13 +605,13 @@ fn load_txd_rasters_uncached(gta_root: &str, txd: &str) -> Result<Vec<TxdRaster>
                                 "[txd] hex[0..48]: {}",
                                 hex_dump(&data[..48.min(data.len())])
                             );
-                            if let Ok(r) = parse_txd(&data) {
-                                if !r.is_empty() {
-                                    eprintln!("[txd] parsed {} rasters", r.len());
-                                    return Ok(r);
+                            match parse_txd(&data) {
+                                Ok(rasters) if !rasters.is_empty() => {
+                                    eprintln!("[txd] parsed {} rasters", rasters.len());
+                                    return Ok(rasters);
                                 }
-                            } else {
-                                eprintln!("[txd] ✗ parse_txd failed");
+                                Ok(_) => eprintln!("[txd] TXD не содержит растров после разбора"),
+                                Err(error) => eprintln!("[txd] ✗ parse_txd failed: {error:#}"),
                             }
                         } else {
                             eprintln!("[txd] ✗ not a TXD file (expected 0x16)");
@@ -612,15 +648,17 @@ fn load_txd_rasters_uncached(gta_root: &str, txd: &str) -> Result<Vec<TxdRaster>
                             let id = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
                             eprintln!("[txd] first 4 bytes: {:#x}", id);
                             if id == 0x16 {
-                                if let Ok(r) = parse_txd(&data) {
-                                    if !r.is_empty() {
+                                match parse_txd(&data) {
+                                    Ok(rasters) if !rasters.is_empty() => {
                                         eprintln!(
                                             "[txd] parsed {} rasters from {}",
-                                            r.len(),
+                                            rasters.len(),
                                             entry.name
                                         );
-                                        return Ok(r);
+                                        return Ok(rasters);
                                     }
+                                    Ok(_) => eprintln!("[txd] {} не содержит декодируемых растров", entry.name),
+                                    Err(error) => eprintln!("[txd] ошибка разбора {}: {error:#}", entry.name),
                                 }
                             }
                         }
@@ -1404,6 +1442,31 @@ mod strict_rw_chunk_tests {
         txd[28..32].copy_from_slice(&1u32.to_le_bytes());
 
         assert!(parse_txd(&txd).is_err());
+    }
+
+    #[test]
+    fn reports_unsupported_native_texture_platform_instead_of_silent_empty_result() {
+        let mut native_struct = make_texture_data(fourcc(b"DXT1"), 4, 4, 4, &[&[0u8; 8]]);
+        native_struct[0..4].copy_from_slice(&7u32.to_le_bytes());
+        let structure = make_rw_chunk(0x01, &native_struct);
+        let native_texture = make_rw_chunk(0x15, &structure);
+        let txd = make_rw_chunk(0x16, &native_texture);
+
+        let error = parse_txd(&txd).expect_err("неподдерживаемая платформа должна дать диагностику");
+        assert!(error.to_string().contains("неподдерживаемые платформы"));
+        assert!(error.to_string().contains("7x1"));
+    }
+
+    #[test]
+    fn rejects_txd_without_decodable_rasters() {
+        let native_struct = make_texture_data(fourcc(b"DXT1"), 4, 4, 4, &[&[0u8; 7]]);
+        let structure = make_rw_chunk(0x01, &native_struct);
+        let native_texture = make_rw_chunk(0x15, &structure);
+        let txd = make_rw_chunk(0x16, &native_texture);
+
+        let error = parse_txd(&txd).expect_err("повреждённый raster не должен считаться пустым успешным TXD");
+        assert!(error.to_string().contains("TXD не содержит декодируемых растров"));
+        assert!(error.to_string().contains("layout/формат/размер"));
     }
 
     #[test]
