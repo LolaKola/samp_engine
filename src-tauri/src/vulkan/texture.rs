@@ -17,7 +17,7 @@ pub struct Texture<'gpu> {
 
     #[allow(dead_code)]
     pub height: u32,
-    // Fence удерживает staging и command pool до завершения копирования.
+    // Fence удерживает staging и command buffer до завершения копирования.
     upload: RefCell<Option<PendingTextureUpload<'gpu>>>,
 }
 
@@ -97,7 +97,6 @@ fn image_barrier(
     }
 }
 
-/// Незавершённая загрузка: staging и command pool живут до upload fence.
 /// Незавершённая загрузка удерживает staging и command buffer до upload fence.
 struct PendingTextureUpload<'gpu> {
     gpu: &'gpu Gpu,
