@@ -70,6 +70,11 @@ export const mapEditorClient = {
     return rendererClient.setEditorGizmoSnapSettings(settings);
   },
 
+  /** Фокусирует камеру на границах загруженной карты. */
+  focusCamera(target: [number, number, number], distance: number): Promise<void> {
+    return invoke('vk_focus_camera', { target, distance });
+  },
+
   /** Сбрасывает камеру сцены. */
   resetCamera(): Promise<void> {
     return rendererClient.resetCamera();
