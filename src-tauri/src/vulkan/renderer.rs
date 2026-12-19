@@ -23,6 +23,7 @@ use queue::{
 use deferred::{DeferredDropQueue, DeferredRetirementMetrics, FrameFenceTracker};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -902,15 +903,76 @@ struct PendingSpawnModel {
     position: [f32; 3],
 }
 
-/// Очередь одиночного добавления объектов. GPU-ресурсы создаются только
-/// на render thread и не более одной модели за кадр.
+/// Результат CPU-подготовки. Внутри нет Vulkan handles — только статус задачи.
+struct PreparedSpawnModel {
+    request: PendingSpawnModel,
+    result: std::result::Result<(), String>,
+}
+
+/// Ограниченный пул CPU workers. Все GPU-операции остаются на render thread.
+struct SpawnAssetWorkers {
+    request_tx: SyncSender<PendingSpawnModel>,
+    result_rx: Receiver<PreparedSpawnModel>,
+    _threads: Vec<JoinHandle<()>>,
+}
+
+impl SpawnAssetWorkers {
+    fn new(worker_count: usize) -> Result<Self> {
+        let (request_tx, request_rx) = sync_channel::<PendingSpawnModel>(8);
+        let (result_tx, result_rx) = sync_channel::<PreparedSpawnModel>(8);
+        let shared_rx = Arc::new(Mutex::new(request_rx));
+        let mut threads = Vec::with_capacity(worker_count);
+
+        for worker_index in 0..worker_count {
+            let requests = Arc::clone(&shared_rx);
+            let results = result_tx.clone();
+            let worker = std::thread::Builder::new()
+                .name(format!("samp-asset-worker-{worker_index}"))
+                .spawn(move || loop {
+                    // Блокировка удерживается только на время получения задания.
+                    let request = {
+                        let receiver = match requests.lock() {
+                            Ok(receiver) => receiver,
+                            Err(_) => break,
+                        };
+                        match receiver.recv() {
+                            Ok(request) => request,
+                            Err(_) => break,
+                        }
+                    };
+
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        scene::prepare_scene_cpu_assets(&request.gta_root, &request.model, None)
+                    }))
+                    .map_err(|_| format!("CPU asset worker panicked: {}", request.model))
+                    .and_then(|result| result.map_err(|error| format!("{error:#}")));
+
+                    if results.send(PreparedSpawnModel { request, result }).is_err() {
+                        break;
+                    }
+                })
+                .context("Не удалось запустить CPU asset worker")?;
+            threads.push(worker);
+        }
+
+        Ok(Self {
+            request_tx,
+            result_rx,
+            _threads: threads,
+        })
+    }
+}
+
+/// Очередь SpawnModel и состояние двух независимых CPU-подготовок.
 struct PendingSpawnModels {
     scheduler: UploadScheduler<PendingSpawnModel>,
+    workers: SpawnAssetWorkers,
+    in_flight: usize,
 }
 
 impl PendingSpawnModels {
-    fn new() -> Self {
-        Self {
+    fn new() -> Result<Self> {
+        Ok(Self {
             scheduler: UploadScheduler::with_limits(
                 UploadBudget {
                     max_bytes: 32 * 1024 * 1024,
@@ -922,7 +984,13 @@ impl PendingSpawnModels {
                     max_bytes: 256 * 1024 * 1024,
                 },
             ),
-        }
+            workers: SpawnAssetWorkers::new(2)?,
+            in_flight: 0,
+        })
+    }
+
+    fn has_pending(&self) -> bool {
+        self.scheduler.queued_jobs() > 0 || self.in_flight > 0
     }
 }
 
@@ -1131,7 +1199,8 @@ fn advance_pending_scene_replacement<'gpu>(
     Ok(true)
 }
 
-/// Выполняет не более одной отложенной команды SpawnModel за кадр.
+/// Передаёт DFF/TXD CPU workers и применяет готовый результат на render thread.
+/// За кадр обрабатывается не более одного результата или отправки задания.
 fn advance_pending_spawn_models<'gpu>(
     pending_spawns: &mut PendingSpawnModels,
     gpu: &'gpu Gpu,
@@ -1143,44 +1212,62 @@ fn advance_pending_spawn_models<'gpu>(
     descriptor_pool: vk::DescriptorPool,
     descriptor_set_layout: vk::DescriptorSetLayout,
 ) -> Result<bool> {
-    let (jobs, stats) = pending_spawns.scheduler.take_frame_batch(frame_serial);
-    let Some(job) = jobs.into_iter().next() else {
-        return Ok(false);
-    };
+    match pending_spawns.workers.result_rx.try_recv() {
+        Ok(prepared) => {
+            pending_spawns.in_flight = pending_spawns.in_flight.saturating_sub(1);
+            let PendingSpawnModel { gta_root, model, position } = prepared.request;
 
-    let PendingSpawnModel { gta_root, model, position } = job.payload;
-    let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        scene::load_dff_to_scene(
-            gpu,
-            &gta_root,
-            &model,
-            position,
-            fallback_set,
-            descriptor_pool,
-            descriptor_set_layout,
-            texture_cache,
-            mesh_cache,
-            &|g, set, texture| write_tex_set(g, set, texture),
-        )
-    }));
+            match prepared.result {
+                Ok(()) => {
+                    // CPU-кеши уже прогреты worker-ом; здесь создаются только Vulkan-ресурсы.
+                    let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        scene::load_dff_to_scene(
+                            gpu,
+                            &gta_root,
+                            &model,
+                            position,
+                            fallback_set,
+                            descriptor_pool,
+                            descriptor_set_layout,
+                            texture_cache,
+                            mesh_cache,
+                            &|g, set, texture| write_tex_set(g, set, texture),
+                        )
+                    }));
 
-    match loaded {
-        Ok(Ok(object)) => {
-            scenes.objects_mut(SceneId::Editor).push(object);
-            eprintln!(
-                "[vulkan] SpawnModel загружен поэтапно: {}, estimated_bytes={}",
-                model, stats.submitted_bytes
-            );
+                    match loaded {
+                        Ok(Ok(object)) => {
+                            scenes.objects_mut(SceneId::Editor).push(object);
+                            eprintln!("[vulkan] SpawnModel CPU-prepared and uploaded: {model}");
+                        }
+                        Ok(Err(error)) => eprintln!("[vulkan] SpawnModel {model} GPU upload failed: {error:#}"),
+                        Err(_) => eprintln!("[vulkan] SpawnModel {model} GPU loader panicked"),
+                    }
+                }
+                Err(error) => eprintln!("[vulkan] SpawnModel {model} CPU preparation failed: {error}"),
+            }
+
+            return Ok(true);
         }
-        Ok(Err(error)) => {
-            eprintln!("[vulkan] SpawnModel {model} failed: {error:#}");
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+            anyhow::bail!("CPU asset worker result channel disconnected");
         }
-        Err(_) => {
-            eprintln!("[vulkan] SpawnModel {model} loader panicked");
+        Err(std::sync::mpsc::TryRecvError::Empty) => {}
+    }
+
+    // Не накапливаем больше двух активных CPU задач: память TXD RGBA ограничена.
+    if pending_spawns.in_flight < 2 {
+        let (jobs, _stats) = pending_spawns.scheduler.take_frame_batch(frame_serial);
+        if let Some(job) = jobs.into_iter().next() {
+            pending_spawns.workers.request_tx
+                .send(job.payload)
+                .map_err(|_| anyhow::anyhow!("CPU asset worker request channel disconnected"))?;
+            pending_spawns.in_flight = pending_spawns.in_flight.saturating_add(1);
+            return Ok(true);
         }
     }
 
-    Ok(true)
+    Ok(false)
 }
 
 /// Исполняет одну команду строго на render thread.
@@ -1653,7 +1740,7 @@ fn run_render(
     // Pending replacement живёт только на render thread и владеет частично
     // созданными GPU-ресурсами до успешного commit либо безопасной отмены.
     let mut pending_scene_replacement: Option<PendingSceneReplacement<'_>> = None;
-    let mut pending_spawns = PendingSpawnModels::new();
+    let mut pending_spawns = PendingSpawnModels::new()?;
     let mut msg = MSG::default();
     eprintln!("[vulkan] loop start");
 
@@ -1676,7 +1763,7 @@ fn run_render(
         // Пока строится replacement, каждый кадр загружаем ровно одну модель.
         // Команды остаются в bounded queue, чтобы сохранять FIFO после commit.
         let scene_load_was_pending = pending_scene_replacement.is_some();
-        let spawn_load_was_pending = pending_spawns.scheduler.queued_jobs() > 0;
+        let spawn_load_was_pending = pending_spawns.has_pending();
         if scene_load_was_pending {
             if let Err(error) = advance_pending_scene_replacement(
                 &mut pending_scene_replacement,
