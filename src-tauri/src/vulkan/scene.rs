@@ -1488,3 +1488,24 @@ mod hierarchy_tests {
     #[test] fn cycle_is_rejected() { assert!(scene_hierarchy_order(&[spec("a", Some("b")), spec("b", Some("a"))]).is_err()); }
     #[test] fn duplicate_ids_are_rejected() { assert!(scene_hierarchy_order(&[spec("a", None), spec("a", None)]).is_err()); }
 }
+
+
+#[cfg(test)]
+mod world_geometry_tests {
+    use super::convert_dff_vertices_world;
+
+    #[test]
+    fn world_geometry_keeps_native_scale_and_model_origin() {
+        let positions = [
+            100.0, 200.0, 300.0,
+            101.0, 200.0, 300.0,
+            100.0, 201.0, 300.0,
+        ];
+        let vertices = convert_dff_vertices_world(&positions, &[], 3);
+
+        assert_eq!(vertices.len(), 3);
+        assert_eq!(vertices[0].position, [100.0, -300.0, 200.0]);
+        assert_eq!(vertices[1].position, [101.0, -300.0, 200.0]);
+        assert_eq!(vertices[2].position, [100.0, -300.0, 201.0]);
+    }
+}
