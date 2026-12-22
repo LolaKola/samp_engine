@@ -247,8 +247,7 @@ impl<T> UploadScheduler<T> {
         }
     }
 
-    pub fn with_default_budget() -> Self {
-        Self::new(UploadBudget::default())
+    pub fn with_default_budget() -> Self {        Self::new(UploadBudget::default())
     }
 
     /// Ставит задание в очередь либо возвращает его владельцу при переполнении.
@@ -497,8 +496,7 @@ impl<T> UploadScheduler<T> {
     }
 }
 
-impl<T> Default for UploadScheduler<T> {
-    fn default() -> Self {
+impl<T> Default for UploadScheduler<T> {    fn default() -> Self {
         Self::with_default_budget()
     }
 }
@@ -668,7 +666,11 @@ mod tests {
 
     #[test]
     fn shared_frame_budget_rejects_submission_larger_than_remaining_bytes() {
-        let mut budget = UploadFrameBudget::new(32, 1);
+        // Сначала расходуем часть бюджета, чтобы oversized submit проверялся
+        // относительно остатка, а не относительно пустого кадра.
+        let mut budget = UploadFrameBudget::new(64, 2);
+        budget.record_submission(32).expect("first upload");
+
         assert!(budget.record_submission(36).is_err());
         assert_eq!(budget.remaining_bytes(), 32);
         assert_eq!(budget.remaining_jobs(), 1);
@@ -747,8 +749,7 @@ mod tests {
         let last = cursor.peek_chunk(64).expect("plan").expect("last");
         assert_eq!(last, UploadChunk { offset: 64, size: 36, is_last: true });
         cursor.commit_chunk(last).expect("commit last");
-        assert!(cursor.is_complete());
-        assert_eq!(cursor.remaining_bytes(), 0);
+        assert!(cursor.is_complete());        assert_eq!(cursor.remaining_bytes(), 0);
     }
 
     #[test]
