@@ -1191,9 +1191,8 @@ int AMXAPI amx_Init(AMX *amx,void *program)
   amx_Align16(namelength);
   if (*namelength>sNAMEMAX)
     return AMX_ERR_FORMAT;
-  if (hdr->stp<=0)
+  if (hdr->stp<=0 || hdr->hea<0 || hdr->hea!=hdr->size)
     return AMX_ERR_FORMAT;
-  assert(hdr->hea == hdr->size);
   #if BYTE_ORDER==BIG_ENDIAN
     {
       ucell *code=(ucell *)((unsigned char *)program+(int)hdr->cod);

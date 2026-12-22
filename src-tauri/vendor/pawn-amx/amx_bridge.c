@@ -63,8 +63,9 @@ int samp_amx_load(const uint8_t *data, size_t length, uint64_t instruction_budge
     amx_Align32((uint32_t *)&header.size);
     amx_Align32((uint32_t *)&header.stp);
 
-    if (header.magic != AMX_MAGIC || header.size < sizeof(AMX_HEADER)
-        || (size_t)header.size > length || header.stp < header.size) {
+    if (header.magic != AMX_MAGIC || header.size < (int32_t)sizeof(AMX_HEADER)
+        || (size_t)header.size > length || header.stp < header.size
+        || header.hea < 0 || header.hea != header.size) {
         return SAMP_AMX_ERR_FORMAT;
     }
     if ((size_t)header.stp > SAMP_AMX_MAX_MEMORY) {

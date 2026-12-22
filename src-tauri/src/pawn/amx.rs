@@ -27,9 +27,44 @@ extern "C" {
     fn samp_amx_destroy(handle: *mut AmxHandle);
 }
 
+/// Минимальная длина AMX-заголовка до поля HEA (включительно).
+const AMX_HEADER_HEA_END: usize = 24;
+
 /// Лимиты защищают локальную VM от бесконечного исполнения Pawn bytecode.
 pub const DEFAULT_AMX_INSTRUCTION_BUDGET: u64 = 5_000_000;
 pub const MAX_AMX_INSTRUCTION_BUDGET: u64 = 100_000_000;
+
+/// Проверяет критические поля AMX до передачи буфера в нативную VM.
+/// Это не позволяет assert внутри C-кода аварийно завершить весь Rust-процесс.
+fn validate_amx_file_header(bytecode: &[u8]) -> Result<()> {
+    if bytecode.len() < AMX_HEADER_HEA_END {
+        bail!("AMX header обрезан: требуется минимум {AMX_HEADER_HEA_END} байт");
+    }
+
+    let declared_size = i32::from_le_bytes(
+        bytecode[0..4]
+            .try_into()
+            .map_err(|_| anyhow!("Не удалось прочитать размер AMX header"))?,
+    );
+    let initial_heap = i32::from_le_bytes(
+        bytecode[20..24]
+            .try_into()
+            .map_err(|_| anyhow!("Не удалось прочитать HEA из AMX header"))?,
+    );
+
+    if declared_size < AMX_HEADER_HEA_END as i32
+        || declared_size as usize > bytecode.len()
+        || initial_heap < 0
+        || initial_heap != declared_size
+    {
+        bail!(
+            "Некорректный AMX header: size={declared_size}, hea={initial_heap}, buffer={} байт",
+            bytecode.len()
+        );
+    }
+
+    Ok(())
+}
 
 /// Преобразует точные коды CompuPhase AMX и bridge в понятную диагностику.
 fn describe_amx_status(status: i32) -> &'static str {
@@ -72,6 +107,7 @@ impl AmxVm {
         if bytecode.is_empty() {
             bail!("AMX bytecode пуст");
         }
+        validate_amx_file_header(bytecode)?;
         if instruction_budget == 0 || instruction_budget > MAX_AMX_INSTRUCTION_BUDGET {
             bail!("Лимит Pawn-инструкций должен быть в диапазоне 1..={MAX_AMX_INSTRUCTION_BUDGET}");
         }
@@ -171,6 +207,17 @@ mod tests {
     #[test]
     fn rejects_invalid_bytecode_without_allocating_vm() {
         assert!(AmxVm::load_bytes(b"not-an-amx-program").is_err());
+    }
+
+    #[test]
+    fn rejects_inconsistent_amx_heap_header_without_entering_c_vm() {
+        let mut bytecode = vec![0_u8; 64];
+        bytecode[0..4].copy_from_slice(&64_i32.to_le_bytes());
+        bytecode[20..24].copy_from_slice(&60_i32.to_le_bytes());
+
+        let error = super::validate_amx_file_header(&bytecode)
+            .expect_err("HEA и size должны совпадать до запуска C VM");
+        assert!(error.to_string().contains("size=64, hea=60"));
     }
 
     /// Проверяет совместимость встроенной AMX VM с bytecode настоящего Pawn Compiler.
