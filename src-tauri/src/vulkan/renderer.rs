@@ -2985,9 +2985,7 @@ fn run_render(
             .wait_dst_stage_mask(&wait_stages)
             .command_buffers(&cmd_bufs)
             .signal_semaphores(&signal_sems);
-        unsafe {
-            gpu.queue_submit(&[submit], frame_sync.fences[frame])?
-        };
+        gpu.queue_submit(&[submit], frame_sync.fences[frame])?;
         // Serial назначается только после успешного queue_submit.
         frame_fences
             .record_submission(frame)

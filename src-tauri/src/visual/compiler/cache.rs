@@ -264,6 +264,7 @@ mod tests {
 
     use super::{cache_get, cache_get_semantic, cache_get_unit, cache_insert, cache_insert_unit, cache_state, entry_weight, CacheState};
     use crate::visual::compiler::backend::PawnGeneratedSource;
+    use crate::visual::compiler::optimization::OptimizationReport;
 
     static TEST_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
@@ -273,7 +274,7 @@ mod tests {
             code: code.to_string(),
             source_map: Vec::new(),
             diagnostics: Vec::new(),
-            optimization_report: super::OptimizationReport::default(),
+            optimization_report: OptimizationReport::default(),
         }
     }
 
