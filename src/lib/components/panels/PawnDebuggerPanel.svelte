@@ -210,7 +210,7 @@
         <option value="samp_server">SA-MP Server</option>
       </select>
       <button class="debug-button primary" onclick={createSession} disabled={busy}>Создать сессию</button>
-      <button class="debug-button" onclick={() => void loadSessions()} disabled={loading || busy}>Обновить</button>
+      <button class="debug-button" onclick={refreshSelectedSession} disabled={loading || busy}>Обновить</button>
     </div>
   </header>
 
