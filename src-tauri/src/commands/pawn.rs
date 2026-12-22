@@ -725,7 +725,7 @@ pub fn pawn_document_close(path: String, state: State<'_, AppState>) -> Result<(
 // ============================================================================
 
 use crate::pawn::debugger::{
-    Breakpoint, DebugSessionSnapshot, RuntimeCapabilities, RuntimeKind,
+    Breakpoint, DebugSessionSnapshot, ExecutionCommand, RuntimeCapabilities, RuntimeKind,
     RuntimeAdapter, UnavailableRuntimeAdapter, WatchExpression,
 };
 
@@ -765,8 +765,65 @@ pub async fn pawn_debug_remove_session(
     session_id: String,
     state: State<'_, AppState>,
 ) -> Result<DebugSessionSnapshot, String> {
+    {
+        let mut adapters = state.inner().pawn_runtime_adapters.lock().map_err(|error| error.to_string())?;
+        if adapters.is_attached(&session_id) {
+            adapters.detach(&session_id)?;
+        }
+    }
     let mut debugger = state.inner().pawn_debugger.lock().map_err(|error| error.to_string())?;
     debugger.remove_session(&session_id)
+}
+
+/// Подключает runtime adapter к конкретной Debug Session.
+/// При отсутствии реальной VM/bridge фабрика вернёт честную ошибку, не меняя session.
+#[tauri::command]
+pub async fn pawn_debug_attach_runtime(
+    session_id: String,
+    state: State<'_, AppState>,
+) -> Result<RuntimeCapabilities, String> {
+    let snapshot = {
+        let debugger = state.inner().pawn_debugger.lock().map_err(|error| error.to_string())?;
+        debugger.snapshot(&session_id)?
+    };
+    let capabilities = {
+        let mut adapters = state.inner().pawn_runtime_adapters.lock().map_err(|error| error.to_string())?;
+        adapters.attach_available(&session_id, snapshot.runtime)?
+    };
+    let mut debugger = state.inner().pawn_debugger.lock().map_err(|error| error.to_string())?;
+    debugger.with_session(&session_id, |session| {
+        session.set_adapter_attached(true);
+        Ok(())
+    })?;
+    Ok(capabilities)
+}
+
+/// Передаёт команду уже подключённому runtime adapter.
+#[tauri::command]
+pub async fn pawn_debug_execute(
+    session_id: String,
+    command: ExecutionCommand,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let mut adapters = state.inner().pawn_runtime_adapters.lock().map_err(|error| error.to_string())?;
+    adapters.execute(&session_id, command)
+}
+
+/// Отключает runtime adapter, сохраняя его при ошибке detach для безопасного retry.
+#[tauri::command]
+pub async fn pawn_debug_detach_runtime(
+    session_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    {
+        let mut adapters = state.inner().pawn_runtime_adapters.lock().map_err(|error| error.to_string())?;
+        adapters.detach(&session_id)?;
+    }
+    let mut debugger = state.inner().pawn_debugger.lock().map_err(|error| error.to_string())?;
+    debugger.with_session(&session_id, |session| {
+        session.set_adapter_attached(false);
+        Ok(())
+    })
 }
 
 /// Возвращает реальные возможности выбранного runtime adapter.
