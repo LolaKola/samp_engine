@@ -12,6 +12,11 @@
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="MIT License"></a>
   </p>
   <p>
+    <a href="wiki/Home.md">📚 Samp Engine Wiki</a> ·
+    <a href="CONTRIBUTING.md">Contributing</a> ·
+    <a href="SECURITY.md">Security</a>
+  </p>
+  <p>
     <a href="#-возможности">Возможности</a> ·
     <a href="#-map-editor-и-vulkan-renderer">Map Editor</a> ·
     <a href="#-архитектура">Архитектура</a> ·

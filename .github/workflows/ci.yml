@@ -2,11 +2,9 @@ name: Samp Engine CI
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   pull_request:
-    branches:
-      - main
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -17,70 +15,94 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  windows-checks:
-    name: Frontend, Rust Backend and Visual Codegen
-    runs-on: windows-latest
-    timeout-minutes: 60
-
-    env:
-      CARGO_TERM_COLOR: always
-
+  check-frontend:
+    name: check:frontend (Svelte / TypeScript)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-
-      # Повторно используем готовый node_modules при неизменном lock-файле.
-      # При обновлении package-lock.json кеш автоматически инвалидируется.
-      - name: Cache frontend node_modules
+      # Кеш node_modules привязан к lock-файлу: npm ci нужен только при cache miss.
+      - name: Restore frontend dependencies
         id: frontend-cache
         uses: actions/cache@v4
         with:
           path: node_modules
-          key: ${{ runner.os }}-node-modules-${{ hashFiles('package-lock.json') }}
-
+          key: ${{ runner.os }}-node-modules-node22-${{ hashFiles('package-lock.json') }}
       - name: Install frontend dependencies
         if: steps.frontend-cache.outputs.cache-hit != 'true'
         run: npm ci
+      - name: Run check:frontend
+        run: npm run check:frontend
 
-      - name: Setup Rust stable
-        uses: dtolnay/rust-toolchain@stable
+  check-backend:
+    name: check:backend (Rust)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-
-      # build.rs компилирует GLSL в SPIR-V даже во время cargo test.
-      # Устанавливаем закреплённый Vulkan SDK до любой Rust-сборки.
-      - name: Install Vulkan SDK and glslangValidator
+      # build.rs компилирует GLSL даже во время cargo check.
+      - name: Install Vulkan SDK
         uses: humbletim/install-vulkan-sdk@30ba978f977e81b72d091fc8888feb1fb26f9aff
         with:
           version: 1.4.309.0
           cache: true
-
-      - name: Verify shader compiler
-        shell: pwsh
-        run: glslangValidator --version
-
-      # Кешируются Cargo registry/git и target для повторного использования
-      # уже собранных crate между запусками CI.
       - name: Cache Rust dependencies and build artifacts
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
+          shared-key: samp-engine-rust
           cache-all-crates: true
-
-      - name: Check Svelte and TypeScript
-        run: npm run check:frontend
-
-      - name: Format, test and check Rust backend
+      - name: Verify shader compiler
+        shell: pwsh
+        run: glslangValidator --version
+      - name: Run check:backend
         run: npm run check:backend
 
-      # Rust visual validator уже входит в cargo test --lib выше.
-      # Здесь запускаем только отдельные Node.js integration suites,
-      # не повторяя второй раз тот же набор Rust unit tests.
-      - name: Run Visual Codegen and Blueprint integration tests
-        run: npm run test:visual:codegen && npm run test:visual:blueprint
+  test-visual:
+    name: test:visual (Validator / Codegen / Blueprint)
+    runs-on: windows-latest
+    needs: [check-backend]
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Restore frontend dependencies
+        id: frontend-cache
+        uses: actions/cache@v4
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-node-modules-node22-${{ hashFiles('package-lock.json') }}
+      - name: Install frontend dependencies
+        if: steps.frontend-cache.outputs.cache-hit != 'true'
+        run: npm ci
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Install Vulkan SDK
+        uses: humbletim/install-vulkan-sdk@30ba978f977e81b72d091fc8888feb1fb26f9aff
+        with:
+          version: 1.4.309.0
+          cache: true
+      # Visual job запускается после backend и восстанавливает его общий Cargo cache.
+      - name: Restore Rust dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          shared-key: samp-engine-rust
+          cache-all-crates: true
+      - name: Run test:visual
+        run: npm run test:visual
