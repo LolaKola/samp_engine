@@ -59,6 +59,7 @@
           ? selectedSessionId
           : sessions[0]?.id ?? '';
       selectedSessionId = nextId;
+      runtime = sessions.find((item) => item.id === nextId)?.runtime ?? runtime;
       await loadCapabilities();
     } catch (error) {
       errorMessage = `Не удалось получить debug sessions: ${String(error)}`;
@@ -74,6 +75,12 @@
       capabilities = null;
       errorMessage = `Не удалось получить capabilities: ${String(error)}`;
     }
+  }
+
+  async function selectSession(session: PawnDebugSession) {
+    selectedSessionId = session.id;
+    runtime = session.runtime;
+    await loadCapabilities();
   }
 
   async function createSession() {
@@ -240,7 +247,7 @@
           <button
             class="session-item"
             class:active={session.id === selectedSessionId}
-            onclick={() => selectedSessionId = session.id}
+            onclick={() => void selectSession(session)}
           >
             <span class="session-name">{session.id}</span>
             <span class="session-meta">{session.runtime} · {session.status}</span>
