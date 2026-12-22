@@ -5,6 +5,24 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-env-changed=VULKAN_SDK");
 
+    // Собираем встроенную CompuPhase AMX VM как статическую библиотеку.
+    let amx_dir = PathBuf::from("vendor/pawn-amx");
+    cc::Build::new()
+        .file(amx_dir.join("amx.c"))
+        .file(amx_dir.join("amxcore.c"))
+        .file(amx_dir.join("amxaux.c"))
+        .file(amx_dir.join("amx_bridge.c"))
+        .include(&amx_dir)
+        .include(amx_dir.join("platform"))
+        .define("AMX_NODYNALOAD", None)
+        .warnings(false)
+        .compile("pawn_amx");
+
+    println!("cargo:rerun-if-changed=vendor/pawn-amx");
+    if !cfg!(target_os = "windows") {
+        println!("cargo:rustc-link-lib=m");
+    }
+
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo did not provide OUT_DIR"));
 
     let glslang_name = if cfg!(windows) {
