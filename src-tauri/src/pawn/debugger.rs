@@ -564,11 +564,15 @@ impl RuntimeAdapterManager {
     pub fn attach(
         &mut self,
         session_id: &str,
+        expected_runtime: RuntimeKind,
         mut adapter: Box<dyn RuntimeAdapter>,
     ) -> Result<RuntimeCapabilities, String> {
         validate_text("идентификатор debug session", session_id, 128)?;
         if self.adapters.contains_key(session_id) {
             return Err(format!("Runtime adapter для сессии {session_id} уже подключён"));
+        }
+        if adapter.kind() != expected_runtime {
+            return Err("Тип runtime adapter не соответствует Debug Session".into());
         }
         adapter.attach(session_id)?;
         let capabilities = adapter.capabilities();
@@ -615,7 +619,7 @@ impl RuntimeAdapterManager {
         session_id: &str,
         runtime: RuntimeKind,
     ) -> Result<RuntimeCapabilities, String> {
-        self.attach(session_id, create_runtime_adapter(runtime))
+        self.attach(session_id, runtime, create_runtime_adapter(runtime))
     }
 }
 
@@ -910,12 +914,13 @@ mod tests {
         let adapter = TestRuntimeAdapter {
             kind: RuntimeKind::LocalAmx, attached: false, fail_detach: false,
         };
-        let capabilities = manager.attach("session-a", Box::new(adapter)).expect("attach");
+        let capabilities = manager.attach("session-a", RuntimeKind::LocalAmx, Box::new(adapter)).expect("attach");
         assert!(capabilities.can_step);
         assert!(manager.is_attached("session-a"));
         assert!(!manager.is_attached("session-b"));
         assert!(manager.attach(
             "session-a",
+            RuntimeKind::LocalAmx,
             Box::new(TestRuntimeAdapter {
                 kind: RuntimeKind::SampServer, attached: false, fail_detach: false,
             }),
@@ -928,7 +933,7 @@ mod tests {
     #[test]
     fn adapter_manager_keeps_adapter_when_detach_fails() {
         let mut manager = RuntimeAdapterManager::default();
-        manager.attach("session-b", Box::new(TestRuntimeAdapter {
+        manager.attach("session-b", RuntimeKind::SampServer, Box::new(TestRuntimeAdapter {
             kind: RuntimeKind::SampServer, attached: false, fail_detach: true,
         })).expect("attach");
         assert!(manager.detach("session-b").is_err());
