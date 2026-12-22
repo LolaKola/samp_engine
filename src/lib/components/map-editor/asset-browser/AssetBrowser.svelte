@@ -319,7 +319,7 @@
   .preview-grid{position:absolute;inset:0;background-image:linear-gradient(color-mix(in srgb,var(--border) 35%,transparent) 1px,transparent 1px),linear-gradient(90deg,color-mix(in srgb,var(--border) 35%,transparent) 1px,transparent 1px);background-size:14px 14px;mask-image:linear-gradient(to bottom,transparent,#000)}
   .preview-symbol{position:relative;color:var(--accent);font-size:31px;font-weight:300;line-height:1;text-shadow:0 4px 16px color-mix(in srgb,var(--accent) 25%,transparent)}
   .asset-card-info{display:flex;min-width:0;flex-direction:column;gap:7px;padding:8px}
-  .asset-name{display:-webkit-box;overflow:hidden;color:var(--text);font-size:10px;font-weight:650;line-height:1.35;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow-wrap:anywhere}
+  .asset-name{display:-webkit-box;overflow:hidden;color:var(--text);font-size:10px;font-weight:650;line-height:1.35;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow-wrap:anywhere}
   .asset-meta{display:flex;align-items:center;justify-content:space-between;gap:4px;min-width:0}
   .asset-kind{overflow:hidden;color:var(--text-muted);font-size:7px;font-weight:750;letter-spacing:.55px;text-overflow:ellipsis;white-space:nowrap}
   .asset-id{flex-shrink:0;padding:2px 4px;border:1px solid var(--border-soft);border-radius:4px;color:var(--text-dim);font-family:var(--font-mono,monospace);font-size:8px;font-variant-numeric:tabular-nums}

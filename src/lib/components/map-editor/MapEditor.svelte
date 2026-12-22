@@ -841,7 +841,7 @@
       <div
         class="sidebar-panel-splitter"
         class:active={resizingSidebarPanels}
-        role="separator"
+        role="slider"
         aria-label="Изменить высоту браузера ассетов"
         aria-orientation="horizontal"
         aria-valuemin={110}
