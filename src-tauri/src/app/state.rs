@@ -7,6 +7,7 @@ use tauri::{AppHandle, Emitter};
 
 use super::project_session::{ProjectSessionManager, ProjectSessionSnapshot};
 use crate::jobs::JobManager;
+use crate::pawn::debugger::DebuggerManager;
 use crate::pawn::workspace::{PawnProjectIndexReport, PawnProjectIndexer, PawnProjectWatcher};
 
 use crate::vulkan::renderer::VkHandle;
@@ -15,6 +16,9 @@ use crate::vulkan::renderer::VkHandle;
 pub struct AppState {
     /// Общий реестр задач, прогресса и отмены.
     pub(crate) jobs: JobManager,
+
+    /// Общий реестр Pawn Debug Sessions.
+    pub(crate) pawn_debugger: Mutex<DebuggerManager>,
 
     pub renderer: Mutex<Option<VkHandle>>,
 
@@ -38,6 +42,7 @@ impl AppState {
     pub(crate) fn new() -> Self {
         Self {
             jobs: JobManager::new(),
+            pawn_debugger: Mutex::new(DebuggerManager::default()),
             renderer: Mutex::new(None),
             project_session: ProjectSessionManager::new(),
             project_lifecycle: Mutex::new(()),
