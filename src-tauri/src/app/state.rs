@@ -7,7 +7,7 @@ use tauri::{AppHandle, Emitter};
 
 use super::project_session::{ProjectSessionManager, ProjectSessionSnapshot};
 use crate::jobs::JobManager;
-use crate::pawn::debugger::DebuggerManager;
+use crate::pawn::debugger::{DebuggerManager, RuntimeAdapterManager};
 use crate::pawn::workspace::{PawnProjectIndexReport, PawnProjectIndexer, PawnProjectWatcher};
 
 use crate::vulkan::renderer::VkHandle;
@@ -19,6 +19,9 @@ pub struct AppState {
 
     /// Общий реестр Pawn Debug Sessions.
     pub(crate) pawn_debugger: Mutex<DebuggerManager>,
+
+    /// Runtime adapters с отдельным владением для каждой Debug Session.
+    pub(crate) pawn_runtime_adapters: Mutex<RuntimeAdapterManager>,
 
     pub renderer: Mutex<Option<VkHandle>>,
 
@@ -43,6 +46,7 @@ impl AppState {
         Self {
             jobs: JobManager::new(),
             pawn_debugger: Mutex::new(DebuggerManager::default()),
+            pawn_runtime_adapters: Mutex::new(RuntimeAdapterManager::default()),
             renderer: Mutex::new(None),
             project_session: ProjectSessionManager::new(),
             project_lifecycle: Mutex::new(()),
