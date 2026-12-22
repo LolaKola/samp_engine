@@ -594,7 +594,7 @@ impl UploadBatchTimer {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{UploadFrameBudget, UploadJob, UploadPriority, UploadQueueLimits, UploadScheduler};
 
     #[test]
     fn shared_frame_budget_prevents_independent_uploads_from_overspending() {
@@ -809,9 +809,9 @@ mod tests {
     #[test]
     fn visible_jobs_are_selected_before_normal_and_background() {
         let mut scheduler = UploadScheduler::new(budget(1024, 8, 100));
-        scheduler.enqueue(1, UploadPriority::Background, 10, "background");
-        scheduler.enqueue(2, UploadPriority::Normal, 10, "normal");
-        scheduler.enqueue(3, UploadPriority::Visible, 10, "visible");
+        scheduler.enqueue(1, UploadPriority::Background, 10, "background").expect("тестовая задача должна помещаться в очередь");
+        scheduler.enqueue(2, UploadPriority::Normal, 10, "normal").expect("тестовая задача должна помещаться в очередь");
+        scheduler.enqueue(3, UploadPriority::Visible, 10, "visible").expect("тестовая задача должна помещаться в очередь");
         let (batch, _) = scheduler.take_frame_batch(1);
         assert_eq!(batch.iter().map(|job| job.id).collect::<Vec<_>>(), vec![3, 2, 1]);
     }
@@ -820,7 +820,7 @@ mod tests {
     fn fifo_is_preserved_inside_same_priority() {
         let mut scheduler = UploadScheduler::new(budget(1024, 8, 100));
         for id in 0..5 {
-            scheduler.enqueue(id, UploadPriority::Normal, 1, id);
+            scheduler.enqueue(id, UploadPriority::Normal, 1, id).expect("тестовая задача должна помещаться в очередь");
         }
         let (batch, _) = scheduler.take_frame_batch(1);
         assert_eq!(batch.iter().map(|job| job.id).collect::<Vec<_>>(), vec![0, 1, 2, 3, 4]);
@@ -829,8 +829,8 @@ mod tests {
     #[test]
     fn byte_budget_defers_jobs_until_next_frame() {
         let mut scheduler = UploadScheduler::new(budget(100, 8, 100));
-        scheduler.enqueue(1, UploadPriority::Visible, 70, ());
-        scheduler.enqueue(2, UploadPriority::Visible, 60, ());
+        scheduler.enqueue(1, UploadPriority::Visible, 70, ()).expect("тестовая задача должна помещаться в очередь");
+        scheduler.enqueue(2, UploadPriority::Visible, 60, ()).expect("тестовая задача должна помещаться в очередь");
         let (first, stats) = scheduler.take_frame_batch(1);
         assert_eq!(first.len(), 1);
         assert_eq!(stats.submitted_bytes, 70);
@@ -844,7 +844,7 @@ mod tests {
     fn job_limit_is_enforced() {
         let mut scheduler = UploadScheduler::new(budget(1024, 2, 100));
         for id in 0..4 {
-            scheduler.enqueue(id, UploadPriority::Visible, 1, ());
+            scheduler.enqueue(id, UploadPriority::Visible, 1, ()).expect("тестовая задача должна помещаться в очередь");
         }
         let (batch, stats) = scheduler.take_frame_batch(1);
         assert_eq!(batch.len(), 2);
@@ -854,8 +854,8 @@ mod tests {
     #[test]
     fn oversized_job_is_allowed_alone_to_avoid_deadlock() {
         let mut scheduler = UploadScheduler::new(budget(64, 4, 100));
-        scheduler.enqueue(1, UploadPriority::Visible, 256, ());
-        scheduler.enqueue(2, UploadPriority::Visible, 1, ());
+        scheduler.enqueue(1, UploadPriority::Visible, 256, ()).expect("тестовая задача должна помещаться в очередь");
+        scheduler.enqueue(2, UploadPriority::Visible, 1, ()).expect("тестовая задача должна помещаться в очередь");
         let (batch, _) = scheduler.take_frame_batch(1);
         assert_eq!(batch.len(), 1);
         assert_eq!(batch[0].id, 1);
@@ -865,12 +865,12 @@ mod tests {
     #[test]
     fn old_background_job_is_promoted_and_cannot_starve() {
         let mut scheduler = UploadScheduler::new(budget(1024, 1, 3));
-        scheduler.enqueue(1, UploadPriority::Background, 1, ());
-        scheduler.enqueue(2, UploadPriority::Visible, 1, ());
+        scheduler.enqueue(1, UploadPriority::Background, 1, ()).expect("тестовая задача должна помещаться в очередь");
+        scheduler.enqueue(2, UploadPriority::Visible, 1, ()).expect("тестовая задача должна помещаться в очередь");
         let (initial, _) = scheduler.take_frame_batch(1);
         assert_eq!(initial.iter().map(|job| job.id).collect::<Vec<_>>(), vec![2]);
 
-        scheduler.enqueue(3, UploadPriority::Visible, 1, ());
+        scheduler.enqueue(3, UploadPriority::Visible, 1, ()).expect("тестовая задача должна помещаться в очередь");
         let (next, _) = scheduler.take_frame_batch(7);
         assert_eq!(next[0].id, 1);
         assert_eq!(scheduler.metrics().promoted_jobs, 1);
@@ -879,8 +879,8 @@ mod tests {
     #[test]
     fn metrics_track_queue_and_submission_peaks() {
         let mut scheduler = UploadScheduler::new(budget(10, 1, 100));
-        scheduler.enqueue(1, UploadPriority::Normal, 7, ());
-        scheduler.enqueue(2, UploadPriority::Normal, 8, ());
+        scheduler.enqueue(1, UploadPriority::Normal, 7, ()).expect("тестовая задача должна помещаться в очередь");
+        scheduler.enqueue(2, UploadPriority::Normal, 8, ()).expect("тестовая задача должна помещаться в очередь");
         let before = scheduler.metrics();
         assert_eq!(before.queued_jobs, 2);
         assert_eq!(before.queued_bytes, 15);
@@ -947,8 +947,8 @@ mod tests {
     #[test]
     fn clear_returns_payloads_and_resets_pending_counters() {
         let mut scheduler = UploadScheduler::new(budget(1024, 8, 100));
-        scheduler.enqueue(1, UploadPriority::Normal, 10, "a");
-        scheduler.enqueue(2, UploadPriority::Background, 20, "b");
+        scheduler.enqueue(1, UploadPriority::Normal, 10, "a").expect("тестовая задача должна помещаться в очередь");
+        scheduler.enqueue(2, UploadPriority::Background, 20, "b").expect("тестовая задача должна помещаться в очередь");
         let removed = scheduler.clear();
         assert_eq!(removed.len(), 2);
         assert_eq!(scheduler.queued_jobs(), 0);

@@ -8,7 +8,6 @@ use std::mem::size_of;
 use std::sync::{Mutex, OnceLock};
 
 use super::backend::{PawnGeneratedSource, PawnSourceMapping};
-use super::optimization::OptimizationReport;
 
 const MAX_CACHE_ENTRIES: usize = 16;
 const MAX_CACHE_BYTES: usize = 16 * 1024 * 1024;

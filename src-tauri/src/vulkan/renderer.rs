@@ -8,9 +8,8 @@ mod queue;
 mod upload;
 
 pub use upload::{
-    UploadBatchTimer, UploadBudget, UploadChunk, UploadChunkCursor, UploadChunkReservation,
-    UploadFrameBudget, UploadFrameStats, UploadJob, UploadPriority, UploadQueueLimits, UploadScheduler,
-    UploadSchedulerMetrics,
+    UploadBudget, UploadChunk, UploadChunkCursor, UploadChunkReservation,
+    UploadFrameBudget, UploadPriority, UploadQueueLimits, UploadScheduler,
 };
 
 pub use lifecycle::{RendererRuntimeSnapshot, RendererStatus};
