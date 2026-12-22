@@ -3,9 +3,10 @@
 //! VM владеет отдельным AMX instance. Все операции требуют &mut self,
 //! поэтому один экземпляр не может исполняться конкурентно из нескольких потоков.
 
+use std::ffi::CString;
 use std::ptr::NonNull;
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 
 /// Непрозрачный объект, которым полностью владеет C bridge.
 #[repr(C)]
@@ -16,6 +17,13 @@ struct AmxHandle {
 extern "C" {
     fn samp_amx_load(data: *const u8, length: usize, output: *mut *mut AmxHandle) -> i32;
     fn samp_amx_exec_main(handle: *mut AmxHandle, result: *mut i32) -> i32;
+    fn samp_amx_exec_public(
+        handle: *mut AmxHandle,
+        name: *const std::ffi::c_char,
+        name_length: usize,
+        result: *mut i32,
+    ) -> i32;
+    fn samp_amx_debug_break_count(handle: *const AmxHandle, result: *mut u64) -> i32;
     fn samp_amx_destroy(handle: *mut AmxHandle);
 }
 
@@ -32,14 +40,16 @@ impl AmxVm {
     /// Загружает AMX bytecode из памяти с проверкой заголовка и лимита VM.
     pub fn load_bytes(bytecode: &[u8]) -> Result<Self> {
         if bytecode.is_empty() {
-            return Err(anyhow!("AMX bytecode пуст"));
+            bail!("AMX bytecode пуст");
         }
+
         let mut handle = std::ptr::null_mut();
         // SAFETY: C bridge читает только bytecode длиной bytecode.len().
         let status = unsafe { samp_amx_load(bytecode.as_ptr(), bytecode.len(), &mut handle) };
         if status != 0 {
-            return Err(anyhow!("Не удалось загрузить AMX bytecode: код {status}"));
+            bail!("Не удалось загрузить AMX bytecode: код {status}");
         }
+
         let handle = NonNull::new(handle)
             .ok_or_else(|| anyhow!("AMX bridge вернул пустой handle без ошибки"))?;
         Ok(Self { handle })
@@ -51,7 +61,56 @@ impl AmxVm {
         // SAFETY: handle принадлежит self, а &mut self исключает параллельный вызов.
         let status = unsafe { samp_amx_exec_main(self.handle.as_ptr(), &mut result) };
         if status != 0 {
-            return Err(anyhow!("Ошибка исполнения Pawn AMX: код {status}"));
+            bail!("Ошибка исполнения Pawn main(): код {status}");
+        }
+        Ok(result)
+    }
+
+    /// Выполняет экспортированную Pawn public-функцию.
+    ///
+    /// Функция должна быть объявлена в скрипте как public и не должна
+    /// одновременно исполняться в другом потоке.
+    pub fn execute_public(&mut self, name: &str) -> Result<i32> {
+        if name.is_empty() {
+            bail!("Имя Pawn public-функции не может быть пустым");
+        }
+        if name.len() > 255 {
+            bail!("Имя Pawn public-функции превышает 255 байт");
+        }
+        if !name.is_ascii() {
+            bail!("Имя Pawn public-функции должно содержать только ASCII");
+        }
+
+        let name = CString::new(name)
+            .map_err(|_| anyhow!("Имя Pawn public-функции содержит нулевой байт"))?;
+        let mut result = 0_i32;
+
+        // SAFETY: CString гарантирует NUL-терминированную строку на время FFI-вызова.
+        let status = unsafe {
+            samp_amx_exec_public(
+                self.handle.as_ptr(),
+                name.as_ptr(),
+                name.as_bytes().len(),
+                &mut result,
+            )
+        };
+        if status != 0 {
+            bail!("Ошибка исполнения Pawn public-функции: код {status}");
+        }
+        Ok(result)
+    }
+
+    /// Возвращает количество отладочных OP_BREAK, обработанных AMX debug hook.
+    ///
+    /// Это не количество всех Pawn-инструкций: hook вызывается только
+    /// на debug break-инструкциях, присутствующих в скомпилированном bytecode.
+    pub fn debug_break_count(&self) -> Result<u64> {
+        let mut result = 0_u64;
+        // SAFETY: чтение счётчика не изменяет состояние VM.
+        let status =
+            unsafe { samp_amx_debug_break_count(self.handle.as_ptr(), &mut result) };
+        if status != 0 {
+            bail!("Не удалось прочитать счётчик AMX debug hook: код {status}");
         }
         Ok(result)
     }
