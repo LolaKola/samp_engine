@@ -46,7 +46,8 @@ jobs:
       CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      # Фиксируем toolchain: cache Rust не инвалидируется из-за автоматического обновления stable.
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: rustfmt
       # build.rs компилирует GLSL даже во время cargo check/test.
@@ -61,6 +62,7 @@ jobs:
           workspaces: src-tauri -> target
           shared-key: samp-engine-rust
           cache-all-crates: true
+          cache-on-failure: true
       - name: Verify shader compiler
         shell: pwsh
         run: glslangValidator --version

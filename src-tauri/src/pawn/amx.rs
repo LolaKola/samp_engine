@@ -136,4 +136,54 @@ mod tests {
     fn rejects_invalid_bytecode_without_allocating_vm() {
         assert!(AmxVm::load_bytes(b"not-an-amx-program").is_err());
     }
+
+    /// Проверяет совместимость встроенной AMX VM с bytecode настоящего Pawn Compiler.
+    ///
+    /// Тест запускается на Windows, где в репозитории доступен официальный pawncc.exe.
+    #[cfg(windows)]
+    #[test]
+    fn executes_compiler_generated_pawn_fixture() {
+        use std::path::PathBuf;
+        use std::process::Command;
+
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let compiler_dir = manifest_dir.join("resources/pawno");
+        let compiler = compiler_dir.join("pawncc.exe");
+        let fixture = manifest_dir.join("tests/fixtures/pawn-debugger-main.pwn");
+        let output_path = std::env::temp_dir().join(format!(
+            "samp-engine-pawn-debugger-{}.amx",
+            std::process::id()
+        ));
+
+        assert!(compiler.is_file(), "Pawn Compiler отсутствует: {}", compiler.display());
+        assert!(fixture.is_file(), "Pawn fixture отсутствует: {}", fixture.display());
+
+        // Компилируем fixture тем же Pawn Compiler, который поставляется с редактором.
+        let compiler_output = Command::new(&compiler)
+            .current_dir(&compiler_dir)
+            .arg("-d3")
+            .arg(format!("-o{}", output_path.display()))
+            .arg(&fixture)
+            .output()
+            .expect("Не удалось запустить pawncc.exe");
+
+        assert!(
+            compiler_output.status.success(),
+            "Pawn Compiler завершился с ошибкой.\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&compiler_output.stdout),
+            String::from_utf8_lossy(&compiler_output.stderr)
+        );
+
+        let bytecode = std::fs::read(&output_path).unwrap_or_else(|error| {
+            panic!("Pawn Compiler не создал {}: {error}", output_path.display())
+        });
+        let _ = std::fs::remove_file(&output_path);
+
+        // Проверяем фактическую загрузку и исполнение скомпилированного bytecode.
+        let mut vm = AmxVm::load_bytes(&bytecode).expect("AMX VM должна принять Pawn bytecode");
+        let result = vm.execute_main().expect("Pawn main() должен выполниться");
+        assert_eq!(result, 12_345, "Pawn main() вернул неверный cell result");
+        assert!(vm.debug_break_count().is_ok(), "AMX debug hook должен оставаться доступен");
+    }
+
 }

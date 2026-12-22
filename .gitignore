@@ -16,6 +16,7 @@ src-tauri/target/
 src-tauri/gen/
 **/*.rs.bk
 Cargo.lock
+!src-tauri/Cargo.lock
 
 # --- OS Specific ---
 .DS_Store
