@@ -881,8 +881,11 @@ impl<'gpu> PendingSceneObject<'gpu> {
             }
 
             if !batch.is_empty() {
-                let entries = batch.iter()
-                    .map(|(_, _, width, height, rgba)| (*width, *height, rgba.clone()))
+                // Передаём пиксели в staging без второго полного CPU-копирования.
+                let entries = batch.iter_mut()
+                    .map(|(_, _, width, height, rgba)| {
+                        (*width, *height, std::mem::take(rgba))
+                    })
                     .collect::<Vec<_>>();
                 match texture::create_textures_rgba_batch_async(self.gpu, &entries) {
                     Ok(created) => {
