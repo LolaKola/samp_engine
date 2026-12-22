@@ -247,7 +247,8 @@ impl<T> UploadScheduler<T> {
         }
     }
 
-    pub fn with_default_budget() -> Self {        Self::new(UploadBudget::default())
+    pub fn with_default_budget() -> Self {
+        Self::new(UploadBudget::default())
     }
 
     /// Ставит задание в очередь либо возвращает его владельцу при переполнении.
@@ -496,7 +497,8 @@ impl<T> UploadScheduler<T> {
     }
 }
 
-impl<T> Default for UploadScheduler<T> {    fn default() -> Self {
+impl<T> Default for UploadScheduler<T> {
+    fn default() -> Self {
         Self::with_default_budget()
     }
 }
@@ -749,7 +751,8 @@ mod tests {
         let last = cursor.peek_chunk(64).expect("plan").expect("last");
         assert_eq!(last, UploadChunk { offset: 64, size: 36, is_last: true });
         cursor.commit_chunk(last).expect("commit last");
-        assert!(cursor.is_complete());        assert_eq!(cursor.remaining_bytes(), 0);
+        assert!(cursor.is_complete());
+        assert_eq!(cursor.remaining_bytes(), 0);
     }
 
     #[test]
