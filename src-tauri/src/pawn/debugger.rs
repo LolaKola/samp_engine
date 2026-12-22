@@ -550,6 +550,83 @@ pub trait RuntimeAdapter: Send {
     fn detach(&mut self) -> Result<(), String>;
 }
 
+/// Менеджер владеет адаптерами отдельно для каждой Debug Session.
+///
+/// Вставка адаптера выполняется только после успешного attach. При ошибке
+/// объект не сохраняется, поэтому частично подключённый адаптер не остаётся
+/// в реестре и не блокирует повторную попытку.
+#[derive(Default)]
+pub struct RuntimeAdapterManager {
+    adapters: HashMap<String, Box<dyn RuntimeAdapter>>,
+}
+
+impl RuntimeAdapterManager {
+    pub fn attach(
+        &mut self,
+        session_id: &str,
+        mut adapter: Box<dyn RuntimeAdapter>,
+    ) -> Result<RuntimeCapabilities, String> {
+        validate_text("идентификатор debug session", session_id, 128)?;
+        if self.adapters.contains_key(session_id) {
+            return Err(format!("Runtime adapter для сессии {session_id} уже подключён"));
+        }
+        adapter.attach(session_id)?;
+        let capabilities = adapter.capabilities();
+        self.adapters.insert(session_id.to_owned(), adapter);
+        Ok(capabilities)
+    }
+
+    pub fn execute(
+        &mut self,
+        session_id: &str,
+        command: ExecutionCommand,
+    ) -> Result<(), String> {
+        let adapter = self.adapters.get_mut(session_id)
+            .ok_or_else(|| format!("Runtime adapter для сессии {session_id} не подключён"))?;
+        adapter.execute(command)
+    }
+
+    pub fn detach(&mut self, session_id: &str) -> Result<(), String> {
+        let adapter = self.adapters.get_mut(session_id)
+            .ok_or_else(|| format!("Runtime adapter для сессии {session_id} не подключён"))?;
+        adapter.detach()?;
+        self.adapters.remove(session_id);
+        Ok(())
+    }
+
+    pub fn is_attached(&self, session_id: &str) -> bool {
+        self.adapters.contains_key(session_id)
+    }
+
+    pub fn attached_sessions(&self) -> Vec<String> {
+        let mut sessions = self.adapters.keys().cloned().collect::<Vec<_>>();
+        sessions.sort();
+        sessions
+    }
+
+    pub fn capabilities(&self, runtime: RuntimeKind) -> RuntimeCapabilities {
+        create_runtime_adapter(runtime).capabilities()
+    }
+
+    /// Создаёт адаптер текущей реализации. Пока VM и bridge не интегрированы,
+    /// фабрика возвращает явный unavailable adapter без ложных capabilities.
+    pub fn attach_available(
+        &mut self,
+        session_id: &str,
+        runtime: RuntimeKind,
+    ) -> Result<RuntimeCapabilities, String> {
+        self.attach(session_id, create_runtime_adapter(runtime))
+    }
+}
+
+/// Единая точка выбора реализации runtime adapter.
+pub fn create_runtime_adapter(runtime: RuntimeKind) -> Box<dyn RuntimeAdapter> {
+    match runtime {
+        RuntimeKind::LocalAmx => Box::new(UnavailableRuntimeAdapter::local_amx()),
+        RuntimeKind::SampServer => Box::new(UnavailableRuntimeAdapter::samp_server()),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdapterAvailability {
     BackendNotIntegrated,
@@ -794,6 +871,68 @@ mod tests {
         }).expect("step completed");
         assert_eq!(session.status(), SessionStatus::Paused);
         assert_eq!(session.snapshot().events.last().map(|event| &event.kind), Some(&DebugEventKind::StepCompleted));
+    }
+
+    struct TestRuntimeAdapter {
+        kind: RuntimeKind,
+        attached: bool,
+        fail_detach: bool,
+    }
+
+    impl RuntimeAdapter for TestRuntimeAdapter {
+        fn kind(&self) -> RuntimeKind { self.kind }
+        fn capabilities(&self) -> RuntimeCapabilities {
+            RuntimeCapabilities {
+                can_launch: true, can_attach: true, can_pause: true, can_step: true,
+                supports_breakpoints: true, supports_conditional_breakpoints: true,
+                supports_watch_evaluation: true, description: "test adapter".into(),
+            }
+        }
+        fn attach(&mut self, _session_id: &str) -> Result<(), String> {
+            self.attached = true;
+            Ok(())
+        }
+        fn execute(&mut self, _command: ExecutionCommand) -> Result<(), String> {
+            if self.attached { Ok(()) } else { Err("adapter is detached".into()) }
+        }
+        fn detach(&mut self) -> Result<(), String> {
+            if self.fail_detach {
+                return Err("detach failed".into());
+            }
+            self.attached = false;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn adapter_manager_owns_adapters_per_session_and_detaches_cleanly() {
+        let mut manager = RuntimeAdapterManager::default();
+        let adapter = TestRuntimeAdapter {
+            kind: RuntimeKind::LocalAmx, attached: false, fail_detach: false,
+        };
+        let capabilities = manager.attach("session-a", Box::new(adapter)).expect("attach");
+        assert!(capabilities.can_step);
+        assert!(manager.is_attached("session-a"));
+        assert!(!manager.is_attached("session-b"));
+        assert!(manager.attach(
+            "session-a",
+            Box::new(TestRuntimeAdapter {
+                kind: RuntimeKind::SampServer, attached: false, fail_detach: false,
+            }),
+        ).is_err());
+        manager.execute("session-a", ExecutionCommand::Continue).expect("execute");
+        manager.detach("session-a").expect("detach");
+        assert!(!manager.is_attached("session-a"));
+    }
+
+    #[test]
+    fn adapter_manager_keeps_adapter_when_detach_fails() {
+        let mut manager = RuntimeAdapterManager::default();
+        manager.attach("session-b", Box::new(TestRuntimeAdapter {
+            kind: RuntimeKind::SampServer, attached: false, fail_detach: true,
+        })).expect("attach");
+        assert!(manager.detach("session-b").is_err());
+        assert!(manager.is_attached("session-b"));
     }
 
     #[test]
