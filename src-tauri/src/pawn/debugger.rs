@@ -102,7 +102,7 @@ impl Breakpoint {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DebugVariable {
     pub name: String,
@@ -112,7 +112,7 @@ pub struct DebugVariable {
     pub variables_reference: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StackFrame {
     pub id: u64,
@@ -121,7 +121,7 @@ pub struct StackFrame {
     pub module: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WatchExpression {
     pub id: String,
@@ -619,7 +619,7 @@ mod tests {
 
     #[test]
     fn unavailable_adapter_reports_missing_runtime_honestly() {
-        let adapter = UnavailableRuntimeAdapter::samp_server();
+        let mut adapter = UnavailableRuntimeAdapter::samp_server();
         assert!(!adapter.capabilities().can_attach);
         assert!(adapter.capabilities().description.contains("server.log"));
         assert!(adapter.attach("debug-5").is_err());
