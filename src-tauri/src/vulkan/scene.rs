@@ -1175,6 +1175,7 @@ pub(crate) fn load_prepared_dff_to_scene_with_uploads<'gpu>(
     // Ресурсы объявлены до DescriptorSetCollection.
     // При ошибке DescriptorSet будут освобождены раньше текстур.
     // Сохраняем сильные ссылки до уничтожения DescriptorSetCollection.
+    let has_preloaded_textures = preloaded_textures.is_some();
     let mut loaded_textures = preloaded_textures.unwrap_or_default();
     let mut gpu_textures: Vec<Rc<Texture<'gpu>>> = loaded_textures.values().cloned().collect();
 
@@ -1184,7 +1185,8 @@ pub(crate) fn load_prepared_dff_to_scene_with_uploads<'gpu>(
     let mut pending_textures = Vec::<(String, String, u32, u32, Vec<u8>)>::new();
 
     for texture_name in &wanted_textures {
-        if loaded_textures.contains_key(texture_name) {
+        if loaded_textures.contains_key(texture_name) || has_preloaded_textures {
+            // PendingSceneObject уже обработал этот raster: при ошибке оставляем fallback.
             continue;
         }
         let Some((source_txd, raster)) = txd_rasters.get_mut(texture_name) else {
