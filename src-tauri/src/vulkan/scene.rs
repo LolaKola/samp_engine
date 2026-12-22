@@ -854,11 +854,13 @@ impl<'gpu> PendingSceneObject<'gpu> {
             self.textures_initialized = true;
         }
 
-        // Отправляем один ограниченный batch за кадр. Если очередная текстура
-        // не помещается в остаток бюджета, сохраняем её до следующего кадра.
+        // Отправляем один batch за кадр. Обычные текстуры соблюдают общий
+        // byte budget; oversized raster получает отдельный submit только если
+        // в текущем кадре ещё не было других GPU upload операций.
         if !self.texture_queue.is_empty()
             && budget.remaining_jobs() > 0
-            && budget.remaining_bytes() >= 4
+            && (budget.remaining_bytes() >= 4
+                || (budget.consumed_bytes() == 0 && budget.consumed_jobs() == 0))
         {
             let mut batch_bytes = 0u64;
             let mut batch = Vec::new();
@@ -869,6 +871,17 @@ impl<'gpu> PendingSceneObject<'gpu> {
                     continue;
                 }
                 if batch_bytes.saturating_add(bytes) > budget.remaining_bytes() {
+                    // Oversized raster отправляется отдельным submit только
+                    // в пустом бюджете кадра: он не должен навсегда блокировать очередь.
+                    if batch.is_empty()
+                        && budget.consumed_bytes() == 0
+                        && budget.consumed_jobs() == 0
+                    {
+                        let item = self.texture_queue.pop_front()
+                            .ok_or_else(|| anyhow::anyhow!("Texture queue изменилась во время batch"))?;
+                        batch_bytes = bytes;
+                        batch.push(item);
+                    }
                     break;
                 }
                 let item = self.texture_queue.pop_front()
