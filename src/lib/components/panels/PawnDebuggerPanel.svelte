@@ -21,9 +21,18 @@
   type Props = {
     documentPath: string;
     currentLine: number;
+    breakpointRequest: { id: number; line: number } | null;
+    onBreakpointsChange: (breakpoints: PawnDebugBreakpoint[]) => void;
+    onBreakpointRequestHandled: (requestId: number) => void;
   };
 
-  let { documentPath, currentLine }: Props = $props();
+  let {
+    documentPath,
+    currentLine,
+    breakpointRequest,
+    onBreakpointsChange,
+    onBreakpointRequestHandled
+  }: Props = $props();
 
   let sessions = $state<PawnDebugSession[]>([]);
   let selectedSessionId = $state('');
@@ -113,29 +122,60 @@
     }
   }
 
-  async function addBreakpoint() {
-    if (!selectedSession || busy) return;
+  async function toggleBreakpointAtLine(line: number) {
+    const session = selectedSession;
+    if (!session || busy || !documentPath) return;
+
+    const normalizedLine = Math.max(1, Math.floor(line));
+    const existing = session.breakpoints.find((item) =>
+      item.location.file === documentPath && item.location.line === normalizedLine
+    );
+
     busy = true;
     errorMessage = '';
-    const breakpoint: PawnDebugBreakpoint = {
-      id: createId('bp'),
-      location: { file: documentPath, line: Math.max(1, currentLine), column: 1 },
-      enabled: true,
-      condition: null,
-      hitCondition: null,
-      hitCount: 0,
-      logMessage: null
-    };
     try {
-      const updated = await upsertPawnDebugBreakpoint(selectedSession.id, breakpoint);
+      const updated = existing
+        ? await removePawnDebugBreakpoint(session.id, existing.id)
+        : await upsertPawnDebugBreakpoint(session.id, {
+            id: createId('bp'),
+            location: { file: documentPath, line: normalizedLine, column: 1 },
+            enabled: true,
+            condition: null,
+            hitCondition: null,
+            hitCount: 0,
+            logMessage: null
+          });
+
       sessions = sessions.map((item) => item.id === updated.id ? updated : item);
-      infoMessage = `Breakpoint добавлен: строка ${breakpoint.location.line}`;
+      infoMessage = existing
+        ? `Breakpoint удалён: строка ${normalizedLine}`
+        : `Breakpoint добавлен: строка ${normalizedLine}`;
     } catch (error) {
-      errorMessage = `Не удалось добавить breakpoint: ${String(error)}`;
+      errorMessage = `Не удалось изменить breakpoint: ${String(error)}`;
     } finally {
       busy = false;
     }
   }
+
+  async function addBreakpoint() {
+    await toggleBreakpointAtLine(currentLine);
+  }
+
+  // Синхронизируем точки выбранной сессии с маркерами в редакторе.
+  $effect(() => {
+    onBreakpointsChange(
+      (selectedSession?.breakpoints ?? []).filter((item) => item.location.file === documentPath)
+    );
+  });
+
+  // Запрос от gutter обрабатывается ровно один раз, затем родитель сбрасывает его.
+  $effect(() => {
+    const request = breakpointRequest;
+    if (!request || request.id <= 0) return;
+
+    onBreakpointRequestHandled(request.id);
+    void toggleBreakpointAtLine(request.line);
+  });
 
   async function deleteBreakpoint(breakpointId: string) {
     if (!selectedSession || busy) return;
