@@ -7,6 +7,9 @@
 #include <string.h>
 #include "amx.h"
 
+/* Не допускаем случайной сборки VM с несовместимым SA-MP cell ABI. */
+typedef char samp_amx_requires_32_bit_cells[(sizeof(cell) == 4) ? 1 : -1];
+
 #define SAMP_AMX_ERR_ARGUMENT (-1000)
 #define SAMP_AMX_ERR_FORMAT   (-1001)
 #define SAMP_AMX_ERR_LIMIT    (-1002)

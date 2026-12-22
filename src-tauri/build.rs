@@ -5,7 +5,8 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-env-changed=VULKAN_SDK");
 
-    // Собираем встроенную CompuPhase AMX VM как статическую библиотеку.
+    // Собираем встроенную CompuPhase AMX VM с ABI SA-MP: 32-битный cell.
+    // Это обязательно и на 64-битных ОС: разрядность указателя не меняет Pawn ABI.
     let amx_dir = PathBuf::from("vendor/pawn-amx");
     cc::Build::new()
         .file(amx_dir.join("amx.c"))
@@ -14,6 +15,7 @@ fn main() {
         .file(amx_dir.join("amx_bridge.c"))
         .include(&amx_dir)
         .include(amx_dir.join("platform"))
+        .define("PAWN_CELL_SIZE", "32")
         .define("AMX_NODYNALOAD", None)
         .warnings(false)
         .compile("pawn_amx");
@@ -45,8 +47,7 @@ fn main() {
 
         path
     } else {
-        // Если VULKAN_SDK не задан, пробуем найти
-        // glslangValidator через системный PATH.
+        // Если VULKAN_SDK не задан, пробуем найти glslangValidator через системный PATH.
         PathBuf::from(glslang_name)
     };
 
@@ -71,9 +72,7 @@ fn main() {
             .status()
             .unwrap_or_else(|error| {
                 panic!(
-                    "Failed to launch glslangValidator ({:?}): {}. \
-                     Install Vulkan SDK, set VULKAN_SDK or add \
-                     glslangValidator to PATH.",
+                    "Failed to launch glslangValidator ({:?}): {}. Install Vulkan SDK, set VULKAN_SDK or add glslangValidator to PATH.",
                     glslang, error
                 )
             });
