@@ -901,7 +901,7 @@
   <div
     class="panel-splitter"
     class:active={resizingSidebar}
-    role="separator"
+    role="slider"
     aria-label="Изменить ширину панели ассетов"
     aria-orientation="vertical"
     aria-valuemin="220"
