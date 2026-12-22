@@ -1151,7 +1151,7 @@ fn advance_pending_scene_replacement<'gpu>(
     // Продвигаем уже созданный PendingSceneObject до завершения fence.
     // Сначала заканчиваем mutable borrow upload, затем извлекаем его из Option.
     let upload_ready = if let Some((_, upload)) = pending.pending_upload.as_mut() {
-        upload.advance(upload_budget)?;
+        upload.advance(upload_budget, texture_cache)?;
         upload.is_complete()
     } else {
         false
@@ -1160,7 +1160,7 @@ fn advance_pending_scene_replacement<'gpu>(
     if upload_ready {
         let (spec_index, upload) = pending.pending_upload.take()
             .ok_or_else(|| anyhow::anyhow!("PendingSceneObject исчез до финализации"))?;
-        let (assets, completed) = upload.into_completed()?;
+        let (assets, completed, uploaded_textures) = upload.into_completed()?;
         lifecycle.record_scene_gpu_uploaded();
         let spec = pending.specs.get(spec_index)
             .ok_or_else(|| anyhow::anyhow!("Не найден SceneObjectSpec #{spec_index}"))?;
@@ -1168,7 +1168,7 @@ fn advance_pending_scene_replacement<'gpu>(
         let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             scene::load_prepared_dff_to_scene_with_uploads(
                 gpu, &spec.gta_root, &spec.model, spec.position, assets, Some(completed),
-                fallback_set, descriptor_pool, descriptor_set_layout,
+                Some(uploaded_textures), fallback_set, descriptor_pool, descriptor_set_layout,
                 texture_cache, mesh_cache,
                 &|g, set, texture| write_tex_set(g, set, texture),
             )
@@ -1266,6 +1266,7 @@ fn advance_pending_scene_replacement<'gpu>(
                 );
                 match scene::PendingSceneObject::new(
                     gpu,
+                    &spec.gta_root,
                     spec.id.clone(),
                     assets,
                     cached_geometries,
@@ -1362,18 +1363,18 @@ fn advance_pending_spawn_models<'gpu>(
 ) -> Result<bool> {
     // GPU upload имеет приоритет над приёмом новых CPU результатов.
     if let Some(active) = pending_spawns.pending_upload.as_mut() {
-        active.object.advance(upload_budget)?;
+        active.object.advance(upload_budget, texture_cache)?;
         if !active.object.is_complete() {
             return Ok(true);
         }
 
         let active = pending_spawns.pending_upload.take()
             .ok_or_else(|| anyhow::anyhow!("Pending SpawnModel исчез до финализации"))?;
-        let (assets, completed) = active.object.into_completed()?;
+        let (assets, completed, uploaded_textures) = active.object.into_completed()?;
         let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             scene::load_prepared_dff_to_scene_with_uploads(
                 gpu, &active.gta_root, &active.model, active.position, assets, Some(completed),
-                fallback_set, descriptor_pool, descriptor_set_layout,
+                Some(uploaded_textures), fallback_set, descriptor_pool, descriptor_set_layout,
                 texture_cache, mesh_cache,
                 &|g, set, texture| write_tex_set(g, set, texture),
             )
@@ -1404,6 +1405,7 @@ fn advance_pending_spawn_models<'gpu>(
                     );
                     match scene::PendingSceneObject::new(
                         gpu,
+                        &gta_root,
                         model.clone(),
                         assets,
                         cached_geometries,
