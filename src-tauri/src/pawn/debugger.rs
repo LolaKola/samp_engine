@@ -97,7 +97,7 @@ impl Breakpoint {
         self.hit_count = self.hit_count.saturating_add(1);
         self.enabled
             && condition_matches
-            && self.hit_condition.is_none_or(|expected| self.hit_count >= expected)
+            && self.hit_condition.map_or(true, |expected| self.hit_count >= expected)
             && self.log_message.is_none()
     }
 }
