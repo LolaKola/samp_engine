@@ -723,11 +723,17 @@ pub struct PreparedSceneCpuAssets {
 /// Ожидающий GPU-объект: CPU payload и материал-метаданные живут до полной
 /// готовности всех VBO/EBO. Частично загруженные буферы наружу не выдаются.
 pub(crate) struct PendingSceneObject<'gpu> {
+    gpu: &'gpu Gpu,
     object_id: String,
     assets: Option<PreparedSceneCpuAssets>,
     geometry_queue: mesh::IncrementalGeometryQueue<'gpu>,
     completed_geometries: Vec<Option<mesh::CompletedGeometryUpload<'gpu>>>,
     cached_geometries: Vec<bool>,
+    /// TXD raster, ожидающие выделения GPU-бюджета по кадрам.
+    texture_queue: std::collections::VecDeque<(String, String, u32, u32, Vec<u8>)>,
+    /// Загруженные и найденные в кеше текстуры, готовые к привязке материалов.
+    loaded_textures: HashMap<String, Rc<Texture<'gpu>>>,
+    textures_initialized: bool,
 }
 
 impl<'gpu> PendingSceneObject<'gpu> {
@@ -735,8 +741,9 @@ impl<'gpu> PendingSceneObject<'gpu> {
     /// На этом этапе queue_submit не выполняется: загрузка начинается в advance.
     pub(crate) fn new(
         gpu: &'gpu Gpu,
+        root: &str,
         object_id: String,
-        assets: PreparedSceneCpuAssets,
+        mut assets: PreparedSceneCpuAssets,
         cached_geometries: Vec<bool>,
     ) -> Result<Self> {
         if object_id.trim().is_empty() {
@@ -771,12 +778,40 @@ impl<'gpu> PendingSceneObject<'gpu> {
             geometry_queue.enqueue(format!("{object_id}:{index}"), upload)?;
         }
 
+        // Сортируем имена, чтобы порядок texture uploads был детерминированным.
+        let mut texture_names = assets.wanted_textures.iter().cloned().collect::<Vec<_>>();
+        texture_names.sort_unstable();
+        let mut texture_queue = std::collections::VecDeque::new();
+        for texture_name in texture_names {
+            let Some((source_txd, raster)) = assets.txd_rasters.get_mut(&texture_name) else {
+                continue;
+            };
+            let cache_key = format!(
+                "{}:{}:{}:{}",
+                root.to_ascii_lowercase(),
+                source_txd.to_ascii_lowercase(),
+                texture_name,
+                assets.source_fingerprint
+            );
+            texture_queue.push_back((
+                texture_name,
+                cache_key,
+                raster.width,
+                raster.height,
+                std::mem::take(&mut raster.rgba),
+            ));
+        }
+
         Ok(Self {
+            gpu,
             object_id,
             assets: Some(assets),
             geometry_queue,
             completed_geometries: (0..geometry_count).map(|_| None).collect(),
             cached_geometries,
+            texture_queue,
+            loaded_textures: HashMap::new(),
+            textures_initialized: false,
         })
     }
 
@@ -785,6 +820,7 @@ impl<'gpu> PendingSceneObject<'gpu> {
     pub(crate) fn advance(
         &mut self,
         budget: &mut crate::vulkan::renderer::UploadFrameBudget,
+        texture_cache: &mut TextureCache<'gpu>,
     ) -> Result<bool> {
         self.geometry_queue.advance_with_budget(budget)?;
 
@@ -804,10 +840,74 @@ impl<'gpu> PendingSceneObject<'gpu> {
             self.completed_geometries[index] = Some(completed);
         }
 
+        // Cache hits не требуют staging и Vulkan submit.
+        if !self.textures_initialized {
+            let mut misses = std::collections::VecDeque::new();
+            while let Some((name, key, width, height, rgba)) = self.texture_queue.pop_front() {
+                if let Some(cached) = texture_cache.get(&key) {
+                    self.loaded_textures.insert(name, cached);
+                } else {
+                    misses.push_back((name, key, width, height, rgba));
+                }
+            }
+            self.texture_queue = misses;
+            self.textures_initialized = true;
+        }
+
+        // Отправляем один ограниченный batch за кадр. Если очередная текстура
+        // не помещается в остаток бюджета, сохраняем её до следующего кадра.
+        if !self.texture_queue.is_empty()
+            && budget.remaining_jobs() > 0
+            && budget.remaining_bytes() >= 4
+        {
+            let mut batch_bytes = 0u64;
+            let mut batch = Vec::new();
+            while let Some((_, _, _, _, rgba)) = self.texture_queue.front() {
+                let bytes = u64::try_from(rgba.len())?;
+                if bytes == 0 {
+                    self.texture_queue.pop_front();
+                    continue;
+                }
+                if batch_bytes.saturating_add(bytes) > budget.remaining_bytes() {
+                    break;
+                }
+                let item = self.texture_queue.pop_front()
+                    .ok_or_else(|| anyhow::anyhow!("Texture queue изменилась во время batch"))?;
+                batch_bytes = batch_bytes.saturating_add(bytes);
+                batch.push(item);
+                if batch.len() >= 64 {
+                    break;
+                }
+            }
+
+            if !batch.is_empty() {
+                let entries = batch.iter()
+                    .map(|(_, _, width, height, rgba)| (*width, *height, rgba.clone()))
+                    .collect::<Vec<_>>();
+                match texture::create_textures_rgba_batch_async(self.gpu, &entries) {
+                    Ok(created) => {
+                        // Фиксируем расход только после успешного queue_submit.
+                        budget.record_submission(batch_bytes)?;
+                        for ((name, key, _, _, _), texture) in batch.into_iter().zip(created) {
+                            let shared = Rc::new(texture);
+                            texture_cache.insert(key, Rc::clone(&shared));
+                            self.loaded_textures.insert(name, shared);
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "[scene] Texture upload batch для {} завершился ошибкой: {error:#}; используем fallback",
+                            self.object_id
+                        );
+                    }
+                }
+            }
+        }
+
         Ok(self.is_complete())
     }
 
-    /// Объект готов только после завершения всех VBO/EBO и сбора результатов.
+    /// Объект готов после геометрии, texture queue и всех Vulkan upload fences.
     pub(crate) fn is_complete(&self) -> bool {
         self.assets.as_ref().is_some_and(|assets| {
             assets.geometries.len() == self.completed_geometries.len()
@@ -815,6 +915,8 @@ impl<'gpu> PendingSceneObject<'gpu> {
                     *cached || self.completed_geometries[index].is_some()
                 })
                 && self.geometry_queue.is_empty()
+                && self.texture_queue.is_empty()
+                && self.loaded_textures.values().all(|texture| texture.is_ready())
         })
     }
 
@@ -830,7 +932,11 @@ impl<'gpu> PendingSceneObject<'gpu> {
     /// Вызов до завершения всех fence запрещён.
     pub(crate) fn into_completed(
         mut self,
-    ) -> Result<(PreparedSceneCpuAssets, Vec<Option<mesh::CompletedGeometryUpload<'gpu>>>)> {
+    ) -> Result<(
+        PreparedSceneCpuAssets,
+        Vec<Option<mesh::CompletedGeometryUpload<'gpu>>>,
+        HashMap<String, Rc<Texture<'gpu>>>,
+    )> {
         if !self.is_complete() {
             anyhow::bail!(
                 "PendingSceneObject {} ещё не завершил все GPU uploads",
@@ -841,7 +947,7 @@ impl<'gpu> PendingSceneObject<'gpu> {
             .assets
             .take()
             .ok_or_else(|| anyhow::anyhow!("CPU payload PendingSceneObject уже извлечён"))?;
-        Ok((assets, self.completed_geometries))
+        Ok((assets, self.completed_geometries, self.loaded_textures))
     }
 }
 
@@ -1030,7 +1136,7 @@ pub fn load_prepared_dff_to_scene<'gpu>(
     write_tex_set: &dyn Fn(&Gpu, vk::DescriptorSet, &Texture<'gpu>),
 ) -> Result<SceneObject<'gpu>> {
     load_prepared_dff_to_scene_with_uploads(
-        gpu, root, model, pos, prepared, None, fallback_set, descriptor_pool,
+        gpu, root, model, pos, prepared, None, None, fallback_set, descriptor_pool,
         descriptor_set_layout, texture_cache, mesh_cache, write_tex_set,
     )
 }
@@ -1044,6 +1150,7 @@ pub(crate) fn load_prepared_dff_to_scene_with_uploads<'gpu>(
     pos: [f32; 3],
     prepared: PreparedSceneCpuAssets,
     uploaded_geometries: Option<Vec<Option<mesh::CompletedGeometryUpload<'gpu>>>>,
+    preloaded_textures: Option<HashMap<String, Rc<Texture<'gpu>>>>,
     fallback_set: vk::DescriptorSet,
     descriptor_pool: vk::DescriptorPool,
     descriptor_set_layout: vk::DescriptorSetLayout,
@@ -1064,14 +1171,19 @@ pub(crate) fn load_prepared_dff_to_scene_with_uploads<'gpu>(
 
     // Ресурсы объявлены до DescriptorSetCollection.
     // При ошибке DescriptorSet будут освобождены раньше текстур.
-    let mut gpu_textures: Vec<Rc<Texture<'gpu>>> = Vec::new();
+    // Сохраняем сильные ссылки до уничтожения DescriptorSetCollection.
+    let mut loaded_textures = preloaded_textures.unwrap_or_default();
+    let mut gpu_textures: Vec<Rc<Texture<'gpu>>> = loaded_textures.values().cloned().collect();
 
-    // Заранее собираем все cache miss. TXD raster загружаются одной GPU batch-
-    // операцией, а не отдельным queue_submit для каждого материала.
-    let mut loaded_textures = HashMap::<String, Rc<Texture<'gpu>>>::new();
+    // Обычный синхронный путь использует batch fallback; PendingSceneObject
+    // передаёт сюда уже загруженные в пределах frame budget текстуры.
+    
     let mut pending_textures = Vec::<(String, String, u32, u32, Vec<u8>)>::new();
 
     for texture_name in &wanted_textures {
+        if loaded_textures.contains_key(texture_name) {
+            continue;
+        }
         let Some((source_txd, raster)) = txd_rasters.get_mut(texture_name) else {
             continue;
         };
