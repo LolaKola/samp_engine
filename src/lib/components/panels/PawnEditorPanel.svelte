@@ -16,6 +16,8 @@
     type PawnEditorDocument
   } from '$lib/features/pawn-editor';
 
+  import type { PawnDebugBreakpoint } from '$lib/features/pawn-debugger/domain/debugger';
+
   import type {
     PawnCompletionItem,
     PawnDiagnostic,
@@ -95,6 +97,28 @@
   let statusMessage = $state('');
   let watcherMessage = $state('Workspace активен');
   let debuggerVisible = $state(false);
+  let debuggerBreakpoints = $state<PawnDebugBreakpoint[]>([]);
+  let breakpointRequestId = 0;
+  let breakpointRequest = $state<{ id: number; line: number } | null>(null);
+
+  function requestBreakpointToggle(line: number) {
+    breakpointRequestId += 1;
+    breakpointRequest = { id: breakpointRequestId, line };
+  }
+
+  function handleBreakpointsChange(breakpoints: PawnDebugBreakpoint[]) {
+    debuggerBreakpoints = breakpoints;
+  }
+
+  function handleBreakpointRequestHandled(requestId: number) {
+    if (breakpointRequest?.id === requestId) {
+      breakpointRequest = null;
+    }
+  }
+
+  function hasBreakpointAtLine(line: number): boolean {
+    return debuggerBreakpoints.some((item) => item.location.line === line);
+  }
 
   let saving = $state(false);
   let searching = $state(false);
@@ -1302,9 +1326,23 @@
     </div>
 
     <div class="editor-main">
-      <div class="gutter" bind:this={gutter}>
+      <div class="gutter" bind:this={gutter} aria-label="Номера строк и breakpoints">
         {#each sourceLines as _, index}
-          <div class="line-number">{index + 1}</div>
+          {@const line = index + 1}
+          <button
+            type="button"
+            class="line-number"
+            class:has-breakpoint={hasBreakpointAtLine(line)}
+            aria-label={hasBreakpointAtLine(line)
+              ? `Удалить breakpoint на строке ${line}`
+              : `Добавить breakpoint на строке ${line}`}
+            aria-pressed={hasBreakpointAtLine(line)}
+            title={hasBreakpointAtLine(line) ? 'Удалить breakpoint' : 'Добавить breakpoint'}
+            onclick={() => requestBreakpointToggle(line)}
+          >
+            <span class="breakpoint-marker" aria-hidden="true"></span>
+            <span>{line}</span>
+          </button>
         {/each}
       </div>
 
@@ -1607,6 +1645,9 @@
     <PawnDebuggerPanel
       documentPath={activeDocument.path}
       currentLine={cursorPosition.line + 1}
+      {breakpointRequest}
+      onBreakpointsChange={handleBreakpointsChange}
+      onBreakpointRequestHandled={handleBreakpointRequestHandled}
     />
   {/if}
 
@@ -1856,8 +1897,46 @@
   }
 
   .line-number {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 7px;
+    width: 54px;
     height: 22px;
     padding: 0 12px 0 4px;
+    border: 0;
+    color: inherit;
+    background: transparent;
+    font: inherit;
+    text-align: right;
+    cursor: pointer;
+  }
+
+  .line-number:hover {
+    background: var(--bg-elevated);
+  }
+
+  .breakpoint-marker {
+    width: 8px;
+    height: 8px;
+    flex: 0 0 8px;
+    border: 1px solid transparent;
+    border-radius: 50%;
+  }
+
+  .line-number.has-breakpoint .breakpoint-marker {
+    border-color: #ef5555;
+    background: #ef5555;
+    box-shadow: 0 0 0 2px rgba(239, 85, 85, 0.16);
+  }
+
+  .line-number.has-breakpoint {
+    color: var(--text);
+  }
+
+  .line-number:focus-visible {
+    outline: 1px solid var(--accent);
+    outline-offset: -2px;
   }
 
   .editor-surface {
