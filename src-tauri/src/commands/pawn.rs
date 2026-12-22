@@ -726,7 +726,7 @@ pub fn pawn_document_close(path: String, state: State<'_, AppState>) -> Result<(
 
 use crate::pawn::debugger::{
     Breakpoint, DebugSessionSnapshot, RuntimeCapabilities, RuntimeKind,
-    UnavailableRuntimeAdapter, WatchExpression,
+    RuntimeAdapter, UnavailableRuntimeAdapter, WatchExpression,
 };
 
 /// Создаёт новую Pawn Debug Session выбранного runtime-типа.
