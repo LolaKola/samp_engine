@@ -57,6 +57,9 @@
   #include <cyg/pawn/amx.h>
 #else
   #include "amx.h"
+
+/* В legacy AMX v8 поле overlays отсутствует в бинарном заголовке. */
+#define AMX_OVERLAY_OFFSET(hdr) ((hdr)->file_version >= 10 ? (hdr)->overlays : (hdr)->nametable)
 #endif
 
 #if (defined _Windows && !defined AMX_NODYNALOAD) || (defined AMX_JIT && __WIN32__)
@@ -525,7 +528,8 @@ int AMXAPI amx_Flags(AMX *amx,uint16_t *flags)
   hdr=(AMX_HEADER *)amx->base;
   if (hdr->magic!=AMX_MAGIC)
     return AMX_ERR_FORMAT;
-  if (hdr->file_version>CUR_FILE_VERSION || hdr->amx_version<MIN_FILE_VERSION)
+  if (hdr->file_version>CUR_FILE_VERSION || hdr->file_version<MIN_FILE_VERSION
+      || hdr->amx_version<MIN_AMX_VERSION)
     return AMX_ERR_VERSION;
   *flags=hdr->flags;
   return AMX_ERR_NONE;
@@ -1018,7 +1022,7 @@ static int VerifyPcode(AMX *amx)
       cip+=sizeof(cell);
       /* fall through */
     case OP_RETN_OVL:
-      assert(hdr->overlays!=0 && hdr->overlays!=hdr->nametable);
+      assert(AMX_OVERLAY_OFFSET(hdr)!=0 && AMX_OVERLAY_OFFSET(hdr)!=hdr->nametable);
       #if defined AMX_JIT
         if ((amx->flags & AMX_FLAG_JITC)!=0)
           return AMX_ERR_OVERLAY;     /* JIT does not support overlays */
@@ -1174,7 +1178,8 @@ int AMXAPI amx_Init(AMX *amx,void *program)
 
   if (hdr->magic!=AMX_MAGIC)
     return AMX_ERR_FORMAT;
-  if (hdr->file_version>CUR_FILE_VERSION || hdr->amx_version<MIN_FILE_VERSION)
+  if (hdr->file_version>CUR_FILE_VERSION || hdr->file_version<MIN_FILE_VERSION
+      || hdr->amx_version<MIN_AMX_VERSION)
     return AMX_ERR_VERSION;
   if (hdr->defsize!=sizeof(AMX_FUNCSTUB))
     return AMX_ERR_FORMAT;
@@ -1297,7 +1302,7 @@ int AMXAPI amx_Init(AMX *amx,void *program)
     /* load every overlay on initialization and verify explicitly; we must
      * do this to know whether to use new or old system requests
      */
-    for (i=0; err==AMX_ERR_NONE && i<(int)((hdr->nametable - hdr->overlays)/sizeof(AMX_OVERLAYINFO)); i++) {
+    for (i=0; err==AMX_ERR_NONE && i<(int)((hdr->nametable - AMX_OVERLAY_OFFSET(hdr))/sizeof(AMX_OVERLAYINFO)); i++) {
       err=amx->overlay(amx, i);
       if (err==AMX_ERR_NONE)
         err=VerifyPcode(amx);
@@ -1545,7 +1550,8 @@ int AMXAPI amx_Clone(AMX *amxClone, AMX *amxSource, void *data)
   hdr=(AMX_HEADER *)amxSource->base;
   if (hdr->magic!=AMX_MAGIC)
     return AMX_ERR_FORMAT;
-  if (hdr->file_version>CUR_FILE_VERSION || hdr->amx_version<MIN_FILE_VERSION)
+  if (hdr->file_version>CUR_FILE_VERSION || hdr->file_version<MIN_FILE_VERSION
+      || hdr->amx_version<MIN_AMX_VERSION)
     return AMX_ERR_VERSION;
 
   /* set initial values */
@@ -1587,7 +1593,8 @@ int AMXAPI amx_MemInfo(AMX *amx, long *codesize, long *datasize, long *stackheap
   hdr=(AMX_HEADER *)amx->base;
   if (hdr->magic!=AMX_MAGIC)
     return AMX_ERR_FORMAT;
-  if (hdr->file_version>CUR_FILE_VERSION || hdr->amx_version<MIN_FILE_VERSION)
+  if (hdr->file_version>CUR_FILE_VERSION || hdr->file_version<MIN_FILE_VERSION
+      || hdr->amx_version<MIN_AMX_VERSION)
     return AMX_ERR_VERSION;
 
   if (codesize!=NULL)
@@ -2162,18 +2169,21 @@ int AMXAPI amx_Exec(AMX *amx, cell *retval, int index)
 
   /* set up the registers */
   assert(hdr!=NULL && hdr->magic==AMX_MAGIC);
-  assert(amx->code!=NULL || hdr->overlays!=hdr->nametable);
+  assert(amx->code!=NULL || AMX_OVERLAY_OFFSET(hdr)!=hdr->nametable);
   data=(amx->data!=NULL) ? amx->data : amx->base+(int)hdr->dat;
   reset_stk=amx->stk;
   reset_hea=amx->hea;
   amx->error=AMX_ERR_NONE;
+
+  if (index!=AMX_EXEC_CONT)
+    amx->instruction_count=0;
 
   /* get the start address */
   if (index==AMX_EXEC_MAIN) {
     if (hdr->cip<0)
       return AMX_ERR_INDEX;
     amx->cip=hdr->cip;
-    if (hdr->overlays!=hdr->nametable) {
+    if (AMX_OVERLAY_OFFSET(hdr)!=hdr->nametable) {
       assert(hdr->overlays!=0);
       assert(amx->overlay!=NULL);
       amx->ovl_index=(int)hdr->cip;
@@ -2185,7 +2195,7 @@ int AMXAPI amx_Exec(AMX *amx, cell *retval, int index)
     /* restore registers reset_stk & reset_hea */
     reset_stk=amx->reset_stk;
     reset_hea=amx->reset_hea;
-    if (hdr->overlays!=hdr->nametable) {
+    if (AMX_OVERLAY_OFFSET(hdr)!=hdr->nametable) {
       assert(hdr->overlays!=0);
       assert(amx->overlay!=NULL);
       if ((i=amx->overlay(amx,amx->ovl_index))!=AMX_ERR_NONE)
@@ -2198,7 +2208,7 @@ int AMXAPI amx_Exec(AMX *amx, cell *retval, int index)
       return AMX_ERR_INDEX;
     func=GETENTRY(hdr,publics,index);
     amx->cip=func->address;
-    if (hdr->overlays!=hdr->nametable) {
+    if (AMX_OVERLAY_OFFSET(hdr)!=hdr->nametable) {
       assert(hdr->overlays!=0);
       assert(amx->overlay!=NULL);
       amx->ovl_index=func->address;
@@ -2295,6 +2305,10 @@ int AMXAPI amx_Exec(AMX *amx, cell *retval, int index)
 
   /* start running */
   for ( ;; ) {
+    /* Каждая Pawn-инструкция расходует бюджет; бесконечный цикл завершается безопасно. */
+    if (amx->instruction_budget!=0 && amx->instruction_count>=amx->instruction_budget)
+      ABORT(amx,AMX_ERR_BUDGET);
+    amx->instruction_count++;
     op=_RCODE();
     switch (GETOPCODE(op)) {
     /* core instruction set */

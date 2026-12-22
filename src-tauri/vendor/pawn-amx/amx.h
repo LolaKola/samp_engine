@@ -192,8 +192,8 @@ extern  "C" {
  * there is an extra constant for it: MAX_FILE_VER_JIT.
  */
 #define CUR_FILE_VERSION 11     /* current file version; also the current AMX version */
-#define MIN_FILE_VERSION 11     /* lowest supported file format version for the current AMX version */
-#define MIN_AMX_VERSION  11     /* minimum AMX version needed to support the current file format */
+#define MIN_FILE_VERSION 8      /* минимальный формат: legacy SA-MP Pawn Compiler (v8) */
+#define MIN_AMX_VERSION  8      /* минимальная версия VM для legacy SA-MP bytecode */
 #define MAX_FILE_VER_JIT 11     /* file version supported by the JIT */
 #define MIN_AMX_VER_JIT  11     /* AMX version supported by the JIT */
 
@@ -329,6 +329,9 @@ typedef struct tagAMX {
   /* fields for overlay support and JIT support */
   int ovl_index;            /* current overlay index */
   long codesize;            /* size of the overlay, or estimated memory footprint of the native code */
+  /* Лимит исполнения для изолированной VM Samp Engine (не часть AMX-файла). */
+  uint64_t instruction_budget;
+  uint64_t instruction_count;
   #if defined AMX_JIT
     /* support variables for the JIT */
     int reloc_size;         /* required temporary buffer for relocations */
@@ -401,6 +404,9 @@ enum {
   AMX_ERR_GENERAL,      /* general error (unknown or unspecific error) */
   AMX_ERR_OVERLAY       /* overlays are unsupported (JIT) or uninitialized */
 };
+
+/* Внутренняя ошибка Samp Engine: VM исчерпала лимит Pawn-инструкций. */
+#define AMX_ERR_BUDGET (-1005)
 
 #define AMX_FLAG_OVERLAY  0x01  /* all function calls use overlays */
 #define AMX_FLAG_DEBUG    0x02  /* symbolic info. available */

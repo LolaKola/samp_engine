@@ -15,7 +15,7 @@ struct AmxHandle {
 }
 
 extern "C" {
-    fn samp_amx_load(data: *const u8, length: usize, output: *mut *mut AmxHandle) -> i32;
+    fn samp_amx_load(data: *const u8, length: usize, instruction_budget: u64, output: *mut *mut AmxHandle) -> i32;
     fn samp_amx_exec_main(handle: *mut AmxHandle, result: *mut i32) -> i32;
     fn samp_amx_exec_public(
         handle: *mut AmxHandle,
@@ -27,19 +27,27 @@ extern "C" {
     fn samp_amx_destroy(handle: *mut AmxHandle);
 }
 
-/// Преобразует коды CompuPhase AMX и bridge в понятную диагностику.
+/// Лимиты защищают локальную VM от бесконечного исполнения Pawn bytecode.
+pub const DEFAULT_AMX_INSTRUCTION_BUDGET: u64 = 5_000_000;
+pub const MAX_AMX_INSTRUCTION_BUDGET: u64 = 100_000_000;
+
+/// Преобразует точные коды CompuPhase AMX и bridge в понятную диагностику.
 fn describe_amx_status(status: i32) -> &'static str {
     match status {
         16 => "AMX_ERR_MEMORY: недостаточно памяти",
         17 => "AMX_ERR_FORMAT: некорректный формат AMX",
-        18 => "AMX_ERR_INDEX: некорректный индекс или слот userdata",
-        19 => "AMX_ERR_NOTFOUND: не найдена обязательная native/public-функция",
-        20 => "AMX_ERR_DEBUG: отладочная информация несовместима с VM",
+        18 => "AMX_ERR_VERSION: версия Pawn bytecode не поддерживается",
+        19 => "AMX_ERR_NOTFOUND: не найдена обязательная native-функция",
+        20 => "AMX_ERR_INDEX: некорректный индекс точки входа",
+        21 => "AMX_ERR_DEBUG: отладочная информация несовместима с VM",
+        22 => "AMX_ERR_INIT: AMX уже инициализирован или не инициализирован",
+        23 => "AMX_ERR_USERDATA: таблица userdata заполнена",
         -1000 => "AMX bridge: неверные аргументы",
         -1001 => "AMX bridge: повреждённый заголовок bytecode",
         -1002 => "AMX bridge: превышен лимит памяти",
         -1003 => "AMX bridge: некорректное имя public-функции",
         -1004 => "AMX bridge: не удалось зарезервировать userdata slot",
+        -1005 => "Pawn execution budget: превышен лимит инструкций",
         _ => "неизвестная ошибка AMX",
     }
 }
@@ -54,15 +62,23 @@ pub struct AmxVm {
 unsafe impl Send for AmxVm {}
 
 impl AmxVm {
-    /// Загружает AMX bytecode из памяти с проверкой заголовка и лимита VM.
+    /// Загружает AMX bytecode с безопасным лимитом числа исполняемых инструкций.
     pub fn load_bytes(bytecode: &[u8]) -> Result<Self> {
+        Self::load_bytes_with_budget(bytecode, DEFAULT_AMX_INSTRUCTION_BUDGET)
+    }
+
+    /// Загружает VM с заданным лимитом инструкций на один запуск main/public.
+    pub fn load_bytes_with_budget(bytecode: &[u8], instruction_budget: u64) -> Result<Self> {
         if bytecode.is_empty() {
             bail!("AMX bytecode пуст");
         }
+        if instruction_budget == 0 || instruction_budget > MAX_AMX_INSTRUCTION_BUDGET {
+            bail!("Лимит Pawn-инструкций должен быть в диапазоне 1..={MAX_AMX_INSTRUCTION_BUDGET}");
+        }
 
         let mut handle = std::ptr::null_mut();
-        // SAFETY: C bridge читает только bytecode длиной bytecode.len().
-        let status = unsafe { samp_amx_load(bytecode.as_ptr(), bytecode.len(), &mut handle) };
+        // SAFETY: C bridge читает bytecode в пределах длины и принимает проверенный бюджет.
+        let status = unsafe { samp_amx_load(bytecode.as_ptr(), bytecode.len(), instruction_budget, &mut handle) };
         if status != 0 {
             bail!(
                 "Не удалось загрузить AMX bytecode: {} (код {status})",
@@ -81,7 +97,7 @@ impl AmxVm {
         // SAFETY: handle принадлежит self, а &mut self исключает параллельный вызов.
         let status = unsafe { samp_amx_exec_main(self.handle.as_ptr(), &mut result) };
         if status != 0 {
-            bail!("Ошибка исполнения Pawn main(): код {status}");
+            bail!("Ошибка исполнения Pawn main(): {} (код {status})", describe_amx_status(status));
         }
         Ok(result)
     }
@@ -115,7 +131,7 @@ impl AmxVm {
             )
         };
         if status != 0 {
-            bail!("Ошибка исполнения Pawn public-функции: код {status}");
+            bail!("Ошибка исполнения Pawn public-функции: {} (код {status})", describe_amx_status(status));
         }
         Ok(result)
     }
@@ -215,6 +231,17 @@ mod tests {
         assert!(
             vm.debug_break_count().is_ok(),
             "AMX debug hook должен оставаться доступен"
+        );
+
+        // Отдельная VM с малым бюджетом должна прервать бесконечный Pawn-цикл.
+        let mut budget_vm = AmxVm::load_bytes_with_budget(&bytecode, 1_024)
+            .expect("AMX VM должна принять ограниченный execution budget");
+        let budget_error = budget_vm
+            .execute_public("DebuggerBudgetProbe")
+            .expect_err("Бесконечный Pawn-цикл должен завершиться по лимиту инструкций");
+        assert!(
+            budget_error.to_string().contains("лимит инструкций"),
+            "Ожидалась ошибка execution budget, получено: {budget_error}"
         );
     }
 

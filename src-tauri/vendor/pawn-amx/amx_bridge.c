@@ -16,6 +16,7 @@ typedef char samp_amx_requires_32_bit_cells[(sizeof(cell) == 4) ? 1 : -1];
 #define SAMP_AMX_ERR_NAME     (-1003)
 #define SAMP_AMX_ERR_USERDATA (-1004)
 #define SAMP_AMX_MAX_MEMORY (64u * 1024u * 1024u)
+#define SAMP_AMX_MAX_INSTRUCTION_BUDGET UINT64_C(100000000)
 #define SAMP_AMX_USERDATA_TAG 0x53414D50L
 #define SAMP_AMX_MAX_PUBLIC_NAME 255u
 
@@ -46,13 +47,14 @@ static int AMXAPI samp_amx_debug_hook(AMX *amx)
 
 extern const AMX_NATIVE_INFO core_Natives[];
 
-int samp_amx_load(const uint8_t *data, size_t length, samp_amx_instance **output)
+int samp_amx_load(const uint8_t *data, size_t length, uint64_t instruction_budget, samp_amx_instance **output)
 {
     AMX_HEADER header;
     samp_amx_instance *instance;
     int status;
 
-    if (data == NULL || output == NULL || length < sizeof(AMX_HEADER)) {
+    if (data == NULL || output == NULL || length < sizeof(AMX_HEADER)
+        || instruction_budget == 0u || instruction_budget > SAMP_AMX_MAX_INSTRUCTION_BUDGET) {
         return SAMP_AMX_ERR_ARGUMENT;
     }
     *output = NULL;
@@ -105,6 +107,8 @@ int samp_amx_load(const uint8_t *data, size_t length, samp_amx_instance **output
 #endif
 
     if (status == AMX_ERR_NONE) {
+        instance->amx.instruction_budget = instruction_budget;
+        instance->amx.instruction_count = 0;
         status = amx_SetUserData(&instance->amx, SAMP_AMX_USERDATA_TAG, instance);
         if (status != AMX_ERR_NONE) {
             status = SAMP_AMX_ERR_USERDATA;

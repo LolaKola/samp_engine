@@ -8,3 +8,10 @@ public DebuggerProbe()
 {
     return 67890;
 }
+
+// Проверяет, что бесконечный цикл останавливается лимитом VM.
+public DebuggerBudgetProbe()
+{
+    while (true) {
+    }
+}
