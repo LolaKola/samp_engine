@@ -718,3 +718,126 @@ pub fn pawn_document_close(path: String, state: State<'_, AppState>) -> Result<(
 
     indexer.close_open_document(&path)
 }
+
+
+// ============================================================================
+// PAWN DEBUGGER API
+// ============================================================================
+
+use crate::pawn::debugger::{
+    Breakpoint, DebugSessionSnapshot, RuntimeCapabilities, RuntimeKind,
+    UnavailableRuntimeAdapter, WatchExpression,
+};
+
+/// Создаёт новую Pawn Debug Session выбранного runtime-типа.
+#[tauri::command]
+pub async fn pawn_debug_create_session(
+    session_id: String,
+    runtime: RuntimeKind,
+    state: State<'_, AppState>,
+) -> Result<DebugSessionSnapshot, String> {
+    let mut debugger = state.inner().pawn_debugger.lock().map_err(|error| error.to_string())?;
+    debugger.create_session(session_id, runtime)
+}
+
+/// Возвращает snapshot конкретной Debug Session.
+#[tauri::command]
+pub async fn pawn_debug_get_session(
+    session_id: String,
+    state: State<'_, AppState>,
+) -> Result<DebugSessionSnapshot, String> {
+    let debugger = state.inner().pawn_debugger.lock().map_err(|error| error.to_string())?;
+    debugger.snapshot(&session_id)
+}
+
+/// Возвращает все Debug Sessions.
+#[tauri::command]
+pub async fn pawn_debug_list_sessions(
+    state: State<'_, AppState>,
+) -> Result<Vec<DebugSessionSnapshot>, String> {
+    let debugger = state.inner().pawn_debugger.lock().map_err(|error| error.to_string())?;
+    Ok(debugger.list_sessions())
+}
+
+/// Удаляет только завершённую Debug Session.
+#[tauri::command]
+pub async fn pawn_debug_remove_session(
+    session_id: String,
+    state: State<'_, AppState>,
+) -> Result<DebugSessionSnapshot, String> {
+    let mut debugger = state.inner().pawn_debugger.lock().map_err(|error| error.to_string())?;
+    debugger.remove_session(&session_id)
+}
+
+/// Возвращает реальные возможности выбранного runtime adapter.
+#[tauri::command]
+pub async fn pawn_debug_runtime_capabilities(
+    runtime: RuntimeKind,
+) -> Result<RuntimeCapabilities, String> {
+    let adapter = match runtime {
+        RuntimeKind::LocalAmx => UnavailableRuntimeAdapter::local_amx(),
+        RuntimeKind::SampServer => UnavailableRuntimeAdapter::samp_server(),
+    };
+    Ok(adapter.capabilities())
+}
+
+/// Добавляет или обновляет breakpoint в Debug Session.
+#[tauri::command]
+pub async fn pawn_debug_upsert_breakpoint(
+    session_id: String,
+    breakpoint: Breakpoint,
+    state: State<'_, AppState>,
+) -> Result<DebugSessionSnapshot, String> {
+    let mut debugger = state.inner().pawn_debugger.lock().map_err(|error| error.to_string())?;
+    debugger.with_session(&session_id, |session| {
+        session.upsert_breakpoint(breakpoint)?;
+        Ok(())
+    })?;
+    debugger.snapshot(&session_id)
+}
+
+/// Удаляет breakpoint по его идентификатору.
+#[tauri::command]
+pub async fn pawn_debug_remove_breakpoint(
+    session_id: String,
+    breakpoint_id: String,
+    state: State<'_, AppState>,
+) -> Result<DebugSessionSnapshot, String> {
+    let mut debugger = state.inner().pawn_debugger.lock().map_err(|error| error.to_string())?;
+    debugger.with_session(&session_id, |session| {
+        if !session.remove_breakpoint(&breakpoint_id) {
+            return Err(format!("Breakpoint {breakpoint_id} не найден"));
+        }
+        Ok(())
+    })?;
+    debugger.snapshot(&session_id)
+}
+
+/// Добавляет или обновляет Watch Expression.
+#[tauri::command]
+pub async fn pawn_debug_upsert_watch(
+    session_id: String,
+    watch: WatchExpression,
+    state: State<'_, AppState>,
+) -> Result<DebugSessionSnapshot, String> {
+    let mut debugger = state.inner().pawn_debugger.lock().map_err(|error| error.to_string())?;
+    debugger.with_session(&session_id, |session| session.upsert_watch(watch))?;
+    debugger.snapshot(&session_id)
+}
+
+/// Удаляет Watch Expression.
+#[tauri::command]
+pub async fn pawn_debug_remove_watch(
+    session_id: String,
+    watch_id: String,
+    state: State<'_, AppState>,
+) -> Result<DebugSessionSnapshot, String> {
+    let mut debugger = state.inner().pawn_debugger.lock().map_err(|error| error.to_string())?;
+    debugger.with_session(&session_id, |session| {
+        if !session.remove_watch(&watch_id) {
+            return Err(format!("Watch {watch_id} не найден"));
+        }
+        Ok(())
+    })?;
+    debugger.snapshot(&session_id)
+}
