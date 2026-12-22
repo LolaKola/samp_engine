@@ -352,11 +352,17 @@ impl DebugSession {
     pub fn apply_runtime_event(&mut self, event: RuntimeEvent) -> Result<(), String> {
         match event {
             RuntimeEvent::Started => {
+                if self.status != SessionStatus::Starting {
+                    return Err("Started допустим только для запускаемой сессии".into());
+                }
                 self.mark_running()?;
                 self.adapter_attached = true;
             }
             RuntimeEvent::Paused { location, stack, variables } => {
                 validate_inspection_snapshot(&stack, &variables)?;
+                if let Some(location) = &location {
+                    location.validate()?;
+                }
                 self.mark_paused(location)?;
                 self.stack = stack;
                 self.variables = variables;
@@ -364,6 +370,9 @@ impl DebugSession {
             RuntimeEvent::Resumed => self.mark_running()?,
             RuntimeEvent::StepCompleted { location, stack, variables } => {
                 validate_inspection_snapshot(&stack, &variables)?;
+                if let Some(location) = &location {
+                    location.validate()?;
+                }
                 if self.status != SessionStatus::Paused {
                     return Err("StepCompleted допустим только для приостановленной сессии".into());
                 }
