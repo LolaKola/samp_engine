@@ -13,6 +13,7 @@ pub const MAX_BREAKPOINTS_PER_SESSION: usize = 4_096;
 pub const MAX_WATCHES_PER_SESSION: usize = 256;
 pub const MAX_DEBUG_EVENTS: usize = 10_000;
 pub const MAX_DEBUG_TEXT_BYTES: usize = 16_384;
+pub const MAX_DEBUG_INSPECTION_ITEMS: usize = 4_096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -160,6 +161,19 @@ pub struct DebugEvent {
     pub kind: DebugEventKind,
     pub message: Option<String>,
     pub location: Option<SourceLocation>,
+}
+
+/// Фактическое событие от AMX VM или SA-MP debug bridge.
+/// События не создают и не имитируют исполнение Pawn-кода.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuntimeEvent {
+    Started,
+    Paused { location: Option<SourceLocation>, stack: Vec<StackFrame>, variables: Vec<DebugVariable> },
+    Resumed,
+    StepCompleted { location: Option<SourceLocation>, stack: Vec<StackFrame>, variables: Vec<DebugVariable> },
+    Output { message: String },
+    Error { message: String },
+    Stopped,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -334,6 +348,47 @@ impl DebugSession {
         Ok(should_pause)
     }
 
+    /// Применяет подтверждённое runtime-событие атомарно к Debug Session.
+    pub fn apply_runtime_event(&mut self, event: RuntimeEvent) -> Result<(), String> {
+        match event {
+            RuntimeEvent::Started => {
+                self.mark_running()?;
+                self.adapter_attached = true;
+            }
+            RuntimeEvent::Paused { location, stack, variables } => {
+                validate_inspection_snapshot(&stack, &variables)?;
+                self.mark_paused(location)?;
+                self.stack = stack;
+                self.variables = variables;
+            }
+            RuntimeEvent::Resumed => self.mark_running()?,
+            RuntimeEvent::StepCompleted { location, stack, variables } => {
+                validate_inspection_snapshot(&stack, &variables)?;
+                if self.status != SessionStatus::Paused {
+                    return Err("StepCompleted допустим только для приостановленной сессии".into());
+                }
+                self.stack = stack;
+                self.variables = variables;
+                self.push_event(DebugEventKind::StepCompleted, None, location);
+            }
+            RuntimeEvent::Output { message } => {
+                validate_text("runtime output", &message, MAX_DEBUG_TEXT_BYTES)?;
+                self.push_event(DebugEventKind::RuntimeOutput, Some(message), None);
+            }
+            RuntimeEvent::Error { message } => {
+                validate_text("runtime error", &message, MAX_DEBUG_TEXT_BYTES)?;
+                self.mark_failed(message);
+            }
+            RuntimeEvent::Stopped => {
+                if self.status != SessionStatus::Stopping {
+                    self.begin_stop()?;
+                }
+                self.mark_stopped()?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn set_stack(&mut self, stack: Vec<StackFrame>) {
         self.stack = stack;
     }
@@ -445,6 +500,16 @@ impl DebuggerManager {
         operation(session)
     }
 
+    /// Принимает событие от runtime adapter и возвращает новый snapshot.
+    pub fn apply_runtime_event(
+        &mut self,
+        id: &str,
+        event: RuntimeEvent,
+    ) -> Result<DebugSessionSnapshot, String> {
+        self.with_session(id, |session| session.apply_runtime_event(event))?;
+        self.snapshot(id)
+    }
+
     pub fn snapshot(&self, id: &str) -> Result<DebugSessionSnapshot, String> {
         self.sessions.get(id)
             .map(DebugSession::snapshot)
@@ -534,6 +599,36 @@ impl RuntimeAdapter for UnavailableRuntimeAdapter {
     }
 }
 
+fn validate_inspection_snapshot(
+    stack: &[StackFrame],
+    variables: &[DebugVariable],
+) -> Result<(), String> {
+    if stack.len() > MAX_DEBUG_INSPECTION_ITEMS {
+        return Err(format!("Call Stack превышает лимит {MAX_DEBUG_INSPECTION_ITEMS} элементов"));
+    }
+    if variables.len() > MAX_DEBUG_INSPECTION_ITEMS {
+        return Err(format!("Variables превышает лимит {MAX_DEBUG_INSPECTION_ITEMS} элементов"));
+    }
+    for frame in stack {
+        validate_text("имя stack frame", &frame.name, MAX_DEBUG_TEXT_BYTES)?;
+        if let Some(module) = &frame.module {
+            validate_text("имя runtime module", module, 4_096)?;
+        }
+        if let Some(location) = &frame.location {
+            location.validate()?;
+        }
+    }
+    for variable in variables {
+        validate_text("имя runtime variable", &variable.name, 4_096)?;
+        validate_text("значение runtime variable", &variable.value, MAX_DEBUG_TEXT_BYTES)?;
+        validate_text("тип runtime variable", &variable.type_name, 1_024)?;
+        if let Some(expression) = &variable.evaluate_name {
+            validate_text("имя выражения runtime variable", expression, MAX_DEBUG_TEXT_BYTES)?;
+        }
+    }
+    Ok(())
+}
+
 fn validate_text(label: &str, value: &str, max_bytes: usize) -> Result<(), String> {
     if value.trim().is_empty() {
         return Err(format!("{label} не может быть пустым"));
@@ -615,6 +710,81 @@ mod tests {
         let snapshot = session.snapshot();
         assert_eq!(snapshot.watches[0].value.as_deref(), Some("42"));
         assert!(snapshot.watches[0].error.is_none());
+    }
+
+    #[test]
+    fn runtime_event_pipeline_updates_session_and_preserves_event_order() {
+        let mut manager = DebuggerManager::default();
+        manager.create_session("runtime-1", RuntimeKind::LocalAmx).expect("created");
+        manager.with_session("runtime-1", |session| session.begin_start()).expect("starting");
+
+        let started = manager.apply_runtime_event("runtime-1", RuntimeEvent::Started).expect("started");
+        assert_eq!(started.status, SessionStatus::Running);
+        assert!(started.adapter_attached);
+
+        let paused = manager.apply_runtime_event("runtime-1", RuntimeEvent::Paused {
+            location: Some(SourceLocation { file: "gamemode.pwn".into(), line: 42, column: 3 }),
+            stack: vec![StackFrame { id: 1, name: "OnGameModeInit".into(), location: None, module: Some("gamemode".into()) }],
+            variables: vec![DebugVariable {
+                name: "playerid".into(), value: "7".into(), type_name: "int".into(),
+                evaluate_name: Some("playerid".into()), variables_reference: 0,
+            }],
+        }).expect("paused");
+        assert_eq!(paused.status, SessionStatus::Paused);
+        assert_eq!(paused.stack.len(), 1);
+        assert_eq!(paused.variables[0].value, "7");
+
+        let output = manager.apply_runtime_event("runtime-1", RuntimeEvent::Output {
+            message: "debug output".into(),
+        }).expect("output");
+        assert_eq!(output.events.last().map(|event| &event.kind), Some(&DebugEventKind::RuntimeOutput));
+
+        let resumed = manager.apply_runtime_event("runtime-1", RuntimeEvent::Resumed).expect("resumed");
+        assert_eq!(resumed.status, SessionStatus::Running);
+        let stopped = manager.apply_runtime_event("runtime-1", RuntimeEvent::Stopped).expect("stopped");
+        assert_eq!(stopped.status, SessionStatus::Stopped);
+        assert!(!stopped.adapter_attached);
+
+        let sequences = stopped.events.iter().map(|event| event.sequence).collect::<Vec<_>>();
+        assert!(sequences.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
+    #[test]
+    fn runtime_event_rejects_invalid_snapshot_without_mutating_session() {
+        let mut session = DebugSession::new("runtime-2", RuntimeKind::LocalAmx).expect("created");
+        session.begin_start().expect("starting");
+        session.apply_runtime_event(RuntimeEvent::Started).expect("started");
+        let result = session.apply_runtime_event(RuntimeEvent::Paused {
+            location: None,
+            stack: Vec::new(),
+            variables: vec![DebugVariable {
+                name: "value".into(), value: "x".repeat(MAX_DEBUG_TEXT_BYTES + 1),
+                type_name: "string".into(), evaluate_name: None, variables_reference: 0,
+            }],
+        });
+        assert!(result.is_err());
+        assert_eq!(session.status(), SessionStatus::Running);
+        assert!(session.snapshot().variables.is_empty());
+    }
+
+    #[test]
+    fn step_completed_requires_paused_runtime_and_updates_inspection() {
+        let mut session = DebugSession::new("runtime-3", RuntimeKind::LocalAmx).expect("created");
+        assert!(session.apply_runtime_event(RuntimeEvent::StepCompleted {
+            location: None, stack: Vec::new(), variables: Vec::new(),
+        }).is_err());
+
+        session.begin_start().expect("starting");
+        session.apply_runtime_event(RuntimeEvent::Started).expect("started");
+        session.apply_runtime_event(RuntimeEvent::Paused {
+            location: None, stack: Vec::new(), variables: Vec::new(),
+        }).expect("paused");
+        session.apply_runtime_event(RuntimeEvent::StepCompleted {
+            location: Some(SourceLocation { file: "gamemode.pwn".into(), line: 18, column: 1 }),
+            stack: Vec::new(), variables: Vec::new(),
+        }).expect("step completed");
+        assert_eq!(session.status(), SessionStatus::Paused);
+        assert_eq!(session.snapshot().events.last().map(|event| &event.kind), Some(&DebugEventKind::StepCompleted));
     }
 
     #[test]
