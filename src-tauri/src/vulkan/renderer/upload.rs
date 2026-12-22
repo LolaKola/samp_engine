@@ -151,13 +151,27 @@ impl UploadFrameBudget {
                 "Размер GPU upload submission должен быть кратен 4 байтам: {submitted_bytes}"
             );
         }
-        if self.remaining_jobs == 0 || submitted_bytes > self.remaining_bytes {
-            anyhow::bail!(
-                "GPU upload превысил общий бюджет кадра: {} байт, доступно {}",
-                submitted_bytes,
-                self.remaining_bytes
-            );
+        if self.remaining_jobs == 0 {
+            anyhow::bail!("GPU upload исчерпал лимит submit-операций текущего кадра");
         }
+
+        if submitted_bytes > self.remaining_bytes {
+            // Одна oversized-текстура может превысить байтовый бюджет,
+            // но только если в этом кадре ещё не было других upload submission.
+            // Это исключает вечное ожидание крупного raster и не позволяет
+            // смешивать тяжёлую загрузку с остальными GPU-передачами кадра.
+            if self.consumed_bytes() != 0 || self.consumed_jobs() != 0 {
+                anyhow::bail!(
+                    "GPU upload превысил общий бюджет кадра: {} байт, доступно {}",
+                    submitted_bytes,
+                    self.remaining_bytes
+                );
+            }
+            self.remaining_bytes = 0;
+            self.remaining_jobs = 0;
+            return Ok(());
+        }
+
         self.remaining_bytes = self.remaining_bytes.saturating_sub(submitted_bytes);
         self.remaining_jobs = self.remaining_jobs.saturating_sub(1);
         Ok(())
@@ -630,6 +644,26 @@ mod tests {
         assert!(budget.record_submission(6).is_err());
         assert_eq!(budget.remaining_bytes(), 64);
         assert_eq!(budget.remaining_jobs(), 2);
+    }
+
+    #[test]
+    fn shared_frame_budget_allows_one_oversized_submission_when_frame_is_idle() {
+        let mut budget = UploadFrameBudget::new(32, 2);
+        budget.record_submission(36).expect("oversized upload is isolated");
+        assert_eq!(budget.remaining_bytes(), 0);
+        assert_eq!(budget.remaining_jobs(), 0);
+        assert_eq!(budget.consumed_bytes(), 32);
+        assert_eq!(budget.consumed_jobs(), 2);
+        assert!(budget.record_submission(4).is_err());
+    }
+
+    #[test]
+    fn shared_frame_budget_rejects_oversized_submission_after_other_upload() {
+        let mut budget = UploadFrameBudget::new(64, 2);
+        budget.record_submission(16).expect("first upload");
+        assert!(budget.record_submission(80).is_err());
+        assert_eq!(budget.remaining_bytes(), 48);
+        assert_eq!(budget.remaining_jobs(), 1);
     }
 
     #[test]
