@@ -349,6 +349,51 @@
           </section>
         </div>
 
+        <div class="debug-columns runtime-inspection">
+          <section class="debug-section">
+            <div class="section-title">Call Stack <span>{selectedSession.stack.length}</span></div>
+            {#if selectedSession.stack.length === 0}
+              <p class="debug-empty">Runtime ещё не передал стек вызовов.</p>
+            {:else}
+              <div class="inspection-list">
+                {#each selectedSession.stack as frame (frame.id)}
+                  <div class="inspection-entry">
+                    <strong>{frame.name}</strong>
+                    <small>
+                      {frame.location
+                        ? `${frame.location.file}:${frame.location.line}:${frame.location.column}`
+                        : frame.module ?? 'Местоположение не предоставлено'}
+                    </small>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </section>
+
+          <section class="debug-section">
+            <div class="section-title">Variables <span>{selectedSession.variables.length}</span></div>
+            {#if selectedSession.variables.length === 0}
+              <p class="debug-empty">Runtime ещё не передал локальные переменные.</p>
+            {:else}
+              <div class="inspection-list">
+                {#each selectedSession.variables as variable (variable.variablesReference + ':' + variable.name)}
+                  <div class="inspection-entry variable-entry">
+                    <div>
+                      <strong>{variable.name}</strong>
+                      <small>{variable.typeName}</small>
+                    </div>
+                    <code>{variable.value}</code>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </section>
+        </div>
+
+        {#if selectedSession.lastError}
+          <p class="debug-message error" role="alert">{selectedSession.lastError}</p>
+        {/if}
+
         <section class="debug-section trace-section">
           <div class="section-title">Execution Trace <span>{selectedSession.events.length}</span></div>
           {#if sortedEvents.length === 0}
@@ -433,6 +478,14 @@
   .icon-button { width: 22px; height: 22px; border-radius: 4px; color: var(--text-muted); }
   .watch-form { display: flex; gap: 5px; margin-bottom: 7px; }
   .watch-form input { flex: 1; min-width: 0; }
+  .runtime-inspection { margin-top: 9px; }
+  .inspection-list { display: flex; flex-direction: column; gap: 5px; max-height: 150px; overflow: auto; }
+  .inspection-entry { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 5px 0; border-top: 1px solid var(--border-soft); }
+  .inspection-entry strong, .inspection-entry small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .inspection-entry small { color: var(--text-muted); }
+  .variable-entry { flex-direction: row; align-items: center; justify-content: space-between; gap: 8px; }
+  .variable-entry > div { display: flex; flex-direction: column; min-width: 0; }
+  .variable-entry code { overflow: hidden; color: var(--text); text-overflow: ellipsis; white-space: nowrap; }
   .trace-section { margin-top: 9px; }
   .event-list { display: flex; flex-direction: column; gap: 5px; }
   .event-item { display: grid; grid-template-columns: 35px 120px minmax(0, 1fr); gap: 7px; color: var(--text-dim); }
