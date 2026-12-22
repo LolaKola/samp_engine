@@ -27,6 +27,23 @@ extern "C" {
     fn samp_amx_destroy(handle: *mut AmxHandle);
 }
 
+/// Преобразует коды CompuPhase AMX и bridge в понятную диагностику.
+fn describe_amx_status(status: i32) -> &'static str {
+    match status {
+        16 => "AMX_ERR_MEMORY: недостаточно памяти",
+        17 => "AMX_ERR_FORMAT: некорректный формат AMX",
+        18 => "AMX_ERR_INDEX: некорректный индекс или слот userdata",
+        19 => "AMX_ERR_NOTFOUND: не найдена обязательная native/public-функция",
+        20 => "AMX_ERR_DEBUG: отладочная информация несовместима с VM",
+        -1000 => "AMX bridge: неверные аргументы",
+        -1001 => "AMX bridge: повреждённый заголовок bytecode",
+        -1002 => "AMX bridge: превышен лимит памяти",
+        -1003 => "AMX bridge: некорректное имя public-функции",
+        -1004 => "AMX bridge: не удалось зарезервировать userdata slot",
+        _ => "неизвестная ошибка AMX",
+    }
+}
+
 /// Самостоятельный экземпляр Pawn AMX VM.
 pub struct AmxVm {
     handle: NonNull<AmxHandle>,
@@ -47,7 +64,10 @@ impl AmxVm {
         // SAFETY: C bridge читает только bytecode длиной bytecode.len().
         let status = unsafe { samp_amx_load(bytecode.as_ptr(), bytecode.len(), &mut handle) };
         if status != 0 {
-            bail!("Не удалось загрузить AMX bytecode: код {status}");
+            bail!(
+                "Не удалось загрузить AMX bytecode: {} (код {status})",
+                describe_amx_status(status)
+            );
         }
 
         let handle = NonNull::new(handle)
@@ -183,7 +203,19 @@ mod tests {
         let mut vm = AmxVm::load_bytes(&bytecode).expect("AMX VM должна принять Pawn bytecode");
         let result = vm.execute_main().expect("Pawn main() должен выполниться");
         assert_eq!(result, 12_345, "Pawn main() вернул неверный cell result");
-        assert!(vm.debug_break_count().is_ok(), "AMX debug hook должен оставаться доступен");
+
+        // Проверяем отдельную точку входа public и поиск символа в таблице AMX.
+        let public_result = vm
+            .execute_public("DebuggerProbe")
+            .expect("Pawn public DebuggerProbe должен выполниться");
+        assert_eq!(public_result, 67_890, "Pawn public вернул неверный cell result");
+
+        // Отсутствующая public-функция должна вернуть ошибку, а не повредить VM.
+        assert!(vm.execute_public("MissingDebuggerProbe").is_err());
+        assert!(
+            vm.debug_break_count().is_ok(),
+            "AMX debug hook должен оставаться доступен"
+        );
     }
 
 }

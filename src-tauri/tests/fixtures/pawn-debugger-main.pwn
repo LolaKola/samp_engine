@@ -1,6 +1,10 @@
-// Минимальная программа для проверки реального SA-MP Pawn cell ABI.
-// Результат main() должен быть возвращён встроенной CompuPhase AMX VM.
+// Реальный fixture для проверки CompuPhase AMX VM и SA-MP 32-bit cell ABI.
 main()
 {
     return 12345;
+}
+
+public DebuggerProbe()
+{
+    return 67890;
 }

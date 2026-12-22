@@ -14,6 +14,7 @@ typedef char samp_amx_requires_32_bit_cells[(sizeof(cell) == 4) ? 1 : -1];
 #define SAMP_AMX_ERR_FORMAT   (-1001)
 #define SAMP_AMX_ERR_LIMIT    (-1002)
 #define SAMP_AMX_ERR_NAME     (-1003)
+#define SAMP_AMX_ERR_USERDATA (-1004)
 #define SAMP_AMX_MAX_MEMORY (64u * 1024u * 1024u)
 #define SAMP_AMX_USERDATA_TAG 0x53414D50L
 #define SAMP_AMX_MAX_PUBLIC_NAME 255u
@@ -86,7 +87,29 @@ int samp_amx_load(const uint8_t *data, size_t length, samp_amx_instance **output
         return status;
     }
 
-    status = amx_SetUserData(&instance->amx, SAMP_AMX_USERDATA_TAG, instance);
+    /*
+     * Экземпляр только что создан и ещё не передан расширениям. Слоты userdata
+     * принадлежат bridge: приводим их к известному состоянию перед регистрацией
+     * debug hook, чтобы не зависеть от начального содержимого AMX структуры.
+     */
+#if AMX_USERNUM > 0
+    {
+        int slot;
+        for (slot = 0; slot < AMX_USERNUM; slot++) {
+            instance->amx.usertags[slot] = 0;
+            instance->amx.userdata[slot] = NULL;
+        }
+    }
+#else
+    status = SAMP_AMX_ERR_USERDATA;
+#endif
+
+    if (status == AMX_ERR_NONE) {
+        status = amx_SetUserData(&instance->amx, SAMP_AMX_USERDATA_TAG, instance);
+        if (status != AMX_ERR_NONE) {
+            status = SAMP_AMX_ERR_USERDATA;
+        }
+    }
     if (status == AMX_ERR_NONE) {
         status = amx_SetDebugHook(&instance->amx, samp_amx_debug_hook);
     }
