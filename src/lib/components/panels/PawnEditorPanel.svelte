@@ -51,6 +51,7 @@
   } from '$lib/utils/project-paths.js';
 
   import { projectInfo, refreshTree } from '$lib/stores/project';
+  import PawnDebuggerPanel from './PawnDebuggerPanel.svelte';
 
   import FileCode from '@lucide/svelte/icons/file-code';
   import FolderOpen from '@lucide/svelte/icons/folder-open';
@@ -93,6 +94,7 @@
 
   let statusMessage = $state('');
   let watcherMessage = $state('Workspace активен');
+  let debuggerVisible = $state(false);
 
   let saving = $state(false);
   let searching = $state(false);
@@ -1247,6 +1249,17 @@
       </button>
     </div>
 
+    <button
+      class="tool-button"
+      class:active={debuggerVisible}
+      onclick={() => debuggerVisible = !debuggerVisible}
+      disabled={!activeDocument}
+      title="Открыть Pawn Debugger"
+    >
+      <Code2 size={14} />
+      <span>Debugger</span>
+    </button>
+
     <div class="toolbar-search">
       <Search size={14} />
 
@@ -1588,6 +1601,13 @@
         </section>
       {/if}
     </aside>
+  {/if}
+
+  {#if debuggerVisible && activeDocument}
+    <PawnDebuggerPanel
+      documentPath={activeDocument.path}
+      currentLine={cursorPosition.line + 1}
+    />
   {/if}
 
   <footer class="editor-status">
