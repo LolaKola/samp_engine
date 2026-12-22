@@ -13,6 +13,7 @@
 //! Модуль не зависит от Tauri и Frontend.
 
 pub mod analysis;
+pub mod debugger;
 pub mod ast;
 pub mod include_index;
 pub mod language_services;
